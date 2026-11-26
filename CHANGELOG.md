@@ -27,6 +27,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   BRS-100 (about 2.5 s a load; both example images pass their hardware
   suites afterwards).
 
+### Changed
+
+- **`Analyzer.configure` refuses a trigger delay or holdoff the core does
+  not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
+  after it is written, and a core that drops it (`fcapz_ela_tiny`) raises
+  `ValueError` instead of capturing at the undelayed trigger. No change on
+  `fcapz_ela`; zero settings cost no extra read.
+
 ### Fixed
 
 - **GUI worker threads are torn down deterministically.**  Connect and
