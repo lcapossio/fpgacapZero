@@ -26,6 +26,19 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   encrypted and BSRAM-initialized ones are refused.  Validated on the
   BRS-100 (about 2.5 s a load; both example images pass their hardware
   suites afterwards).
+- **Tiny ELA core for small FPGAs.** `fcapz_ela_tiny` is `fcapz_ela` with
+  every option off, rewritten without the logic those options leave behind:
+  one comparator (value, change or either), pre/post-trigger, startup arm,
+  the full ARM / RESET protocol and window readout, in the same register
+  map, so the host needs no other change. `fcapz_ela_tiny_uart` puts it behind a
+  single-chain UART TAP bridge: 1,288 logic cells and 2 EBR on an
+  iCE40UP5K at 8 bits x 1024 samples, against about 2,080 for `fcapz_ela`
+  with every option off behind the same bridge (2,348 for `fcapz_ela_uart`
+  at its defaults).
+  The core has a VHDL mirror. A differential cocotb test checks it
+  cycle for cycle against the equivalent `fcapz_ela` build
+  (`sim/run_cocotb_ela.py --core tiny`), and another runs the unchanged
+  host over simulated UART bytes into the wrapper.
 
 ### Changed
 

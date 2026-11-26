@@ -342,6 +342,30 @@ TARGETS = (
         ),
     ),
     LintTarget(
+        name="fcapz_ela_tiny",
+        top="fcapz_ela_tiny",
+        sources=(RTL / "dpram.v", RTL / "fcapz_ela_tiny.v"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_w32",
+        top="fcapz_ela_tiny",
+        sources=(RTL / "dpram.v", RTL / "fcapz_ela_tiny.v"),
+        extra_flags=("-GSAMPLE_W=32", "-GDEPTH=4", "-GSTARTUP_ARM=1"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_uart",
+        top="fcapz_ela_tiny_uart",
+        sources=(
+            RTL / "reset_sync.v",
+            RTL / "dpram.v",
+            RTL / "jtag_reg_iface.v",
+            RTL / "fcapz_ela_tiny.v",
+            RTL / "fcapz_tap_bridge.v",
+            RTL / "fcapz_uart_tap.v",
+            RTL / "fcapz_ela_tiny_uart.v",
+        ),
+    ),
+    LintTarget(
         name="jtag_tap_xilinx7",
         top="jtag_tap_xilinx7",
         sources=(SIM / "bscane2_stub.v", RTL / "jtag_tap" / "jtag_tap_xilinx7.v"),

@@ -64,6 +64,7 @@ DEFAULT_MANIFESTS = (
     ROOT / "sim" / "parity" / "fcapz_debug_multi_gowin.yml",
     ROOT / "sim" / "parity" / "fcapz_eio.yml",
     ROOT / "sim" / "parity" / "fcapz_ela.yml",
+    ROOT / "sim" / "parity" / "fcapz_ela_tiny.yml",
     ROOT / "sim" / "parity" / "fcapz_axi_mon.yml",
     ROOT / "sim" / "parity" / "fcapz_axi_mon_ecp5.yml",
     ROOT / "sim" / "parity" / "fcapz_axi_mon_polarfire.yml",

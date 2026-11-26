@@ -483,6 +483,7 @@ does not mean a new protocol:
 | Protocol + TAP | `fcapz_tap_bridge.v` | `TapBridgeTransport` |
 | UART PHY | `fcapz_uart_tap.v` | `SerialTapTransport` |
 | ELA wrapper | `fcapz_ela_uart.v` | — |
+| Tiny ELA wrapper | `fcapz_ela_tiny_uart.v` | — |
 
 To add an SPI, USB-FIFO or TCP link, write the PHY on each side — an RTL module
 that produces the byte interface, and a `TapBridgeTransport` subclass
@@ -502,7 +503,9 @@ Chain numbers are the RTL front-end's `sel[]` index (1-based), so unlike the
 JTAG transports there is **no IR table** — the chain travels in the command
 itself.  RPC sessions on this transport report `ir_table: null` rather than a
 preset name, for the same reason.  `fcapz_ela_uart` maps chain 1 to the control registers and chain 2 to
-the burst readout.
+the burst readout.  `fcapz_ela_tiny_uart` has chain 1 only (see
+[the tiny ELA](04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)), so its
+samples come back through the register window.
 
 `connect()` first asks the bridge for its identity (magic `FCZU`, protocol
 version, chain count, `MAX_DR_BITS`, and a PHY-defined byte), so a wrong port

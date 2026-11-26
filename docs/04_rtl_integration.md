@@ -13,7 +13,7 @@ Every fcapz core ships in two flavors:
 | Flavor | Files | Use when |
 |---|---|---|
 | **Vendor wrapper** | `rtl/fcapz_*_xilinx7.v`, `_xilinxus.v`, `_ecp5.v`, `_intel.v`, `_gowin.v`, `_polarfire.v`, `_efinix.v` (not every core exists for every vendor; Efinix has the ELA, the core-manager hub and the AXI monitor) | **Almost always.** Single instantiation, bundles the TAP primitive + register interface + core internally.  No JTAG knowledge required. |
-| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | Only if you already have your own JTAG TAP plumbing.  Advanced use.  `fcapz_ejtagaxi` and `fcapz_ejtaguart` take the TAP signals (`tck`/`tdi`/`tdo`/`capture`/`shift`/`update`/`sel`) directly.  `fcapz_ela` and `fcapz_eio` take a decoded register bus (`jtag_clk`, `jtag_wr_en`, `jtag_addr`, `jtag_wdata`, `jtag_rdata`, ...); put [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) (49-bit register DR) or [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) (register DR plus single-chain 256-bit burst) between your TAP and the core, as the wrappers do. |
+| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | Only if you already have your own JTAG TAP plumbing.  Advanced use.  `fcapz_ejtagaxi` and `fcapz_ejtaguart` take the TAP signals (`tck`/`tdi`/`tdo`/`capture`/`shift`/`update`/`sel`) directly.  `fcapz_ela` and `fcapz_eio` take a decoded register bus (`jtag_clk`, `jtag_wr_en`, `jtag_addr`, `jtag_wdata`, `jtag_rdata`, ...); put [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) (49-bit register DR) or [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) (register DR plus single-chain 256-bit burst) between your TAP and the core, as the wrappers do. |
 
 **99% of users want the wrappers.**  This chapter is about wrappers.
 The agnostic cores are documented in chapters 05-08 alongside the
@@ -34,6 +34,7 @@ features they expose.
 | Microchip SmartFusion2 / IGLOO2 | `_polarfire` |
 | Efinix Trion / Titanium | `_efinix` |
 | Any FPGA without fabric JTAG | `fcapz_ela_uart` (UART TAP bridge, see [chapter 14](14_transports.md)) |
+| Any FPGA without fabric JTAG, smallest build | `fcapz_ela_tiny_uart` (see [The tiny ELA](#the-tiny-ela-fcapz_ela_tiny) below) |
 | AMD/Xilinx Versal (XCVM/VC/VP/VE/VH) | **none** (not supported: Versal uses a different TAP primitive) |
 
 Which boards each wrapper has been validated on is in the
@@ -629,6 +630,80 @@ eio.write_outputs(0x1)
   `polarfire`, `efinix`, `gowin`); it uses
   the descriptor-capable `"CM"` active-slot manager instead of the older fixed
   `0x8000` EIO address window.
+
+## The tiny ELA (`fcapz_ela_tiny`)
+
+For parts where every logic cell counts (an iCE40UP5K, a small Trion),
+[`fcapz_ela_tiny`](../rtl/fcapz_ela_tiny.v) is a separate, cut-down core.
+It is `fcapz_ela` built with every option off, rewritten without the
+logic those options leave behind.  It keeps:
+
+- one comparator: value match, any-bit change, or either (`TRIG_MODE`
+  1, 2 or 3, with `TRIG_VALUE` / `TRIG_MASK`);
+- pre/post-trigger windows with rolling pre-arm history;
+- `STARTUP_ARM`, both the build-time parameter and the runtime register;
+- the complete ARM / RESET protocol (`STATUS[4]`, generation-tagged
+  `DONE`), so a capture behaves exactly as on `fcapz_ela`;
+- readout through the `DATA` register window and the burst-read ports.
+
+It drops the trigger sequencer, comparator B, relational compares, storage
+qualification, decimation, the external trigger, timestamps, segments,
+channels, the probe mux, run-length capture, wide triggers, trigger
+delay/holdoff and `DATA_OFFSET` paging.  The register map is the same, and
+the core reports what it has in `FEATURES` / `COMPARE_CAPS`, so the host
+needs no option or flag (one host check was added, below): `fcapz probe` shows one trigger stage and no
+optional features.  Registers of features that are not built ignore writes
+and read 0.  Configuration registers read back only the bits the core uses.
+No capability bit covers trigger delay and holdoff, so `Analyzer.configure`
+reads them back when they are nonzero and raises `ValueError` on this core
+instead of capturing at the undelayed trigger.
+
+Limits: `SAMPLE_W` 1..32 and `DEPTH` a power of two from 4 to 8192.  The
+ports match `fcapz_ela` (`trigger_in` is ignored, `trigger_out` and
+`burst_timestamp` read 0), so in a design of your own it can take the place
+of `fcapz_ela` behind `jtag_reg_iface`, and `jtag_burst_read` built without
+timestamps.  The vendor wrappers pass parameters it does not have, so there
+is no `_xilinx7`-style tiny wrapper yet.
+
+[`fcapz_ela_tiny_uart`](../rtl/fcapz_ela_tiny_uart.v) puts it behind a
+single-chain UART TAP bridge for boards with no fabric JTAG.  It is the
+smallest complete fcapz analyzer:
+
+```verilog
+fcapz_ela_tiny_uart #(
+    .CLK_HZ   (24_000_000),
+    .SAMPLE_W (8),
+    .DEPTH    (1024)
+) u_ela (
+    .sample_clk (clk),
+    .sample_rst (rst),
+    .probe_in   (probe),
+    .armed_out  (armed),
+    .uart_rxd   (uart_rx),
+    .uart_txd   (uart_tx)
+);
+```
+
+On an iCE40UP5K (yosys + nextpnr, 8 bits x 1024 samples, 24 MHz) that is
+1,288 logic cells and 2 EBR, with the sample clock closing at about 36 MHz.
+On the same part, `fcapz_ela` with every option off behind the same
+single-chain bridge takes about 2,080 cells, and `fcapz_ela_uart` with its
+default parameters (comparator B, burst chain) 2,348, closing at about 27 MHz.
+
+The cost is readback speed.  With no burst chain, samples come back through
+the register window, one link round trip per sample (about 48 bytes on the
+wire against about one for the burst), so a 1024-sample capture should take
+on the order of seconds rather than a fraction of one (not yet measured on
+hardware).  The host picks the window by itself, because the bridge reports
+a single chain.
+
+The tiny core runs the applicable part of the `fcapz_ela` cocotb suite and
+tests of its own.  A differential test runs it next to the equivalent
+`fcapz_ela` build on random stimulus and checks that they match cycle for
+cycle, and another drives the unchanged host through `fcapz_ela_tiny_uart`
+over simulated UART bytes (`python sim/run_cocotb_ela.py --core tiny`).  The VHDL mirror is
+`rtl/vhdl/core/fcapz_ela_tiny.vhd`; the UART wrapper is Verilog only, like
+the rest of the UART path.
 
 ## EIO wrapper parameter reference
 
