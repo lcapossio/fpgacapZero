@@ -699,7 +699,10 @@ The saving is the core's: the readout engine (`jtag_pipe_iface` or
 the register window, one scan per sample.  The Gowin wrapper always reads
 that way, as `fcapz_ela_gowin` does.  The wrappers are lint- and
 simulation-checked (`_xilinx7` end to end through its BSCANE2 model, in
-both readout modes, Verilog and VHDL); none has run on hardware yet.
+both readout modes, Verilog and VHDL).  `_xilinx7` has also run on hardware:
+[`examples/arty_a7/tiny/`](../examples/arty_a7/tiny/README.md) builds it on
+an Arty A7 and tests it with burst and register-window readout.  The other
+wrappers have not run on hardware yet.
 
 ### Tiny UART wrapper
 

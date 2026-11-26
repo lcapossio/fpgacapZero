@@ -44,7 +44,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   VHDL) are the ELA vendor wrappers with `fcapz_ela_tiny` in place of
   `fcapz_ela`: same TAP primitive, chains and readout path, so the host
   drives them as it drives the full wrappers. They drop the core options
-  and the EIO. Lint- and simulation-checked; not yet run on hardware.
+  and the EIO. Lint- and simulation-checked; `_xilinx7` also tested on an
+  Arty A7, the others not yet run on hardware.
+- **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
+  `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
+  non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
 
 ### Changed
 

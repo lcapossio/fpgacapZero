@@ -76,6 +76,7 @@ stay here.
 | `build_arty.tcl` | Vivado script for the legacy MicroBlaze top |
 | `build_vhdl.py` / `build_arty_vhdl.tcl` | Mixed-language VHDL (VexRiscv) build |
 | `openxc7/` | Open-source build of the VexRiscv top (yosys + nextpnr-xilinx, no Vivado) |
+| `tiny/` | Smallest ELA example: `fcapz_ela_tiny_xilinx7` on a counter, Verilog and VHDL tops, its own build and hardware test |
 | `arty_a7.cfg` | OpenOCD config for the onboard USB-JTAG adapter |
 | `arty_a7_hs3.cfg` | OpenOCD config for an external Digilent HS3 cable |
 | `test_hw_integration.py` | Hardware integration regression tests (default `vex`; `FPGACAP_BITSTREAM_VARIANT=verilog`/`vhdl`/`openxc7` for the other builds) |
