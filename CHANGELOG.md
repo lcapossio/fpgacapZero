@@ -39,6 +39,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   cycle for cycle against the equivalent `fcapz_ela` build
   (`sim/run_cocotb_ela.py --core tiny`), and another runs the unchanged
   host over simulated UART bytes into the wrapper.
+- **Tiny ELA vendor wrappers.** `fcapz_ela_tiny_xilinx7`, `_xilinxus`,
+  `_intel`, `_ecp5`, `_gowin`, `_polarfire` and `_efinix` (Verilog and
+  VHDL) are the ELA vendor wrappers with `fcapz_ela_tiny` in place of
+  `fcapz_ela`: same TAP primitive, chains and readout path, so the host
+  drives them as it drives the full wrappers. They drop the core options
+  and the EIO. Lint- and simulation-checked; not yet run on hardware.
 
 ### Changed
 

@@ -1479,6 +1479,94 @@ async def fcapz_ela_xilinx7_single_chain(dut):
         prev = cur
 
 
+@cocotb.test()
+async def fcapz_ela_tiny_xilinx7(dut):
+    """fcapz_ela_tiny_xilinx7 through its BSCANE2 model: identity, a value
+    capture, then the samples through the DATA register window and, on the
+    default single-chain build (target name *_single_chain), the burst."""
+    single_chain = os.environ.get("FCAPZ_COCOTB_TARGET", "").endswith("_single_chain")
+    cocotb.start_soon(Clock(dut.sample_clk, 6, unit="ns").start())
+    tap = dut.u_tap_ctrl.u_bscan
+    dut.sample_rst.value = 1
+    dut.probe_in.value = 0
+    tap.TCK.value = 0
+    tap.TDI.value = 0
+    tap.CAPTURE.value = 0
+    tap.SHIFT.value = 0
+    tap.UPDATE.value = 0
+    tap.SEL.value = 0
+
+    async def tck_tick() -> None:
+        tap.TCK.value = 0
+        await Timer(5, unit="ns")
+        tap.TCK.value = 1
+        await Timer(1, unit="ns")
+        tap.TCK.value = 0
+        await Timer(4, unit="ns")
+
+    bscane_names = dict(sel="SEL", capture="CAPTURE", shift="SHIFT", update="UPDATE", tdi="TDI")
+
+    async def wrapper_idle(n: int) -> None:
+        await _tap_idle(tap, tck_tick, n, **bscane_names)
+
+    async def wrapper_scan_reg(frame: int) -> int:
+        return await _tap_shift_frame(tap, dut.tap1_tdo, tck_tick, frame, **bscane_names)
+
+    async def wrapper_read(addr: int) -> int:
+        await wrapper_scan_reg(make_frame(addr, 0, False))
+        await wrapper_idle(2)
+        data = await wrapper_scan_reg(make_frame(addr, 0, False))
+        await wrapper_idle(2)
+        return data
+
+    async def wrapper_write(addr: int, data: int) -> None:
+        await wrapper_scan_reg(make_frame(addr, data, True))
+        await wrapper_idle(8)
+
+    async def counter_driver() -> None:
+        value = 0
+        while True:
+            await RisingEdge(dut.sample_clk)
+            value = 0 if int(dut.sample_rst.value) else (value + 1) & 0xFF
+            dut.probe_in.value = value
+
+    cocotb.start_soon(counter_driver())
+    await wrapper_idle(8)
+    for _ in range(8):
+        await RisingEdge(dut.sample_clk)
+    dut.sample_rst.value = 0
+    await wrapper_idle(12)
+
+    assert (await wrapper_read(0x0000)) & 0xFFFF == 0x4C41  # "LA"
+    assert await wrapper_read(0x000C) == 8
+    assert await wrapper_read(0x003C) == 0x0001_0101  # FEATURES: tiny
+    await wrapper_write(0x0014, 4)
+    await wrapper_write(0x0018, 8)
+    await wrapper_write(0x0020, 1)
+    await wrapper_write(0x0024, 0x20)
+    await wrapper_write(0x0028, 0xFF)
+    await wrapper_write(0x0004, 1)
+
+    status = 0
+    for _ in range(200):
+        await wrapper_idle(8)
+        status = await wrapper_read(0x0008)
+        if status & 0x4:
+            break
+    assert status & 0x4, f"capture did not complete, status=0x{status:08x}"
+    assert await wrapper_read(0x001C) == 13
+
+    window = [await wrapper_read(0x0100 + 4 * i) for i in range(13)]
+    assert window == [(0x20 + i) & 0xFF for i in range(-4, 9)], [hex(v) for v in window]
+
+    if single_chain:
+        await wrapper_write(0x002C, 0)
+        await wrapper_idle(80)
+        await _tap_shift_burst(tap, dut.tap1_tdo, tck_tick, **bscane_names)
+        burst = await _tap_shift_burst(tap, dut.tap1_tdo, tck_tick, **bscane_names)
+        assert [sample_at(burst, i) for i in range(13)] == window
+
+
 # fcapz_debug_multi_<vendor> shells as the fcapz_debug_multi_* targets in
 # sim/run_cocotb.py build them: default slots (two 8-bit ELAs, DEPTH 1024,
 # one 1-bit EIO) on a nondefault chain; the *_tlr targets add TLR_RESET_EN.

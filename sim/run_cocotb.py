@@ -373,6 +373,40 @@ TARGETS: tuple[Target, ...] = (
          RTL / "vhdl" / "core" / "fcapz_regbus_mux.vhd",
          RTL / "vhdl" / "fcapz_ela_xilinx7.vhd"),
     ),
+    *(
+        Target(
+            f"fcapz_ela_tiny_xilinx7_{mode}",
+            "fcapz_ela_tiny_xilinx7",
+            (
+                SIM / "bscane2_stub.v",
+                RTL / "reset_sync.v",
+                RTL / "dpram.v",
+                RTL / "fcapz_ela_tiny.v",
+                RTL / "jtag_pipe_iface.v",
+                RTL / "jtag_reg_iface.v",
+                RTL / "jtag_burst_read.v",
+                RTL / "jtag_tap" / "jtag_tap_xilinx7.v",
+                RTL / "fcapz_ela_tiny_xilinx7.v",
+            ),
+            "fcapz_ela_tiny_xilinx7",
+            {"SAMPLE_W": 8, "DEPTH": 64, **params},
+            (*_VHDL_CORE_PKGS,
+             SIM / "bscane2_stub.vhd",
+             RTL / "vhdl" / "core" / "reset_sync.vhd",
+             RTL / "vhdl" / "core" / "fcapz_dpram.vhd",
+             RTL / "vhdl" / "core" / "fcapz_ela_tiny.vhd",
+             RTL / "vhdl" / "core" / "jtag_pipe_iface.vhd",
+             RTL / "vhdl" / "core" / "jtag_reg_iface.vhd",
+             RTL / "vhdl" / "core" / "jtag_burst_read.vhd",
+             RTL / "vhdl" / "jtag_tap" / "jtag_tap_xilinx7.vhd",
+             RTL / "vhdl" / "fcapz_ela_tiny_xilinx7.vhd"),
+        )
+        # Default single-chain burst, and the window-only build.
+        for mode, params in (
+            ("single_chain", {}),
+            ("window", {"SINGLE_CHAIN_BURST": 0, "BURST_EN": 0}),
+        )
+    ),
     _debug_multi_target("xilinx7"),
     _debug_multi_target("xilinxus"),
     _debug_multi_target("intel"),

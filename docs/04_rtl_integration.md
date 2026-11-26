@@ -35,6 +35,7 @@ features they expose.
 | Efinix Trion / Titanium | `_efinix` |
 | Any FPGA without fabric JTAG | `fcapz_ela_uart` (UART TAP bridge, see [chapter 14](14_transports.md)) |
 | Any FPGA without fabric JTAG, smallest build | `fcapz_ela_tiny_uart` (see [The tiny ELA](#the-tiny-ela-fcapz_ela_tiny) below) |
+| Any of the above, smallest ELA | `fcapz_ela_tiny_<suffix>` (see [Tiny vendor wrappers](#tiny-vendor-wrappers) below) |
 | AMD/Xilinx Versal (XCVM/VC/VP/VE/VH) | **none** (not supported: Versal uses a different TAP primitive) |
 
 Which boards each wrapper has been validated on is in the
@@ -662,8 +663,45 @@ Limits: `SAMPLE_W` 1..32 and `DEPTH` a power of two from 4 to 8192.  The
 ports match `fcapz_ela` (`trigger_in` is ignored, `trigger_out` and
 `burst_timestamp` read 0), so in a design of your own it can take the place
 of `fcapz_ela` behind `jtag_reg_iface`, and `jtag_burst_read` built without
-timestamps.  The vendor wrappers pass parameters it does not have, so there
-is no `_xilinx7`-style tiny wrapper yet.
+timestamps.
+
+### Tiny vendor wrappers
+
+Each ELA vendor wrapper has a tiny counterpart,
+`fcapz_ela_tiny_<vendor>` (`_xilinx7`, `_xilinxus`, `_intel`, `_ecp5`,
+`_gowin`, `_polarfire`, `_efinix`, Verilog and VHDL).  It is the vendor
+wrapper with `fcapz_ela_tiny` in place of `fcapz_ela`: the same TAP
+primitive, chains and readout path, and the host drives it with the same
+transport settings as the full wrapper.  It drops the core options and the
+EIO (`EIO_EN`): the tiny core has no `DATA_OFFSET` paging, so EIO at
+`0x8000` would overlap the sample window of an 8192-deep capture.  It keeps
+`SAMPLE_W`, `DEPTH`, `STARTUP_ARM` and the vendor's chain and readout
+parameters (`BURST_W`, `BURST_EN`, `SINGLE_CHAIN_BURST`, `CTRL_CHAIN`,
+`DATA_CHAIN`, `IR_USER1` / `IR_USER2`, `CHAIN`), and its ports are the
+full wrapper's less `trigger_in`, `trigger_out` and the EIO ports:
+
+```verilog
+fcapz_ela_tiny_xilinx7 #(
+    .SAMPLE_W (8),
+    .DEPTH    (1024)
+) u_ela (
+    .sample_clk (clk),
+    .sample_rst (rst),
+    .probe_in   (probe),
+    .armed_out  (armed)
+);
+```
+
+The saving is the core's: the readout engine (`jtag_pipe_iface` or
+`jtag_burst_read`) is the full wrapper's.  For the smallest JTAG build, set
+`SINGLE_CHAIN_BURST=0, BURST_EN=0` on `_xilinx7` / `_xilinxus` /
+`_polarfire` and connect with `--no-burst`: samples then come back through
+the register window, one scan per sample.  The Gowin wrapper always reads
+that way, as `fcapz_ela_gowin` does.  The wrappers are lint- and
+simulation-checked (`_xilinx7` end to end through its BSCANE2 model, in
+both readout modes, Verilog and VHDL); none has run on hardware yet.
+
+### Tiny UART wrapper
 
 [`fcapz_ela_tiny_uart`](../rtl/fcapz_ela_tiny_uart.v) puts it behind a
 single-chain UART TAP bridge for boards with no fabric JTAG.  It is the
