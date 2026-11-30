@@ -34,3 +34,16 @@ The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
 ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI
 bridge. EIO outputs loop back into the EIO, and output bit 0 drives the ELA
 trigger. The EIO can also read the ELA's armed and completion signals.
+
+## Python access
+
+Pass an AxiAnalyzerTransport to Analyzer or EioController. The transport
+uses an EjtagAxiController to reach the core's AXI base address. For
+example, EioController(AxiAnalyzerTransport(axi, 0x0001_0000)) controls
+the EIO in the Arty example. Allocate a transport per AXI address.
+If the caller manages the bridge connection, pass owns_controller=False.
+
+Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
+boundaries. With EJTAG streaming enabled, a block larger than one burst
+can use stream_read. A bridge without a burst engine reads one word at
+a time. The hardware smoke test lives in examples/arty_a7/hw_axil_smoke.py.

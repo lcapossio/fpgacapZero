@@ -1,0 +1,439 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""Host-side P0 proof: an unmodified Analyzer drives an AXI-attached ELA.
+
+AxiAnalyzerTransport maps the Analyzer's read_reg/write_reg/read_block onto AXI
+transactions through an EjtagAxiController at the ELA slave's AXI base. These
+tests cover the two things that make that a real attach path:
+
+  * the register map is byte-address 1:1 and every access is offset by `base`
+    (control regs and the USER1 data window alike), and
+  * a real Analyzer probes identity/features, configures + arms, observes the
+    STATUS bits, and reads captured samples back -- all over the AXI path,
+    matching the JTAG register semantics (docs/specs/axi_slave_attach.md, P0
+    acceptance 1-2).
+
+The controller is duck-typed: AxiAnalyzerTransport only calls
+axi_read/axi_write/connect/close/attach, so these fakes stand in for a real
+EjtagAxiController without the 72-bit DR protocol.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
+from fcapz.eio import EioController
+from fcapz.ejtagaxi import AxiAnalyzerTransport
+
+
+class RecordingAxiController:
+    """Duck-typed EjtagAxiController that records absolute AXI addresses."""
+
+    def __init__(self) -> None:
+        self.ops: list[tuple] = []
+        self.mem: dict[int, int] = {}
+        self.connected = 0
+        self.attached = 0
+        self.closed = 0
+
+    def connect(self) -> dict:
+        self.connected += 1
+        return {}
+
+    def attach(self) -> dict:
+        self.attached += 1
+        return {}
+
+    def close(self) -> None:
+        self.closed += 1
+
+    def axi_read(self, addr: int) -> int:
+        self.ops.append(("r", addr))
+        return self.mem.get(addr, 0)
+
+    def axi_write(self, addr: int, value: int, wstrb: int = 0xF) -> int:
+        self.ops.append(("w", addr, value))
+        self.mem[addr] = value & 0xFFFFFFFF
+        return 0
+
+
+class BurstAxiController(RecordingAxiController):
+    """RecordingAxiController that also exposes an AXI4 ``burst_read``.
+
+    Records each burst as ``("burst", base_addr, count)`` so the chunking /
+    stitching logic (FIFO-depth cap, AXI 4 KB boundary split) is checkable.
+    ``_fifo_depth`` mirrors the real controller's FEATURES-derived cap (0 = the
+    bridge did not report one, so only the 256-beat AXI limit applies).
+    """
+
+    def __init__(self, fifo_depth: int = 0) -> None:
+        super().__init__()
+        self._fifo_depth = int(fifo_depth)
+
+    def burst_read(self, base_addr: int, count: int) -> list[int]:
+        self.ops.append(("burst", base_addr, count))
+        return [self.mem.get(base_addr + i * 4, 0) for i in range(count)]
+
+
+class FakeAxiEla:
+    """In-memory ELA register model reachable as an AXI slave at ``base``.
+
+    Duck-typed EjtagAxiController. Every access is asserted to land inside the
+    ELA's own 4 KB slave window, so a wrong base offset fails loudly.
+    """
+
+    CTRL = 0x0004
+    STATUS = 0x0008
+    CAPTURE_LEN = 0x001C
+    DATA_BASE = 0x0100
+    ARMED, TRIGGERED, DONE = 0x1, 0x2, 0x4
+    C_ARM, C_RESET = 0x1, 0x2
+
+    def __init__(self, base: int, *, sample_w: int = 8, depth: int = 16) -> None:
+        self.base = int(base)
+        self.connected = 0
+        self.attached = 0
+        self.closed = 0
+        self.regs: dict[int, int] = {
+            0x0000: 0x0004_4C41,   # VERSION: v0.4, core id 'LA'
+            0x000C: sample_w,      # SAMPLE_W
+            0x0010: depth,         # DEPTH
+            0x003C: 0x0000_0061,   # FEATURES: 1 trig stage, decimation, ext-trig
+            0x00A4: 1,             # NUM_CHANNELS
+            0x00B8: 1,             # NUM_SEGMENTS
+            0x00C4: 0,             # TIMESTAMP_W
+            0x00D0: 0,             # PROBE_MUX_W
+            0x00E0: 0,             # COMPARE_CAPS (0 -> host applies legacy-full)
+            self.STATUS: 0,
+            self.CAPTURE_LEN: 0,
+        }
+
+    # -- lifecycle --
+    def connect(self) -> dict:
+        self.connected += 1
+        return {}
+
+    def attach(self) -> dict:
+        self.attached += 1
+        return {}
+
+    def close(self) -> None:
+        self.closed += 1
+
+    def _off(self, abs_addr: int) -> int:
+        # fcapz_ela_axil decodes 16 address bits: the host probes 0xF000 for
+        # a core manager, so the whole 64 KB aperture is the slave's.
+        assert self.base <= abs_addr < self.base + 0x10000, (
+            f"access 0x{abs_addr:X} outside ELA slave window "
+            f"[0x{self.base:X}, 0x{self.base + 0x10000:X})"
+        )
+        return abs_addr - self.base
+
+    def axi_read(self, abs_addr: int) -> int:
+        return self.regs.get(self._off(abs_addr), 0) & 0xFFFFFFFF
+
+    def axi_write(self, abs_addr: int, value: int, wstrb: int = 0xF) -> int:
+        off = self._off(abs_addr)
+        value &= 0xFFFFFFFF
+        if off == self.CTRL:
+            if value & self.C_RESET:
+                self.regs[self.STATUS] = 0
+                self.regs[self.CAPTURE_LEN] = 0
+            if value & self.C_ARM:
+                self.regs[self.STATUS] = self.ARMED
+        self.regs[off] = value
+        return 0
+
+    def complete_capture(self, samples: list[int]) -> None:
+        """Simulate a finished capture: fill the data window and set done."""
+        for i, s in enumerate(samples):
+            self.regs[self.DATA_BASE + i * 4] = s & 0xFFFFFFFF
+        self.regs[self.CAPTURE_LEN] = len(samples)
+        self.regs[self.STATUS] = self.ARMED | self.TRIGGERED | self.DONE
+
+
+class BurstFakeAxiEla(FakeAxiEla):
+    """FakeAxiEla whose data window is reachable as AXI4 read bursts.
+
+    Each burst beat still lands through ``_off``, so a burst that walks off the
+    ELA's 4 KB slave window fails loudly -- proving read_block's chunking keeps
+    every beat in range.
+    """
+
+    def __init__(self, base: int, *, sample_w: int = 8, depth: int = 16,
+                 fifo_depth: int = 16) -> None:
+        super().__init__(base, sample_w=sample_w, depth=depth)
+        self._fifo_depth = int(fifo_depth)
+
+    def burst_read(self, base_addr: int, count: int) -> list[int]:
+        return [self.axi_read(base_addr + i * 4) for i in range(count)]
+
+
+class AxiAnalyzerTransportMapTest(unittest.TestCase):
+    def test_read_write_apply_base_offset(self):
+        ctrl = RecordingAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x4000)
+        ctrl.mem[0x4008] = 0xDEAD_BEEF
+        self.assertEqual(t.read_reg(0x0008), 0xDEAD_BEEF)
+        t.write_reg(0x0004, 0x0000_00A5)
+        self.assertEqual(
+            ctrl.ops,
+            [("r", 0x4008), ("w", 0x4004, 0x0000_00A5)],
+        )
+
+    def test_read_block_walks_word_stride_from_base(self):
+        ctrl = RecordingAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x1_0000)
+        for i in range(4):
+            ctrl.mem[0x1_0100 + i * 4] = 0x10 + i
+        got = t.read_block(0x0100, 4)
+        self.assertEqual(got, [0x10, 0x11, 0x12, 0x13])
+        self.assertEqual(
+            [op[1] for op in ctrl.ops],
+            [0x1_0100, 0x1_0104, 0x1_0108, 0x1_010C],
+        )
+
+    def test_default_base_is_zero_and_empty_block(self):
+        ctrl = RecordingAxiController()
+        t = AxiAnalyzerTransport(ctrl)
+        t.read_reg(0x0008)
+        self.assertEqual(ctrl.ops[-1], ("r", 0x0008))
+        self.assertEqual(t.read_block(0x0100, 0), [])
+        self.assertEqual(t.read_block(0x0100, -3), [])
+
+    def test_negative_base_rejected(self):
+        with self.assertRaises(ValueError):
+            AxiAnalyzerTransport(RecordingAxiController(), base=-4)
+
+
+class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
+    def test_owned_controller_connect_close(self):
+        ctrl = RecordingAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x1000)
+        t.connect()
+        t.close()
+        self.assertEqual((ctrl.connected, ctrl.attached, ctrl.closed), (1, 0, 1))
+
+    def test_shared_controller_attaches_and_leaves_open(self):
+        ctrl = RecordingAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x1000, owns_controller=False)
+        t.connect()
+        t.close()
+        self.assertEqual((ctrl.connected, ctrl.attached, ctrl.closed), (0, 1, 0))
+
+
+class AnalyzerOverAxiTest(unittest.TestCase):
+    """Acceptance 1-2: a real Analyzer works end-to-end over the AXI path."""
+
+    BASE = 0x8000
+
+    def _analyzer(self) -> tuple[Analyzer, FakeAxiEla]:
+        ela = FakeAxiEla(self.BASE, sample_w=8, depth=16)
+        analyzer = Analyzer(AxiAnalyzerTransport(ela, base=self.BASE))
+        analyzer.connect()
+        return analyzer, ela
+
+    def test_probe_identity_and_features_over_axi(self):
+        analyzer, ela = self._analyzer()
+        info = analyzer.probe()
+        self.assertEqual(info["core_id"], 0x4C41)
+        self.assertEqual(info["version_minor"], 4)
+        self.assertEqual(info["sample_width"], 8)
+        self.assertEqual(info["depth"], 16)
+        self.assertEqual(info["num_channels"], 1)
+        self.assertEqual(info["trig_stages"], 1)
+        self.assertTrue(info["has_decimation"])
+        self.assertTrue(info["has_ext_trigger"])
+        self.assertFalse(info["has_timestamp"])
+        self.assertEqual(ela.connected, 1)
+
+    def test_configure_arm_status_over_axi(self):
+        analyzer, ela = self._analyzer()
+        cfg = CaptureConfig(
+            pretrigger=2,
+            posttrigger=3,
+            trigger=TriggerConfig(mode="value_match", value=0x20, mask=0xFF),
+            sample_width=8,
+            depth=16,
+        )
+        analyzer.configure(cfg)
+        # Config landed 1:1 in the ELA register file (offset, not base+offset,
+        # inside the model -- the base mapping is verified by the map tests).
+        self.assertEqual(ela.regs[0x0014], 2)      # PRETRIG
+        self.assertEqual(ela.regs[0x0018], 3)      # POSTTRIG
+        self.assertEqual(ela.regs[0x0024], 0x20)   # TRIG_VALUE
+        self.assertEqual(ela.regs[0x0028], 0xFF)   # TRIG_MASK
+
+        analyzer.arm()
+        status = analyzer.transport.read_reg(0x0008)
+        self.assertTrue(status & FakeAxiEla.ARMED)
+        self.assertFalse(status & FakeAxiEla.DONE)
+
+        ela.complete_capture([0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23])
+        self.assertTrue(analyzer.wait_done(timeout=1.0))
+        status = analyzer.transport.read_reg(0x0008)
+        self.assertTrue(status & FakeAxiEla.DONE)
+        self.assertTrue(status & FakeAxiEla.TRIGGERED)
+
+    def test_sample_readback_through_data_window_over_axi(self):
+        analyzer, ela = self._analyzer()
+        expected = [0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23]
+        ela.complete_capture(expected)
+        self.assertEqual(analyzer.transport.read_reg(0x001C), len(expected))
+        got = analyzer.transport.read_block(0x0100, len(expected))
+        self.assertEqual(got, expected)
+
+
+class AxiAnalyzerTransportBurstTest(unittest.TestCase):
+    """P1: read_block pulls the sample window as AXI4 read bursts."""
+
+    def test_read_block_uses_single_burst_when_it_fits(self):
+        ctrl = BurstAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x2000)
+        for i in range(6):
+            ctrl.mem[0x2100 + i * 4] = 0x1E + i
+        got = t.read_block(0x0100, 6)
+        self.assertEqual(got, [0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23])
+        # One burst at base+addr, no per-word reads.
+        self.assertEqual(ctrl.ops, [("burst", 0x2100, 6)])
+
+    def test_read_block_chunks_at_fifo_depth(self):
+        ctrl = BurstAxiController(fifo_depth=4)
+        t = AxiAnalyzerTransport(ctrl, base=0)
+        for i in range(10):
+            ctrl.mem[i * 4] = i
+        got = t.read_block(0, 10)
+        self.assertEqual(got, list(range(10)))
+        self.assertEqual(
+            ctrl.ops,
+            [("burst", 0, 4), ("burst", 16, 4), ("burst", 32, 2)],
+        )
+
+    def test_read_block_rejects_an_unaligned_address_at_a_page_boundary(self):
+        transport = AxiAnalyzerTransport(BurstAxiController())
+        with self.assertRaisesRegex(ValueError, "word-aligned"):
+            transport.read_block(0xFFF, 2)
+
+    def test_read_block_splits_on_4k_boundary(self):
+        # A burst may not cross a 4 KB boundary. Start 4 words before one.
+        ctrl = BurstAxiController()  # no FIFO cap; only the 4 KB rule applies
+        t = AxiAnalyzerTransport(ctrl, base=0)
+        for i in range(8):
+            ctrl.mem[0x0FF0 + i * 4] = 0xA0 + i
+        got = t.read_block(0x0FF0, 8)
+        self.assertEqual(got, [0xA0 + i for i in range(8)])
+        self.assertEqual(
+            ctrl.ops,
+            [("burst", 0x0FF0, 4), ("burst", 0x1000, 4)],
+        )
+
+    def test_read_block_over_burst_stays_in_window_and_orders(self):
+        base = 0x8000
+        ela = BurstFakeAxiEla(base, sample_w=8, depth=16)
+        t = AxiAnalyzerTransport(ela, base=base)
+        expected = [0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23]
+        ela.complete_capture(expected)
+        # Burst readback (via _off assertions) yields the same ordered window as
+        # the per-word path -- and every beat lands inside the slave window.
+        self.assertEqual(t.read_block(0x0100, len(expected)), expected)
+
+    def test_no_burst_engine_falls_back_to_per_word(self):
+        ctrl = RecordingAxiController()  # no burst_read attribute
+        t = AxiAnalyzerTransport(ctrl, base=0x1000)
+        for i in range(3):
+            ctrl.mem[0x1100 + i * 4] = 0x50 + i
+        self.assertEqual(t.read_block(0x0100, 3), [0x50, 0x51, 0x52])
+        self.assertEqual([op[0] for op in ctrl.ops], ["r", "r", "r"])
+
+
+class StreamAxiController(BurstAxiController):
+    """BurstAxiController whose bridge reports the streaming read (FEATURES[24])."""
+
+    def __init__(self, has_stream: bool, fifo_depth: int = 16) -> None:
+        super().__init__(fifo_depth)
+        self.has_stream = has_stream
+
+    def stream_read(self, base_addr: int, count: int) -> list[int]:
+        self.ops.append(("stream", base_addr, count))
+        return [self.mem.get(base_addr + i * 4, 0) for i in range(count)]
+
+
+class AxiAnalyzerTransportStreamTest(unittest.TestCase):
+    """read_block streams a read longer than one burst when the bridge can."""
+
+    def test_long_read_is_one_stream_read(self):
+        ctrl = StreamAxiController(has_stream=True)
+        t = AxiAnalyzerTransport(ctrl, base=0x4000)
+        n = 600     # longer than a burst and across 4 KB
+        for i in range(n):
+            ctrl.mem[0x4F00 + i * 4] = 0x100 + i
+        self.assertEqual(t.read_block(0x0F00, n), [0x100 + i for i in range(n)])
+        # The bridge cuts the stream's bursts at 4 KB itself.
+        self.assertEqual(ctrl.ops, [("stream", 0x4F00, n)])
+
+    def test_read_of_one_burst_stays_a_burst(self):
+        ctrl = StreamAxiController(has_stream=True)
+        t = AxiAnalyzerTransport(ctrl, base=0)
+        for i in range(16):
+            ctrl.mem[0x100 + i * 4] = 0xFFFF_FF00 + i
+        self.assertEqual(t.read_block(0x100, 16), [0xFFFF_FF00 + i for i in range(16)])
+        self.assertEqual(ctrl.ops, [("burst", 0x100, 16)])
+
+    def test_bridge_without_streaming_bursts(self):
+        ctrl = StreamAxiController(has_stream=False)
+        t = AxiAnalyzerTransport(ctrl, base=0)
+        t.read_block(0, 40)
+        self.assertEqual({op[0] for op in ctrl.ops}, {"burst"})
+
+
+class FakeAxiEio(RecordingAxiController):
+    """fcapz_eio_axil register map at ``base``: probe_out loops back to probe_in."""
+
+    def __init__(self, base: int, *, in_w: int = 16, out_w: int = 8) -> None:
+        super().__init__()
+        self.base = base
+        self.out = 0
+        self.mem[base + 0x0000] = 0x0001_494F  # VERSION, core id "IO"
+        self.mem[base + 0x0004] = in_w
+        self.mem[base + 0x0008] = out_w
+
+    def axi_read(self, addr: int) -> int:
+        self.ops.append(("r", addr))
+        if addr == self.base + 0x0010:   # IN[0]
+            return self.out
+        if addr == self.base + 0x0100:   # OUT[0]
+            return self.out
+        return self.mem.get(addr, 0)
+
+    def axi_write(self, addr: int, value: int, wstrb: int = 0xF) -> int:
+        self.ops.append(("w", addr, value))
+        if addr == self.base + 0x0100:
+            self.out = value & 0xFF
+        return 0
+
+
+class EioOverAxiTest(unittest.TestCase):
+    """P3a: an unmodified EioController drives an AXI-attached EIO."""
+
+    BASE = 0x1_0000
+
+    def test_default_chain_controller_connects_and_loops_back(self):
+        # EioController defaults to chain 3; over AXI there is no chain to
+        # select, so that must not raise.
+        eio_bus = FakeAxiEio(self.BASE)
+        eio = EioController(AxiAnalyzerTransport(eio_bus, base=self.BASE))
+        eio.connect()
+        self.assertEqual((eio.core_id, eio.in_w, eio.out_w), (0x494F, 16, 8))
+        eio.write_outputs(0xA5)
+        self.assertEqual(eio.read_outputs(), 0xA5)
+        self.assertEqual(eio.read_inputs(), 0xA5)
+        self.assertIn(("w", self.BASE + 0x0100, 0xA5), eio_bus.ops)
+        # Every access stayed inside the EIO's window.
+        for op in eio_bus.ops:
+            self.assertTrue(self.BASE <= op[1] < self.BASE + 0x1_0000, hex(op[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3117,6 +3117,121 @@ clears tck-side state but does not propagate to the AXI domain.
 We poll until busy clears, then re-issue RESET so it reaches
 the AXI FSM and clears fifo_wptr / resp state.
 
+### `AxiAnalyzerTransport`
+
+```python
+AxiAnalyzerTransport(
+    axi: EjtagAxiController,
+    base: int = 0,
+    *,
+    owns_controller: bool = True,
+) -> None
+```
+
+Subclass of `Transport`.
+
+`Transport` for an ELA attached as an AXI4-Lite slave (P0 attach path).
+
+Presents the `read_reg`/`write_reg`/`read_block` register interface an
+unmodified `fcapz.analyzer.Analyzer` expects, mapping each access
+onto an AXI transaction through an `EjtagAxiController` at the ELA
+slave's AXI *base* address. The ELA register map is byte-address 1:1 with
+the AXI slave, so reading core offset `addr` is an AXI read at
+`base + addr` (see docs/specs/axi_slave_attach.md, "Host:
+AxiAnalyzerTransport"). Same register map, different path underneath — the
+end-to-end proof point for P0.
+
+Scope: control plane + sample readback. `read_block` reads consecutive
+32-bit words (byte stride 4, matching the JTAG data-window semantics) over
+the P1 AXI-Full read aperture with AXI4 read bursts (`burst_read`, split
+at the 4 KB boundary and the bridge FIFO / 256-beat limits). A read longer
+than one burst uses `EjtagAxiController.stream_read` instead when the
+bridge has the streaming read (FEATURES[24], `STREAM_EN=1`). Without a
+burst engine it falls back to one AXI read per word.
+
+Lifecycle mirrors `fcapz.analyzer.Analyzer`/`EioController`:
+`connect` opens, `close` closes. Pass `owns_controller=False` to share
+an already-open bridge session (JTAG→AXI transport shared with, e.g., an
+ELA-over-JTAG controller); then `connect` primes via
+`EjtagAxiController.attach` and `close` leaves the shared
+transport open.
+
+Class constants:
+
+```python
+_AXI_MAX_BURST = 256
+```
+
+#### `AxiAnalyzerTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `AxiAnalyzerTransport.close`
+
+```python
+close() -> None
+```
+
+Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `AxiAnalyzerTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+No-op: a core on the bus has no JTAG user chains to choose between.
+
+Every access already goes to `base`. Accepting any chain lets a
+controller whose default chain is not 1 (`EioController` uses 3) run
+unchanged over AXI.
+
+#### `AxiAnalyzerTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `AxiAnalyzerTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `AxiAnalyzerTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> list[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
+
 ### `AXIError`
 
 ```python
