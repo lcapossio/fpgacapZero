@@ -275,6 +275,50 @@ def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> 
 
 
 @pytest.mark.gui
+def test_parking_a_capture_keeps_its_already_queued_result(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    """A result the run queued before a timed-out stop is still recorded."""
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        for meth in ("critical", "warning", "about"):
+            ex.enter_context(patch(f"fcapz.gui.app_window.QMessageBox.{meth}"))
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None, timeout=5000)
+
+        release = threading.Event()
+        started = threading.Event()
+        configured = mock_an.capture.side_effect
+
+        def _blocking_capture(timeout: float) -> CaptureResult:
+            started.set()
+            assert release.wait(10)
+            return configured(timeout)
+
+        mock_an.capture.side_effect = _blocking_capture
+        before = w._history._table.rowCount()
+        qtbot.mouseClick(_button_with_text(w, "Trigger Immediate"), Qt.MouseButton.LeftButton)
+        assert started.wait(5)
+        worker = w._cap_worker
+        # A result emitted off the GUI thread and still queued, as a finished
+        # continuous cycle would leave it while the next cycle waits.
+        emitter = threading.Thread(target=lambda: worker.progress.emit(configured(1.0)))
+        emitter.start()
+        emitter.join()
+        w._console_interrupt_shutdown = True  # short stop wait, so the run is parked
+        try:
+            assert w._stop_capture_thread()
+        finally:
+            w._console_interrupt_shutdown = False
+            release.set()
+        assert w._history._table.rowCount() == before + 1
+
+
+@pytest.mark.gui
 def test_parked_capture_finishing_late_leaves_the_next_one_alone(
     qtbot: Any, tmp_path: Path
 ) -> None:
@@ -915,3 +959,19 @@ def test_settings_dialog_keeps_capture_profiles(qtbot: Any) -> None:
     dlg = SettingsDialog(GuiSettings(capture_profiles={"p": prof}))
     qtbot.addWidget(dlg)
     assert dlg.merged_settings().capture_profiles == {"p": prof}
+
+
+@pytest.mark.gui
+def test_connect_cancelled_while_closing_shows_no_dialog(qtbot: Any, tmp_path: Path) -> None:
+    """A cancel delivered during closeEvent must not block shutdown on a modal."""
+    with ExitStack() as ex:
+        _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        info = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.information"))
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        w._closing = True
+        w._on_connect_worker_cancelled()
+        info.assert_not_called()
+        w._closing = False
+        w._on_connect_worker_cancelled()
+        info.assert_called_once()
