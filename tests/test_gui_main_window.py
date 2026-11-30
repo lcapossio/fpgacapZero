@@ -981,3 +981,19 @@ def test_worker_results_while_closing_show_no_dialog(qtbot: Any, tmp_path: Path)
         w._closing = False
         w._on_connect_worker_cancelled()
         info.assert_called_once()
+
+
+@pytest.mark.gui
+def test_no_new_runs_once_closing(qtbot: Any, tmp_path: Path) -> None:
+    """A click delivered by a close-time event pump must not start a thread."""
+    with ExitStack() as ex:
+        _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None and w._connect_run is None, timeout=5000)
+        w._closing = True
+        w._on_connect()
+        w._on_capture_clicked()
+        w._on_arm_clicked()
+        assert w._connect_run is None and w._cap_run is None

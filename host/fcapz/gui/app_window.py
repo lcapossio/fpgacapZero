@@ -641,8 +641,10 @@ class MainWindow(QMainWindow):
         return self._cap_thread is not None
 
     def _on_connect(self) -> None:
-        # Also wait for the previous run's finished handler to clear it.
-        if self._connect_run is not None:
+        # Also wait for the previous run's finished handler to clear it.  No
+        # new run once closing: close-time event pumps can deliver a click
+        # after the joins, and a QThread still running at exit aborts.
+        if self._connect_run is not None or self._closing:
             return
         conn = self._conn.connection_settings()
         self.statusBar().showMessage("Connecting…")
@@ -1626,6 +1628,8 @@ class MainWindow(QMainWindow):
         _log.info("ELA configured")
 
     def _on_arm_clicked(self) -> None:
+        if self._closing:
+            return
         if self._analyzer is None or not self._ela_present or self._capture_running():
             return
         try:
@@ -1644,6 +1648,8 @@ class MainWindow(QMainWindow):
         self._spawn_capture_thread(cfg, timeout, immediate=False, auto_rearm=ar)
 
     def _on_capture_clicked(self) -> None:
+        if self._closing:
+            return
         if self._analyzer is None or not self._ela_present or self._capture_running():
             return
         try:
