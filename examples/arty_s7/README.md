@@ -53,6 +53,6 @@ below used `hw_server`.
 | Board / part / IDCODE | Digilent Arty S7-25, XC7S25-1CSGA324, `0x037C4093` |
 | Toolchain | Vivado 2025.2.1 |
 | Transport | `hw_server`, onboard Digilent USB-JTAG |
-| Resources | 1,195 LUTs, 1,558 registers, 0.5 BRAM tile (RAMB18) |
-| Hardware tests (PR #85 version) | 3 passed (probe, capture: trigger at counter 0x40 lands on sample 8 and the counter increments by 1 per sample, EIO output write and input read) |
-| Current `test_hw_integration.py` | Not yet run on this board: it now programs through the target under test and reads the EIO outputs back |
+| Resources | 1,194 LUTs, 1,558 registers, 0.5 BRAM tile (RAMB18) |
+| Timing | Met with the 30 MHz BSCANE2 TCK constraint: WNS 20.365 ns, WHS 0.119 ns |
+| Hardware tests | 3 passed (probe; capture: trigger at counter 0x40 lands on sample 8 and the counter increments by 1 per sample; EIO: two output patterns read back, inputs read). The suite programs through the target under test |
