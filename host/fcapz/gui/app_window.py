@@ -8,6 +8,7 @@ import os
 import re
 import signal
 import sys
+import threading
 import weakref
 from pathlib import Path
 from collections.abc import Mapping
@@ -28,6 +29,7 @@ from PySide6.QtCore import (
     QUrl,
     Slot,
 )
+import shiboken6
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -120,11 +122,11 @@ _TOP_TOOLBAR_AREA = Qt.ToolBarArea.TopToolBarArea
 # Weak ref so SIGINT / Windows Ctrl+C can tear down external viewers before quitting.
 _main_window_ref: weakref.ref[MainWindow] | None = None
 
-# Worker threads still running when the window let go of them (a stop or
-# close that timed out).  Destroying a running QThread aborts the process, so
-# they are held here, cut off from the window, and released on the GUI thread
-# once they have exited.  run_app() joins any left at exit.
-_parked_threads: list[tuple[QThread, QObject | None]] = []
+# Worker runs still going when the window let go of them (a stop or close
+# that timed out).  Destroying a running QThread aborts the process, so they
+# are held here and released on the GUI thread once their thread has exited.
+# run_app() joins any left at exit.
+_parked_runs: list[_WorkerRun] = []
 
 
 def _thread_exited(thread: QThread, wait_ms: int = 0) -> bool:
@@ -137,41 +139,122 @@ def _thread_exited(thread: QThread, wait_ms: int = 0) -> bool:
     return bool(thread.wait(wait_ms))
 
 
-def _prune_parked_threads() -> None:
-    _parked_threads[:] = [(t, w) for t, w in _parked_threads if not _thread_exited(t)]
+class _WorkerRun(QObject):
+    """One worker thread's link back to the window, living on the GUI thread.
 
-
-def _disconnect_quietly(signal: Any, slot: Any) -> None:
-    try:
-        signal.disconnect(slot)
-    except (RuntimeError, TypeError):
-        pass  # already disconnected, or the sender is gone
-
-
-def _start_worker_thread(thread: QThread, worker: QObject) -> bool:
-    """Delete *worker* on its own thread when *thread* stops, then start it.
-
-    ``QThread.finished`` is emitted from the stopping thread, which then runs
-    the deferred deletes posted to it, so the worker is destroyed where it
-    lives.  The window drops its references on the GUI thread only after
-    :func:`_thread_exited` confirms the exit.  Returns False if Qt could not
-    start the thread (it logs why and emits no ``finished``).
+    The worker's and the thread's signals reach the window only through this
+    object, as queued calls.  When the window lets go of a run (a stop or
+    close that timed out), ``active`` is cleared and calls still queued for
+    it are dropped: a disconnect does not remove calls Qt has already posted,
+    and ``sender()`` is None once the worker is deleted, so neither can tell
+    an old run from the current one.  ``finished`` of the thread always gets
+    through, so the run can be released.
     """
-    thread.finished.connect(worker.deleteLater)
-    thread.start()
-    return thread.isRunning() or thread.isFinished()
+
+    def __init__(
+        self,
+        window: QObject,
+        thread: QThread,
+        worker: QObject,
+        handlers: Mapping[str, str],
+        on_thread_finished: str,
+    ) -> None:
+        super().__init__(window)  # owned by the window, deleted with deleteLater
+        self._window = weakref.ref(window)
+        self.thread: QThread | None = thread
+        self.worker: QObject | None = worker
+        self.active = True
+        self._handlers = dict(handlers)
+        self._on_thread_finished_name = on_thread_finished
+        for signal_name in handlers:
+            getattr(worker, signal_name).connect(getattr(self, "_relay_" + signal_name))
+            # quit() from the worker's own thread, so a parked run stops
+            # without the GUI event loop.
+            if signal_name != "progress":
+                getattr(worker, signal_name).connect(
+                    thread.quit, Qt.ConnectionType.DirectConnection
+                )
+        thread.finished.connect(self._relay_thread_finished)
+
+    def _relay(self, signal_name: str, args: tuple[Any, ...]) -> None:
+        window = self._window()
+        if self.active and window is not None:
+            getattr(window, self._handlers[signal_name])(*args)
+
+    def _relay_finished(self, *args: Any) -> None:
+        self._relay("finished", args)
+
+    def _relay_failed(self, *args: Any) -> None:
+        self._relay("failed", args)
+
+    def _relay_cancelled(self, *args: Any) -> None:
+        self._relay("cancelled", args)
+
+    def _relay_progress(self, *args: Any) -> None:
+        self._relay("progress", args)
+
+    def _relay_thread_finished(self) -> None:
+        window = self._window()
+        if window is not None:
+            getattr(window, self._on_thread_finished_name)(self)
+        else:
+            _release_run(self)
+
+    def start(self) -> bool:
+        """Start the thread; False if Qt could not (it emits no ``finished``).
+
+        The worker is deleted on its own thread when that thread stops:
+        ``finished`` is emitted from the stopping thread, which then runs the
+        deferred deletes posted to it.  Some Qt versions mark a thread that
+        failed to start as finished, so a direct ``started`` flag tells a
+        fast run from one that never started.
+        """
+        assert self.thread is not None and self.worker is not None
+        started = threading.Event()
+        self.thread.started.connect(started.set, Qt.ConnectionType.DirectConnection)
+        self.thread.finished.connect(self.worker.deleteLater)
+        self.thread.start()
+        return self.thread.isRunning() or started.is_set()
+
+    def detach(self) -> None:
+        """Drop the thread and worker (the thread has exited) and delete self."""
+        self.active = False
+        thread, self.thread = self.thread, None
+        self.worker = None  # already deleted on its own thread
+        if thread is not None and shiboken6.isValid(thread):
+            thread.deleteLater()
+        if shiboken6.isValid(self):
+            self.deleteLater()
 
 
-def _join_parked_threads(timeout_ms: int) -> None:
+def _release_run(run: _WorkerRun, wait_ms: int = 2000) -> None:
+    """Release *run* once its thread has exited, else park it."""
+    run.active = False
+    thread = run.thread
+    if thread is None:
+        return
+    if _thread_exited(thread, wait_ms):
+        if run in _parked_runs:
+            _parked_runs.remove(run)
+        run.detach()
+    elif run not in _parked_runs:
+        _log.warning("Worker thread still running; keeping it until it stops")
+        _parked_runs.append(run)
+
+
+def _join_parked_runs(timeout_ms: int) -> None:
     timer = QElapsedTimer()
     timer.start()
-    _prune_parked_threads()
-    while _parked_threads and timer.elapsed() < timeout_ms:
-        QApplication.processEvents()
-        _parked_threads[0][0].wait(50)
-        _prune_parked_threads()
-    if _parked_threads:
-        _log.warning("%d worker thread(s) still running at exit", len(_parked_threads))
+    while True:
+        for run in list(_parked_runs):
+            _release_run(run, 0)
+        if not _parked_runs or timer.elapsed() >= timeout_ms:
+            break
+        thread = _parked_runs[0].thread
+        if thread is not None:
+            thread.wait(50)
+    if _parked_runs:
+        _log.warning("%d worker thread(s) still running at exit", len(_parked_runs))
 
 
 _DOCK_FEATURES = (
@@ -276,6 +359,8 @@ class MainWindow(QMainWindow):
         self._cap_worker: CaptureWorker | None = None
         self._connect_thread: QThread | None = None
         self._connect_worker: ConnectWorker | None = None
+        self._cap_run: _WorkerRun | None = None
+        self._connect_run: _WorkerRun | None = None
         self._continuous_mode = False
         self._console_interrupt_shutdown = False
         self._viewer_minimized_with_main = False
@@ -529,9 +614,8 @@ class MainWindow(QMainWindow):
         return self._cap_thread is not None
 
     def _on_connect(self) -> None:
-        # Also wait for the previous thread's finished handler, which clears
-        # these references; a new connect before it would have them cleared.
-        if self._connect_thread is not None:
+        # Also wait for the previous run's finished handler to clear it.
+        if self._connect_run is not None:
             return
         conn = self._conn.connection_settings()
         self.statusBar().showMessage("Connecting…")
@@ -543,23 +627,27 @@ class MainWindow(QMainWindow):
         worker = ConnectWorker(conn)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self._on_connect_worker_finished)
-        worker.failed.connect(self._on_connect_worker_failed)
-        worker.cancelled.connect(self._on_connect_worker_cancelled)
-        # quit() from the worker's own thread, so a thread the window has
-        # parked still stops without the GUI event loop.
-        direct = Qt.ConnectionType.DirectConnection
-        worker.finished.connect(thread.quit, direct)
-        worker.failed.connect(thread.quit, direct)
-        worker.cancelled.connect(thread.quit, direct)
-        thread.finished.connect(self._on_connect_thread_finished)
+        run = _WorkerRun(
+            self,
+            thread,
+            worker,
+            {
+                "finished": "_on_connect_worker_finished",
+                "failed": "_on_connect_worker_failed",
+                "cancelled": "_on_connect_worker_cancelled",
+            },
+            "_on_connect_run_finished",
+        )
 
+        self._connect_run = run
         self._connect_thread = thread
         self._connect_worker = worker
         self._sync_toolbar_actions()
-        if not _start_worker_thread(thread, worker):
+        if not run.start():
+            self._connect_run = None
             self._connect_thread = None
             self._connect_worker = None
+            run.detach()
             QApplication.restoreOverrideCursor()
             self._conn.set_connect_in_progress(False)
             self.statusBar().showMessage("Could not start the connect thread")
@@ -674,49 +762,39 @@ class MainWindow(QMainWindow):
         )
         self._sync_toolbar_actions()
 
-    def _on_connect_thread_finished(self) -> None:
-        sender = self.sender()
-        if isinstance(sender, QThread) and sender is not self._connect_thread:
-            _prune_parked_threads()  # a parked thread, already cut off
-            return
-        self._conn.set_connect_in_progress(False)
-        w, self._connect_worker = self._connect_worker, None
-        t, self._connect_thread = self._connect_thread, None
-        _prune_parked_threads()
-        if t is not None:
-            if _thread_exited(t, 2000):
-                t.deleteLater()  # its worker was deleted on that thread
-            else:
-                self._park_connect_worker(t, w)
-        self._sync_toolbar_actions()
-
-    def _park_connect_worker(self, t: QThread, w: ConnectWorker | None) -> None:
-        _log.warning("Connect thread still running; keeping it until it stops")
-        if w is not None:
-            _disconnect_quietly(w.finished, self._on_connect_worker_finished)
-            _disconnect_quietly(w.failed, self._on_connect_worker_failed)
-            _disconnect_quietly(w.cancelled, self._on_connect_worker_cancelled)
-        _disconnect_quietly(t.finished, self._on_connect_thread_finished)
-        _parked_threads.append((t, w))
+    def _on_connect_run_finished(self, run: _WorkerRun, wait_ms: int = 2000) -> None:
+        if run is self._connect_run:
+            self._connect_run = None
+            self._connect_thread = None
+            self._connect_worker = None
+            self._conn.set_connect_in_progress(False)
+            _release_run(run, wait_ms)
+            self._sync_toolbar_actions()
+        else:
+            _release_run(run)  # a parked run
 
     def _join_connect_thread(self) -> None:
         """Wait for an in-flight connect without deadlocking the GUI thread."""
-        t = self._connect_thread
-        if t is None:
+        run = self._connect_run
+        if run is None or run.thread is None:
             return
+        t = run.thread
         timer = QElapsedTimer()
         timer.start()
         limit_ms = 400 if self._console_interrupt_shutdown else 15_000
         # processEvents() can run the finished handler, which clears
-        # _connect_thread and deletes t; check ownership before touching t.
-        while self._connect_thread is t and not t.wait(50) and timer.elapsed() < limit_ms:
+        # _connect_run and releases t; check ownership before touching t.
+        while self._connect_run is run and not t.wait(50) and timer.elapsed() < limit_ms:
             QApplication.processEvents()
-        if self._connect_thread is t and not _thread_exited(t):
+        exited = _thread_exited(t)
+        if self._connect_run is run and exited:
+            QApplication.processEvents()  # deliver its queued result first
+        if self._connect_run is not run:
+            return
+        if not exited:
             _log.warning("Connect thread did not finish before window close")
-            w, self._connect_worker = self._connect_worker, None
-            self._connect_thread = None
-            self._conn.set_connect_in_progress(False)
-            self._park_connect_worker(t, w)
+            QApplication.restoreOverrideCursor()  # its result will not arrive
+        self._on_connect_run_finished(run, 0)
 
     def _window_settings_path(self) -> Path:
         d = self._config_path.parent
@@ -1332,7 +1410,8 @@ class MainWindow(QMainWindow):
         self._capture.set_trigger_history(gui.trigger_history)
 
     def _on_disconnect(self) -> None:
-        self._stop_capture_thread()
+        if self._stop_capture_thread():
+            self._cancel_transport()
         self._ela_present = False
         if self._analyzer is not None:
             try:
@@ -1573,21 +1652,25 @@ class MainWindow(QMainWindow):
         )
         self._cap_worker.moveToThread(self._cap_thread)
         self._cap_thread.started.connect(self._cap_worker.thread_started)
-        self._cap_worker.finished.connect(self._on_worker_finished)
-        self._cap_worker.finished.connect(
-            self._cap_thread.quit, Qt.ConnectionType.DirectConnection
+        run = _WorkerRun(
+            self,
+            self._cap_thread,
+            self._cap_worker,
+            {
+                "finished": "_on_worker_finished",
+                "failed": "_on_worker_failed",
+                "progress": "_on_worker_progress",
+            },
+            "_on_capture_run_finished",
         )
-        self._cap_worker.failed.connect(self._on_worker_failed)
-        self._cap_worker.failed.connect(
-            self._cap_thread.quit, Qt.ConnectionType.DirectConnection
-        )
-        self._cap_worker.progress.connect(self._on_worker_progress)
-        self._cap_thread.finished.connect(self._on_thread_finished)
+        self._cap_run = run
         self._capture.set_busy(True, continuous=auto_rearm)
         self._sync_toolbar_actions()
-        if not _start_worker_thread(self._cap_thread, self._cap_worker):
+        if not run.start():
+            self._cap_run = None
             self._cap_thread = None
             self._cap_worker = None
+            run.detach()
             self._continuous_mode = False
             self._capture.set_busy(False, continuous=False)
             _log.error("Could not start the capture thread")
@@ -1658,45 +1741,50 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Capture", message)
         self._sync_toolbar_actions()
 
-    def _on_thread_finished(self) -> None:
-        sender = self.sender()
-        if isinstance(sender, QThread) and sender is not self._cap_thread:
-            _prune_parked_threads()  # a parked thread, already cut off
+    def _on_capture_run_finished(self, run: _WorkerRun, wait_ms: int = 2000) -> None:
+        if run is not self._cap_run:
+            _release_run(run)  # a parked run
             return
-        w, self._cap_worker = self._cap_worker, None
-        t, self._cap_thread = self._cap_thread, None
-        _prune_parked_threads()
-        if t is not None:
-            if _thread_exited(t, 2000):
-                t.deleteLater()  # its worker was deleted on that thread
-            else:
-                self._park_capture_worker(t, w)
+        self._cap_run = None
+        self._cap_thread = None
+        self._cap_worker = None
+        _release_run(run, wait_ms)
         self._capture.set_busy(False, continuous=False)
         self._sync_toolbar_actions()
 
-    def _park_capture_worker(self, t: QThread, w: CaptureWorker | None) -> None:
-        _log.warning("Capture thread still running; keeping it until it stops")
-        if w is not None:
-            _disconnect_quietly(w.finished, self._on_worker_finished)
-            _disconnect_quietly(w.failed, self._on_worker_failed)
-            _disconnect_quietly(w.progress, self._on_worker_progress)
-        _disconnect_quietly(t.finished, self._on_thread_finished)
-        _parked_threads.append((t, w))
-
-    def _stop_capture_thread(self) -> None:
-        if self._cap_worker is not None:
-            self._cap_worker.cancel_continuous()
-        if self._cap_thread is not None and self._cap_thread.isRunning():
-            self._cap_thread.quit()
-            cap_wait_ms = 400 if self._console_interrupt_shutdown else 8_000
-            if not self._cap_thread.wait(cap_wait_ms):
-                t, self._cap_thread = self._cap_thread, None
-                w, self._cap_worker = self._cap_worker, None
-                self._park_capture_worker(t, w)
+    def _stop_capture_thread(self) -> bool:
+        """Stop the current capture; True if its thread had to be parked."""
+        run = self._cap_run
+        parked = False
+        if run is not None and run.thread is not None:
+            if self._cap_worker is not None:
+                self._cap_worker.cancel_continuous()
+            if not _thread_exited(run.thread):
+                run.thread.quit()
+                cap_wait_ms = 400 if self._console_interrupt_shutdown else 8_000
+                if not run.thread.wait(cap_wait_ms):
+                    parked = True
+                    run.active = False  # drop its late results
         QApplication.processEvents()
         self._drain_continuous_progress_pending()
-        self._on_thread_finished()
-        self._continuous_mode = False
+        if run is not None and run is self._cap_run:
+            self._on_capture_run_finished(run, 0)
+        elif run is None:
+            self._capture.set_busy(False, continuous=False)
+            self._sync_toolbar_actions()
+        if self._cap_run is None:
+            self._continuous_mode = False
+        return parked
+
+    def _cancel_transport(self) -> None:
+        """Unblock a worker stuck in transport I/O before closing the analyzer."""
+        transport = getattr(self._analyzer, "transport", None)
+        cancel = getattr(transport, "cancel", None)
+        if callable(cancel):
+            try:
+                cancel()
+            except OSError:
+                pass
 
     @Slot()
     def stop_viewers_for_console_quit(self) -> None:
@@ -1722,7 +1810,8 @@ class MainWindow(QMainWindow):
         if self._connect_worker is not None:
             self._connect_worker.request_cancel()
         self._join_connect_thread()
-        self._stop_capture_thread()
+        if self._stop_capture_thread():
+            self._cancel_transport()
         if self._analyzer is not None:
             try:
                 self._analyzer.close(fast=self._console_interrupt_shutdown)
@@ -1901,8 +1990,8 @@ def run_app(argv: list[str] | None = None) -> int:
             import ctypes
 
             ctypes.windll.kernel32.SetConsoleCtrlHandler(_win_cb, False)
-    _join_parked_threads(5_000)
-    if _parked_threads:
+    _join_parked_runs(5_000)
+    if _parked_runs:
         # A worker stuck in blocking I/O cannot be stopped, and Python's
         # teardown would destroy its running QThread, which aborts.
         logging.shutdown()
