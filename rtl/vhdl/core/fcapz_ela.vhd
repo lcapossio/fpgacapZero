@@ -53,6 +53,12 @@ entity fcapz_ela is
         trigger_in       : in  std_logic;
         trigger_out      : out std_logic;
         armed_out        : out std_logic;
+        -- Level capture-complete / IRQ source in the jtag_clk (seam) domain.
+        -- Mirrors the STATUS done bit (set on capture-complete, cleared on CTRL
+        -- arm/reset write); already seam-synchronized, so in the AXI wrapper
+        -- (jtag_clk = axi_clk) it is a ready-made level IRQ. Left open by the
+        -- JTAG wrapper -- no interface change for existing users.
+        done_out         : out std_logic;
 
         jtag_clk         : in  std_logic;
         jtag_rst         : in  std_logic;
@@ -865,6 +871,7 @@ begin
 
     trigger_out <= trigger_out_i when EXT_TRIG_EN /= 0 else '0';
     armed_out <= armed;
+    done_out <= rb_done_jtag;   -- level, seam-clock domain (see port decl)
     -- Full-width comparator-A value/mask fed across the CDC.  With WIDE_TRIG the
     -- words come from the WIDE_SEL/WIDE_DATA window (word 0 mirrors TRIG_VALUE/
     -- MASK); otherwise only the low 32 bits are programmable and the upper bits

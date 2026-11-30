@@ -141,7 +141,8 @@ module fcapz_ela_intel #(
         .burst_rd_addr(burst_rd_addr), .burst_rd_data(burst_rd_data),
         .burst_rd_ts_data(burst_rd_ts_data),
         .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-        .burst_start_ptr(burst_start_ptr)
+        .burst_start_ptr(burst_start_ptr),
+        .done_out()
     );
 
     // ---- Burst read engine ----

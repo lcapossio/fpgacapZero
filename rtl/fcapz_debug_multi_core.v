@@ -331,7 +331,8 @@ module fcapz_debug_multi_core #(
                 .burst_rd_ts_data(ela_burst_rd_ts_data),
                 .burst_start(slot_burst_start[i]),
                 .burst_timestamp(slot_burst_timestamp[i]),
-                .burst_start_ptr(ela_burst_start_ptr)
+                .burst_start_ptr(ela_burst_start_ptr),
+                .done_out()
             );
 
             if (ELA_SAMPLE_W < SAMPLE_W) begin : g_data_pad

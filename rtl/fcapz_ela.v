@@ -65,6 +65,12 @@ module fcapz_ela #(
     input  wire                 trigger_in,
     output wire                 trigger_out,
     output wire                 armed_out,
+    // Level capture-complete / interrupt source, in the jtag_clk (seam) domain.
+    // Mirrors the STATUS `done` bit: set when a capture completes, cleared when
+    // the host writes CTRL arm/reset. Already synchronized to the seam clock, so
+    // in the AXI wrapper (jtag_clk = axi_clk) it is a ready-made level IRQ. Left
+    // open by the JTAG wrapper (no interface change for existing users).
+    output wire                 done_out,
 
     input  wire                 jtag_clk,
     input  wire                 jtag_rst,
@@ -567,6 +573,7 @@ module fcapz_ela #(
     reg trigger_out_r;
     assign trigger_out = HAS_EXT_TRIG ? trigger_out_r : 1'b0;
     assign armed_out = armed;
+    assign done_out  = rb_done_jtag;   // level, seam-clock domain (see port decl)
 
     // Phase 4: segmented memory state
     reg [SEG_IDX_W-1:0] cur_segment;

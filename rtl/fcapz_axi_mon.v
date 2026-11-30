@@ -228,7 +228,8 @@ module fcapz_axi_mon #(
         .burst_rd_ts_data(burst_rd_ts_data),
         .burst_start(burst_start),
         .burst_timestamp(burst_timestamp),
-        .burst_start_ptr(burst_start_ptr)
+        .burst_start_ptr(burst_start_ptr),
+        .done_out()
     );
 
 endmodule
