@@ -962,16 +962,22 @@ def test_settings_dialog_keeps_capture_profiles(qtbot: Any) -> None:
 
 
 @pytest.mark.gui
-def test_connect_cancelled_while_closing_shows_no_dialog(qtbot: Any, tmp_path: Path) -> None:
-    """A cancel delivered during closeEvent must not block shutdown on a modal."""
+def test_worker_results_while_closing_show_no_dialog(qtbot: Any, tmp_path: Path) -> None:
+    """Results delivered during closeEvent must not block shutdown on a modal."""
     with ExitStack() as ex:
         _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
         info = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.information"))
+        warn = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.warning"))
+        crit = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
         w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
         qtbot.addWidget(w)
         w._closing = True
         w._on_connect_worker_cancelled()
+        w._on_connect_worker_failed("no cable")
+        w._on_worker_failed("timeout")
         info.assert_not_called()
+        warn.assert_not_called()
+        crit.assert_not_called()
         w._closing = False
         w._on_connect_worker_cancelled()
         info.assert_called_once()
