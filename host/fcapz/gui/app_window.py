@@ -16,6 +16,7 @@ from typing import Any
 
 from PySide6.QtCore import (
     QByteArray,
+    QCoreApplication,
     QElapsedTimer,
     QEvent,
     QMetaObject,
@@ -385,6 +386,7 @@ class MainWindow(QMainWindow):
         self._connect_thread: QThread | None = None
         self._connect_worker: ConnectWorker | None = None
         self._cap_run: _WorkerRun | None = None
+        self._closing = False  # no modal dialogs once closeEvent has begun
         self._connect_run: _WorkerRun | None = None
         self._continuous_mode = False
         self._console_interrupt_shutdown = False
@@ -778,6 +780,9 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         self.statusBar().showMessage("Connect cancelled")
         _log.info("Connect cancelled")
+        if self._closing:
+            self._sync_toolbar_actions()
+            return
         QMessageBox.information(
             self,
             "Connect cancelled",
@@ -1791,7 +1796,11 @@ class MainWindow(QMainWindow):
                 cap_wait_ms = 400 if self._console_interrupt_shutdown else 8_000
                 if not run.thread.wait(cap_wait_ms):
                     parked = True
-                    run.active = False  # drop its late results
+                    # Keep results it already queued (a finished continuous
+                    # cycle), delivering only this run's calls, then drop
+                    # anything later.
+                    QCoreApplication.sendPostedEvents(run, QEvent.Type.MetaCall)
+                    run.active = False
         if not parked:
             # Deliver the run's queued results.  Not when parked: a panel's
             # poll timer could block here on the transport the stuck capture
@@ -1838,6 +1847,7 @@ class MainWindow(QMainWindow):
         if self._gui_log_handler is not None:
             logging.getLogger("fcapz").removeHandler(self._gui_log_handler)
             self._gui_log_handler = None
+        self._closing = True
         if self._connect_worker is not None:
             self._connect_worker.request_cancel()
         self._join_connect_thread()
