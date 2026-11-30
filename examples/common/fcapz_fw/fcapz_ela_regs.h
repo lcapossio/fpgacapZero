@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+//
+// fpgacapZero ELA register map -- bare-metal mirror of host/fcapz/analyzer.py.
+//
+// These offsets/bit definitions are a hand-maintained mirror of the Python
+// `_ADDR_*` / `_CTRL_*` / `_STATUS_*` constants (analyzer.py:17-126). They are
+// byte offsets into the core's 16-bit register aperture; consecutive 32-bit
+// words are 4 apart. Keep in sync with analyzer.py until the register map is
+// single-sourced (spec open question #11).
+
+#ifndef FCAPZ_ELA_REGS_H
+#define FCAPZ_ELA_REGS_H
+
+// ---- Identity ----
+#define FCAPZ_ADDR_VERSION      0x0000u  // {major[31:24], minor[23:16], core_id[15:0]}
+#define FCAPZ_ELA_CORE_ID       0x4C41u  // ASCII "LA"
+
+// ---- Control / status ----
+#define FCAPZ_ADDR_CTRL         0x0004u  // write-only command (full 32-bit write)
+#define FCAPZ_ADDR_STATUS       0x0008u
+
+#define FCAPZ_CTRL_ARM          (1u << 0)
+#define FCAPZ_CTRL_RESET        (1u << 1)  // soft reset / force-idle
+
+#define FCAPZ_STATUS_ARMED      (1u << 0)
+#define FCAPZ_STATUS_TRIGGERED  (1u << 1)
+#define FCAPZ_STATUS_DONE       (1u << 2)
+#define FCAPZ_STATUS_OVERFLOW   (1u << 3)
+// An ARM or RESET (or a RESET's startup arm) is still crossing to the sample
+// clock. Never write another ARM or RESET while it is set: a second toggle of
+// the same kind cancels the first, and either one replaces the settings
+// snapshot the first one's capture has yet to read.
+#define FCAPZ_STATUS_CMD_BUSY   (1u << 4)
+#define FCAPZ_STATUS_BUSY       (FCAPZ_STATUS_ARMED | FCAPZ_STATUS_TRIGGERED | FCAPZ_STATUS_DONE)
+
+// ---- Read-only hardware parameters ----
+#define FCAPZ_ADDR_SAMPLE_W     0x000Cu
+#define FCAPZ_ADDR_DEPTH        0x0010u
+#define FCAPZ_ADDR_FEATURES     0x003Cu
+#define FCAPZ_ADDR_NUM_CHAN     0x00A4u
+#define FCAPZ_ADDR_NUM_SEGMENTS 0x00B8u
+#define FCAPZ_ADDR_TIMESTAMP_W  0x00C4u
+#define FCAPZ_ADDR_COMPARE_CAPS 0x00E0u
+
+// ---- Capture configuration ----
+#define FCAPZ_ADDR_PRETRIG      0x0014u
+#define FCAPZ_ADDR_POSTTRIG     0x0018u
+#define FCAPZ_ADDR_CAPTURE_LEN  0x001Cu  // read-only: samples captured
+#define FCAPZ_ADDR_TRIG_MODE    0x0020u
+#define FCAPZ_ADDR_TRIG_VALUE   0x0024u
+#define FCAPZ_ADDR_TRIG_MASK    0x0028u
+#define FCAPZ_ADDR_CHAN_SEL     0x00A0u
+#define FCAPZ_ADDR_PROBE_SEL    0x00ACu
+#define FCAPZ_ADDR_DECIM        0x00B0u
+#define FCAPZ_ADDR_TRIG_EXT     0x00B4u
+#define FCAPZ_ADDR_SEG_SEL      0x00C0u
+#define FCAPZ_ADDR_PROBE_MUX_W  0x00D0u
+#define FCAPZ_ADDR_TRIG_DELAY   0x00D4u
+#define FCAPZ_ADDR_STARTUP_ARM  0x00D8u
+#define FCAPZ_ADDR_TRIG_HOLDOFF 0x00DCu
+
+// ---- Storage-qualification (optional; skipped when mode == 0) ----
+#define FCAPZ_ADDR_SQ_MODE      0x0030u
+#define FCAPZ_ADDR_SQ_VALUE     0x0034u
+#define FCAPZ_ADDR_SQ_MASK      0x0038u
+
+// ---- Sample data window ----
+#define FCAPZ_ADDR_DATA_BASE    0x0100u  // sample word w at DATA_BASE + w*4
+
+// ---- Trigger mode bits (TRIG_MODE) ----
+#define FCAPZ_TRIG_VALUE_MATCH  (1u << 0)
+#define FCAPZ_TRIG_EDGE_DETECT  (1u << 1)
+
+#endif // FCAPZ_ELA_REGS_H

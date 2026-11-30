@@ -35,8 +35,18 @@ proc _bd_iconn {a b} {
     }
 }
 
-proc fcapz_build_mb_bd {{bd_name mb_sys}} {
-    puts "fcapz: creating block design $bd_name (manual)"
+# with_ela = 0 (default): the original monitor BD -- one external master M_BUS.
+# with_ela = 1 (P2a/P2b): external masters
+#     M_ELA  0x4000_0000  the ELA-AXIL slave (STARTUP_ARM=0)
+#     M_MB   0x4001_0000  the CPU<->host mailbox
+#     M_ELA2 0x4003_0000  a second ELA that boots ALREADY ARMED (STARTUP_ARM=1)
+#   plus an in-BD axi_intc at 0x4002_0000 whose two level inputs are the two
+#   cores' irq_out (external ports ela1_irq/ela2_irq) and whose irq drives the
+#   MicroBlaze Interrupt pin -- that is what makes P2b interrupt-driven rather
+#   than polled. All slaves are reachable from the CPU (M_AXI_DP) and the EJTAG
+#   bridge (M_EJTAG). Use a distinct bd_name so the variants never collide.
+proc fcapz_build_mb_bd {{bd_name mb_sys} {with_ela 0}} {
+    puts "fcapz: creating block design $bd_name (manual, with_ela=$with_ela)"
     create_bd_design $bd_name
 
     # ---- Cells ----------------------------------------------------------
@@ -51,6 +61,11 @@ proc fcapz_build_mb_bd {{bd_name mb_sys}} {
         CONFIG.C_NUMBER_OF_PC_BRK {1} CONFIG.C_NUMBER_OF_RD_ADDR_BRK {0} \
         CONFIG.C_NUMBER_OF_WR_ADDR_BRK {0} \
     ] $mb
+    # P2b needs the Interrupt input; harmless (tied off) in the with_ela=0 BD,
+    # but only enabled there to keep that variant bit-identical.
+    if {$with_ela} {
+        set_property CONFIG.C_USE_INTERRUPT {1} $mb
+    }
 
     create_bd_cell -type ip -vlnv xilinx.com:ip:lmb_v10 dlmb_v10
     create_bd_cell -type ip -vlnv xilinx.com:ip:lmb_v10 ilmb_v10
@@ -71,12 +86,35 @@ proc fcapz_build_mb_bd {{bd_name mb_sys}} {
     set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {1}] $vcc
 
     set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect smartconnect_0]
-    set_property -dict [list CONFIG.NUM_SI {2} CONFIG.NUM_MI {1}] $sc
+    # with_ela: M00=M_ELA, M01=M_MB, M02=axi_intc (internal), M03=M_ELA2
+    set num_mi [expr {$with_ela ? 4 : 1}]
+    set_property -dict [list CONFIG.NUM_SI {2} CONFIG.NUM_MI $num_mi] $sc
+
+    if {$with_ela} {
+        set intc [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_intc axi_intc_0]
+        # LEVEL-sensitive inputs: the ELAs' irq_out are level "capture complete"
+        # signals, not pulses, so edge detection would miss them.
+        set_property -dict [list \
+            CONFIG.C_KIND_OF_INTR {0x00000000} \
+            CONFIG.C_IRQ_IS_LEVEL {1} \
+            CONFIG.C_HAS_FAST {0} \
+        ] $intc
+        # C_NUM_INTR_INPUTS is read-only: it follows the width of whatever drives
+        # intr. Vivado does NOT propagate that width from a plain external port
+        # (it stays 1), so the two irqs are gathered through an xlconcat, which
+        # does propagate -- that is what actually makes the INTC 2-input.
+        set cat [create_bd_cell -type ip -vlnv xilinx.com:ip:xlconcat irq_concat]
+        set_property CONFIG.NUM_PORTS {2} $cat
+    }
 
     # ---- External ports -------------------------------------------------
     create_bd_port -dir I -type clk -freq_hz 100000000 Clk
     create_bd_port -dir I -type rst reset
     set_property CONFIG.POLARITY ACTIVE_HIGH [get_bd_ports reset]
+    if {$with_ela} {
+        create_bd_port -dir I ela1_irq
+        create_bd_port -dir I ela2_irq
+    }
 
     # ---- Interface connections ------------------------------------------
     _bd_iconn microblaze_0/DLMB      dlmb_v10/LMB_M
@@ -103,29 +141,72 @@ proc fcapz_build_mb_bd {{bd_name mb_sys}} {
     _bd_conn mdm_1/Debug_SYS_Rst         rst_ps/mb_debug_sys_rst
     _bd_conn vcc/dout                    rst_ps/dcm_locked
 
-    # ---- Export the two shared-bus interfaces ---------------------------
+    if {$with_ela} {
+        _bd_iconn smartconnect_0/M02_AXI axi_intc_0/s_axi
+        _bd_conn  Clk                    axi_intc_0/s_axi_aclk
+        _bd_conn  rst_ps/interconnect_aresetn axi_intc_0/s_axi_aresetn
+        _bd_conn  ela1_irq               irq_concat/In0
+        _bd_conn  ela2_irq               irq_concat/In1
+        _bd_conn  irq_concat/dout        axi_intc_0/intr
+        _bd_conn  axi_intc_0/irq         microblaze_0/Interrupt
+    }
+
+    # ---- Export the shared-bus interfaces -------------------------------
     catch {make_bd_intf_pins_external -name M_EJTAG [get_bd_intf_pins smartconnect_0/S01_AXI]} e1
     puts "export M_EJTAG: $e1"
-    catch {make_bd_intf_pins_external -name M_BUS   [get_bd_intf_pins smartconnect_0/M00_AXI]} e2
-    puts "export M_BUS: $e2"
+    if {$with_ela} {
+        catch {make_bd_intf_pins_external -name M_ELA [get_bd_intf_pins smartconnect_0/M00_AXI]} e2
+        puts "export M_ELA: $e2"
+        catch {make_bd_intf_pins_external -name M_MB  [get_bd_intf_pins smartconnect_0/M01_AXI]} e3
+        puts "export M_MB: $e3"
+        catch {make_bd_intf_pins_external -name M_ELA2 [get_bd_intf_pins smartconnect_0/M03_AXI]} e4
+        puts "export M_ELA2: $e4"
+    } else {
+        catch {make_bd_intf_pins_external -name M_BUS [get_bd_intf_pins smartconnect_0/M00_AXI]} e2
+        puts "export M_BUS: $e2"
+    }
 
     # ---- Address map ----------------------------------------------------
-    # CPU: 32 KB LMB at 0x0 (firmware), test-slave window at 0x4000_0000.
+    # CPU: 32 KB LMB at 0x0 (firmware).
     assign_bd_address -offset 0x00000000 -range 32K \
         -target_address_space [get_bd_addr_spaces microblaze_0/Data] \
         [get_bd_addr_segs dlmb_cntlr/SLMB/Mem]
     assign_bd_address -offset 0x00000000 -range 32K \
         -target_address_space [get_bd_addr_spaces microblaze_0/Instruction] \
         [get_bd_addr_segs ilmb_cntlr/SLMB/Mem]
-    set busseg [get_bd_addr_segs M_BUS/Reg]
-    assign_bd_address -offset 0x40000000 -range 1G \
-        -target_address_space [get_bd_addr_spaces microblaze_0/Data] $busseg
-    # EJTAG bridge reaches the whole map so the slave still decodes its
-    # ERROR/HANG addresses (0xFFFF_FFFC/F8) exactly as in the direct design.
-    # (The 4G aperture overlapping the CPU's local LMB is a benign
-    #  cross-master "same network" critical warning.)
-    assign_bd_address -offset 0x00000000 -range 4G \
-        -target_address_space [get_bd_addr_spaces M_EJTAG] $busseg
+
+    if {$with_ela} {
+        # All slaves reachable from the CPU and the EJTAG bridge:
+        #   M_ELA      @ 0x4000_0000 (64 KB -> ELA-AXIL 16-bit aperture)
+        #   M_MB       @ 0x4001_0000 (64 KB -> mailbox scratch)
+        #   axi_intc_0 @ 0x4002_0000 (64 KB -> interrupt controller)
+        #   M_ELA2     @ 0x4003_0000 (64 KB -> the boots-already-armed ELA)
+        set elaseg  [get_bd_addr_segs M_ELA/Reg]
+        set mbseg   [get_bd_addr_segs M_MB/Reg]
+        set ela2seg [get_bd_addr_segs M_ELA2/Reg]
+        set intcseg [get_bd_addr_segs axi_intc_0/S_AXI/Reg]
+        foreach space {microblaze_0/Data M_EJTAG} {
+            assign_bd_address -offset 0x40000000 -range 64K \
+                -target_address_space [get_bd_addr_spaces $space] $elaseg
+            assign_bd_address -offset 0x40010000 -range 64K \
+                -target_address_space [get_bd_addr_spaces $space] $mbseg
+            assign_bd_address -offset 0x40020000 -range 64K \
+                -target_address_space [get_bd_addr_spaces $space] $intcseg
+            assign_bd_address -offset 0x40030000 -range 64K \
+                -target_address_space [get_bd_addr_spaces $space] $ela2seg
+        }
+    } else {
+        # Single test-slave window at 0x4000_0000.
+        set busseg [get_bd_addr_segs M_BUS/Reg]
+        assign_bd_address -offset 0x40000000 -range 1G \
+            -target_address_space [get_bd_addr_spaces microblaze_0/Data] $busseg
+        # EJTAG bridge reaches the whole map so the slave still decodes its
+        # ERROR/HANG addresses (0xFFFF_FFFC/F8) exactly as in the direct design.
+        # (The 4G aperture overlapping the CPU's local LMB is a benign
+        #  cross-master "same network" critical warning.)
+        assign_bd_address -offset 0x00000000 -range 4G \
+            -target_address_space [get_bd_addr_spaces M_EJTAG] $busseg
+    }
 
     validate_bd_design -force
     # proc_sys_reset ext_reset polarity is inferred from the connected port;

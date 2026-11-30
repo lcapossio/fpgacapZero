@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+//
+// Bare-metal fpgacapZero ELA driver implementation. See fcapz_ela.h.
+// Freestanding: only <stdint.h>, no libc.
+
+#include "fcapz_ela.h"
+#include "fcapz_ela_regs.h"
+
+static inline void reg_wr(uintptr_t base, uint32_t off, uint32_t val)
+{
+    *(volatile uint32_t *)(base + off) = val;
+}
+
+static inline uint32_t reg_rd(uintptr_t base, uint32_t off)
+{
+    return *(volatile uint32_t *)(base + off);
+}
+
+uint32_t fcapz_ela_version(uintptr_t base)
+{
+    return reg_rd(base, FCAPZ_ADDR_VERSION);
+}
+
+int fcapz_ela_present(uintptr_t base)
+{
+    return (fcapz_ela_version(base) & 0xFFFFu) == FCAPZ_ELA_CORE_ID;
+}
+
+uint32_t fcapz_ela_status(uintptr_t base)
+{
+    return reg_rd(base, FCAPZ_ADDR_STATUS);
+}
+
+void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
+{
+    // Ordered to match analyzer.py:524-586. SAMPLE_W/DEPTH/etc. are read-only
+    // hardware parameters and are not written here.
+    reg_wr(base, FCAPZ_ADDR_PRETRIG,      cfg->pretrigger);
+    reg_wr(base, FCAPZ_ADDR_POSTTRIG,     cfg->posttrigger);
+    reg_wr(base, FCAPZ_ADDR_TRIG_MODE,    cfg->trig_mode);
+    reg_wr(base, FCAPZ_ADDR_TRIG_VALUE,   cfg->trig_value);
+    reg_wr(base, FCAPZ_ADDR_TRIG_MASK,    cfg->trig_mask);
+    reg_wr(base, FCAPZ_ADDR_CHAN_SEL,     cfg->channel);
+    reg_wr(base, FCAPZ_ADDR_DECIM,        cfg->decimation);
+    reg_wr(base, FCAPZ_ADDR_TRIG_EXT,     cfg->ext_trigger_mode);
+    reg_wr(base, FCAPZ_ADDR_PROBE_SEL,    cfg->probe_sel);
+    // Clear the compile-time auto-arm so the following soft reset settles idle
+    // (defeats the STARTUP_ARM CDC re-arm race; analyzer.py:559).
+    reg_wr(base, FCAPZ_ADDR_STARTUP_ARM,  0u);
+    reg_wr(base, FCAPZ_ADDR_TRIG_HOLDOFF, cfg->trigger_holdoff);
+    reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);
+}
+
+int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins)
+{
+    // As analyzer.py's force_idle: a RESET is sent only once STATUS_CMD_BUSY is
+    // clear, since one sent while the previous command is still crossing would
+    // cancel it, and idle means CMD_BUSY clear too, so the ARM that follows
+    // never lands on a RESET (or its startup arm) still in flight. Bounded:
+    // at most attempts * 2 * spins STATUS reads.
+    for (uint32_t a = 0; a < attempts; ++a) {
+        uint32_t i;
+        for (i = 0; i < spins; ++i) {
+            if ((reg_rd(base, FCAPZ_ADDR_STATUS) & FCAPZ_STATUS_CMD_BUSY) == 0u) {
+                break;
+            }
+        }
+        if (i == spins) {
+            continue;               // still crossing: this attempt only waited
+        }
+        reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_RESET);
+        for (i = 0; i < spins; ++i) {
+            uint32_t status = reg_rd(base, FCAPZ_ADDR_STATUS);
+            if ((status & (FCAPZ_STATUS_BUSY | FCAPZ_STATUS_CMD_BUSY)) == 0u) {
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+
+void fcapz_ela_arm(uintptr_t base)
+{
+    reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_ARM);
+}
+
+int fcapz_ela_wait_done(uintptr_t base, uint32_t spins)
+{
+    for (uint32_t i = 0; i < spins; ++i) {
+        if (reg_rd(base, FCAPZ_ADDR_STATUS) & FCAPZ_STATUS_DONE) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+uint32_t fcapz_ela_raw_capture_len(uintptr_t base)
+{
+    return reg_rd(base, FCAPZ_ADDR_CAPTURE_LEN);
+}
+
+uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback)
+{
+    uint32_t n = reg_rd(base, FCAPZ_ADDR_CAPTURE_LEN);
+    if (n == 0u || n > depth) {
+        n = fallback;
+    }
+    return n;
+}
+
+void fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
+                            uint32_t sample_mask)
+{
+    for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = reg_rd(base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
+    }
+}

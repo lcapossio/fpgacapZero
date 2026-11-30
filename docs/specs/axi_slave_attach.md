@@ -47,3 +47,23 @@ Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
 boundaries. With EJTAG streaming enabled, a block larger than one burst
 can use stream_read. A bridge without a burst engine reads one word at
 a time. The hardware smoke test lives in examples/arty_a7/hw_axil_smoke.py.
+
+## Interrupt-driven CPU capture
+
+The Arty A7 MicroBlaze and VexRiscv designs use the shared bare-metal driver
+in examples/common/fcapz_fw. Each CPU configures and arms two ELAs over AXI,
+waits for each capture-complete interrupt, and copies the samples into a shared
+mailbox read by the host over JTAG. Both tops use the same address map and
+mailbox layout. The second core starts armed so the test exercises the
+driver's force-idle sequence.
+
+Build from the repository root with one of these commands.
+
+~~~sh
+vivado -mode batch -source examples/arty_a7/build_arty_mb_ela.tcl
+python examples/arty_a7/build_arty_vex_ela.py
+~~~
+
+Use examples/arty_a7/hw_mb_capture.py against either bitstream. The VexRiscv
+whole-SoC simulation runs the real firmware, including a test that masks
+interrupt delivery and checks that each capture reports a timeout.

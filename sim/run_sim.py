@@ -226,6 +226,14 @@ TESTBENCHES = {
             RTL / "fcapz_axil_regbus.v",
         ],
     ),
+    "fcapz_axi_guard": (
+        TB / "fcapz_axi_guard_tb.sv",
+        [
+            RTL / "fcapz_axil_regbus.v",
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_guard.v",
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_mailbox.v",
+        ],
+    ),
     "fcapz_ela_axil": (
         TB / "fcapz_ela_axil_tb.sv",
         [
@@ -243,6 +251,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_axil_regbus",
     "fcapz_eio_axil",
     "arty_a7_axi_route",
+    "fcapz_axi_guard",
     "fcapz_axil_regbus_slots",
     "fcapz_ela_axil",
     "trig_compare",
