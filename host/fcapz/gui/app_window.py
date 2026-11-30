@@ -769,7 +769,8 @@ class MainWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         self.statusBar().showMessage("Connect failed")
         _log.error("Connection failed: %s", message)
-        QMessageBox.critical(self, "Connection failed", message)
+        if not self._closing:  # a modal would block shutdown
+            QMessageBox.critical(self, "Connection failed", message)
         self._sync_toolbar_actions()
 
     def _on_cancel_connect_requested(self) -> None:
@@ -1770,7 +1771,8 @@ class MainWindow(QMainWindow):
         if self._continuous_mode:
             self._drain_continuous_progress_pending()
         self._continuous_mode = False
-        QMessageBox.warning(self, "Capture", message)
+        if not self._closing:  # a modal would block shutdown
+            QMessageBox.warning(self, "Capture", message)
         self._sync_toolbar_actions()
 
     def _on_capture_run_finished(self, run: _WorkerRun, wait_ms: int = 2000) -> None:
