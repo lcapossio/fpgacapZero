@@ -247,8 +247,11 @@ def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> 
     """
     gui_path = tmp_path / "gui.toml"
     with ExitStack() as ex:
-        _enter_successful_connect_mocks(ex, gui_path)
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
         ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
+        # Hold the connect until the observer below is attached.
+        observing = threading.Event()
+        mock_an.connect.side_effect = lambda *a, **k: observing.wait(10)
 
         w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
         qtbot.addWidget(w)
@@ -262,6 +265,7 @@ def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> 
             lambda *_: off_gui_thread.append(QThread.currentThread() is not gui_thread),
             Qt.ConnectionType.DirectConnection,
         )
+        observing.set()
         qtbot.waitUntil(lambda: w._connect_thread is None, timeout=5000)
         assert w._analyzer is not None
         assert not shiboken6.isValid(worker)
@@ -301,13 +305,14 @@ def test_parked_capture_finishing_late_leaves_the_next_one_alone(
         qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(lambda: calls == [0], timeout=5000)
         thread_a = w._cap_thread
+        run_a = w._cap_run
         w._console_interrupt_shutdown = True  # short stop wait, so A is parked
         try:
             w._stop_capture_thread()
         finally:
             w._console_interrupt_shutdown = False
         assert w._cap_thread is None
-        assert any(t is thread_a for t, _ in app_window._parked_threads)
+        assert run_a in app_window._parked_runs and not run_a.active
 
         qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
         thread_b = w._cap_thread
@@ -315,7 +320,9 @@ def test_parked_capture_finishing_late_leaves_the_next_one_alone(
 
         releases[0].set()  # A finishes late; B then gets the transaction lock
         qtbot.waitUntil(lambda: calls == [0, 1], timeout=5000)
-        qtbot.waitUntil(lambda: thread_a.wait(0), timeout=5000)
+        # A's thread stops and the run is released on the GUI thread.
+        qtbot.waitUntil(lambda: run_a not in app_window._parked_runs, timeout=5000)
+        assert run_a.thread is None
         for _ in range(5):
             QApplication.processEvents()
         assert w._cap_thread is thread_b
