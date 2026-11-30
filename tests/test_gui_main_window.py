@@ -12,7 +12,9 @@ Mark real on-target tests with ``@pytest.mark.hw``; default CI uses ``-m "not hw
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+import threading
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, call, patch
@@ -25,6 +27,8 @@ pytest.importorskip("pytestqt")
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QPushButton, QToolBar, QToolButton, QTreeWidget
+
+import shiboken6
 
 from fcapz.analyzer import CaptureResult
 from fcapz.gui.app_window import MainWindow
@@ -45,6 +49,44 @@ def _toolbar_action(tb: QToolBar, text: str) -> QAction:
     raise AssertionError(f"no toolbar QAction with text {text!r}")
 
 
+class _FakeTransport:
+    """Plain transport double for the connect worker.
+
+    A ``MagicMock`` creates attributes (and reference cycles) on first use,
+    on whichever thread touches them first; here that is the connect
+    worker's thread.  USER1 answers as an ELA (``"LA"``), so the worker also
+    asks for the core-manager block, which this core does not have.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def read_reg(self, addr: int) -> int:
+        return 0x0004_4C41
+
+    def read_reg_stable(self, addr: int, *args: Any, **kwargs: Any) -> int:
+        return self.read_reg(addr)
+
+    def write_reg(self, addr: int, value: int) -> None:
+        pass
+
+    def select_chain(self, chain: int) -> None:
+        pass
+
+    @contextmanager
+    def slot_scope(self, slot: int | None, *, chain: int | None = None) -> Iterator[None]:
+        yield
+
+    def transaction_lock(self) -> threading.RLock:
+        return self._lock
+
+    def close(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+
 def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     ex.enter_context(
         patch("fcapz.gui.app_window.default_gui_config_path", return_value=gui_path),
@@ -54,9 +96,7 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     )
     ex.enter_context(patch("fcapz.gui.app_window.save_gui_settings"))
 
-    mock_transport = MagicMock(name="transport")
-    # USER1 answers as an ELA ("LA"), so the worker may read the manager block.
-    mock_transport.read_reg.return_value = 0x0004_4C41
+    mock_transport = _FakeTransport()
     ex.enter_context(
         patch(
             "fcapz.gui.worker.transport_from_connection",
@@ -65,7 +105,9 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     )
 
     mock_an = MagicMock(name="analyzer")
-    mock_an.probe.return_value = {
+    # The connect worker calls probe_optional(); probe() is kept for callers
+    # that probe again after connecting.
+    mock_an.probe_optional.return_value = mock_an.probe.return_value = {
         "version_major": 0,
         "version_minor": 3,
         "core_id": 0x4C41,
@@ -187,6 +229,30 @@ def test_connect_and_disconnect_mocked(qtbot: Any, tmp_path: Path) -> None:
         qtbot.mouseClick(_button_with_text(w, "Disconnect"), Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         assert w._analyzer is None
+
+
+@pytest.mark.gui
+def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> None:
+    """The finished worker's C++ object is gone before the window drops it.
+
+    It is deleted on its own thread as that thread stops, so a Python
+    reference that outlives the window (or a garbage-collection pass on
+    another thread) can no longer destroy it from the wrong thread.
+    """
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        _enter_successful_connect_mocks(ex, gui_path)
+        ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        worker = w._connect_worker
+        assert worker is not None
+        qtbot.waitUntil(lambda: w._connect_thread is None, timeout=5000)
+        assert w._analyzer is not None
+        assert not shiboken6.isValid(worker)
 
 
 @pytest.mark.gui

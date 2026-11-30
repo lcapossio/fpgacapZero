@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import sys
 import tempfile
+import types
 import uuid
 from pathlib import Path
 
@@ -14,6 +16,42 @@ import pytest
 
 # Headless Qt for widget tests (CI, SSH). Override with QT_QPA_PLATFORM=windows etc. if needed.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+_QT_MODULE_CACHE: dict[str, bool] = {}
+
+
+def _module_uses_qt(module: types.ModuleType | None) -> bool:
+    if module is None:
+        return False
+    name = module.__name__
+    if name not in _QT_MODULE_CACHE:
+        _QT_MODULE_CACHE[name] = any(
+            (getattr(v, "__module__", None) or getattr(v, "__name__", "") or "")
+            .startswith(("PySide6", "shiboken6"))
+            for v in list(vars(module).values())
+        )
+    return _QT_MODULE_CACHE[name]
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item):
+    """Free a Qt test's leftover objects on the GUI thread.
+
+    Mocks hold reference cycles, so a widget or worker a mock recorded is
+    freed only by a garbage collection, and the next automatic one can run
+    on a worker thread of a later test, destroying Qt objects there.  This
+    runs after pytest-qt has closed the test's widgets.
+    """
+    result = yield
+    qtcore = sys.modules.get("PySide6.QtCore")
+    if qtcore is not None and _module_uses_qt(getattr(item, "module", None)):
+        app = qtcore.QCoreApplication.instance()
+        if app is not None:
+            deferred = qtcore.QEvent.Type.DeferredDelete
+            qtcore.QCoreApplication.sendPostedEvents(None, deferred)
+            gc.collect()
+            qtcore.QCoreApplication.sendPostedEvents(None, deferred)
+    return result
 
 
 ROOT = Path(__file__).resolve().parent.parent
