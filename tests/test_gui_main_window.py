@@ -24,13 +24,14 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QPushButton, QToolBar, QToolButton, QTreeWidget
 
 import shiboken6
 
 from fcapz.analyzer import CaptureResult
+from fcapz.gui import app_window
 from fcapz.gui.app_window import MainWindow
 from fcapz.gui.settings import GuiSettings
 
@@ -124,6 +125,11 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
         "trig_stages": 4,
     }
     mock_an.transport = mock_transport
+    # Create the child mocks the connect worker calls here, on the GUI
+    # thread, not lazily on the worker's.
+    mock_an.connect.return_value = None
+    mock_an.select_instance.return_value = None
+    mock_an.close.return_value = None
     last_cfg: dict = {}
 
     def _configure(cfg: object) -> None:
@@ -250,9 +256,75 @@ def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> 
         qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
         worker = w._connect_worker
         assert worker is not None
+        off_gui_thread: list[bool] = []
+        gui_thread = QApplication.instance().thread()
+        worker.destroyed.connect(
+            lambda *_: off_gui_thread.append(QThread.currentThread() is not gui_thread),
+            Qt.ConnectionType.DirectConnection,
+        )
         qtbot.waitUntil(lambda: w._connect_thread is None, timeout=5000)
         assert w._analyzer is not None
         assert not shiboken6.isValid(worker)
+        assert off_gui_thread == [True]
+
+
+@pytest.mark.gui
+def test_parked_capture_finishing_late_leaves_the_next_one_alone(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    """A capture parked by a timed-out stop must not clear or feed the next one."""
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        for meth in ("critical", "warning", "about"):
+            ex.enter_context(patch(f"fcapz.gui.app_window.QMessageBox.{meth}"))
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None, timeout=5000)
+
+        releases = [threading.Event(), threading.Event()]
+        calls: list[int] = []
+        configured = mock_an.capture.side_effect
+
+        def _blocking_capture(timeout: float) -> CaptureResult:
+            n = len(calls)
+            calls.append(n)
+            assert releases[n].wait(10)
+            return configured(timeout)
+
+        mock_an.capture.side_effect = _blocking_capture
+        before = w._history._table.rowCount()
+        trigger = _button_with_text(w, "Trigger Immediate")
+
+        qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: calls == [0], timeout=5000)
+        thread_a = w._cap_thread
+        w._console_interrupt_shutdown = True  # short stop wait, so A is parked
+        try:
+            w._stop_capture_thread()
+        finally:
+            w._console_interrupt_shutdown = False
+        assert w._cap_thread is None
+        assert any(t is thread_a for t, _ in app_window._parked_threads)
+
+        qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        thread_b = w._cap_thread
+        assert thread_b is not None and thread_b is not thread_a
+
+        releases[0].set()  # A finishes late; B then gets the transaction lock
+        qtbot.waitUntil(lambda: calls == [0, 1], timeout=5000)
+        qtbot.waitUntil(lambda: thread_a.wait(0), timeout=5000)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert w._cap_thread is thread_b
+        assert w._capture_running()
+
+        releases[1].set()
+        qtbot.waitUntil(lambda: not w._capture_running(), timeout=5000)
+        # Only B's result is recorded; A's was cut off when it was parked.
+        assert w._history._table.rowCount() == before + 1
 
 
 @pytest.mark.gui

@@ -33,7 +33,7 @@ def _module_uses_qt(module: types.ModuleType | None) -> bool:
     return _QT_MODULE_CACHE[name]
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item):
     """Free a Qt test's leftover objects on the GUI thread.
 
@@ -42,16 +42,18 @@ def pytest_runtest_teardown(item: pytest.Item):
     on a worker thread of a later test, destroying Qt objects there.  This
     runs after pytest-qt has closed the test's widgets.
     """
-    result = yield
+    yield
     qtcore = sys.modules.get("PySide6.QtCore")
-    if qtcore is not None and _module_uses_qt(getattr(item, "module", None)):
+    uses_qt = "qtbot" in getattr(item, "fixturenames", ()) or _module_uses_qt(
+        getattr(item, "module", None)
+    )
+    if qtcore is not None and uses_qt:
         app = qtcore.QCoreApplication.instance()
         if app is not None:
             deferred = qtcore.QEvent.Type.DeferredDelete
             qtcore.QCoreApplication.sendPostedEvents(None, deferred)
             gc.collect()
             qtcore.QCoreApplication.sendPostedEvents(None, deferred)
-    return result
 
 
 ROOT = Path(__file__).resolve().parent.parent

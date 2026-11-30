@@ -59,6 +59,7 @@ def test_continuous_capture_sleeps_between_cycles() -> None:
     cap_w.progress.connect(ctrl.on_progress)
     cap_w.finished.connect(thread.quit)
     thread.finished.connect(ctrl.deleteLater)
+    thread.finished.connect(cap_w.deleteLater)
 
     sleeps: list[float] = []
 
