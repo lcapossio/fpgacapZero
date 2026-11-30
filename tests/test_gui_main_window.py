@@ -251,21 +251,23 @@ def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> 
         ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
         # Hold the connect until the observer below is attached.
         observing = threading.Event()
-        mock_an.connect.side_effect = lambda *a, **k: observing.wait(10)
+        mock_an.connect.side_effect = lambda *a, **k: observing.wait()
 
         w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
         qtbot.addWidget(w)
 
-        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
-        worker = w._connect_worker
-        assert worker is not None
         off_gui_thread: list[bool] = []
         gui_thread = QApplication.instance().thread()
-        worker.destroyed.connect(
-            lambda *_: off_gui_thread.append(QThread.currentThread() is not gui_thread),
-            Qt.ConnectionType.DirectConnection,
-        )
-        observing.set()
+        try:
+            qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+            worker = w._connect_worker
+            assert worker is not None
+            worker.destroyed.connect(
+                lambda *_: off_gui_thread.append(QThread.currentThread() is not gui_thread),
+                Qt.ConnectionType.DirectConnection,
+            )
+        finally:
+            observing.set()
         qtbot.waitUntil(lambda: w._connect_thread is None, timeout=5000)
         assert w._analyzer is not None
         assert not shiboken6.isValid(worker)
