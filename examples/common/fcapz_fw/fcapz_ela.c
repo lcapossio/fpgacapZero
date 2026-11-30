@@ -81,6 +81,54 @@ int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins)
 }
 
 
+// ---- P4 advisory ownership lock ------------------------------------------
+// Advisory only: the seam carries no master identity, so a client that ignores
+// this protocol is not excluded. See rtl/fcapz_seam_lock.v.
+
+int fcapz_lock_supported(uintptr_t base)
+{
+    return (reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS) & FCAPZ_COMPARE_CAPS_SEAM_LOCK) != 0u
+        && reg_rd(base, FCAPZ_ADDR_LOCK_CAPS) == FCAPZ_LOCK_CAPS_MAGIC;
+}
+
+uint32_t fcapz_lock_owner(uintptr_t base)
+{
+    return reg_rd(base, FCAPZ_ADDR_LOCK);
+}
+
+int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
+{
+    if (token == 0u) {
+        return -1;                      // 0 encodes "free"; never a valid claim
+    }
+    if (!fcapz_lock_supported(base)) {
+        return -1;                      // LOCK_EN=0: LOCK reads 0 through the
+    }                                   // core mux, which is not a win
+    for (uint32_t i = 0; i < spins; ++i) {
+        reg_wr(base, FCAPZ_ADDR_LOCK, token);
+        uint32_t owner = reg_rd(base, FCAPZ_ADDR_LOCK);
+        if (owner == token) {
+            return 0;
+        }
+        if (owner != 0u) {
+            return -1;                  // a different live owner: we lost
+        }
+        // owner == 0 means the claim has not landed yet, not that we lost.
+        // Returning here would leak the lock, so retry.
+    }
+    return -1;
+}
+
+void fcapz_lock_release(uintptr_t base, uint32_t token)
+{
+    reg_wr(base, FCAPZ_ADDR_LOCK_REL, token);
+}
+
+void fcapz_lock_force_release(uintptr_t base)
+{
+    reg_wr(base, FCAPZ_ADDR_LOCK_REL, FCAPZ_LOCK_FORCE_KEY);
+}
+
 void fcapz_ela_arm(uintptr_t base)
 {
     reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_ARM);

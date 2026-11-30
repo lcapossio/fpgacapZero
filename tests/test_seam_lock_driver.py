@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""Host-driver contract for the P4 advisory seam lock.
+
+The RTL is checked by tb/fcapz_seam_lock_tb.sv and tb/fcapz_ela_axil_lock_tb.sv.
+What those cannot check is the *driver* half of the protocol, which is where the
+lock is easiest to get wrong:
+
+  * CAPS must be consulted first -- on a LOCK_EN=0 build the LOCK register reads
+    0 through the core's default mux, and a driver that skips CAPS reads that 0
+    as "free" and concludes it won;
+  * a claim readback of 0 means "has not landed yet", NOT "lost". Treating it as
+    a loss leaks the lock, so the driver must retry;
+  * only a different non-zero token is a loss, and it must be reported, not
+    papered over;
+  * lock reads must use the transport's *verified* read. JTAG reads are
+    stale-first, and a stale readback of our own token after a lost re-claim is a
+    false win -- exactly the race the lock exists to prevent;
+  * the lock must be held across the whole operation and released afterwards,
+    including when force_idle fails.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import unittest
+
+from fcapz.analyzer import Analyzer
+
+_ADDR_STATUS = 0x0008
+_ADDR_COMPARE_CAPS = 0x00E0
+_COMPARE_CAPS_SEAM_LOCK = 1 << 31
+_ADDR_LOCK_CAPS = 0xFFF4
+_ADDR_LOCK = 0xFFF8
+_ADDR_LOCK_REL = 0xFFFC
+_CAPS_MAGIC = 0x4C4B0001
+_FORCE_KEY = 0x464F5243
+
+_TOKEN = 0x4A544147
+
+
+class FakeTransport:
+    """Duck-typed transport with a register file and a stale-first read.
+
+    ``read_reg`` returns the value from *before* the most recent write to that
+    address the first time it is read after a write -- the JTAG shift-register
+    behaviour the real transport has. ``read_reg_verified`` does not. The lock
+    driver must use the latter.
+    """
+
+    def __init__(self, caps: int = _CAPS_MAGIC, announce: bool | None = None) -> None:
+        # A LOCK_EN=1 build announces the lock in COMPARE_CAPS bit 31; without
+        # the lock, CAPS is a DATA-window word and can read anything.
+        self.lock_present = (caps == _CAPS_MAGIC) if announce is None else announce
+        self.mem: dict[int, int] = {
+            _ADDR_LOCK_CAPS: caps,
+            _ADDR_LOCK: 0,
+            _ADDR_COMPARE_CAPS: _COMPARE_CAPS_SEAM_LOCK if self.lock_present else 0,
+        }
+        self.stale: dict[int, int] = {}
+        self.ops: list[tuple] = []
+        # Hardware semantics of fcapz_seam_lock, so the test exercises the
+        # driver against the real register behaviour rather than a mock.
+        self.owner = 0
+
+    @contextlib.contextmanager
+    def transaction_lock(self):
+        yield self
+
+    @contextlib.contextmanager
+    def slot_scope(self, selection=None, chain=None):
+        yield self
+
+    def select_chain(self, chain: int) -> None:  # pragma: no cover - trivial
+        pass
+
+    def write_reg(self, addr: int, value: int) -> None:
+        addr &= 0xFFFF
+        value &= 0xFFFFFFFF
+        self.ops.append(("w", addr, value))
+        if self.lock_present and addr == _ADDR_LOCK:
+            if value != 0 and self.owner in (0, value):
+                self.owner = value
+        elif self.lock_present and addr == _ADDR_LOCK_REL:
+            if value == _FORCE_KEY or (self.owner != 0 and value == self.owner):
+                self.owner = 0
+        else:
+            self.stale[addr] = self.mem.get(addr, 0)
+            self.mem[addr] = value
+
+    def _value(self, addr: int) -> int:
+        if self.lock_present and addr == _ADDR_LOCK:
+            return self.owner
+        return self.mem.get(addr, 0)
+
+    def read_reg(self, addr: int) -> int:
+        addr &= 0xFFFF
+        self.ops.append(("r", addr))
+        if addr in self.stale:
+            return self.stale.pop(addr)
+        return self._value(addr)
+
+    def read_reg_verified(self, addr: int) -> int:
+        addr &= 0xFFFF
+        self.ops.append(("rv", addr))
+        self.stale.pop(addr, None)
+        return self._value(addr)
+
+    def read_reg_stable(self, addr: int) -> int:
+        # The base Transport behaviour: one plain read, stale hazard included.
+        return self.read_reg(addr)
+
+
+def _analyzer(transport: FakeTransport) -> Analyzer:
+    return Analyzer(transport)
+
+
+class SeamLockDriverTest(unittest.TestCase):
+    def test_caps_distinguishes_absent_from_free(self):
+        present = _analyzer(FakeTransport(caps=_CAPS_MAGIC))
+        self.assertTrue(present.lock_supported())
+
+        absent_t = FakeTransport(caps=0)
+        absent = _analyzer(absent_t)
+        self.assertFalse(absent.lock_supported())
+        # The trap: LOCK also reads 0 on such a build. Claiming must fail loudly
+        # rather than silently "succeeding" on that 0.
+        self.assertEqual(absent_t.read_reg(_ADDR_LOCK), 0)
+        with self.assertRaises(RuntimeError) as ctx:
+            absent.claim(_TOKEN, timeout=0.05)
+        self.assertIn("no seam lock", str(ctx.exception))
+
+    def test_magic_in_a_data_word_is_not_a_lock(self):
+        # Without the lock the CAPS address is a DATA-window word; a sample
+        # that happens to equal the magic must not be read as a lock.
+        t = FakeTransport(caps=_CAPS_MAGIC, announce=False)
+        self.assertFalse(_analyzer(t).lock_supported())
+
+    def test_claim_and_release_round_trip(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.claim(_TOKEN, timeout=0.5)
+        self.assertEqual(a.lock_owner(), _TOKEN)
+        a.release(_TOKEN)
+        self.assertEqual(a.lock_owner(), 0)
+
+    def test_token_zero_is_rejected_before_any_bus_access(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        with self.assertRaises(ValueError):
+            a.claim(0)
+        self.assertEqual([op for op in t.ops if op[0] == "w"], [])
+
+    def test_a_live_owner_is_reported_as_a_loss(self):
+        t = FakeTransport()
+        t.owner = 0xDEADBEEF
+        a = _analyzer(t)
+        with self.assertRaises(RuntimeError) as ctx:
+            a.claim(_TOKEN, timeout=0.05, poll_interval=0.001)
+        self.assertIn("deadbeef", str(ctx.exception).lower())
+
+    def test_a_readback_of_zero_is_retried_not_treated_as_a_loss(self):
+        """The lock leaks if 0 is read as 'lost'."""
+
+        class SlowClaim(FakeTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.writes_seen = 0
+
+            def write_reg(self, addr: int, value: int) -> None:
+                # The first claim write is swallowed, as if it were still in
+                # flight when the readback was issued.
+                if addr == _ADDR_LOCK:
+                    self.writes_seen += 1
+                    if self.writes_seen == 1:
+                        self.ops.append(("w", addr, value))
+                        return
+                super().write_reg(addr, value)
+
+        t = SlowClaim()
+        a = _analyzer(t)
+        a.claim(_TOKEN, timeout=0.5, poll_interval=0.001)
+        self.assertEqual(t.owner, _TOKEN)
+        self.assertGreaterEqual(t.writes_seen, 2)
+
+    def test_lock_reads_use_the_verified_accessor(self):
+        """A stale readback of our own token after a lost re-claim is a false win."""
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.claim(_TOKEN, timeout=0.5)
+        a.release(_TOKEN)
+        # Another client takes it. A stale-first plain read would still answer
+        # with our old token; the verified read must not.
+        t.owner = 0xC0FFEE01
+        t.stale[_ADDR_LOCK] = _TOKEN
+        self.assertEqual(a.lock_owner(), 0xC0FFEE01)
+        self.assertTrue(any(op[0] == "rv" for op in t.ops))
+        self.assertFalse(any(op == ("r", _ADDR_LOCK) for op in t.ops))
+
+    def test_owned_releases_even_when_the_body_raises(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        with self.assertRaises(ZeroDivisionError):
+            with a.owned(_TOKEN):
+                self.assertEqual(t.owner, _TOKEN)
+                raise ZeroDivisionError
+        self.assertEqual(t.owner, 0)
+
+    def test_claim_and_idle_releases_when_force_idle_fails(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        # STATUS never goes idle: armed stays set, and the fake's CTRL reset
+        # does not clear it, whichever read force_idle polls with.
+        t.mem[_ADDR_STATUS] = 0x1
+        with self.assertRaises(RuntimeError):
+            a.claim_and_idle(_TOKEN, timeout=0.5)
+        self.assertEqual(t.owner, 0, "a failed force_idle must not leave the lock held")
+
+    def test_force_release_breaks_another_owner(self):
+        t = FakeTransport()
+        t.owner = 0xDEADBEEF
+        a = _analyzer(t)
+        a.force_release()
+        self.assertEqual(t.owner, 0)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

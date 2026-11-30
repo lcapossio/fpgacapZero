@@ -367,7 +367,11 @@ module arty_a7_vex_ela_top (
     fcapz_ela_axil #(
         .SAMPLE_W(8), .DEPTH(16),
         .DECIM_EN(1), .EXT_TRIG_EN(1),
-        .AXI_ADDR_W(16)
+        .AXI_ADDR_W(16),
+        // ELA0 carries the advisory ownership lock, so the JTAG host and the
+        // CPU genuinely contend for one core. ELA1 stays LOCK_EN=0, so a single
+        // build shows both the contended core and an unaffected neighbour.
+        .LOCK_EN(1)
     ) u_ela (
         .axi_clk(axi_clk), .axi_rst(axi_rst),
         .s_axi_awaddr(g_awaddr), .s_axi_awvalid(g_awvalid), .s_axi_awready(g_awready),

@@ -261,3 +261,174 @@ async def coherent_reset_no_phantom(dut):
     await h.wait_sample(30)
     assert int(dut.armed_out.value) == 0, "phantom arm after lone axi_rst"
     assert int(dut.irq_out.value) == 0, "phantom irq after lone axi_rst"
+
+
+# ---------------------------------------------------------------------------
+# P4 dual-master contention (LOCK_EN=1 builds only)
+#
+# Two masters cannot be modelled by two BFMs on one AXI4-Lite slave port -- a
+# slave has one port, and in silicon an interconnect is what merges the CPU and
+# the JTAG host onto it. So the model here is two independent client coroutines
+# sharing one AxiLiteMaster: the master serializes individual transactions, and
+# the coroutines interleave at transaction boundaries. That is exactly the
+# hazard: neither client owns the bus for the duration of its capture, and the
+# other one can slip a write in between any two of its writes.
+#
+# The lock's claim is about *operations*, not accesses, so the test that matters
+# is whether an interleaved second client can corrupt the first's capture. Both
+# of these run: the protocol case (both clients claim) and a negative control
+# (neither claims) which must show the corruption actually happens. Without the
+# control, the protocol case could pass because the interleaving never bit.
+
+ADDR_COMPARE_CAPS = 0x00E0
+COMPARE_CAPS_SEAM_LOCK = 1 << 31
+ADDR_LOCK_CAPS = 0xFFF4
+ADDR_LOCK = 0xFFF8
+ADDR_LOCK_REL = 0xFFFC
+LOCK_CAPS_MAGIC = 0x4C4B0001
+
+TOKEN_HOST = 0x4A544147   # "JTAG"
+TOKEN_CPU = 0x43505530    # "CPU0"
+
+
+async def _claim(h, token: int, attempts: int = 8):
+    """Driver-side test-and-set. Returns True if we own it.
+
+    A readback of 0 means the claim has not landed yet, not that we lost, so it
+    retries; only a different non-zero token is a loss.
+    """
+    for _ in range(attempts):
+        await h.write_reg(ADDR_LOCK, token)
+        owner = await h.read_reg(ADDR_LOCK)
+        if owner == token:
+            return True
+        if owner != 0:
+            return False
+    return False
+
+
+@cocotb.test()
+async def lock_caps_present(dut):
+    """A LOCK_EN=1 build must announce itself, or drivers cannot tell it apart
+    from a LOCK_EN=0 build where the LOCK register also reads 0."""
+    h = await setup(dut)
+    assert await h.read_reg(ADDR_COMPARE_CAPS) & COMPARE_CAPS_SEAM_LOCK
+    assert await h.read_reg(ADDR_LOCK_CAPS) == LOCK_CAPS_MAGIC
+    assert await h.read_reg(ADDR_LOCK) == 0, "lock should start free"
+
+
+@cocotb.test()
+async def lock_write_does_not_disturb_config(dut):
+    """Lock writes are consumed by the shim and never reach the core."""
+    h = await setup(dut)
+    h.start_probe_counter()
+    await h.write_reg(ADDR_TRIG_VALUE, 0x5A)
+    await h.write_reg(ADDR_LOCK, TOKEN_HOST)
+    await h.write_reg(ADDR_LOCK, TOKEN_CPU)      # rejected claim, still consumed
+    await h.write_reg(ADDR_LOCK_CAPS, 0xDEAD)    # write to a RO lock register
+    assert await h.read_reg(ADDR_TRIG_VALUE) == 0x5A
+    assert await h.read_reg(ADDR_LOCK) == TOKEN_HOST
+    await h.write_reg(ADDR_LOCK_REL, TOKEN_HOST)
+    assert await h.read_reg(ADDR_LOCK) == 0
+
+
+@cocotb.test()
+async def contending_clients_serialize(dut):
+    """Two interleaved clients that both honour the protocol.
+
+    Each runs a whole capture under one claim. The loser must detect the loss and
+    touch nothing -- not configuration, not CTRL. The winner's trigger value must
+    still be its own when it reads back.
+    """
+    h = await setup(dut)
+    h.start_probe_counter()
+    await h.write_reg(ADDR_TRIG_MODE, 0x1)
+    await h.write_reg(ADDR_TRIG_MASK, 0xFF)
+    await h.write_reg(ADDR_PRETRIG, 2)
+    await h.write_reg(ADDR_POSTTRIG, 4)
+
+    outcomes = []
+
+    async def client(token: int, trig_value: int, label: str):
+        # A losing claimant backs off and retries, which is what a real driver
+        # does -- the lock is not a queue, and giving up on the first loss would
+        # make the "serialize complete operations" claim untestable.
+        losses = 0
+        for _ in range(40):
+            if await _claim(h, token):
+                break
+            losses += 1
+            for _ in range(4):
+                await h.read_reg(ADDR_STATUS)
+        else:
+            outcomes.append((label, "gave-up", None))
+            return
+        # Own the core for the whole operation.
+        await h.write_reg(ADDR_TRIG_VALUE, trig_value)
+        await h.write_reg(ADDR_CTRL, CTRL_RESET)
+        await h.write_reg(ADDR_CTRL, CTRL_ARM)
+        await h.wait_done()
+        seen = await h.read_reg(ADDR_TRIG_VALUE)
+        owner = await h.read_reg(ADDR_LOCK)
+        outcomes.append((label, "won", (seen, owner, losses)))
+        await h.write_reg(ADDR_LOCK_REL, token)
+
+    a = cocotb.start_soon(client(TOKEN_HOST, 0x5A, "host"))
+    b = cocotb.start_soon(client(TOKEN_CPU, 0xA5, "cpu"))
+    await a
+    await b
+
+    won = [o for o in outcomes if o[1] == "won"]
+    assert len(won) == 2, f"both clients should eventually run: {outcomes}"
+    assert any(o[2][2] > 0 for o in won), (
+        "neither client ever lost a claim, so the interleaving never contended"
+        f" and this test is vacuous: {outcomes}"
+    )
+    for label, _, (seen, owner, _losses) in won:
+        expected = 0x5A if label == "host" else 0xA5
+        token = TOKEN_HOST if label == "host" else TOKEN_CPU
+        assert seen == expected, (
+            f"{label} read back trig_value=0x{seen:02x}, expected 0x{expected:02x}"
+            " -- the other client wrote configuration inside our claim"
+        )
+        assert owner == token, f"{label} did not hold the lock through its capture"
+    assert await h.read_reg(ADDR_LOCK) == 0, "lock leaked"
+
+
+@cocotb.test()
+async def unlocked_clients_corrupt_each_other(dut):
+    """Negative control: the same interleaving with NO claims must corrupt.
+
+    If this passes cleanly the protocol test above proves nothing, because the
+    interleaving would never have bitten in the first place. It is also the
+    honest statement of what the lock buys: cooperation, not enforcement -- these
+    clients reach the same seam and nothing in the hardware stops them.
+    """
+    h = await setup(dut)
+    h.start_probe_counter()
+    await h.write_reg(ADDR_TRIG_MODE, 0x1)
+    await h.write_reg(ADDR_TRIG_MASK, 0xFF)
+    await h.write_reg(ADDR_PRETRIG, 2)
+    await h.write_reg(ADDR_POSTTRIG, 4)
+
+    observed = []
+
+    async def client(trig_value: int, label: str):
+        await h.write_reg(ADDR_TRIG_VALUE, trig_value)
+        await h.write_reg(ADDR_CTRL, CTRL_RESET)
+        await h.write_reg(ADDR_CTRL, CTRL_ARM)
+        # No claim, so the other client is free to rewrite TRIG_VALUE here.
+        for _ in range(6):
+            await h.read_reg(ADDR_STATUS)
+        observed.append((label, trig_value, await h.read_reg(ADDR_TRIG_VALUE)))
+
+    a = cocotb.start_soon(client(0x5A, "host"))
+    b = cocotb.start_soon(client(0xA5, "cpu"))
+    await a
+    await b
+
+    corrupted = [o for o in observed if o[1] != o[2]]
+    assert corrupted, (
+        "unlocked clients did not interfere, so the contention test above is"
+        f" vacuous: {observed}"
+    )

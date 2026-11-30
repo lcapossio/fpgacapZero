@@ -60,6 +60,17 @@
 #define FCAPZ_ADDR_STARTUP_ARM  0x00D8u
 #define FCAPZ_ADDR_TRIG_HOLDOFF 0x00DCu
 
+// P4 advisory ownership lock (rtl/fcapz_seam_lock.v). Only present when the
+// bitstream was built with LOCK_EN=1, which sets COMPARE_CAPS bit 31. The
+// registers are the last three words of the aperture; without the lock those
+// are DATA-window words, so CAPS is never trusted on its own.
+#define FCAPZ_COMPARE_CAPS_SEAM_LOCK (1u << 31)
+#define FCAPZ_ADDR_LOCK_CAPS    0xFFF4u
+#define FCAPZ_ADDR_LOCK         0xFFF8u
+#define FCAPZ_ADDR_LOCK_REL     0xFFFCu
+#define FCAPZ_LOCK_CAPS_MAGIC   0x4C4B0001u
+#define FCAPZ_LOCK_FORCE_KEY    0x464F5243u
+
 // ---- Storage-qualification (optional; skipped when mode == 0) ----
 #define FCAPZ_ADDR_SQ_MODE      0x0030u
 #define FCAPZ_ADDR_SQ_VALUE     0x0034u

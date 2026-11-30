@@ -201,6 +201,19 @@ _STREAM_STATUS_CURRENT = 1 << 6  # the state shown is from after the latest arm 
 _STREAM_SEQ_MASK = 0xFF_FFFF
 _ADDR_DATA_BASE = 0x0100
 
+# P4 advisory seam lock (rtl/fcapz_seam_lock.v). Present only when the
+# bitstream was built with LOCK_EN=1, which sets COMPARE_CAPS bit 31: that is
+# how a driver tells "not implemented" from "free". Its registers are the last
+# three words of the 16-bit aperture (every address below the DATA window is
+# taken), so a lock build ends the DATA window at _ADDR_LOCK_CAPS; without the
+# lock those words are ordinary window words and CAPS can read anything.
+_COMPARE_CAPS_SEAM_LOCK = 1 << 31
+_ADDR_LOCK_CAPS = 0xFFF4
+_ADDR_LOCK = 0xFFF8
+_ADDR_LOCK_REL = 0xFFFC
+_LOCK_CAPS_MAGIC = 0x4C4B0001
+_LOCK_FORCE_KEY = 0x464F5243
+
 _STATUS_ARMED = 1 << 0
 _STATUS_TRIGGERED = 1 << 1
 _STATUS_DONE = 1 << 2
@@ -934,6 +947,154 @@ class Analyzer:
             f"still set -- call configure() (startup_arm=False) before force_idle()."
         )
 
+    # ---- P4: advisory ownership lock (rtl/fcapz_seam_lock.v) ----------------
+    #
+    # The lock is ADVISORY. It serializes *cooperating* clients -- a host and an
+    # on-chip CPU that both call these methods -- and nothing else. The seam
+    # carries no master identity and AMD PG247 states SmartConnect IDs cannot
+    # supply one, so an uncooperative driver is not excluded. See
+    # rtl/fcapz_seam_lock.v for the full contract.
+
+    def _lock_read(self, addr: int) -> int:
+        """Read a lock register with the stale-tolerant accessor.
+
+        JTAG reads are stale-first, and the claim readback is the one read where
+        a stale value is actively dangerous: if we held this token earlier, a
+        stale read after a *lost* re-claim shows our own token and we conclude we
+        won -- then write configuration over another owner’s capture. That is
+        precisely the race the lock exists to prevent, so use the same verified
+        accessor force_idle() uses rather than the plain read.
+        """
+        read = getattr(self.transport, "read_reg_verified", self.transport.read_reg)
+        return read(addr) & 0xFFFFFFFF
+
+    def lock_supported(self) -> bool:
+        """True if this bitstream was built with ``LOCK_EN=1``.
+
+        COMPARE_CAPS bit 31 exists precisely so "lock not implemented" is
+        distinguishable from "lock free": without it a claimant could read a
+        free lock as a win. CAPS must read the lock's magic too; on a
+        ``LOCK_EN=0`` build that address is a DATA-window word, so it is never
+        trusted alone.
+        """
+        with self._selected():
+            if not self._lock_read(_ADDR_COMPARE_CAPS) & _COMPARE_CAPS_SEAM_LOCK:
+                return False
+            return self._lock_read(_ADDR_LOCK_CAPS) == _LOCK_CAPS_MAGIC
+
+    def lock_owner(self) -> int:
+        """Current owner token, or 0 if free. Meaningless unless :meth:`lock_supported`."""
+        with self._selected():
+            return self._lock_read(_ADDR_LOCK)
+
+    def claim(
+        self,
+        token: int,
+        *,
+        timeout: float = 1.0,
+        poll_interval: float = 0.01,
+    ) -> None:
+        """Take the advisory lock, or raise.
+
+        The claim is a test-and-set write followed by a readback, and the
+        readback is where the subtlety lives:
+
+        * an exact match on ``token`` means we own it;
+        * a **different non-zero** token means we lost -- another client holds it;
+        * **zero** does NOT mean we lost. It means the claim has not landed yet
+          (the read overtook the write, or the write is still in the adapter).
+          Treating 0 as a loss leaks the lock, so this retries until the timeout.
+
+        Raises:
+            ValueError: if ``token`` is 0, which the RTL reserves for "free".
+            RuntimeError: if the lock is absent (``LOCK_EN=0``) or held by
+                another client when the timeout expires.
+        """
+        token &= 0xFFFFFFFF
+        if token == 0:
+            raise ValueError("claim: token 0 is reserved for 'lock free'")
+        if not self.lock_supported():
+            raise RuntimeError(
+                "claim: this bitstream has no seam lock. Build with LOCK_EN=1 to enable it."
+            )
+        deadline = time.monotonic() + timeout
+        owner = 0
+        while True:
+            with self._selected():
+                self.transport.write_reg(_ADDR_LOCK, token)
+                owner = self._lock_read(_ADDR_LOCK)
+            if owner == token:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(poll_interval)
+        if owner == 0:
+            raise RuntimeError(
+                f"claim: token 0x{token:08x} never landed within {timeout}s "
+                f"(LOCK still reads 0). The write path may be stalled."
+            )
+        raise RuntimeError(
+            f"claim: lock is held by 0x{owner:08x}, not 0x{token:08x}. "
+            f"Another client owns this core; do not touch its registers."
+        )
+
+    def release(self, token: int) -> None:
+        """Release a lock we hold. A non-owner token is ignored by the RTL."""
+        token &= 0xFFFFFFFF
+        with self._selected():
+            self.transport.write_reg(_ADDR_LOCK_REL, token)
+
+    def force_release(self) -> None:
+        """Break the lock regardless of owner.
+
+        This is REVOCATION, not safe takeover: the evicted owner may still have
+        writes in flight and is never told. Any client can do it, so it is not a
+        privilege. Quiesce the previous owner before calling this.
+        """
+        with self._selected():
+            self.transport.write_reg(_ADDR_LOCK_REL, _LOCK_FORCE_KEY)
+
+    @contextmanager
+    def owned(self, token: int, **claim_kwargs):
+        """Hold the lock for a whole capture operation.
+
+        The unit of exclusion is the *operation*, not the register access:
+        configure, force_idle, arm, wait and sample readback must all happen
+        under one claim, or another client can arm between our configure and our
+        arm and we read back its window::
+
+            with a.owned(0x4A544147):
+                a.configure(cfg)
+                a.force_idle()
+                a.arm()
+                result = a.capture()
+        """
+        self.claim(token, **claim_kwargs)
+        try:
+            yield self
+        finally:
+            self.release(token)
+
+    def claim_and_idle(self, token: int, **claim_kwargs) -> None:
+        """Claim the lock and then drive the core to verified idle, or abort.
+
+        Call this AFTER :meth:`configure`, not instead of it: force_idle only
+        settles once configure() has cleared the runtime STARTUP_ARM register, so
+        on a STARTUP_ARM=1 core this raises if called first. :meth:`owned` models
+        the full order (claim, configure, force_idle, arm, capture, release).
+
+        Both steps must succeed before the caller touches capture state. A
+        failed :meth:`force_idle` releases the claim rather than leaving the lock
+        held by a client that is about to give up -- and, unlike the current
+        MicroBlaze firmware, it does **not** arm anyway.
+        """
+        self.claim(token, **claim_kwargs)
+        try:
+            self.force_idle()
+        except Exception:
+            self.release(token)
+            raise
+
     @staticmethod
     def _validate_probes(probes: List[ProbeSpec], sample_width: int) -> None:
         occupied: set[int] = set()
@@ -1315,6 +1476,9 @@ class Analyzer:
             self.transport.data_window_end = _ADDR_DATA_BASE
             return
         end = _ADDR_MGR_VERSION if self._behind_manager() else REG_ADDR_SPACE_END
+        if self._hw_compare_caps & _COMPARE_CAPS_SEAM_LOCK:
+            # The seam lock shadows the last three aperture words.
+            end = min(end, _ADDR_LOCK_CAPS)
         if (
             self._hw_timestamp_w
             and self._config is not None

@@ -133,6 +133,14 @@ The VexRiscv top also builds without Vivado, with the open-source openXC7
 flow; see [`openxc7/README.md`](openxc7/README.md). That bitstream passes the
 same hardware suite.
 
+### AXI-attached ELA and EIO
+
+Build with examples/arty_a7/build_arty_axil.tcl for host control of ELA and
+EIO over the same AXI bus. The interrupt-driven MicroBlaze and VexRiscv
+examples use two ELAs and a host-readable mailbox. Build commands and
+access details are in the
+[AXI attachment guide](../../docs/specs/axi_slave_attach.md).
+
 ## Connect With hw_server
 
 For Xilinx boards, `hw_server` is the most tested path:

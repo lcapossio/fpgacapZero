@@ -50,6 +50,11 @@
 // Bounded spin budgets (memory-mapped polls; generous, just anti-hang).
 #define FORCE_IDLE_ATTEMPTS  3u
 
+// P4: this CPU’s advisory-lock token, and how many claim attempts to spend.
+// A claim readback of 0 means "not landed yet", so the retry budget must be
+// more than 1 even though the CPU’s AXI writes complete in a few cycles.
+#define MB_LOCK_TOKEN        0x43505530u   // "CPU0"
+#define LOCK_CLAIM_SPINS     8u
 #define FORCE_IDLE_SPINS     10000u
 #define IRQ_WAIT_SPINS       2000000u
 
@@ -113,6 +118,17 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
     out->caplen = 0u;
     out->caplen_raw = 0u;
 
+    // P4: on a LOCK_EN=1 build, take the advisory lock for the WHOLE operation
+    // before touching a single configuration register. A failed claim means
+    // another client owns this core, so we abort -- configuring or arming
+    // anyway is exactly the race the lock exists to prevent. On a LOCK_EN=0
+    // build there is no lock and nothing changes.
+    const int have_lock = fcapz_lock_supported(base);
+    if (have_lock && fcapz_lock_claim(base, MB_LOCK_TOKEN, LOCK_CLAIM_SPINS) != 0) {
+        out->result |= FCAPZ_MB_ERR_LOCK_LOST;
+        return;
+    }
+
     fcapz_ela_config cfg;
 
     cfg.pretrigger      = ELA_PRETRIG;
@@ -138,6 +154,9 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
         // and armed anyway, which published a result that looked like a capture.
         out->result |= FCAPZ_MB_ERR_FORCE_IDLE;
         out->status = fcapz_ela_status(base);
+        if (have_lock) {
+            fcapz_lock_release(base, MB_LOCK_TOKEN);
+        }
         return;
     }
 
@@ -176,6 +195,11 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
         out->caplen = ELA_DEPTH;
     }
     fcapz_ela_read_samples(base, samples, out->caplen, SAMPLE_MASK);
+
+    // Release only now: the samples are ours until they are read out.
+    if (have_lock) {
+        fcapz_lock_release(base, MB_LOCK_TOKEN);
+    }
 }
 
 static void publish(uint32_t core_off, uint32_t samples_off,

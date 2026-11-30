@@ -128,6 +128,7 @@ nav:
   - Reference specs:
       - Architecture: specs/architecture.md
       - Register map: specs/register_map.md
+      - AXI attachment: specs/axi_slave_attach.md
       - Transport API: specs/transport_api.md
       - Python API reference: specs/python_api.md
       - Waveform schema: specs/waveform_schema.md

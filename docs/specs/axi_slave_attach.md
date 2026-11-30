@@ -67,3 +67,17 @@ python examples/arty_a7/build_arty_vex_ela.py
 Use examples/arty_a7/hw_mb_capture.py against either bitstream. The VexRiscv
 whole-SoC simulation runs the real firmware, including a test that masks
 interrupt delivery and checks that each capture reports a timeout.
+
+## Advisory CPU and JTAG ownership
+
+Set LOCK_EN=1 on the ELA wrapper to enable the
+[ownership registers](register_map.md#regmap-seam-lock). The C driver and
+Python Analyzer both support claiming a nonzero owner token, checking it,
+and releasing it. Hold the claim from configuration through sample readout.
+The lock coordinates clients that check ownership before configuring or
+arming, so all masters sharing this ELA must follow that protocol.
+
+Both CPU examples enable the lock on ELA0. The contention check in
+examples/arty_a7/hw_lock_contention.py exercises cooperative access from
+the CPU and JTAG. The equivalent simulation uses
+sim/run_cocotb_axil.py with --lock in either HDL.

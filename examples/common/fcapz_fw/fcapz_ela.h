@@ -73,4 +73,32 @@ void fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
                             uint32_t sample_mask);
 
 
+// ---- P4 advisory ownership lock -------------------------------------------
+// Present only in bitstreams built with LOCK_EN=1. ADVISORY: it serializes
+// cooperating clients (this CPU and the JTAG host), and excludes nobody else --
+// the seam carries no master identity. See rtl/fcapz_seam_lock.v.
+//
+// The unit of exclusion is the whole capture operation. Claim before
+// configure(), release after the samples are read; releasing earlier lets the
+// other client arm on top of our configuration.
+
+// 1 when COMPARE_CAPS advertises the lock and LOCK_CAPS has the expected magic.
+int fcapz_lock_supported(uintptr_t base);
+
+// Current owner token, 0 = free.
+uint32_t fcapz_lock_owner(uintptr_t base);
+
+// Test-and-set claim with readback. Returns 0 if we own it, -1 if the lock is
+// absent, the token is 0, another client holds it, or the claim never landed
+// within `spins` attempts. A readback of 0 means "not landed yet", not "lost",
+// so it retries -- treating it as a loss would leak the lock.
+int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins);
+
+// Release a lock we hold. A non-owner token is ignored by the hardware.
+void fcapz_lock_release(uintptr_t base, uint32_t token);
+
+// Break the lock regardless of owner. REVOCATION, not safe takeover: the
+// evicted owner may still have writes in flight and is never told.
+void fcapz_lock_force_release(uintptr_t base);
+
 #endif // FCAPZ_ELA_H

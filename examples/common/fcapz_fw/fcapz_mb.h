@@ -90,4 +90,8 @@
 // fallback would let a broken interrupt path pass as if P2b worked.
 #define FCAPZ_MB_ERR_IRQ_TIMEOUT (1u << 4)
 
+// P4: the CPU could not take the advisory lock, so another client owns the
+// core. The capture is ABORTED -- nothing is configured and nothing is armed.
+#define FCAPZ_MB_ERR_LOCK_LOST   (1u << 5)
+
 #endif // FCAPZ_MB_H

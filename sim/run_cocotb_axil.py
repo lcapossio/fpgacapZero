@@ -32,6 +32,7 @@ VERILOG_SOURCES = [
     RTL / "trig_compare.v",
     RTL / "fcapz_ela.v",
     RTL / "fcapz_axil_regbus.v",
+    RTL / "fcapz_seam_lock.v",
     RTL / "fcapz_ela_axil.v",
 ]
 
@@ -45,6 +46,8 @@ VHDL_SOURCES = [
     RTL / "vhdl" / "core" / "fcapz_ela.vhd",
     RTL / "vhdl" / "core" / "reset_sync.vhd",
     RTL / "vhdl" / "core" / "fcapz_axil_regbus.vhd",
+    # must analyze before the wrapper that instantiates it
+    RTL / "vhdl" / "core" / "fcapz_seam_lock.vhd",
     RTL / "vhdl" / "fcapz_ela_axil.vhd",
 ]
 
@@ -56,6 +59,16 @@ BASE_PARAMETERS = {
     "DECIM_EN": 1,
     "EXT_TRIG_EN": 1,
 }
+
+# P4 dual-master contention. Only meaningful with LOCK_EN=1, so they run in a
+# separate --lock pass and the default parity gate keeps the shipped LOCK_EN=0
+# configuration.
+LOCK_TESTCASES = (
+    "lock_caps_present",
+    "lock_write_does_not_disturb_config",
+    "contending_clients_serialize",
+    "unlocked_clients_corrupt_each_other",
+)
 
 TESTCASES = (
     "identity_registers",
@@ -76,6 +89,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--testcase", action="append", default=[])
     parser.add_argument("--waves", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument(
+        "--lock",
+        action="store_true",
+        help="build with LOCK_EN=1 and run the P4 contention tests instead",
+    )
     parser.add_argument("--clean", action="store_true")
     return parser.parse_args()
 
@@ -98,15 +116,21 @@ def main() -> None:
 
     sim = args.sim or ("icarus" if args.hdl == "verilog" else "ghdl")
     sources = VERILOG_SOURCES if args.hdl == "verilog" else VHDL_SOURCES
-    testcases = tuple(args.testcase) if args.testcase else TESTCASES
-    build_dir = BUILD_ROOT / f"{args.hdl}_{sim}"
+    default_cases = LOCK_TESTCASES if args.lock else TESTCASES
+    testcases = tuple(args.testcase) if args.testcase else default_cases
+    build_dir = BUILD_ROOT / (f"{args.hdl}_{sim}_lock" if args.lock
+                              else f"{args.hdl}_{sim}")
     results_xml = build_dir / "results.xml"
+
+    parameters = dict(BASE_PARAMETERS)
+    if args.lock:
+        parameters["LOCK_EN"] = 1
 
     runner = get_runner(sim)
     runner.build(
         sources=sources,
         includes=[RTL],
-        parameters=BASE_PARAMETERS,
+        parameters=parameters,
         hdl_toplevel="fcapz_ela_axil",
         build_dir=build_dir,
         clean=args.clean,
@@ -129,11 +153,13 @@ def main() -> None:
         verbose=args.verbose,
         extra_env={
             "COCOTB_RESOLVE_X": "ZEROS",
-            **{f"ELA_PARAM_{name}": str(value) for name, value in BASE_PARAMETERS.items()},
+            **{f"ELA_PARAM_{name}": str(value) for name, value in parameters.items()},
         },
     )
     check_results(results_xml)
-    print(f"cocotb AXI-Lite wrapper [{args.hdl}] OK: {build_dir.relative_to(ROOT)}")
+    mode = "LOCK_EN=1 contention" if args.lock else "parity"
+    print(f"cocotb AXI-Lite wrapper [{args.hdl}, {mode}] OK: "
+          f"{build_dir.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

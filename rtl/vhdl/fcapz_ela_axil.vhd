@@ -29,7 +29,10 @@ entity fcapz_ela_axil is
         REL_COMPARE      : natural  := 0;
         DUAL_COMPARE     : natural  := 1;
         USER1_DATA_EN    : natural  := 1;
-        AXI_ADDR_W       : positive := 16
+        AXI_ADDR_W       : positive := 16;
+        -- P4: advisory ownership lock on the seam. 0 = absent and fully
+        -- transparent (the default, so existing builds are unchanged).
+        LOCK_EN          : natural  := 0
     );
     port (
         -- AXI4-Lite control interface
@@ -80,6 +83,14 @@ architecture rtl of fcapz_ela_axil is
     signal reg_wdata : std_logic_vector(31 downto 0);
     signal reg_rdata : std_logic_vector(31 downto 0);
 
+    -- Core-side seam, downstream of the optional ownership lock.
+    signal core_wr_en : std_logic;
+    signal core_rd_en : std_logic;
+    signal core_addr  : std_logic_vector(15 downto 0);
+    signal core_wdata : std_logic_vector(31 downto 0);
+    signal core_rdata : std_logic_vector(31 downto 0);
+    signal lock_owner_open : std_logic_vector(31 downto 0);
+
     -- Burst/sample-readback tie-offs (P0: control aperture only).
     signal tie_burst_addr : std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0) := (others => '0');
 
@@ -95,6 +106,7 @@ begin
         port map (clk => sample_clk, arst => arst_common, srst => samp_rst);
 
     u_regbus : entity work.fcapz_axil_regbus
+        -- EXTRA_RD_WAIT / SEAM_RD_PIPE: see rtl/fcapz_ela_axil.v.
         generic map (ADDR_W => AXI_ADDR_W, EXTRA_RD_WAIT => 1)
         port map (
             axi_clk => axi_clk, axi_rst => seam_rst,
@@ -107,6 +119,19 @@ begin
             reg_wdata => reg_wdata, reg_rdata => reg_rdata
         );
 
+    -- P4: advisory ownership lock (transparent when LOCK_EN=0). Upstream of the
+    -- core so lock writes are consumed before the core sees them.
+    u_lock : entity work.fcapz_seam_lock
+        generic map (LOCK_EN => LOCK_EN)
+        port map (
+            clk => axi_clk, rst => seam_rst,
+            u_wr_en => reg_wr_en, u_rd_en => reg_rd_en, u_addr => reg_addr,
+            u_wdata => reg_wdata, u_rdata => reg_rdata,
+            d_wr_en => core_wr_en, d_rd_en => core_rd_en, d_addr => core_addr,
+            d_wdata => core_wdata, d_rdata => core_rdata,
+            lock_owner => lock_owner_open
+        );
+
     u_ela : entity work.fcapz_ela
         generic map (
             SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
@@ -117,7 +142,8 @@ begin
             PROBE_MUX_W => PROBE_MUX_W, STARTUP_ARM => STARTUP_ARM,
             DEFAULT_TRIG_EXT => DEFAULT_TRIG_EXT,
             REL_COMPARE => REL_COMPARE, DUAL_COMPARE => DUAL_COMPARE,
-            USER1_DATA_EN => USER1_DATA_EN, SEAM_RD_PIPE => 1
+            USER1_DATA_EN => USER1_DATA_EN,
+            SEAM_RD_PIPE => 1
         )
         port map (
             sample_clk => sample_clk, sample_rst => samp_rst,
@@ -125,8 +151,8 @@ begin
             trigger_in => trigger_in, trigger_out => trigger_out, armed_out => armed_out,
             done_out => irq_out,
             jtag_clk => axi_clk, jtag_rst => seam_rst,
-            jtag_wr_en => reg_wr_en, jtag_rd_en => reg_rd_en,
-            jtag_addr => reg_addr, jtag_wdata => reg_wdata, jtag_rdata => reg_rdata,
+            jtag_wr_en => core_wr_en, jtag_rd_en => core_rd_en,
+            jtag_addr => core_addr, jtag_wdata => core_wdata, jtag_rdata => core_rdata,
             burst_rd_addr => tie_burst_addr, burst_rd_active => '0',
             burst_rd_data => open, burst_rd_ts_data => open,
             burst_start => open, burst_timestamp => open, burst_start_ptr => open

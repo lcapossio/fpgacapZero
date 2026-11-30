@@ -71,13 +71,34 @@ in that bridge’s section.
 | `0x00D4` | TRIG_DELAY | RW | Post-trigger delay in sample-clock cycles (0..65535). When non-zero, the committed trigger sample shifts N cycles after the trigger event. |
 | `0x00D8` | STARTUP_ARM | RW | Bit 0. When set, RESET leaves the core armed instead of idle. `STARTUP_ARM=1` in RTL changes this register's power-up default. |
 | `0x00DC` | TRIG_HOLDOFF | RW | Trigger holdoff in sample-clock cycles (0..65535). Trigger hits are ignored for N cycles after ARM and after segmented auto-rearm. |
-| `0x00E0` | COMPARE_CAPS | RO | Compare capability bitmask. Bits 0-8 report compare modes. Bit 16 reports comparator B / dual-combine support when bit 17 is set. Bit 17 marks the extended capability schema; older bitstreams omit bit 17 and should be treated as dual-compare capable. Bit 18 reports full-width comparator A (`WIDE_TRIG`, the `WIDE_SEL`/`WIDE_DATA` window). Bit 19 is always set: the timestamp window base is decoded at full width. Cores without it decode a base at or past `0x10000` at its low 16 bits, so hosts stop DATA window reads at that alias on them. Bit 20 reports `DATA_OFFSET` (set when `USER1_DATA_EN=1`). Bit 21 reports `CAPTURE_GEN`; a core with bit 21 always reports bit 20, so bit 21 without bit 20 means the core has no DATA window and hosts refuse window reads of it. Bit 22 is always set: `SQ_MODE` holds the compare mode plus one. Bit 23 reports continuous capture (the `STREAM_*` registers; set when `NUM_SEGMENTS > 1`). |
+| `0x00E0` | COMPARE_CAPS | RO | Compare capability bitmask. Bits 0-8 report compare modes. Bit 16 reports comparator B / dual-combine support when bit 17 is set. Bit 17 marks the extended capability schema; older bitstreams omit bit 17 and should be treated as dual-compare capable. Bit 18 reports full-width comparator A (`WIDE_TRIG`, the `WIDE_SEL`/`WIDE_DATA` window). Bit 19 is always set: the timestamp window base is decoded at full width. Cores without it decode a base at or past `0x10000` at its low 16 bits, so hosts stop DATA window reads at that alias on them. Bit 20 reports `DATA_OFFSET` (set when `USER1_DATA_EN=1`). Bit 21 reports `CAPTURE_GEN`; a core with bit 21 always reports bit 20, so bit 21 without bit 20 means the core has no DATA window and hosts refuse window reads of it. Bit 22 is always set: `SQ_MODE` holds the compare mode plus one. Bit 23 reports continuous capture (the `STREAM_*` registers; set when `NUM_SEGMENTS > 1`). Bit 31 is never set by the core: the [advisory seam lock](#regmap-seam-lock) ORs it in when it is present. |
 | `0x00E4` | WIDE_SEL | RW | `WIDE_TRIG` only. Selects the target for the next `WIDE_DATA` write: `[0]` = mask (1) vs value (0), `[7:4]` = 32-bit word index. |
 | `0x00F0` | WIDE_DATA | WO | `WIDE_TRIG` only. Loads the 32-bit word selected by `WIDE_SEL` into comparator A's value/mask, letting the host program the comparator across the full `SAMPLE_W` (word 0 also aliases `TRIG_VALUE`/`TRIG_MASK`). |
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
 | `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset: each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the first follows a counted reset, and the second fill the segments of one capture. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
 | `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. Bit 6 follows `CTRL` writes only: after a reset with `STARTUP_ARM` set it can show the reset's state before the automatic re-arm's. |
 | `0x0100 + word*4` | DATA | RO | USER1 sample data window. Present when `USER1_DATA_EN=1`; minimal USER2-only builds may disable this slow fallback window and return zero. The host raises `DataWindowError` instead of reading it on a core that reports none (`COMPARE_CAPS` bit 21 without bit 20); older cores cannot say. |
+
+<a id="regmap-seam-lock"></a>
+### Advisory seam lock (`LOCK_EN=1`)
+
+`fcapz_ela_axil` built with `LOCK_EN=1` puts `rtl/fcapz_seam_lock.v` between
+the bus and the core. Every address below the DATA window is taken, so its
+three registers are the last three words of the aperture. They shadow DATA
+window words there, and hosts end DATA window reads at `0xFFF4` on a lock
+build.
+
+| Address | Name | Access | Description |
+|---------|------|--------|-------------|
+| `0xFFF4` | LOCK_CAPS | RO | `0x4C4B0001`: the lock's magic and version. |
+| `0xFFF8` | LOCK | RW | Read: owner token, 0 = free. Write a non-zero token to claim; the write is ignored while someone else owns the lock. |
+| `0xFFFC` | LOCK_REL | WO | Write the owner's token to release, or `0x464F5243` ("FORC") to revoke whoever holds it. Reads 0. |
+
+A lock build reads back `COMPARE_CAPS` with bit 31 set; that bit, not
+`LOCK_CAPS`, is how a driver tells "no lock" from "free", since without the
+lock `0xFFF4` is an ordinary DATA window word. Writes to the three addresses
+never reach the core. The lock is advisory: it does not block a master that
+ignores it.
 
 <a id="regmap-seq-cfg"></a>
 ### SEQ_STAGE_N_CFG encoding

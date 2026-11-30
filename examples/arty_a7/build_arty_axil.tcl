@@ -40,6 +40,7 @@ set src_list [list \
     $root/rtl/trig_compare.v \
     $root/rtl/fcapz_ela.v \
     $root/rtl/fcapz_axil_regbus.v \
+    $root/rtl/fcapz_seam_lock.v \
     $root/rtl/fcapz_ela_axil.v \
     $root/rtl/fcapz_eio.v \
     $root/rtl/fcapz_eio_axil.v \

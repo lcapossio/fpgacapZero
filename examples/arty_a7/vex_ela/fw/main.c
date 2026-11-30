@@ -4,12 +4,12 @@
 // VexRiscv firmware for the Arty A7 fpgacapZero ELA example: a second, fully
 // vendor-neutral CPU running the SAME capture contract the MicroBlaze build
 // runs. On each host request it drives a full capture on each of two ELAs over
-// its AXI data bus: configure, force idle, arm, wait for the completion
-// interrupt and read samples. It deposits the results in a shared mailbox
-// that the host reads over JTAG.
+// its AXI data bus -- claim the lock -> configure -> force_idle -> arm -> wait
+// for the completion interrupt -> read samples -> release -- then deposits the
+// results in a shared mailbox the host reads back over JTAG.
 //
 // The mailbox layout, the register map (ELA0 @0x4000_0000, mailbox @0x4001_0000,
-// ELA1 @0x4003_0000), and the error bits are
+// ELA1 @0x4003_0000), the error bits and the advisory-lock token are
 // BYTE-FOR-BYTE those of the MicroBlaze build, so the same host tests run
 // against either bitstream. That is the point: it shows the ELA's CPU contract
 // is a property of the core, not of one vendor's soft CPU.
@@ -44,6 +44,9 @@
 //     precondition the force_idle-before-arm sequence exists to survive. Its
 //     STATUS is sampled at boot, before anything is configured, and published
 //     as BOOT_STATUS1 so the host can confirm the precondition really existed.
+//   * Advisory lock: core 0 is LOCK_EN=1, so this CPU and the JTAG host
+//     contend for one core. A failed claim ABORTS the capture (ERR_LOCK_LOST)
+//     rather than configuring anyway, which is the race the lock prevents.
 //
 // The ELAs are fed a free-running 8-bit counter on probe_in, so a value-match
 // trigger captures a contiguous counter run: with pretrig=2 / posttrig=3 the
@@ -55,9 +58,9 @@
 #include "fcapz_ela_regs.h"
 #include "fcapz_mb.h"
 
-#define ELA_BASE   0x40000000u   // STARTUP_ARM=0
+#define ELA_BASE   0x40000000u   // STARTUP_ARM=0, LOCK_EN=1
 #define MB_BASE    0x40010000u
-#define ELA2_BASE  0x40030000u   // STARTUP_ARM=1 (boots armed)
+#define ELA2_BASE  0x40030000u   // STARTUP_ARM=1 (boots armed), LOCK_EN=0
 // 0x4002_0000 is the MicroBlaze build's axi_intc slot. This design needs no
 // interrupt controller on the bus (the CSRs below do its job), so the demux
 // decodes that select to DECERR -- the hole is kept rather than re-used, so the
@@ -89,6 +92,11 @@
 #define WAIT_DONE_SPINS      200000u
 #endif
 
+// This CPU's advisory-lock token. Kept identical to the MicroBlaze build's so
+// hw_lock_contention.py's expectations hold against either bitstream. A claim
+// readback of 0 means "not landed yet", so the retry budget must exceed 1.
+#define CPU_LOCK_TOKEN       0x43505530u   // "CPU0"
+#define LOCK_CLAIM_SPINS     8u
 
 // ---- interrupt CSRs ----------------------------------------------------------
 // VexRiscv (LiteX build): 0xBC0 is the per-line mask, 0xFC0 reads the lines
@@ -198,6 +206,17 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
     out->caplen = 0u;
     out->caplen_raw = 0u;
 
+    // On a LOCK_EN=1 build, take the advisory lock for the WHOLE operation
+    // before touching a single configuration register. A failed claim means
+    // another client owns this core, so we abort -- configuring or arming
+    // anyway is exactly the race the lock exists to prevent. On a LOCK_EN=0
+    // build there is no lock and nothing changes.
+    const int have_lock = fcapz_lock_supported(base);
+    if (have_lock && fcapz_lock_claim(base, CPU_LOCK_TOKEN, LOCK_CLAIM_SPINS) != 0) {
+        out->result |= FCAPZ_MB_ERR_LOCK_LOST;
+        return;
+    }
+
     fcapz_ela_config cfg;
 
     cfg.pretrigger      = ELA_PRETRIG;
@@ -223,6 +242,9 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
         // result that merely looked like a capture.
         out->result |= FCAPZ_MB_ERR_FORCE_IDLE;
         out->status = fcapz_ela_status(base);
+        if (have_lock) {
+            fcapz_lock_release(base, CPU_LOCK_TOKEN);
+        }
         return;
     }
 
@@ -263,6 +285,11 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
         out->caplen = ELA_DEPTH;
     }
     fcapz_ela_read_samples(base, samples, out->caplen, SAMPLE_MASK);
+
+    // Release only now: the samples are ours until they are read out.
+    if (have_lock) {
+        fcapz_lock_release(base, CPU_LOCK_TOKEN);
+    }
 }
 
 static void publish(uint32_t core_off, uint32_t samples_off,

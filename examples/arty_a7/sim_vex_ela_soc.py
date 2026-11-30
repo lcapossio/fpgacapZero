@@ -41,6 +41,7 @@ SOURCES = [
     RTL / "dff_reg_sync.v",
     RTL / "fcapz_ela.v",
     RTL / "fcapz_axil_regbus.v",
+    RTL / "fcapz_seam_lock.v",
     RTL / "fcapz_ela_axil.v",
     RTL / "fcapz_axi_interconnect.v",
     EXAMPLE_DIR / "arty_a7_axi_route.v",

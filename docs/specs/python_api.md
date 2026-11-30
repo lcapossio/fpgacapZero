@@ -215,6 +215,109 @@ it and should use `reset`/`arm` directly.
 - `RuntimeError`: if the core is still busy after `max_resets` resets (e.g. `STARTUP_ARM` is still enabled because `configure` was not called first).
 - `CommandPendingError`: (a `RuntimeError`) if a previous ARM / RESET has not reached the sample clock within `timeout` (at most `_CTRL_CMD_SETTLE_S`); no further reset is written.
 
+#### `Analyzer.lock_supported`
+
+```python
+lock_supported() -> bool
+```
+
+True if this bitstream was built with `LOCK_EN=1`.
+
+COMPARE_CAPS bit 31 exists precisely so "lock not implemented" is
+distinguishable from "lock free": without it a claimant could read a
+free lock as a win. CAPS must read the lock's magic too; on a
+`LOCK_EN=0` build that address is a DATA-window word, so it is never
+trusted alone.
+
+#### `Analyzer.lock_owner`
+
+```python
+lock_owner() -> int
+```
+
+Current owner token, or 0 if free. Meaningless unless `lock_supported`.
+
+#### `Analyzer.claim`
+
+```python
+claim(token: int, *, timeout: float = 1.0, poll_interval: float = 0.01) -> None
+```
+
+Take the advisory lock, or raise.
+
+The claim is a test-and-set write followed by a readback, and the
+readback is where the subtlety lives:
+
+* an exact match on `token` means we own it;
+* a **different non-zero** token means we lost -- another client holds it;
+* **zero** does NOT mean we lost. It means the claim has not landed yet
+  (the read overtook the write, or the write is still in the adapter).
+  Treating 0 as a loss leaks the lock, so this retries until the timeout.
+
+**Raises:**
+
+- `ValueError`: if `token` is 0, which the RTL reserves for "free".
+- `RuntimeError`: if the lock is absent (`LOCK_EN=0`) or held by another client when the timeout expires.
+
+#### `Analyzer.release`
+
+```python
+release(token: int) -> None
+```
+
+Release a lock we hold. A non-owner token is ignored by the RTL.
+
+#### `Analyzer.force_release`
+
+```python
+force_release() -> None
+```
+
+Break the lock regardless of owner.
+
+This is REVOCATION, not safe takeover: the evicted owner may still have
+writes in flight and is never told. Any client can do it, so it is not a
+privilege. Quiesce the previous owner before calling this.
+
+#### `Analyzer.owned`
+
+```python
+owned(token: int, **claim_kwargs)
+```
+
+Hold the lock for a whole capture operation.
+
+The unit of exclusion is the *operation*, not the register access:
+configure, force_idle, arm, wait and sample readback must all happen
+under one claim, or another client can arm between our configure and our
+arm and we read back its window:
+
+```text
+with a.owned(0x4A544147):
+    a.configure(cfg)
+    a.force_idle()
+    a.arm()
+    result = a.capture()
+```
+
+#### `Analyzer.claim_and_idle`
+
+```python
+claim_and_idle(token: int, **claim_kwargs) -> None
+```
+
+Claim the lock and then drive the core to verified idle, or abort.
+
+Call this AFTER `configure`, not instead of it: force_idle only
+settles once configure() has cleared the runtime STARTUP_ARM register, so
+on a STARTUP_ARM=1 core this raises if called first. `owned` models
+the full order (claim, configure, force_idle, arm, capture, release).
+
+Both steps must succeed before the caller touches capture state. A
+failed `force_idle` releases the claim rather than leaving the lock
+held by a client that is about to give up -- and, unlike the current
+MicroBlaze firmware, it does **not** arm anyway.
+
 #### `Analyzer.configure`
 
 ```python

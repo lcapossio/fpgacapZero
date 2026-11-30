@@ -9,6 +9,13 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **AXI-attached ELA and EIO.** Verilog and VHDL AXI4-Lite wrappers
+  expose both register maps, with AXI4 burst sample reads and a completion
+  interrupt for the ELA. Python can reach either core through
+  AxiAnalyzerTransport. The Arty A7 examples include interrupt-driven
+  MicroBlaze and VexRiscv capture and an optional advisory lock for
+  cooperating CPU and JTAG clients.
+
 - **DE0-Nano and Arty S7-25 examples** (contributed in #85).  ELA + EIO
   reference designs with build scripts and hardware tests for the Terasic
   DE0-Nano (Cyclone IV E, Quartus II 13.1, USB-Blaster) and the Digilent

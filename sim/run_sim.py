@@ -234,6 +234,25 @@ TESTBENCHES = {
             ROOT / "examples" / "arty_a7" / "fcapz_axi_mailbox.v",
         ],
     ),
+    "fcapz_ela_axil_lock": (
+        TB / "fcapz_ela_axil_lock_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_seam_lock.v",
+            RTL / "fcapz_ela_axil.v",
+        ],
+    ),
+    # P4: advisory ownership lock on the seam, both LOCK_EN branches.
+    "fcapz_seam_lock": (
+        TB / "fcapz_seam_lock_tb.sv",
+        [
+            RTL / "fcapz_seam_lock.v",
+        ],
+    ),
     "fcapz_ela_axil": (
         TB / "fcapz_ela_axil_tb.sv",
         [
@@ -242,6 +261,7 @@ TESTBENCHES = {
             RTL / "dpram.v",
             RTL / "trig_compare.v",
             RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_seam_lock.v",
             RTL / "fcapz_ela_axil.v",
         ],
     ),
@@ -252,6 +272,8 @@ DEFAULT_TESTBENCHES = [
     "fcapz_eio_axil",
     "arty_a7_axi_route",
     "fcapz_axi_guard",
+    "fcapz_seam_lock",
+    "fcapz_ela_axil_lock",
     "fcapz_axil_regbus_slots",
     "fcapz_ela_axil",
     "trig_compare",
