@@ -40,8 +40,8 @@ module fcapz_ela_axil_tb;
     reg  [15:0] s_axi_awaddr;  reg s_axi_awvalid;  wire s_axi_awready;
     reg  [31:0] s_axi_wdata;   reg [3:0] s_axi_wstrb; reg s_axi_wvalid; wire s_axi_wready;
     wire [1:0]  s_axi_bresp;   wire s_axi_bvalid;   reg  s_axi_bready;
-    reg  [15:0] s_axi_araddr;  reg s_axi_arvalid;  wire s_axi_arready;
-    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rvalid; reg s_axi_rready;
+    reg  [15:0] s_axi_araddr;  reg [7:0] s_axi_arlen; reg s_axi_arvalid;  wire s_axi_arready;
+    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rlast; wire s_axi_rvalid; reg s_axi_rready;
 
     wire trigger_out, armed_out, irq_out;
 
@@ -52,8 +52,8 @@ module fcapz_ela_axil_tb;
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bresp(s_axi_bresp), .s_axi_bvalid(s_axi_bvalid), .s_axi_bready(s_axi_bready),
-        .s_axi_araddr(s_axi_araddr), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
-        .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
+        .s_axi_araddr(s_axi_araddr), .s_axi_arlen(s_axi_arlen), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
+        .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rlast(s_axi_rlast), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in({SAMPLE_W{1'b0}}),
         .trigger_in(1'b0), .trigger_out(trigger_out), .armed_out(armed_out),
@@ -78,7 +78,7 @@ module fcapz_ela_axil_tb;
     task axi_read(input [15:0] addr, output [31:0] data);
         begin
             @(posedge axi_clk); #1;
-            s_axi_araddr = addr; s_axi_arvalid = 1'b1; s_axi_rready = 1'b1;
+            s_axi_araddr = addr; s_axi_arlen = 8'd0; s_axi_arvalid = 1'b1; s_axi_rready = 1'b1;
             wait (s_axi_arready);
             @(posedge axi_clk); #1;
             s_axi_arvalid = 1'b0;
@@ -99,7 +99,7 @@ module fcapz_ela_axil_tb;
     integer i;
     initial begin
         s_axi_awvalid=0; s_axi_wvalid=0; s_axi_bready=0; s_axi_arvalid=0; s_axi_rready=0;
-        s_axi_wstrb=4'hF; s_axi_awaddr=0; s_axi_wdata=0; s_axi_araddr=0;
+        s_axi_wstrb=4'hF; s_axi_awaddr=0; s_axi_wdata=0; s_axi_araddr=0; s_axi_arlen=0;
         repeat (6) @(posedge axi_clk);
         axi_rst = 1'b0; sample_rst = 1'b0;
         repeat (4) @(posedge axi_clk);

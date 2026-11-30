@@ -212,6 +212,13 @@ TARGETS: tuple[CocotbTarget, ...] = (
                                  "INPUT_PIPE": 1, "REL_COMPARE": 1},
                  ("narrow_comparators_ignore_upper_bits",
                   "value_mask_registers_read_back_32_bits")),
+    # 3-, 5- and 7-word samples: the data window divides by a constant that is
+    # not a power of two; 1- and 2-word timestamps for the timestamp window.
+    CocotbTarget("datawin96", {"SAMPLE_W": 96, "DEPTH": 16, "TIMESTAMP_W": 48},
+                 ("data_window_sweep",)),
+    CocotbTarget("datawin160", {"SAMPLE_W": 160, "DEPTH": 16, "TIMESTAMP_W": 32},
+                 ("data_window_sweep",)),
+    CocotbTarget("datawin224", {"SAMPLE_W": 224, "DEPTH": 8}, ("data_window_sweep",)),
     # 256 x 2048: the timestamp window base (0x10100) is past 0xFFFF.
     CocotbTarget("deep_wide_timestamp", {"SAMPLE_W": 256, "DEPTH": 2048, "TIMESTAMP_W": 32},
                  ("deep_timestamp_base_does_not_alias_data",

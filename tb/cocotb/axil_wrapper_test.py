@@ -69,6 +69,7 @@ class AxilHarness:
         self.dut.sample_rst.value = 1
         self.dut.probe_in.value = 0
         self.dut.trigger_in.value = 0
+        self.dut.s_axi_arlen.value = 0  # AXI-Lite BFM issues single-beat reads.
 
         self.master = AxiLiteMaster(
             AxiLiteBus.from_prefix(self.dut, "s_axi"),

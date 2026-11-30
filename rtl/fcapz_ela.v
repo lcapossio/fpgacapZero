@@ -22,12 +22,11 @@
 //   NUM_SEGMENTS - number of capture segments (1 = single capture, >1 = segmented)
 //   REL_COMPARE  - 1 enables relational trigger modes (<, >, <=, >=)
 //   RLE_W        - run-length capture count width (0 = off, 1..16)
-//
-// When NUM_CHANNELS=1, probe_in width is unchanged (backward compatible).
-// All optional features are gated by parameters. The smallest core uses:
-//   TRIG_STAGES=1, STOR_QUAL=0, DECIM_EN=0, EXT_TRIG_EN=0,
-//   TIMESTAMP_W=0, NUM_SEGMENTS=1
-// and all extra logic optimizes away in synthesis.
+//   SEAM_RD_PIPE - 1 registers the DATA window address decode, so a window
+//                  read answers on jtag_rdata three seam cycles after
+//                  jtag_rd_en instead of two (register reads are unchanged).
+//                  For front ends that clock the seam fast and can wait the
+//                  extra cycle (fcapz_ela_axil); a JTAG front end cannot.
 
 module fcapz_ela #(
     parameter SAMPLE_W    = 32,
@@ -51,11 +50,12 @@ module fcapz_ela #(
                                     // (upper bits masked to 0); 1=make comparator A
                                     // programmable across the full SAMPLE_W via the
                                     // WIDE_SEL/WIDE_DATA indexed-word window.
-    parameter READBACK_RAM = 1      // 1=keep the readback-only upper bits of the
+    parameter READBACK_RAM = 1,     // 1=keep the readback-only upper bits of the
                                     // value/mask registers (SAMPLE_W < 32) in a small
                                     // inferred RAM (with the sequencer); 0=in flops.
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
+    parameter SEAM_RD_PIPE = 0      // 1=DATA window reads answer one seam cycle later
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -291,6 +291,39 @@ module fcapz_ela #(
     localparam DATA_WINDOW_WORDS = DEPTH * WORDS_PER_SAMPLE
                                  + (HAS_AUX ? DEPTH * AUX_WORDS_SAFE : 0);
 
+    // DATA-window division by a constant word count d. A divider for a d that
+    // is not a power of two (96-bit samples: d = 3) is a long carry chain that
+    // does not fit a fast seam clock. For a word index w < n,
+    // q = (w * M) >> K with M = ceil(2^K / d) is exact when
+    // (n - 1) * (d*M - 2^K) < 2^K; dw_div_k returns the smallest such K
+    // (at most 30). A power of two gives M = 1, a plain shift.
+    function integer dw_div_k;
+        input integer d;
+        input integer n;
+        integer k, p, m;
+        begin
+            dw_div_k = 30;
+            for (k = 30; k >= 0; k = k - 1) begin
+                p = 1 << k;
+                m = p / d + ((p % d) != 0);
+                if ((n - 1) * (d * m - p) < p)
+                    dw_div_k = k;
+            end
+        end
+    endfunction
+
+    // Words in each sub-window; a word index at or past one is out of bounds.
+    localparam integer DW_S_WORDS = DEPTH * WORDS_PER_SAMPLE;
+    localparam integer DW_T_WORDS = DEPTH * AUX_WORDS_SAFE;
+    localparam integer DW_MAX_WORDS = (DW_S_WORDS > DW_T_WORDS) ? DW_S_WORDS : DW_T_WORDS;
+    localparam integer DW_IDX_W = $clog2(DW_MAX_WORDS);
+    localparam integer DW_S_K = dw_div_k(WORDS_PER_SAMPLE, DW_S_WORDS);
+    localparam [28:0]  DW_S_M = (1 << DW_S_K) / WORDS_PER_SAMPLE
+                              + (((1 << DW_S_K) % WORDS_PER_SAMPLE) != 0);
+    localparam integer DW_T_K = dw_div_k(AUX_WORDS_SAFE, DW_T_WORDS);
+    localparam [28:0]  DW_T_M = (1 << DW_T_K) / AUX_WORDS_SAFE
+                              + (((1 << DW_T_K) % AUX_WORDS_SAFE) != 0);
+
     // Probe mux derived params
     localparam PROBE_MUX_SLICES = (PROBE_MUX_W > 0) ? (PROBE_MUX_W / SAMPLE_W) : 0;
 
@@ -432,8 +465,12 @@ module fcapz_ela #(
     // ---- CDC sync registers ------------------------------------------------
     // sync1 -> sync2 synchronize the toggles.  A toggle reaching sync2 stages
     // the settings (cfg_stage_en); sync3 ^ sync4 then pulses with them in place.
-    reg arm_toggle_sync1, arm_toggle_sync2, arm_toggle_sync3, arm_toggle_sync4;
-    reg reset_toggle_sync1, reset_toggle_sync2, reset_toggle_sync3, reset_toggle_sync4;
+    (* ASYNC_REG = "TRUE" *) reg arm_toggle_sync1;
+    (* ASYNC_REG = "TRUE" *) reg arm_toggle_sync2;
+    reg arm_toggle_sync3, arm_toggle_sync4;
+    (* ASYNC_REG = "TRUE" *) reg reset_toggle_sync1;
+    (* ASYNC_REG = "TRUE" *) reg reset_toggle_sync2;
+    reg reset_toggle_sync3, reset_toggle_sync4;
     reg reset_toggle_sync5;  // reset taken, incl. its startup arm (STATUS[4])
 
     // Settings snapshot on ARM / RESET (*_hold, jtag_clk) and its sample_clk
@@ -506,6 +543,17 @@ module fcapz_ela #(
 
     // ---- Sample-domain state -----------------------------------------------
     reg armed, triggered, done, overflow;
+    // 2-flop CDC of the polled status bits into the seam domain. `done`
+    // already crosses coherently via the rb_meta snapshot (rb_done_jtag);
+    // armed/triggered/overflow would otherwise be read raw in the readback
+    // mux, and a host on an unrelated seam clock (AXI) could sample a value
+    // mid-transition. Synchronize them and read the *_sync2 copies.
+    (* ASYNC_REG = "TRUE" *) reg armed_sync1;
+    reg armed_sync2;
+    (* ASYNC_REG = "TRUE" *) reg triggered_sync1;
+    reg triggered_sync2;
+    (* ASYNC_REG = "TRUE" *) reg overflow_sync1;
+    reg overflow_sync2;
     reg [LEN_W-1:0]  pretrig_len, posttrig_len;
     reg [3:0] trig_cmp_mode_a, trig_cmp_mode_b;
     reg [1:0] trig_combine;
@@ -573,7 +621,6 @@ module fcapz_ela #(
     reg trigger_out_r;
     assign trigger_out = HAS_EXT_TRIG ? trigger_out_r : 1'b0;
     assign armed_out = armed;
-    assign done_out  = rb_done_jtag;   // level, seam-clock domain (see port decl)
 
     // Phase 4: segmented memory state
     reg [SEG_IDX_W-1:0] cur_segment;
@@ -609,6 +656,7 @@ module fcapz_ela #(
     reg [PTR_W-1:0]    rb_seg_start_ptr_jtag [0:NUM_SEGMENTS-1];
     reg [LEN_W-1:0]    rb_seg_len_jtag [0:NUM_SEGMENTS-1];
     reg                rb_done_jtag;
+    assign done_out = rb_done_jtag;   // level, seam-clock domain (see port decl)
 
     // ---- Continuous capture: segment ring ----------------------------------
     // With STREAM_CTRL[0] set at ARM, a segmented capture does not stop after
@@ -755,14 +803,12 @@ module fcapz_ela #(
 
     // DATA-window Port-B readback (jtag_clk domain)
     wire datawin_req_now;
-    reg                 datawin_is_ts_comb;
-    reg                 datawin_oob_comb;
-    reg [PTR_W-1:0]     datawin_mem_addr_comb;
-    reg [31:0]          datawin_chunk_comb;
-    reg [31:0]          datawin_word_index_comb;
-    reg [31:0]          datawin_sample_index_comb;
-    reg [PTR_W-1:0]     datawin_start_ptr_comb;
-    reg [PTR_W-1:0]     datawin_seg_base_comb;
+    wire                datawin_is_ts;
+    wire                datawin_oob;
+    wire [PTR_W-1:0]    datawin_mem_addr;
+    wire [31:0]         datawin_chunk;
+    wire [31:0]         datawin_word_index;
+    wire [31:0]         datawin_sample_index;
     reg                 datawin_reply_q;
     reg                 datawin_oob_q;
     reg                 datawin_is_ts_q;
@@ -1062,37 +1108,79 @@ module fcapz_ela #(
         end
     endgenerate
 
-    always @(*) begin
-        datawin_is_ts_comb = HAS_AUX && (datawin_addr >= ADDR_TS_DATA_BASE);
-        datawin_oob_comb = 1'b0;
-        datawin_mem_addr_comb = {PTR_W{1'b0}};
-        datawin_chunk_comb = 32'h0;
-        datawin_word_index_comb = 32'h0;
-        datawin_sample_index_comb = 32'h0;
-        datawin_start_ptr_comb = datawin_start_ptr_w;
-        datawin_seg_base_comb = datawin_seg_base_w;
+    // Linear word index within the DATA window (or the aux sub-window after
+    // it), the entry it falls in, and the chunk within a wide (>32b) entry.
+    //
+    // The division by the constant word count uses a multiply (see
+    // dw_div_k): a divider for a count that is not a power of two (96-bit
+    // samples: 3 words) is a long carry chain that does not fit a fast seam
+    // clock. The multiply is exact for every word index inside the
+    // sub-window; an index past it (DATA_OFFSET or a high address can reach
+    // there in the aux window) is out of bounds by itself, so an inexact
+    // quotient there is never used.
+    assign datawin_is_ts = HAS_AUX && (datawin_addr >= ADDR_TS_DATA_BASE);
+    assign datawin_word_index = (datawin_is_ts
+        ? (datawin_addr - ADDR_TS_DATA_BASE)
+        : (datawin_addr - ADDR_DATA_BASE)) >> 2;
+    wire datawin_past = datawin_is_ts
+        ? (datawin_word_index >= DW_T_WORDS)
+        : (datawin_word_index >= DW_S_WORDS);
 
-        if (datawin_is_ts_comb) begin
-            datawin_word_index_comb = (datawin_addr - ADDR_TS_DATA_BASE) >> 2;
-            datawin_sample_index_comb = datawin_word_index_comb / AUX_WORDS_SAFE;
-            datawin_chunk_comb = datawin_word_index_comb % AUX_WORDS_SAFE;
-        end else begin
-            datawin_word_index_comb = (datawin_addr - ADDR_DATA_BASE) >> 2;
-            datawin_sample_index_comb = datawin_word_index_comb / WORDS_PER_SAMPLE;
-            datawin_chunk_comb = datawin_word_index_comb % WORDS_PER_SAMPLE;
+    // Stage A (above: address + DATA_OFFSET -> word index) to stage B (below:
+    // divide, bounds, buffer address). SEAM_RD_PIPE=1 puts a register between
+    // them so neither half has to fit one fast seam cycle on its own; the
+    // window read then answers one cycle later.
+    wire                dw_req;
+    wire                dw_is_ts;
+    wire                dw_past;
+    wire [DW_IDX_W-1:0] datawin_wi;
+    generate
+        if (SEAM_RD_PIPE != 0) begin : g_datawin_pipe
+            reg                dw_req_r;
+            reg                dw_is_ts_r;
+            reg                dw_past_r;
+            reg [DW_IDX_W-1:0] dw_wi_r;
+            always @(posedge jtag_clk or posedge jtag_rst) begin
+                if (jtag_rst) begin
+                    dw_req_r   <= 1'b0;
+                    dw_is_ts_r <= 1'b0;
+                    dw_past_r  <= 1'b1;
+                    dw_wi_r    <= {DW_IDX_W{1'b0}};
+                end else begin
+                    dw_req_r   <= datawin_req_now;
+                    dw_is_ts_r <= datawin_is_ts;
+                    dw_past_r  <= datawin_past;
+                    dw_wi_r    <= datawin_word_index[DW_IDX_W-1:0];
+                end
+            end
+            assign dw_req     = dw_req_r;
+            assign dw_is_ts   = dw_is_ts_r;
+            assign dw_past    = dw_past_r;
+            assign datawin_wi = dw_wi_r;
+        end else begin : g_datawin_no_pipe
+            assign dw_req     = datawin_req_now;
+            assign dw_is_ts   = datawin_is_ts;
+            assign dw_past    = datawin_past;
+            assign datawin_wi = datawin_word_index[DW_IDX_W-1:0];
         end
+    endgenerate
+    wire [DW_IDX_W+29-1:0] datawin_s_prod = {29'd0, datawin_wi} * {{DW_IDX_W{1'b0}}, DW_S_M};
+    wire [DW_IDX_W+29-1:0] datawin_t_prod = {29'd0, datawin_wi} * {{DW_IDX_W{1'b0}}, DW_T_M};
+    wire [DW_IDX_W-1:0] datawin_s_q = datawin_s_prod >> DW_S_K;
+    wire [DW_IDX_W-1:0] datawin_t_q = datawin_t_prod >> DW_T_K;
+    wire [DW_IDX_W-1:0] datawin_s_r = datawin_wi - datawin_s_q * WORDS_PER_SAMPLE;
+    wire [DW_IDX_W-1:0] datawin_t_r = datawin_wi - datawin_t_q * AUX_WORDS_SAFE;
+    assign datawin_sample_index = {{(32-DW_IDX_W){1'b0}}, dw_is_ts ? datawin_t_q : datawin_s_q};
+    assign datawin_chunk        = {{(32-DW_IDX_W){1'b0}}, dw_is_ts ? datawin_t_r : datawin_s_r};
+    assign datawin_oob = dw_past || (datawin_sample_index >= rb_window_len_jtag);
 
-        if (datawin_sample_index_comb >= rb_window_len_jtag) begin
-            datawin_oob_comb = 1'b1;
-        end else begin
-            datawin_mem_addr_comb = datawin_seg_base_comb
-                + ((datawin_start_ptr_comb - datawin_seg_base_comb
-                    + datawin_sample_index_comb[PTR_W-1:0]) & SEG_DEPTH_MASK);
-        end
-    end
+    // Map the ordered window onto the capture buffer's segment ring.
+    assign datawin_mem_addr = datawin_seg_base_w
+        + ((datawin_start_ptr_w - datawin_seg_base_w
+            + datawin_sample_index[PTR_W-1:0]) & SEG_DEPTH_MASK);
 
     assign mem_addr_b = burst_rd_active ? burst_rd_addr :
-                        (datawin_req_now && !datawin_oob_comb) ? datawin_mem_addr_comb :
+                        (dw_req && !datawin_oob) ? datawin_mem_addr :
                         {PTR_W{1'b0}};
 
     integer s;
@@ -1422,6 +1510,19 @@ module fcapz_ela #(
     wire ctrl_cmd_busy = (arm_toggle_jtag ^ arm_ack_sync2) |
                          (reset_toggle_jtag ^ reset_ack_sync2) |
                          startup_pend_sync2;
+
+    // ---- CDC: polled status bits (armed/triggered/overflow) into seam domain --
+    always @(posedge jtag_clk or posedge jtag_rst) begin
+        if (jtag_rst) begin
+            armed_sync1 <= 1'b0;     armed_sync2 <= 1'b0;
+            triggered_sync1 <= 1'b0; triggered_sync2 <= 1'b0;
+            overflow_sync1 <= 1'b0;  overflow_sync2 <= 1'b0;
+        end else begin
+            armed_sync1 <= armed;         armed_sync2 <= armed_sync1;
+            triggered_sync1 <= triggered; triggered_sync2 <= triggered_sync1;
+            overflow_sync1 <= overflow;   overflow_sync2 <= overflow_sync1;
+        end
+    end
 
     // ---- CDC: config registers ---------------------------------------------
     // A CTRL write that arms or soft-resets snapshots the settings into
@@ -2277,10 +2378,10 @@ module fcapz_ela #(
             datawin_is_ts_q  <= 1'b0;
             datawin_chunk_q  <= 32'h0;
         end else begin
-            datawin_reply_q <= datawin_req_now;
-            datawin_oob_q   <= datawin_oob_comb | burst_rd_active;
-            datawin_is_ts_q <= datawin_is_ts_comb;
-            datawin_chunk_q <= datawin_chunk_comb;
+            datawin_reply_q <= dw_req;
+            datawin_oob_q   <= datawin_oob | burst_rd_active;
+            datawin_is_ts_q <= dw_is_ts;
+            datawin_chunk_q <= datawin_chunk;
 
             if (jtag_rd_en && !jtag_rd_data_window)
                 jtag_rdata <= jtag_rdata_mux;
@@ -2458,8 +2559,8 @@ module fcapz_ela #(
             // trusting any other ELA register on this chain.
             ADDR_VERSION:     jtag_rdata_mux = `FCAPZ_ELA_VERSION_REG;
             ADDR_CTRL:        jtag_rdata_mux = jtag_ctrl;
-            ADDR_STATUS:      jtag_rdata_mux = {27'h0, ctrl_cmd_busy, overflow, rb_done_jtag,
-                                                triggered, armed};
+            ADDR_STATUS:      jtag_rdata_mux = {27'h0, ctrl_cmd_busy, overflow_sync2, rb_done_jtag,
+                                                triggered_sync2, armed_sync2};
             ADDR_SAMPLE_W:    jtag_rdata_mux = SAMPLE_W;
             ADDR_DEPTH:       jtag_rdata_mux = DEPTH;
             ADDR_PRETRIG:     jtag_rdata_mux = jtag_pretrig_len;

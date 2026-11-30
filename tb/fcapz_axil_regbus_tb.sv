@@ -40,8 +40,8 @@ module fcapz_axil_regbus_tb;
     reg  [15:0] s_axi_awaddr;  reg s_axi_awvalid;  wire s_axi_awready;
     reg  [31:0] s_axi_wdata;   reg [3:0] s_axi_wstrb; reg s_axi_wvalid; wire s_axi_wready;
     wire [1:0]  s_axi_bresp;   wire s_axi_bvalid;   reg  s_axi_bready;
-    reg  [15:0] s_axi_araddr;  reg s_axi_arvalid;  wire s_axi_arready;
-    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rvalid; reg s_axi_rready;
+    reg  [15:0] s_axi_araddr;  reg [7:0] s_axi_arlen; reg s_axi_arvalid;  wire s_axi_arready;
+    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rlast; wire s_axi_rvalid; reg s_axi_rready;
 
     // Seam between bridge and core
     wire        reg_wr_en, reg_rd_en;
@@ -53,8 +53,8 @@ module fcapz_axil_regbus_tb;
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bresp(s_axi_bresp), .s_axi_bvalid(s_axi_bvalid), .s_axi_bready(s_axi_bready),
-        .s_axi_araddr(s_axi_araddr), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
-        .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
+        .s_axi_araddr(s_axi_araddr), .s_axi_arlen(s_axi_arlen), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
+        .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rlast(s_axi_rlast), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
         .reg_wr_en(reg_wr_en), .reg_rd_en(reg_rd_en), .reg_addr(reg_addr),
         .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
     );
@@ -103,13 +103,37 @@ module fcapz_axil_regbus_tb;
     task axi_read(input [15:0] addr, output [31:0] data);
         begin
             @(posedge axi_clk); #1;
-            s_axi_araddr = addr; s_axi_arvalid = 1'b1; s_axi_rready = 1'b1;
+            s_axi_araddr = addr; s_axi_arlen = 8'd0; s_axi_arvalid = 1'b1; s_axi_rready = 1'b1;
             wait (s_axi_arready);
             @(posedge axi_clk); #1;                 // AR transfer edge
             s_axi_arvalid = 1'b0;
             wait (s_axi_rvalid);
             @(posedge axi_clk); #1;                 // R handshake edge
             data = s_axi_rdata; s_axi_rready = 1'b0;
+        end
+    endtask
+
+    // AXI4 read burst: len+1 beats starting at addr, into burst_data[0..len].
+    // Checks RLAST is asserted on (and only on) the final beat.
+    reg [31:0] burst_data [0:255];
+    task axi_burst_read(input [15:0] addr, input [7:0] len);
+        integer b;
+        begin
+            @(posedge axi_clk); #1;
+            s_axi_araddr = addr; s_axi_arlen = len; s_axi_arvalid = 1'b1; s_axi_rready = 1'b1;
+            wait (s_axi_arready);
+            @(posedge axi_clk); #1;                 // AR transfer edge
+            s_axi_arvalid = 1'b0;
+            for (b = 0; b <= len; b = b + 1) begin
+                wait (s_axi_rvalid); #1;            // beat presented; sample before edge
+                burst_data[b] = s_axi_rdata;
+                if (s_axi_rlast !== (b == len)) begin
+                    failed = failed + 1;
+                    $display("  FAIL: RLAST=%b on burst beat %0d/%0d", s_axi_rlast, b, len);
+                end
+                @(posedge axi_clk); #1;             // R handshake edge
+            end
+            s_axi_rready = 1'b0;
         end
     endtask
 
@@ -130,7 +154,7 @@ module fcapz_axil_regbus_tb;
     initial begin
         s_axi_awvalid = 0; s_axi_wvalid = 0; s_axi_bready = 0;
         s_axi_arvalid = 0; s_axi_rready = 0; s_axi_wstrb = 4'hF;
-        s_axi_awaddr = 0; s_axi_wdata = 0; s_axi_araddr = 0;
+        s_axi_awaddr = 0; s_axi_wdata = 0; s_axi_araddr = 0; s_axi_arlen = 0;
         repeat (4) @(posedge axi_clk);
         axi_rst = 1'b0;
         repeat (2) @(posedge axi_clk);
@@ -204,6 +228,17 @@ module fcapz_axil_regbus_tb;
         axi_read(ADDR_DATA_BASE + 16'd12, rd); check("sample[3] window", rd & 32'hFF, 32'h21);
         axi_read(ADDR_DATA_BASE + 16'd16, rd); check("sample[4] window", rd & 32'hFF, 32'h22);
         axi_read(ADDR_DATA_BASE + 16'd20, rd); check("sample[5] window", rd & 32'hFF, 32'h23);
+
+        // --- same 6-sample window read back as ONE AXI4 read burst (P1) ---
+        // A single AR (arlen=5) must return the identical ordered sequence, with
+        // RLAST only on the final beat (checked inside axi_burst_read).
+        axi_burst_read(ADDR_DATA_BASE, 8'd5);
+        check("burst sample[0]", burst_data[0] & 32'hFF, 32'h1e);
+        check("burst sample[1]", burst_data[1] & 32'hFF, 32'h1f);
+        check("burst sample[2]", burst_data[2] & 32'hFF, 32'h20);
+        check("burst sample[3]", burst_data[3] & 32'hFF, 32'h21);
+        check("burst sample[4]", burst_data[4] & 32'hFF, 32'h22);
+        check("burst sample[5]", burst_data[5] & 32'hFF, 32'h23);
 
         $display("=== Summary: %0d passed, %0d failed ===", passed, failed);
         if (failed != 0) $fatal(1, "AXI-Lite regbus testbench: failures detected");

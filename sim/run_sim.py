@@ -193,6 +193,16 @@ TESTBENCHES = {
             TB / "xpm_fifo_async_stub.v",
         ],
     ),
+    "fcapz_axil_regbus_slots": (
+        TB / "fcapz_axil_regbus_slots_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+        ],
+    ),
     "fcapz_axil_regbus": (
         TB / "fcapz_axil_regbus_tb.sv",
         [
@@ -218,6 +228,7 @@ TESTBENCHES = {
 
 DEFAULT_TESTBENCHES = [
     "fcapz_axil_regbus",
+    "fcapz_axil_regbus_slots",
     "fcapz_ela_axil",
     "trig_compare",
     "fcapz_ela",

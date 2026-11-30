@@ -77,6 +77,7 @@ CORES = (
             "DUAL_COMPARE",
             "USER1_DATA_EN",
             "RLE_W",
+            "SEAM_RD_PIPE",
         ),
         constants=(
             "ADDR_VERSION",

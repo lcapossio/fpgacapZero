@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 --
--- AXI4-Lite control and single-word sample readback for the fpgacapZero ELA.
+-- AXI4-Lite control and burst sample readback for the fpgacapZero ELA.
 -- See rtl/fcapz_ela_axil.v for the clocks, register map and reset contract.
 
 library ieee;
@@ -46,10 +46,12 @@ entity fcapz_ela_axil is
         s_axi_bvalid  : out std_logic;
         s_axi_bready  : in  std_logic;
         s_axi_araddr  : in  std_logic_vector(AXI_ADDR_W - 1 downto 0);
+        s_axi_arlen   : in  std_logic_vector(7 downto 0);   -- read burst length - 1 (P1)
         s_axi_arvalid : in  std_logic;
         s_axi_arready : out std_logic;
         s_axi_rdata   : out std_logic_vector(31 downto 0);
         s_axi_rresp   : out std_logic_vector(1 downto 0);
+        s_axi_rlast   : out std_logic;                      -- last read-burst beat (P1)
         s_axi_rvalid  : out std_logic;
         s_axi_rready  : in  std_logic;
 
@@ -93,14 +95,14 @@ begin
         port map (clk => sample_clk, arst => arst_common, srst => samp_rst);
 
     u_regbus : entity work.fcapz_axil_regbus
-        generic map (ADDR_W => AXI_ADDR_W)
+        generic map (ADDR_W => AXI_ADDR_W, EXTRA_RD_WAIT => 1)
         port map (
             axi_clk => axi_clk, axi_rst => seam_rst,
             s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid, s_axi_awready => s_axi_awready,
             s_axi_wdata => s_axi_wdata, s_axi_wstrb => s_axi_wstrb, s_axi_wvalid => s_axi_wvalid, s_axi_wready => s_axi_wready,
             s_axi_bresp => s_axi_bresp, s_axi_bvalid => s_axi_bvalid, s_axi_bready => s_axi_bready,
-            s_axi_araddr => s_axi_araddr, s_axi_arvalid => s_axi_arvalid, s_axi_arready => s_axi_arready,
-            s_axi_rdata => s_axi_rdata, s_axi_rresp => s_axi_rresp, s_axi_rvalid => s_axi_rvalid, s_axi_rready => s_axi_rready,
+            s_axi_araddr => s_axi_araddr, s_axi_arlen => s_axi_arlen, s_axi_arvalid => s_axi_arvalid, s_axi_arready => s_axi_arready,
+            s_axi_rdata => s_axi_rdata, s_axi_rresp => s_axi_rresp, s_axi_rlast => s_axi_rlast, s_axi_rvalid => s_axi_rvalid, s_axi_rready => s_axi_rready,
             reg_wr_en => reg_wr_en, reg_rd_en => reg_rd_en, reg_addr => reg_addr,
             reg_wdata => reg_wdata, reg_rdata => reg_rdata
         );
@@ -115,7 +117,7 @@ begin
             PROBE_MUX_W => PROBE_MUX_W, STARTUP_ARM => STARTUP_ARM,
             DEFAULT_TRIG_EXT => DEFAULT_TRIG_EXT,
             REL_COMPARE => REL_COMPARE, DUAL_COMPARE => DUAL_COMPARE,
-            USER1_DATA_EN => USER1_DATA_EN
+            USER1_DATA_EN => USER1_DATA_EN, SEAM_RD_PIPE => 1
         )
         port map (
             sample_clk => sample_clk, sample_rst => samp_rst,

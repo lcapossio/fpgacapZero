@@ -43,7 +43,10 @@ entity fcapz_ela is
         -- 1 = readback-only upper bits of the value/mask registers (SAMPLE_W < 32)
         -- in a small inferred RAM (with the sequencer); 0 = in flops.  Use 0 on families without
         -- async-read LUT RAM (iCE40, Efinix).
-        READBACK_RAM     : natural  := 1
+        READBACK_RAM     : natural  := 1;
+        -- 1 = register the DATA window address decode: a window read answers
+        -- one seam cycle later (three after jtag_rd_en), as in rtl/fcapz_ela.v.
+        SEAM_RD_PIPE     : natural  := 0
     );
     port (
         sample_clk       : in  std_logic;
@@ -86,6 +89,46 @@ architecture rtl of fcapz_ela is
             return 1;
         end if;
         return 0;
+    end function;
+
+    -- DATA-window division by a constant word count d, as rtl/fcapz_ela.v
+    -- does it: for a word index w < n, q = (w * M) >> K with
+    -- M = ceil(2^K / d) is exact when (n - 1) * (d*M - 2^K) < 2^K.
+    -- dw_div_k returns the smallest such K (at most 30).
+    function dw_div_k(d : positive; n : positive) return natural is
+        variable result : natural := 30;
+        variable p, m : natural;
+    begin
+        for k in 30 downto 0 loop
+            p := 2**k;
+            m := p / d;
+            if p mod d /= 0 then
+                m := m + 1;
+            end if;
+            if (n - 1) * (d * m - p) < p then
+                result := k;
+            end if;
+        end loop;
+        return result;
+    end function;
+
+    function dw_div_m(d : positive; n : positive) return natural is
+        constant p : positive := 2**dw_div_k(d, n);
+    begin
+        if p mod d /= 0 then
+            return p / d + 1;
+        end if;
+        return p / d;
+    end function;
+
+    -- q = (w * M) >> K on a word index w < 2^iw.
+    function dw_div(w : natural; m : natural; k : natural; iw : positive) return natural is
+        variable prod : unsigned(iw + 29 - 1 downto 0);
+        variable q    : unsigned(iw + 29 - 1 downto 0);
+    begin
+        prod := to_unsigned(w, iw) * to_unsigned(m, 29);
+        q := shift_right(prod, k);
+        return to_integer(q(iw - 1 downto 0));
     end function;
 
     function bool_to_sl(cond : boolean) return std_logic is
@@ -286,6 +329,18 @@ architecture rtl of fcapz_ela is
     constant DATA_WINDOW_WORDS : natural := DEPTH * WORDS_PER_SAMPLE
                                           + DEPTH * AUX_WORDS;
     constant DATA_OFFSET_W     : positive := fcapz_clog2(DATA_WINDOW_WORDS + 1);
+    -- Data-window division by multiply (dw_div_k): words in each sub-window,
+    -- the index width, and each sub-window's multiplier and shift. A word
+    -- index at or past its sub-window is out of bounds without dividing.
+    constant AUX_WORDS_SAFE    : positive := fcapz_nonzero_width(AUX_WORDS);
+    constant DW_S_WORDS        : positive := DEPTH * WORDS_PER_SAMPLE;
+    constant DW_T_WORDS        : positive := DEPTH * AUX_WORDS_SAFE;
+    constant DW_MAX_WORDS      : positive := DW_S_WORDS + bool_to_nat(DW_T_WORDS > DW_S_WORDS) * (DW_T_WORDS - DW_S_WORDS);
+    constant DW_IDX_W          : positive := fcapz_clog2(DW_MAX_WORDS);
+    constant DW_S_K            : natural := dw_div_k(WORDS_PER_SAMPLE, DW_S_WORDS);
+    constant DW_S_M            : natural := dw_div_m(WORDS_PER_SAMPLE, DW_S_WORDS);
+    constant DW_T_K            : natural := dw_div_k(AUX_WORDS_SAFE, DW_T_WORDS);
+    constant DW_T_M            : natural := dw_div_m(AUX_WORDS_SAFE, DW_T_WORDS);
 
     constant FEATURES : std_logic_vector(31 downto 0) :=
         std_logic_vector(to_unsigned(TIMESTAMP_W, 8)) &
@@ -451,6 +506,9 @@ architecture rtl of fcapz_ela is
     -- place.
     signal arm_toggle_sync1  : std_logic := '0';
     signal arm_toggle_sync2  : std_logic := '0';
+    attribute ASYNC_REG : string;
+    attribute ASYNC_REG of arm_toggle_sync1 : signal is "TRUE";
+    attribute ASYNC_REG of arm_toggle_sync2 : signal is "TRUE";
     signal arm_toggle_sync3  : std_logic := '0';
     signal arm_toggle_sync4  : std_logic := '0';
     signal reset_toggle_sync1 : std_logic := '0';
@@ -458,6 +516,8 @@ architecture rtl of fcapz_ela is
     signal reset_toggle_sync3 : std_logic := '0';
     signal reset_toggle_sync4 : std_logic := '0';
     signal reset_toggle_sync5 : std_logic := '0';  -- reset taken, incl. startup arm
+    attribute ASYNC_REG of reset_toggle_sync1 : signal is "TRUE";
+    attribute ASYNC_REG of reset_toggle_sync2 : signal is "TRUE";
     signal arm_sync_pulse    : std_logic := '0';  -- an ARM reaches the capture
     -- ARM / RESET in flight (STATUS[4]); see rtl/fcapz_ela.v ctrl_cmd_busy.
     signal arm_ack_sync1     : std_logic := '0';
@@ -475,6 +535,18 @@ architecture rtl of fcapz_ela is
     signal triggered         : std_logic := '0';
     signal done              : std_logic := '0';
     signal overflow          : std_logic := '0';
+    -- 2-flop CDC of the polled status bits into the seam domain (armed/
+    -- triggered/overflow would otherwise be read raw; done already crosses via
+    -- rb_done_jtag). See rtl/fcapz_ela.v.
+    signal armed_sync1       : std_logic := '0';
+    signal armed_sync2       : std_logic := '0';
+    signal triggered_sync1   : std_logic := '0';
+    signal triggered_sync2   : std_logic := '0';
+    signal overflow_sync1    : std_logic := '0';
+    signal overflow_sync2    : std_logic := '0';
+    attribute ASYNC_REG of armed_sync1     : signal is "TRUE";
+    attribute ASYNC_REG of triggered_sync1 : signal is "TRUE";
+    attribute ASYNC_REG of overflow_sync1  : signal is "TRUE";
     signal trigger_out_i     : std_logic := '0';
     signal trigger_in_sync1  : std_logic := '0';
     signal trigger_in_sync2  : std_logic := '0';
@@ -713,6 +785,15 @@ architecture rtl of fcapz_ela is
     signal datawin_oob_comb       : std_logic := '0';
     signal datawin_mem_addr_comb  : std_logic_vector(PTR_W - 1 downto 0) := (others => '0');
     signal datawin_chunk_comb     : natural := 0;
+    -- DATA window decode, stage A (address + DATA_OFFSET -> word index) and
+    -- the stage-B inputs (registered when SEAM_RD_PIPE = 1).
+    signal dwa_is_ts              : std_logic := '0';
+    signal dwa_in                 : std_logic := '0';
+    signal dwa_wi                 : natural := 0;
+    signal dw_req                 : std_logic := '0';
+    signal dw_is_ts               : std_logic := '0';
+    signal dw_in                  : std_logic := '0';
+    signal dw_wi                  : natural := 0;
     signal datawin_reply_q        : std_logic := '0';
     signal datawin_oob_q          : std_logic := '0';
     signal datawin_is_ts_q        : std_logic := '0';
@@ -889,7 +970,7 @@ begin
     ts_mem_din_ram <= mem_wr_ts_q when PROBE_PIPE > 0 else ts_mem_din;
     mem_addr_a <= mem_wr_addr_q when PROBE_PIPE > 0 and mem_we_a_q = '1' else mem_wr_addr;
     mem_addr_b <= burst_rd_addr when burst_rd_active = '1' else
-                  datawin_mem_addr_comb when datawin_req_now = '1' and datawin_oob_comb = '0' else
+                  datawin_mem_addr_comb when dw_req = '1' and datawin_oob_comb = '0' else
                   (others => '0');
     jtag_rd_data_window <= '1' when USER1_DATA_EN /= 0 and
                            (to_integer(unsigned(jtag_addr)) >= ADDR_DATA_BASE or
@@ -916,6 +997,9 @@ begin
                          (comb_store_ok = '1' or comb_trigger_commit_now = '1')) or
                          (armed = '1' and done = '0' and triggered = '1' and
                           comb_store_ok = '1' and post_left_zero = '0') else '0';
+
+
+
 
     -- Selection flush, as in rtl/fcapz_ela.v: chan_sel / probe_sel change only
     -- on arm, and the probe pipe, probe_prev and the registered hits still
@@ -1769,17 +1853,17 @@ begin
         end if;
     end process;
 
-    p_datawin_decode : process(all)
+    -- Stage A: the window address DATA_OFFSET moves a read to, which
+    -- sub-window it is in, and its word index there. dwa_in = 0 for an index
+    -- past its sub-window (DATA_OFFSET or a high address can reach there in
+    -- the aux window) or an address below ADDR_DATA_BASE: out of bounds.
+    p_datawin_stage_a : process(all)
         variable addr : natural;
         variable offset_v : natural;
         variable word_index : natural;
-        variable sample_index : natural;
-        variable start_ptr_v : natural;
-        variable seg_base_v : natural;
-        variable mem_addr_v : natural;
     begin
-        -- The window address DATA_OFFSET moves a read to.  An offset past the
-        -- windows moves it to the word just past them, which reads 0.
+        -- An offset past the windows moves the read to the word just past
+        -- them, which reads 0.
         addr := to_integer(unsigned(jtag_addr));
         if addr >= ADDR_DATA_BASE then
             if unsigned(jtag_data_offset) >= DATA_WINDOW_WORDS then
@@ -1789,8 +1873,58 @@ begin
             end if;
             addr := ADDR_DATA_BASE + ((addr - ADDR_DATA_BASE) / 4 + offset_v) * 4;
         end if;
-        word_index := 0;
-        sample_index := 0;
+        dwa_is_ts <= '0';
+        dwa_in <= '0';
+        dwa_wi <= 0;
+        if AUX_W > 0 and addr >= ADDR_TS_DATA_BASE then
+            dwa_is_ts <= '1';
+            word_index := (addr - ADDR_TS_DATA_BASE) / 4;
+            if word_index < DW_T_WORDS then
+                dwa_in <= '1';
+                dwa_wi <= word_index;
+            end if;
+        elsif addr >= ADDR_DATA_BASE then
+            word_index := (addr - ADDR_DATA_BASE) / 4;
+            if word_index < DW_S_WORDS then
+                dwa_in <= '1';
+                dwa_wi <= word_index;
+            end if;
+        end if;
+    end process;
+
+    g_datawin_pipe : if SEAM_RD_PIPE /= 0 generate
+        p_datawin_pipe : process(jtag_clk, jtag_rst)
+        begin
+            if jtag_rst = '1' then
+                dw_req <= '0';
+                dw_is_ts <= '0';
+                dw_in <= '0';
+                dw_wi <= 0;
+            elsif rising_edge(jtag_clk) then
+                dw_req <= datawin_req_now;
+                dw_is_ts <= dwa_is_ts;
+                dw_in <= dwa_in;
+                dw_wi <= dwa_wi;
+            end if;
+        end process;
+    end generate;
+
+    g_datawin_no_pipe : if SEAM_RD_PIPE = 0 generate
+        dw_req <= datawin_req_now;
+        dw_is_ts <= dwa_is_ts;
+        dw_in <= dwa_in;
+        dw_wi <= dwa_wi;
+    end generate;
+
+    -- Stage B: the entry and the chunk within a wide (>32b) entry, the bounds
+    -- check and the buffer address. Divide by the word count with a multiply
+    -- (dw_div_k), as rtl/fcapz_ela.v does.
+    p_datawin_decode : process(all)
+        variable sample_index : natural;
+        variable start_ptr_v : natural;
+        variable seg_base_v : natural;
+        variable mem_addr_v : natural;
+    begin
         start_ptr_v := rb_start_ptr_jtag;
         if NUM_SEGMENTS > 1 then
             start_ptr_v := rb_seg_start_ptr_jtag(jtag_seg_sel);
@@ -1801,29 +1935,21 @@ begin
             seg_base_v := 0;
         end if;
 
-        datawin_is_ts_comb <= '0';
+        datawin_is_ts_comb <= dw_is_ts;
         datawin_oob_comb <= '0';
         datawin_mem_addr_comb <= (others => '0');
         datawin_chunk_comb <= 0;
-        -- Default the index OUT of range.  An address below ADDR_DATA_BASE
-        -- matches neither branch below, and the entry default of 0 is in range,
-        -- so such a read used to be treated as sample 0 of the window.  The
-        -- Verilog core's if/else is unconditional and its 32-bit subtract
-        -- underflows to a far out-of-range index, giving oob = 1 and
-        -- mem_addr = 0; this makes the VHDL agree.  Note the chunk index still
-        -- differs from the Verilog's underflowed value when
-        -- WORDS_PER_SAMPLE > 1; it is unused on an under-base read.
+        -- Default the index OUT of range, so an out-of-bounds read (dw_in = 0)
+        -- reads 0 at buffer address 0, as the Verilog core's does.
         sample_index := integer'high;
-
-        if AUX_W > 0 and addr >= ADDR_TS_DATA_BASE then
-            datawin_is_ts_comb <= '1';
-            word_index := (addr - ADDR_TS_DATA_BASE) / 4;
-            sample_index := word_index / AUX_WORDS;
-            datawin_chunk_comb <= word_index mod AUX_WORDS;
-        elsif addr >= ADDR_DATA_BASE then
-            word_index := (addr - ADDR_DATA_BASE) / 4;
-            sample_index := word_index / WORDS_PER_SAMPLE;
-            datawin_chunk_comb <= word_index mod WORDS_PER_SAMPLE;
+        if dw_in = '1' then
+            if dw_is_ts = '1' then
+                sample_index := dw_div(dw_wi, DW_T_M, DW_T_K, DW_IDX_W);
+                datawin_chunk_comb <= dw_wi - sample_index * AUX_WORDS_SAFE;
+            else
+                sample_index := dw_div(dw_wi, DW_S_M, DW_S_K, DW_IDX_W);
+                datawin_chunk_comb <= dw_wi - sample_index * WORDS_PER_SAMPLE;
+            end if;
         end if;
 
         if sample_index >= to_integer(rb_window_len_jtag) then
@@ -1831,6 +1957,20 @@ begin
         else
             mem_addr_v := seg_base_v + ((start_ptr_v - seg_base_v + sample_index) mod SEG_DEPTH);
             datawin_mem_addr_comb <= std_logic_vector(to_unsigned(mem_addr_v, PTR_W));
+        end if;
+    end process;
+
+    -- CDC: polled status bits (armed/triggered/overflow) into the seam domain.
+    p_status_sync_jtag : process(jtag_clk, jtag_rst)
+    begin
+        if jtag_rst = '1' then
+            armed_sync1 <= '0'; armed_sync2 <= '0';
+            triggered_sync1 <= '0'; triggered_sync2 <= '0';
+            overflow_sync1 <= '0'; overflow_sync2 <= '0';
+        elsif rising_edge(jtag_clk) then
+            armed_sync1 <= armed;         armed_sync2 <= armed_sync1;
+            triggered_sync1 <= triggered; triggered_sync2 <= triggered_sync1;
+            overflow_sync1 <= overflow;   overflow_sync2 <= overflow_sync1;
         end if;
     end process;
 
@@ -2638,7 +2778,7 @@ begin
             datawin_is_ts_q <= '0';
             datawin_chunk_q <= 0;
         elsif rising_edge(jtag_clk) then
-            datawin_reply_q <= datawin_req_now;
+            datawin_reply_q <= dw_req;
             datawin_oob_q <= datawin_oob_comb or burst_rd_active;
             datawin_is_ts_q <= datawin_is_ts_comb;
             datawin_chunk_q <= datawin_chunk_comb;
@@ -2757,7 +2897,7 @@ begin
         case addr is
             when ADDR_VERSION => r := FCAPZ_ELA_VERSION_REG;
             when ADDR_CTRL => r := jtag_ctrl;
-            when ADDR_STATUS => r := "000" & x"000000" & ctrl_cmd_busy & overflow & rb_done_jtag & triggered & armed;
+            when ADDR_STATUS => r := "000" & x"000000" & ctrl_cmd_busy & overflow_sync2 & rb_done_jtag & triggered_sync2 & armed_sync2;
             when ADDR_SAMPLE_W => r := u32(SAMPLE_W);
             when ADDR_DEPTH => r := u32(DEPTH);
             when ADDR_PRETRIG => r := jtag_pretrig_len;
