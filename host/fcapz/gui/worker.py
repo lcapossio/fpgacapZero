@@ -63,6 +63,9 @@ class CaptureWorker(QObject):
         self._pending_timeout = float(timeout)
         self._pending_auto_rearm = auto_rearm
         self._pending_immediate = immediate
+        # Reset here, before the thread starts: resetting in run_auto_rearm()
+        # would undo a Stop pressed before the worker got going.
+        self.reset_cancel()
 
     @Slot()
     def thread_started(self) -> None:
@@ -106,7 +109,6 @@ class CaptureWorker(QObject):
 
     def run_auto_rearm(self, cfg: CaptureConfig, timeout: float, *, immediate: bool) -> None:
         try:
-            self.reset_cancel()
             while not self._cancel_cont:
                 with self._analyzer.transport.transaction_lock():
                     use = self._analyzer.immediate_variant(cfg) if immediate else cfg
@@ -255,6 +257,14 @@ class ConnectWorker(QObject):
                     analyzer.close()
                 except OSError:
                     pass
+            return
+        if self._cancel_requested:
+            # The window may have stopped waiting; nobody would close it.
+            try:
+                analyzer.close()
+            except OSError:
+                pass
+            self.cancelled.emit()
             return
         self.finished.emit(analyzer, info, topology)
 

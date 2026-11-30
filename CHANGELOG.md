@@ -29,6 +29,13 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **GUI worker threads are torn down deterministically.**  Connect and
+  capture workers are now deleted on their own thread when it stops, and
+  the window drops them only after the thread has exited.  A thread still
+  running when the window closes is kept alive instead of being destroyed
+  mid-run.  The GUI tests use a plain fake transport and free leftover Qt
+  objects on the GUI thread after each test, fixing an intermittent CI
+  segfault.
 - **FTDI long writes on FT2232-compatible clones.**  Write-only scans go
   out as commands of at most 1 KB: the BRS-100's adapter silently loses data
   from one command of about 2 KB or more.
