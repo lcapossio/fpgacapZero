@@ -23,3 +23,14 @@ low when using an AXI4-Lite master. Bursts use 32-bit incrementing beats
 within the DATA window and must fit the 64 KiB aperture and a 4 KiB AXI
 boundary. Reads of registers outside the DATA window should use one beat.
 The data-window address pipeline adds one AXI clock to readback.
+
+## EIO control
+
+Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
+the [EIO register map](register_map.md). AXI writes drive EIO outputs
+and AXI reads return probe inputs or output state.
+
+The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
+ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI
+bridge. EIO outputs loop back into the EIO, and output bit 0 drives the ELA
+trigger. The EIO can also read the ELA's armed and completion signals.

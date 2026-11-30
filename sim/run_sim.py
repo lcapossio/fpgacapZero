@@ -203,6 +203,19 @@ TESTBENCHES = {
             RTL / "fcapz_axil_regbus.v",
         ],
     ),
+    "fcapz_eio_axil": (
+        TB / "fcapz_eio_axil_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_eio.v",
+            RTL / "fcapz_eio_axil.v",
+        ],
+    ),
+    "arty_a7_axi_route": (
+        TB / "arty_a7_axi_route_tb.sv",
+        [ROOT / "examples" / "arty_a7" / "arty_a7_axi_route.v"],
+    ),
     "fcapz_axil_regbus": (
         TB / "fcapz_axil_regbus_tb.sv",
         [
@@ -228,6 +241,8 @@ TESTBENCHES = {
 
 DEFAULT_TESTBENCHES = [
     "fcapz_axil_regbus",
+    "fcapz_eio_axil",
+    "arty_a7_axi_route",
     "fcapz_axil_regbus_slots",
     "fcapz_ela_axil",
     "trig_compare",
