@@ -240,6 +240,31 @@ def _release_run(run: _WorkerRun, wait_ms: int = 2000) -> None:
     elif run not in _parked_runs:
         _log.warning("Worker thread still running; keeping it until it stops")
         _parked_runs.append(run)
+    if _parked_runs:
+        _schedule_parked_retry()
+
+
+_parked_retry_pending = False
+
+
+def _schedule_parked_retry() -> None:
+    """Poll parked runs from the GUI loop.
+
+    A run's thread can exit after the one ``finished`` call that would have
+    released it (its deferred deletes outlast the wait), so retry here.
+    """
+    global _parked_retry_pending
+    if _parked_retry_pending or QApplication.instance() is None:
+        return
+    _parked_retry_pending = True
+    QTimer.singleShot(500, _retry_parked_runs)
+
+
+def _retry_parked_runs() -> None:
+    global _parked_retry_pending
+    _parked_retry_pending = False
+    for run in list(_parked_runs):
+        _release_run(run, 0)
 
 
 def _join_parked_runs(timeout_ms: int) -> None:
@@ -786,12 +811,14 @@ class MainWindow(QMainWindow):
         # _connect_run and releases t; check ownership before touching t.
         while self._connect_run is run and not t.wait(50) and timer.elapsed() < limit_ms:
             QApplication.processEvents()
-        exited = _thread_exited(t)
-        if self._connect_run is run and exited:
-            QApplication.processEvents()  # deliver its queued result first
         if self._connect_run is not run:
-            return
-        if not exited:
+            return  # released, and t possibly deleted, by a nested loop
+        exited = _thread_exited(t)
+        if exited:
+            QApplication.processEvents()  # deliver its queued result first
+            if self._connect_run is not run:
+                return
+        else:
             _log.warning("Connect thread did not finish before window close")
             QApplication.restoreOverrideCursor()  # its result will not arrive
         self._on_connect_run_finished(run, 0)
@@ -1765,7 +1792,11 @@ class MainWindow(QMainWindow):
                 if not run.thread.wait(cap_wait_ms):
                     parked = True
                     run.active = False  # drop its late results
-        QApplication.processEvents()
+        if not parked:
+            # Deliver the run's queued results.  Not when parked: a panel's
+            # poll timer could block here on the transport the stuck capture
+            # holds, before the caller gets to cancel it.
+            QApplication.processEvents()
         self._drain_continuous_progress_pending()
         if run is not None and run is self._cap_run:
             self._on_capture_run_finished(run, 0)
