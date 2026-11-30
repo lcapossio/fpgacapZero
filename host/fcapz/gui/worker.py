@@ -258,6 +258,14 @@ class ConnectWorker(QObject):
                 except OSError:
                     pass
             return
+        if self._cancel_requested:
+            # The window may have stopped waiting; nobody would close it.
+            try:
+                analyzer.close()
+            except OSError:
+                pass
+            self.cancelled.emit()
+            return
         self.finished.emit(analyzer, info, topology)
 
 

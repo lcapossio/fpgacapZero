@@ -93,3 +93,26 @@ def test_connect_cancel_uses_transport_cancel() -> None:
     w.request_cancel()
     t.cancel.assert_called_once_with()
     t.close.assert_not_called()
+
+
+def test_connect_cancelled_during_probe_closes_the_analyzer() -> None:
+    """A cancel that lands during the final probe must not hand the analyzer
+    to a window that may have stopped waiting: close it and report cancelled."""
+    from fcapz.gui.settings import ConnectionSettings
+    from fcapz.gui.worker import ConnectWorker
+
+    w = ConnectWorker(ConnectionSettings(backend="hw_server"))
+    an = MagicMock(name="analyzer")
+    an.probe_optional.side_effect = lambda: (w.request_cancel(), None)[1]
+    finished: list[object] = []
+    cancelled: list[bool] = []
+    w.finished.connect(lambda *a: finished.append(a))
+    w.cancelled.connect(lambda: cancelled.append(True))
+    with (
+        patch.object(worker_mod, "transport_from_connection", return_value=MagicMock()),
+        patch.object(worker_mod, "register_pipe_identity", return_value=None),
+        patch.object(worker_mod, "Analyzer", return_value=an),
+    ):
+        w.run()
+    assert finished == [] and cancelled == [True]
+    an.close.assert_called_once_with()
