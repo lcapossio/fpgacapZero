@@ -675,7 +675,7 @@ module fcapz_ela #(
     assign mem_din_a_ram  = (PROBE_PIPE >= 1) ? mem_wr_data_q : active_probe;
     assign mem_ts_din_a_ram = (PROBE_PIPE >= 1) ? mem_wr_ts_q : ts_counter_cur;
 
-    dpram #(.WIDTH(SAMPLE_W), .DEPTH(DEPTH)) u_samplebuf (
+    fcapz_dpram #(.WIDTH(SAMPLE_W), .DEPTH(DEPTH)) u_samplebuf (
         .clk_a  (sample_clk),
         .we_a   (mem_we_a_ram),
         .addr_a (mem_addr_a),
@@ -702,7 +702,7 @@ module fcapz_ela #(
                     ts_counter <= ts_counter + 1'b1;
             end
 
-            dpram #(.WIDTH(TS_DATA_W), .DEPTH(DEPTH)) u_tsbuf (
+            fcapz_dpram #(.WIDTH(TS_DATA_W), .DEPTH(DEPTH)) u_tsbuf (
                 .clk_a  (sample_clk),
                 .we_a   (mem_we_a_ram),
                 .addr_a (mem_addr_a),
@@ -743,7 +743,7 @@ module fcapz_ela #(
     reg [3:0] sq_cmp_mode;
     reg [SAMPLE_W-1:0] sq_value, sq_mask;
 
-    // ---- Burst read port (via dpram port B) --------------------------------
+    // ---- Burst read port (via sample RAM port B) ---------------------------
     assign burst_rd_data = mem_dout_b;
 
     // DATA-window Port-B readback (jtag_clk domain)
@@ -1884,7 +1884,7 @@ module fcapz_ela #(
 
     generate
         if (HAS_RLE) begin : g_rle
-            dpram #(.WIDTH(RLE_DATA_W), .DEPTH(DEPTH)) u_rlebuf (
+            fcapz_dpram #(.WIDTH(RLE_DATA_W), .DEPTH(DEPTH)) u_rlebuf (
                 .clk_a  (sample_clk),
                 .we_a   (rle_we_q),
                 .addr_a (rle_wr_addr_q),

@@ -110,7 +110,7 @@ class LintTarget:
 TARGETS = (
     LintTarget(
         name="dpram",
-        top="dpram",
+        top="fcapz_dpram",
         sources=(RTL / "dpram.v",),
     ),
     LintTarget(
