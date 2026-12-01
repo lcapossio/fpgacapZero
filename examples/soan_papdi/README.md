@@ -2,8 +2,9 @@
 
 This demo targets the original Soan Papdi with the iCE40UP5K-SG48 and onboard
 12 MHz clock. The board's USB-C port supplies power and loads the bitstream
-through DFU. A separate 3.3 V USB-to-UART adapter provides live debug at
-115200 baud, 8N1.
+through DFU. The default image uses a 3.3 V USB-to-UART adapter for live debug
+at 115200 baud, 8N1. The [native USB build](#native-usb-debug) exposes a
+CDC-ACM serial port when built with the board's USB pin constraints.
 
 | Slot on virtual chain 1 | Core | Signals |
 | --- | --- | --- |
@@ -27,7 +28,7 @@ python -m pip install -e '.[serial]'
 The build writes `examples/soan_papdi/out/soan_papdi.bin` and leaves the synthesis
 log and 12 MHz timing report in the same directory. The bitstream was built with
 OSS CAD Suite `20260810` using Yosys `0.68+40` and nextpnr `0.11-1-g62e659ed`.
-The routed design meets the 12 MHz target and uses 1,575 logic cells, one block
+The routed UART design meets the 12 MHz target and uses 1,564 logic cells, one block
 RAM, and six global buffers.
 
 Connect the board's USB-C port and enter DFU mode. Hold **PROG**, press and
@@ -54,9 +55,44 @@ and leave the adapter's VCC pin disconnected.
 The demo also uses the onboard 12 MHz clock on pin 35, A0 on pin 6, and D0
 on pin 31. [Board designer's pin assignments](https://github.com/streetdogg/icestudio/blob/3398b694f7d8eeda47fae37067a66f011ce22880/app/resources/boards/Soan-Papdi/pinout.pcf) · [Official board examples](https://github.com/hardik1975/soan-papdi-examples)
 
+## Native USB debug
+
+The native image uses the same USB-C cable for DFU and live debug. The FPGA
+uses a PLL to sample USB at 48 MHz, then passes CDC-ACM bytes to the TAP
+bridge at 12 MHz. Windows 10 and 11 bind `usbser.sys` to the runtime interface.
+[Windows USB serial driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids)
+
+A complete PCF must contain the 12 MHz `clk` pin 35, `a0` pin 6, `d0` pin 31,
+and verified assignments for `usb_dp`, `usb_dn`, and `usb_pullup`. The wrapper
+drives the pull-up pad high to source D+ through an external 1.5 kΩ resistor
+and leaves the pad high impedance when detached. Check that the board's
+pull-up circuit matches this arrangement. The public board diagram omits the
+three USB nets, so the build takes the PCF as an explicit input.
+[Board pin diagram](https://github.com/hardik1975/soanpapdi-docs/blob/767474f3b6d60e3eae7cd2860965e5c1426e0f22/content/docs/hardware-overview-media/images/soan-papdi-pin-diagram.png)
+
+USB descriptors and TAP replies passed in simulation. In a placement trial
+on the UP5K-SG48, nextpnr reported a 48 MHz timing failure. The upstream CDC
+core uses multicycle constraints that the current nextpnr flow cannot apply.
+The USB build stops on a timing failure before packing a bitstream.
+[Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
+
+Supply a USB VID:PID assigned for your use and distinct from the board's DFU
+identity. `1209:0001` is shared and reserved for private testing.
+[Test PID terms](https://pid.codes/1209/0001/)
+
+```sh
+python examples/soan_papdi/build.py --usb-pcf verified-board.pcf --usb-id 1209:0001
+dfu-util -d 1d50:6146 -a 0 -D examples/soan_papdi/out/usb/soan_papdi_usb.bin
+```
+
+Enter DFU using the buttons before uploading. After **RESET**, use
+`fcapz list-ports` and select the board's virtual COM port. The commands below
+work with that port. The baud setting is CDC line coding for the USB image.
+Physical USB enumeration still needs verification on the board.
+
 ## Drive D0, read A0, and capture the counter
 
-Run `fcapz list-ports` and select the adapter's port. The commands below
+Run `fcapz list-ports` and select the debug serial port. The commands below
 use `port=/dev/ttyUSB0` in a POSIX shell. In PowerShell, set `$port = 'COM7'`
 with your adapter's `COM` number and run the same `fcapz` commands.
 

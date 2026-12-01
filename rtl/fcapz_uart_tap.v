@@ -190,7 +190,7 @@ module fcapz_uart_tap #(
         .RX_TIMEOUT(RX_TIMEOUT_CYC)
     ) u_bridge (
         .clk(clk), .arst(arst),
-        .rx_data(rx_data), .rx_valid(rx_valid),
+        .rx_data(rx_data), .rx_valid(rx_valid), .rx_ready(),
         .tx_data(tx_data), .tx_start(tx_start), .tx_busy(tx_busy),
         .tck(tck), .tdi(tdi), .tdo(tdo),
         .capture(capture), .shift(shift), .update(update), .sel(sel)

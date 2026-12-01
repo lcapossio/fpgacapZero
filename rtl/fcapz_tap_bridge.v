@@ -27,6 +27,7 @@
 // Byte interface
 // --------------
 //   rx_data/rx_valid   one received byte, rx_valid high for a single clk
+//   rx_ready           bridge can consume a byte this cycle (optional for UART)
 //   tx_data/tx_start   one byte to send, tx_start pulsed for a single clk
 //   tx_busy            PHY cannot accept a byte yet
 //
@@ -101,7 +102,8 @@ module fcapz_tap_bridge #(
     output wire                   capture,
     output wire                   shift,
     output wire                   update,
-    output wire [NUM_CHAINS-1:0]  sel
+    output wire [NUM_CHAINS-1:0]  sel,
+    output wire                   rx_ready
 );
 
     // ------------------------------------------------------------------
@@ -292,6 +294,8 @@ module fcapz_tap_bridge #(
                         (state == S_SCAN_PAY)   || (state == S_BR_C0)      ||
                         (state == S_BR_C1)      || (state == S_IDLE_C0)    ||
                         (state == S_IDLE_C1);
+
+    assign rx_ready = !arst && ((state == S_SOF) || in_cmd_parse);
 
     reg  [RX_TO_W-1:0] rx_gap;
     // A byte that lands on the deadline still counts: it is the command
