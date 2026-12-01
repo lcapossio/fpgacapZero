@@ -75,11 +75,29 @@ on the UP5K-SG48, nextpnr reported a 48 MHz timing failure. The upstream CDC
 core uses multicycle constraints that the current nextpnr flow cannot apply.
 The build removes the previous image when it starts and publishes a new image
 after packing succeeds.
-[Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
 
 Supply a USB VID:PID assigned for your use and distinct from the board's DFU
 identity. `1209:0001` is shared and reserved for private testing.
 [Test PID terms](https://pid.codes/1209/0001/)
+
+### Synthesize with upstream USB timing
+
+From the repository root, generate a Synplify Pro project for the UP5K-SG48.
+The project uses the original upstream setup and hold constraints, including
+the pin-specific paths. It defines the 48 MHz USB and 12 MHz application clocks
+and sets `BIT_SAMPLES` to 4. [Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
+
+```sh
+python examples/soan_papdi/synthesize_usb.py --usb-id 1209:0001
+```
+
+Add `--synplify /path/to/synplify_pro` to run synthesis with a licensed
+installation. The project requests an EDIF netlist and place-and-route
+constraints. Check `mylog.txt` in the run output for the objects matched by
+the upstream selectors. A programmable image still requires verified USB
+pin assignments and place-and-route timing checks.
+
+### Build and upload with nextpnr
 
 Enter DFU using the buttons, then run the build and conditional upload. Use
 this command in a POSIX shell.

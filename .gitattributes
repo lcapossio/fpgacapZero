@@ -8,6 +8,9 @@ host/fcapz/web/vendor/** linguist-vendored -whitespace
 # on an otherwise-clean clone. Also excluded from language stats.
 third_party/vexriscv/VexRiscv_Lite.v text eol=lf linguist-vendored
 
+# Keep the vendored USB timing constraints byte-for-byte identical to upstream.
+third_party/usb_cdc/timing/usb_cdc.sdc text eol=lf linguist-vendored
+
 # Built web bundle: normalize to LF so a Linux CI rebuild matches the committed
 # tree byte-for-byte (see the frontend-build drift guard in CI).
 host/fcapz/web/static/assets/*.js  text eol=lf
