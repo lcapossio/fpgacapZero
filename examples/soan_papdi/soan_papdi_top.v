@@ -11,7 +11,9 @@ module soan_papdi_top #(
     output wire d0
 );
     localparam SAMPLE_HZ = 12_000_000;
+    localparam SAMPLE_W = 8;
     localparam DEPTH = 128;
+    localparam PTR_W = $clog2(DEPTH);
 
     // TCK starts only when a command arrives. Release power-on reset on the
     // board clock so the first TAP scan can use the register interface.
@@ -58,21 +60,54 @@ module soan_papdi_top #(
         .reg_rdata(reg_rdata)
     );
 
-    // Chain 1 hosts ELA in manager slot 0 and EIO in slot 1.
-    fcapz_debug_multi_core #(
-        .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(8), .DEPTH(DEPTH),
-        .DUAL_COMPARE(0), .USER1_DATA_EN(1), .BURST_EN(0), .READBACK_RAM(0),
-        .EIO_IN_W(3), .EIO_OUT_W(2)
-    ) u_debug (
-        .ela_sample_clk(clk), .ela_sample_rst(reset),
-        .ela_probe_in({controls, counter}), .ela_trigger_in(1'b0),
-        .ela_trigger_out(), .ela_armed_out(),
-        .eio_probe_in(controls), .eio_probe_out(eio_out),
+    wire [1:0] slot_wr_en, slot_rd_en, slot_rst_req;
+    wire [15:0] ela_addr, eio_addr;
+    wire [31:0] ela_wdata, ela_rdata, eio_wdata, eio_rdata;
+    wire ela_sample_rst, ela_reg_rst;
+    wire eio_rst = reg_rst | slot_rst_req[1];
+
+    reset_sync u_ela_sample_reset (
+        .clk(clk), .arst(reset | slot_rst_req[0]), .srst(ela_sample_rst)
+    );
+    reset_sync u_ela_reg_reset (
+        .clk(reg_clk), .arst(ela_sample_rst), .srst(ela_reg_rst)
+    );
+
+    // Chain 1 hosts Tiny ELA in slot 0 (LA) and EIO in slot 1 (IO).
+    fcapz_core_manager #(
+        .NUM_SLOTS(2), .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH),
+        .SLOT_CORE_IDS({16'h494F, 16'h4C41})
+    ) u_manager (
         .jtag_clk(reg_clk), .jtag_rst(reg_rst), .proto_rst(reg_rst), .tlr(1'b0),
         .jtag_wr_en(reg_wr_en), .jtag_rd_en(reg_rd_en), .jtag_addr(reg_addr),
         .jtag_wdata(reg_wdata), .jtag_rdata(reg_rdata),
-        .burst_rd_addr({$clog2(DEPTH){1'b0}}), .burst_rd_active(1'b0),
+        .slot_wr_en(slot_wr_en), .slot_rd_en(slot_rd_en),
+        .slot_addr({eio_addr, ela_addr}), .slot_wdata({eio_wdata, ela_wdata}),
+        .slot_rdata({eio_rdata, ela_rdata}), .slot_rst({eio_rst, ela_reg_rst}),
+        .slot_rst_req(slot_rst_req),
+        .burst_rd_addr({PTR_W{1'b0}}), .burst_rd_active(1'b0),
+        .slot_burst_rd_addr(), .slot_burst_rd_active(),
+        .slot_burst_rd_data({(2*SAMPLE_W){1'b0}}), .slot_burst_rd_ts_data(2'b0),
+        .slot_burst_start(2'b0), .slot_burst_timestamp(2'b0),
+        .slot_burst_start_ptr({(2*PTR_W){1'b0}}),
         .burst_rd_data(), .burst_rd_ts_data(), .burst_start(),
         .burst_timestamp(), .burst_start_ptr(), .burst_header()
+    );
+
+    fcapz_ela_tiny #(.SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH)) u_ela (
+        .sample_clk(clk), .sample_rst(ela_sample_rst),
+        .probe_in({controls, counter}), .trigger_in(1'b0), .trigger_out(), .armed_out(),
+        .jtag_clk(reg_clk), .jtag_rst(ela_reg_rst),
+        .jtag_wr_en(slot_wr_en[0]), .jtag_rd_en(slot_rd_en[0]),
+        .jtag_addr(ela_addr), .jtag_wdata(ela_wdata), .jtag_rdata(ela_rdata),
+        .burst_rd_addr({PTR_W{1'b0}}), .burst_rd_active(1'b0),
+        .burst_rd_data(), .burst_rd_ts_data(), .burst_start(),
+        .burst_timestamp(), .burst_start_ptr()
+    );
+
+    fcapz_eio #(.IN_W(3), .OUT_W(2)) u_eio (
+        .probe_in(controls), .probe_out(eio_out), .jtag_clk(reg_clk), .jtag_rst(eio_rst),
+        .jtag_wr_en(slot_wr_en[1]), .jtag_addr(eio_addr),
+        .jtag_wdata(eio_wdata), .jtag_rdata(eio_rdata)
     );
 endmodule

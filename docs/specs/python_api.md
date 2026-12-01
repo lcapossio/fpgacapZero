@@ -224,7 +224,8 @@ configure(config: CaptureConfig) -> None
 Validate `config` and write it to the core; does not arm.
 
 Raises `ValueError` if the window does not fit `depth` or a field is
-out of range for the core, and `ManagerResetError` if the
+out of range for the core, including a trigger delay or holdoff on a
+core that does not implement it. Raises `ManagerResetError` if the
 core's core-manager slot is held in reset, or was reset (or, with no
 `instance`, the hub's active slot moved) while it was written.  A
 configure that raises leaves the analyzer unconfigured: the core may

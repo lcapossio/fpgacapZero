@@ -1,4 +1,4 @@
-# Soan Papdi ELA and EIO demo
+# Soan Papdi Tiny ELA and EIO demo
 
 This demo targets the original Soan Papdi with the iCE40UP5K-SG48 and onboard
 12 MHz clock. The board's USB-C port supplies power and loads the bitstream
@@ -7,11 +7,13 @@ through DFU. A separate 3.3 V USB-to-UART adapter provides live debug at
 
 | Slot on virtual chain 1 | Core | Signals |
 | --- | --- | --- |
-| 0 | ELA | 128 samples × 8 bits at 12 MHz. Bits `[4:0]` are the counter, bit 5 is DIP switch A0, bit 6 is LED D0, and bit 7 is pause. |
+| 0 | Tiny ELA | 128 samples × 8 bits at 12 MHz. Bits `[4:0]` are the counter, bit 5 is DIP switch A0, bit 6 is LED D0, and bit 7 is pause. |
 | 1 | EIO | Input bits `[2:0]` report pause, D0, and the raw A0 pin level. Output bit 0 drives D0 and bit 1 pauses the counter. |
 
 D0 starts off and the counter runs from 0 to 31, then wraps. The host reads
-ELA samples through the register window on the same chain.
+ELA samples through the register window on the same chain. Tiny ELA uses one
+masked value or change trigger and supports pre- and post-trigger samples.
+The host rejects trigger delay and holdoff settings for this core.
 
 ## Build and program
 
@@ -25,6 +27,8 @@ python -m pip install -e '.[serial]'
 The build writes `examples/soan_papdi/out/soan_papdi.bin` and leaves the synthesis
 log and 12 MHz timing report in the same directory. The bitstream was built with
 OSS CAD Suite `20260810` using Yosys `0.68+40` and nextpnr `0.11-1-g62e659ed`.
+The routed design meets the 12 MHz target and uses 1,575 logic cells, one block
+RAM, and six global buffers.
 
 Connect the board's USB-C port and enter DFU mode. Hold **PROG**, press and
 release **RESET**, then release **PROG** after the white S0 LED goes out.

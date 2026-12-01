@@ -15,8 +15,7 @@ SOURCES = [HERE / "soan_papdi_top.v"] + [
     RTL / f"{name}.v"
     for name in (
         "fcapz_uart_tap", "fcapz_tap_bridge", "jtag_reg_iface", "reset_sync",
-        "fcapz_debug_multi_core", "fcapz_core_manager", "fcapz_eio",
-        "fcapz_ela", "dpram", "trig_compare",
+        "fcapz_core_manager", "fcapz_eio", "fcapz_ela_tiny", "dpram",
     )
 ]
 

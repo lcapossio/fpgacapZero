@@ -959,7 +959,8 @@ class Analyzer:
         """Validate ``config`` and write it to the core; does not arm.
 
         Raises `ValueError` if the window does not fit ``depth`` or a field is
-        out of range for the core, and :class:`ManagerResetError` if the
+        out of range for the core, including a trigger delay or holdoff on a
+        core that does not implement it. Raises :class:`ManagerResetError` if the
         core's core-manager slot is held in reset, or was reset (or, with no
         ``instance``, the hub's active slot moved) while it was written.  A
         configure that raises leaves the analyzer unconfigured: the core may
@@ -1126,6 +1127,14 @@ class Analyzer:
         self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
+        # Tiny ELA reads these registers as zero. Check nonzero requests so
+        # an unsupported setting cannot silently change the capture trigger.
+        for name, addr, value in (
+            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
+            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
+        ):
+            if value and (self.transport.read_reg(addr) & 0xFFFF) != value:
+                raise ValueError(f"{name}={value} not supported: this core has no {name}")
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
