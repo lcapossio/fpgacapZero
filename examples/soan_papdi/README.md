@@ -73,21 +73,34 @@ three USB nets, so the build takes the PCF as an explicit input.
 USB descriptors and TAP replies passed in simulation. In a placement trial
 on the UP5K-SG48, nextpnr reported a 48 MHz timing failure. The upstream CDC
 core uses multicycle constraints that the current nextpnr flow cannot apply.
-The USB build stops on a timing failure before packing a bitstream.
+The build removes the previous image when it starts and publishes a new image
+after packing succeeds.
 [Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
 
 Supply a USB VID:PID assigned for your use and distinct from the board's DFU
 identity. `1209:0001` is shared and reserved for private testing.
 [Test PID terms](https://pid.codes/1209/0001/)
 
+Enter DFU using the buttons, then run the build and conditional upload. Use
+this command in a POSIX shell.
+
 ```sh
-python examples/soan_papdi/build.py --usb-pcf verified-board.pcf --usb-id 1209:0001
-dfu-util -d 1d50:6146 -a 0 -D examples/soan_papdi/out/usb/soan_papdi_usb.bin
+python examples/soan_papdi/build.py --usb-pcf verified-board.pcf --usb-id 1209:0001 && \
+  dfu-util -d 1d50:6146 -a 0 -D examples/soan_papdi/out/usb/soan_papdi_usb.bin
 ```
 
-Enter DFU using the buttons before uploading. After **RESET**, use
-`fcapz list-ports` and select the board's virtual COM port. The commands below
-work with that port. The baud setting is CDC line coding for the USB image.
+In PowerShell, check the command status before uploading.
+
+```powershell
+python examples/soan_papdi/build.py --usb-pcf verified-board.pcf --usb-id 1209:0001
+if ($? -and $LASTEXITCODE -eq 0) {
+    dfu-util -d 1d50:6146 -a 0 -D examples/soan_papdi/out/usb/soan_papdi_usb.bin
+}
+```
+
+After **RESET**, use `fcapz list-ports` and select the board's virtual COM port.
+The commands below work with that port. The baud setting is CDC line coding
+for the USB image.
 Physical USB enumeration still needs verification on the board.
 
 ## Drive D0, read A0, and capture the counter
@@ -118,10 +131,13 @@ shows the switch level.
 
 ## Verification
 
-With Icarus Verilog and pytest, run `python -m pytest tests/test_soan_papdi_demo.py`.
+With Icarus Verilog and pytest, run
+`python -m pytest tests/test_soan_papdi_demo.py tests/test_soan_papdi_usb_demo.py`.
 The tests use the actual CLI and serial transport against the demo's simulated
 UART pins. The first register read after reset runs at 115200 baud. Discovery,
-A0 and D0, pause and resume, and ELA sample ordering use an accelerated rate.
+A0 and D0, pause and resume, and ELA sample ordering use an accelerated UART
+rate. The USB test drives simulated D+ and D− pins to verify line-coding
+readback and queue resets. The build tests cover routing and packing failures.
 
 The board's DFU upload and live I/O still need physical verification. To run
 the hardware smoke test after programming, set `FPGACAP_SOAN_PAPDI_PORT` to your

@@ -411,13 +411,18 @@ module ctrl_endp
                           REQ_SET_ADDRESS = 4'd9,
                           REQ_SET_CONFIGURATION = 4'd10,
                           REQ_DUMMY = 4'd11,
-                          REQ_UNSUPPORTED = 4'd12;
+                          REQ_UNSUPPORTED = 4'd12,
+                          REQ_GET_LINE_CODING = 4'd13,
+                          REQ_SET_LINE_CODING = 4'd14;
    localparam [1:0]       POWERED_STATE = 2'd0,
                           DEFAULT_STATE = 2'd1,
                           ADDRESS_STATE = 2'd2,
                           CONFIGURED_STATE = 2'd3;
 
    localparam             BC_WIDTH = ceil_log2(1+`max('h12, `max(CDL, (CHANNELS>1) ? SDL : 0)));
+   localparam             LINE_CHANNEL_W = (CHANNELS > 1) ? ceil_log2(CHANNELS) : 1;
+   localparam [BC_WIDTH-1:0] LINE_CODING_BYTES = 7;
+   localparam [55:0]      DEFAULT_LINE_CODING = 56'h08_00_00_00_01_C2_00; // 115200, 8N1
    localparam [15:0]      CTRL_ENDPS = 16'h01;
 
    reg [2:0]              state_q, state_d;
@@ -430,6 +435,7 @@ module ctrl_endp
    reg [7:0]              string_index_q, string_index_d;
    reg [1:0]              dev_state_q, dev_state_d;
    reg [1:0]              dev_state_qq, dev_state_dd;
+   reg                    configuration_reset_q;
    reg [6:0]              addr_q, addr_d;
    reg [6:0]              addr_qq, addr_dd;
    reg                    in_endp_q, in_endp_d;
@@ -438,19 +444,25 @@ module ctrl_endp
    reg                    in_zlp;
    reg                    in_valid;
    reg [15:0]             in_toggle_reset, out_toggle_reset;
+   reg [LINE_CHANNEL_W-1:0] line_channel_q, line_channel_d;
+   reg [55:0]             line_coding_q [0:CHANNELS-1];
+   reg [55:0]             line_coding_pending_q;
+   wire [55:0]            line_coding = line_coding_q[line_channel_q];
+   wire                   line_coding_request = (req_q == REQ_GET_LINE_CODING ||
+                                                req_q == REQ_SET_LINE_CODING);
 
    wire                   rstn;
    wire [15:0]            in_toggle_endps, out_toggle_endps;
 
-   assign configured_o = (dev_state_qq == CONFIGURED_STATE) ? 1'b1 : 1'b0;
+   assign configured_o = (dev_state_qq == CONFIGURED_STATE) && !configuration_reset_q;
    assign addr_o = addr_qq;
    assign stall_o = (state_q == ST_STALL) ? 1'b1 : 1'b0;
    assign in_data_o = in_data;
    assign in_zlp_o = in_zlp;
    assign in_valid_o = in_valid;
-   assign in_bulk_endps_o = IN_BULK_ENDPS;
-   assign out_bulk_endps_o = OUT_BULK_ENDPS;
-   assign in_int_endps_o = IN_INT_ENDPS;
+   assign in_bulk_endps_o = configured_o ? IN_BULK_ENDPS : 16'b0;
+   assign out_bulk_endps_o = configured_o ? OUT_BULK_ENDPS : 16'b0;
+   assign in_int_endps_o = configured_o ? IN_INT_ENDPS : 16'b0;
    assign out_int_endps_o = OUT_INT_ENDPS;
    assign in_toggle_reset_o = in_toggle_reset;
    assign out_toggle_reset_o = out_toggle_reset;
@@ -460,8 +472,13 @@ module ctrl_endp
    always @(posedge clk_i or negedge rstn_i) begin
       if (~rstn_i) begin
          dev_state_qq <= POWERED_STATE;
+         configuration_reset_q <= 1'b0;
       end else begin
          if (clk_gate_i) begin
+            // Reset the endpoints for a repeated SET_CONFIGURATION(1) too.
+            configuration_reset_q <= (state_q == ST_IN_STATUS) &&
+                                     (req_q == REQ_SET_CONFIGURATION) &&
+                                     in_ready_i && in_data_ack_i;
             if (bus_reset_i)
               dev_state_qq <= DEFAULT_STATE;
             else if (in_ready_i | out_ready_i)
@@ -472,6 +489,22 @@ module ctrl_endp
 
    assign usb_en_o = (dev_state_qq == POWERED_STATE) ? 1'b0 : 1'b1;
    assign rstn = rstn_i & ~bus_reset_i;
+
+   always @(posedge clk_i or negedge rstn) begin : store_line_coding
+      integer channel;
+      if (~rstn) begin
+         line_coding_pending_q <= 56'b0;
+         for (channel = 0; channel < CHANNELS; channel = channel+1)
+           line_coding_q[channel] <= DEFAULT_LINE_CODING;
+      end else if (clk_gate_i && req_q == REQ_SET_LINE_CODING) begin
+         if (state_q == ST_OUT_DATA && out_ready_i && out_valid_i &&
+             !out_err_i && !setup_i && byte_cnt_q < LINE_CODING_BYTES)
+           line_coding_pending_q <= {out_data_i, line_coding_pending_q[55:8]};
+         // Commit only after a complete data stage and its status ACK.
+         if (state_q == ST_IN_STATUS && in_ready_i && in_data_ack_i)
+           line_coding_q[line_channel_q] <= line_coding_pending_q;
+      end
+   end
 
    always @(posedge clk_i or negedge rstn) begin
       if (~rstn) begin
@@ -488,6 +521,7 @@ module ctrl_endp
          addr_qq <= 7'd0;
          in_endp_q <= 1'b0;
          endp_q <= 4'b0;
+         line_channel_q <= 'd0;
       end else begin
          if (clk_gate_i) begin
             if (in_ready_i | out_ready_i) begin
@@ -523,6 +557,7 @@ module ctrl_endp
                   addr_qq <= addr_dd;
                   in_endp_q <= in_endp_d;
                   endp_q <= endp_d;
+                  line_channel_q <= (CHANNELS > 1) ? line_channel_d : 'd0;
                end
             end
          end
@@ -534,7 +569,7 @@ module ctrl_endp
             or in_dir_q or in_endp_q or in_req_i or in_toggle_endps
             or max_length_q or out_data_i or out_toggle_endps
             or out_valid_i or rec_q or req_q or state_q
-            or string_index_q) begin
+            or string_index_q or line_coding or line_coding_request or line_channel_q) begin
       state_d = state_q;
       byte_cnt_d = 'd0;
       max_length_d = max_length_q;
@@ -549,6 +584,7 @@ module ctrl_endp
       addr_dd = addr_qq;
       in_endp_d = in_endp_q;
       endp_d = endp_q;
+      line_channel_d = line_channel_q;
       in_data = 8'd0;
       in_zlp = 1'b0;
       in_valid = 1'b0;
@@ -608,12 +644,14 @@ module ctrl_endp
                            end
                          endcase
                       end else begin
-                         if (dev_state_qq == CONFIGURED_STATE &&
-                             ((out_data_i == ACM_REQ_SET_LINE_CODING) ||
-                              (out_data_i == ACM_REQ_GET_LINE_CODING) ||
-                              (out_data_i == ACM_REQ_SET_CONTROL_LINE_STATE) ||
-                              (out_data_i == ACM_REQ_SEND_BREAK)))
-                           req_d = REQ_DUMMY;
+                         if (dev_state_qq == CONFIGURED_STATE) begin
+                            if (rec_q == REC_INTERFACE && !in_dir_q && out_data_i == ACM_REQ_SET_LINE_CODING)
+                              req_d = REQ_SET_LINE_CODING;
+                            else if (rec_q == REC_INTERFACE && in_dir_q && out_data_i == ACM_REQ_GET_LINE_CODING)
+                              req_d = REQ_GET_LINE_CODING;
+                            else if (out_data_i == ACM_REQ_SET_CONTROL_LINE_STATE || out_data_i == ACM_REQ_SEND_BREAK)
+                              req_d = REQ_DUMMY;
+                         end
                       end
                    end
                 end
@@ -853,6 +891,21 @@ module ctrl_endp
                 default : begin
                 end
               endcase
+              // The CDC line-coding requests have a zero wValue, a control
+              // interface index and a fixed seven-byte data stage.
+              if (line_coding_request) begin
+                 case (byte_cnt_q)
+                   'd2, 'd3, 'd5, 'd7 : if (out_data_i != 8'd0) req_d = REQ_UNSUPPORTED;
+                   'd4 : begin
+                      if (out_data_i[0] || out_data_i[7:1] >= CHANNELS)
+                        req_d = REQ_UNSUPPORTED;
+                      else
+                        line_channel_d = out_data_i[LINE_CHANNEL_W:1];
+                   end
+                   'd6 : if (out_data_i != 8'd7) req_d = REQ_UNSUPPORTED;
+                   default : begin end
+                 endcase
+              end
            end else begin // Setup Stage EOP
               if (byte_cnt_q == 'd8) begin
                  if (req_q == REQ_UNSUPPORTED)
@@ -926,6 +979,10 @@ module ctrl_endp
                    in_data = 8'd0;
                    in_valid = 1'b1;
                 end
+                REQ_GET_LINE_CODING : begin
+                   in_data = line_coding[{byte_cnt_q[2:0], 3'd0} +:8];
+                   in_valid = 1'b1;
+                end
                 default : begin
                    in_data = 8'd0;
                    in_valid = 1'b1;
@@ -934,7 +991,18 @@ module ctrl_endp
            end
         end
         ST_OUT_DATA : begin
-           if (in_req_i) // Control Write Status Stage
+           if (req_q == REQ_SET_LINE_CODING) begin
+              if (in_req_i) begin // An IN token before the full data stage
+                 state_d = ST_STALL;
+              end else if (out_valid_i) begin
+                 if (byte_cnt_q < LINE_CODING_BYTES)
+                   byte_cnt_d = byte_cnt_q + 1'b1;
+                 else
+                   state_d = ST_STALL;
+              end else begin // Data Stage EOP
+                 state_d = (byte_cnt_q == LINE_CODING_BYTES) ? ST_PRE_IN_STATUS : ST_STALL;
+              end
+           end else if (in_req_i) // Control Write Status Stage
              state_d = ST_IN_STATUS;
         end
         ST_PRE_IN_STATUS : begin

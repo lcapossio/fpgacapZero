@@ -38,7 +38,7 @@ module usb_cdc
     output [10:0]           frame_o,
     // frame_o shall be last recognized USB frame number sent by USB host.
     output                  configured_o,
-    // While USB_CDC is in configured state, configured_o shall be high.
+    // High while configured and low during endpoint reset.
 
     // ---- to USB bus physical transmitters/receivers --------------
     output                  dp_pu_o,
@@ -248,7 +248,7 @@ module usb_cdc
                       .app_out_data_o(out_data_o[8*i +:8]),
                       .clk_i(clk_i),
                       .app_clk_i(app_clk_i),
-                      .rstn_i(rstn),
+                      .rstn_i(rstn && configured_o),
                       .clk_gate_i(clk_gate_q),
                       .bus_reset_i(bus_reset),
                       .out_data_i(sie_out_data),

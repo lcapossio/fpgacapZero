@@ -7,6 +7,7 @@ import argparse
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -55,44 +56,63 @@ def main():
     if args.usb_pcf is not None and not args.usb_pcf.is_file():
         parser.error(f"USB pin constraints not found: {args.usb_pcf}")
 
-    yosys, nextpnr, icepack = map(find_tool, ("yosys", "nextpnr-ice40", "icepack"))
-    OUT.mkdir(exist_ok=True)
     name = "soan_papdi"
     output = OUT
-    pcf_path = HERE / "soan_papdi.pcf"
     source_paths = SOURCES
     parameters = ""
     if args.usb_pcf is not None:
         name = "soan_papdi_usb"
         output = OUT / "usb"
-        output.mkdir(exist_ok=True)
-        pcf_path = output / "pins.pcf"
-        pcf_path.write_text(
-            args.usb_pcf.read_text(encoding="utf-8") + "\nset_frequency clk 12\n",
-            encoding="utf-8",
-        )
         source_paths = USB_SOURCES
         vid, pid = args.usb_id
         parameters = f"chparam -set USB_VID {vid} -set USB_PID {pid} {name}_top; "
+
+    output.mkdir(parents=True, exist_ok=True)
+    image = output / f"{name}.bin"
+    image.unlink(missing_ok=True)
+    yosys, nextpnr, icepack = map(find_tool, ("yosys", "nextpnr-ice40", "icepack"))
+
     # Relative paths keep the same arguments usable with native and WASM tools.
     sources = " ".join(path.relative_to(ROOT).as_posix() for path in source_paths)
-    out = output.relative_to(ROOT).as_posix()
-    pcf = pcf_path.relative_to(ROOT).as_posix()
-    subprocess.run([
-        yosys, "-Q", "-q", "-l", f"{out}/yosys.log", "-p",
-        f"read_verilog -Irtl {sources}; {parameters}synth_ice40 -top {name}_top "
-        f"-json {out}/{name}.json",
-    ], cwd=ROOT, check=True)
-    subprocess.run([
-        nextpnr, "--up5k", "--package", "sg48", "--freq", "12",
-        "--json", f"{out}/{name}.json", "--pcf", pcf,
-        "--asc", f"{out}/{name}.asc", "--report", f"{out}/nextpnr.json",
-        "-l", f"{out}/nextpnr.log",
-    ], cwd=ROOT, check=True)
-    subprocess.run([
-        icepack, f"{out}/{name}.asc", f"{out}/{name}.bin",
-    ], cwd=ROOT, check=True)
-    print(f"Built {output / f'{name}.bin'}")
+    with TemporaryDirectory(prefix="build-", dir=output) as staging:
+        work = Path(staging)
+        out = work.relative_to(ROOT).as_posix()
+        pcf_path = HERE / "soan_papdi.pcf"
+        if args.usb_pcf is not None:
+            pcf_path = work / "pins.pcf"
+            pcf_path.write_text(
+                args.usb_pcf.read_text(encoding="utf-8") + "\nset_frequency clk 12\n",
+                encoding="utf-8",
+            )
+        pcf = pcf_path.relative_to(ROOT).as_posix()
+        try:
+            subprocess.run([
+                yosys, "-Q", "-q", "-l", f"{out}/yosys.log", "-p",
+                f"read_verilog -Irtl {sources}; {parameters}synth_ice40 -top {name}_top "
+                f"-json {out}/{name}.json",
+            ], cwd=ROOT, check=True)
+            subprocess.run([
+                nextpnr, "--up5k", "--package", "sg48", "--freq", "12",
+                "--json", f"{out}/{name}.json", "--pcf", pcf,
+                "--asc", f"{out}/{name}.asc", "--report", f"{out}/nextpnr.json",
+                "-l", f"{out}/nextpnr.log",
+            ], cwd=ROOT, check=True)
+            subprocess.run([
+                icepack, f"{out}/{name}.asc", f"{out}/{name}.bin",
+            ], cwd=ROOT, check=True)
+        finally:
+            # Keep diagnostics even when routing fails. The build tools use
+            # isolated intermediates, and only a successful pack publishes a BIN.
+            for artifact in ("pins.pcf", "yosys.log", "nextpnr.log", "nextpnr.json",
+                             f"{name}.json", f"{name}.asc"):
+                path = work / artifact
+                if path.is_file():
+                    path.replace(output / artifact)
+        candidate = work / image.name
+        if candidate.stat().st_size == 0:
+            raise RuntimeError(f"{icepack} wrote an empty bitstream")
+        candidate.replace(image)
+    print(f"Built {image}")
 
 
 if __name__ == "__main__":

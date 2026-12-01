@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "examples" / "soan_papdi" / "build.py"
+
+
+@pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")),
+                    reason="requires Icarus Verilog")
+def test_soan_papdi_usb_session_and_line_coding(tmp_path):
+    sources = runpy.run_path(str(BUILD))["USB_SOURCES"]
+    simulation = tmp_path / "soan_papdi_usb.vvp"
+    subprocess.run([
+        "iverilog", "-g2012", "-s", "soan_papdi_usb_link",
+        "-I", str(ROOT / "rtl"), "-I", str(ROOT / "third_party" / "usb_cdc" / "sim"),
+        "-o", str(simulation), str(ROOT / "tb" / "soan_papdi_usb_link.sv"),
+        *map(str, sources),
+    ], check=True, timeout=30)
+    result = subprocess.run(["vvp", str(simulation)], check=True, timeout=60,
+                            capture_output=True, text=True)
+    assert "Soan Papdi CDC session and line coding passed" in result.stdout
+
+
+@pytest.mark.parametrize("failure", ["nextpnr-ice40", "icepack", None])
+def test_usb_build_only_publishes_successful_pack(tmp_path, monkeypatch, failure):
+    main = runpy.run_path(str(BUILD))["main"]
+    env = main.__globals__
+    out = tmp_path / "out"
+    image = out / "usb" / "soan_papdi_usb.bin"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"old bitstream")
+    pcf = tmp_path / "board.pcf"
+    pcf.write_text("set_io clk 35\n", encoding="ascii")
+    monkeypatch.setitem(env, "ROOT", tmp_path)
+    monkeypatch.setitem(env, "OUT", out)
+    monkeypatch.setitem(env, "USB_SOURCES", [tmp_path / "soan_papdi_usb_top.v"])
+    monkeypatch.setitem(env, "find_tool", lambda name: name)
+    monkeypatch.setattr(sys, "argv", ["build.py", "--usb-pcf", str(pcf), "--usb-id", "1209:0001"])
+
+    def run_tool(args, *, cwd, check):
+        assert not image.exists()
+        tool = args[0]
+        if tool == "nextpnr-ice40":
+            (cwd / args[args.index("-l") + 1]).write_text("route report", encoding="ascii")
+        if tool == "icepack":
+            (cwd / args[-1]).write_bytes(b"packed data")
+        if tool == failure:
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(subprocess, "run", run_tool)
+    if failure is None:
+        main()
+        assert image.read_bytes() == b"packed data"
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            main()
+        assert not image.exists()
+    assert (image.parent / "nextpnr.log").read_text(encoding="ascii") == "route report"
+    assert not list(image.parent.glob("build-*"))
