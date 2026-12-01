@@ -112,6 +112,7 @@ CORES = (
             "ADDR_STARTUP_ARM",
             "ADDR_TRIG_HOLDOFF",
             "ADDR_COMPARE_CAPS",
+            "ADDR_BUILD_ID",
             "ADDR_RLE_CTRL",
             "ADDR_RLE_W",
             "ADDR_DATA_BASE",

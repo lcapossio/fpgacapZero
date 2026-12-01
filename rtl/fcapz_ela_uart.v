@@ -56,7 +56,9 @@ module fcapz_ela_uart #(
     parameter REL_COMPARE = 0,
     parameter DUAL_COMPARE = 1,
     parameter USER1_DATA_EN = 1,
-    parameter RLE_W = 0  // 0=no run-length capture, 1..16=run-count width
+    parameter RLE_W = 0, // 0=no run-length capture, 1..16=run-count width
+    // ADDR_BUILD_ID. 0 unless the instantiation passes FCAPZ_BUILD_ID.
+    parameter BUILD_ID = 0
 ) (
     input  wire                          sample_clk,
     input  wire                          sample_rst,
@@ -172,7 +174,7 @@ module fcapz_ela_uart #(
         .PROBE_MUX_W(PROBE_MUX_W), .STARTUP_ARM(STARTUP_ARM),
         .DEFAULT_TRIG_EXT(DEFAULT_TRIG_EXT), .REL_COMPARE(REL_COMPARE),
         .DUAL_COMPARE(DUAL_COMPARE), .USER1_DATA_EN(USER1_DATA_EN),
-        .RLE_W(RLE_W)
+        .RLE_W(RLE_W), .BUILD_ID(BUILD_ID)
     ) u_ela (
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_in),
