@@ -49,10 +49,10 @@ controls to coding agents.
 
 - **Vendor-agnostic** — one portable core with thin TAP wrappers for AMD/Xilinx
   7-series, AMD/Xilinx UltraScale / UltraScale+, Lattice ECP5, Intel / Altera,
-  Gowin, and Microchip PolarFire-family devices. An **Efinix (Trion / Titanium)**
-  wrapper (two JTAG User TAP blocks via the Efinity Interface Designer)
-  synthesizes, places and routes in Efinity on Trion and Titanium; hardware
-  validation is pending.
+  Gowin, and Microchip PolarFire-family devices. **Efinix** parts run today
+  over the serial TAP bridge (hardware-validated on the Forgix board's Trion);
+  the Efinix JTAG User TAP wrapper synthesizes, places and routes in Efinity on
+  Trion and Titanium, with hardware validation pending.
 - **Small, and only as big as you need** — a usable 8-bit / 1024-sample ELA
   fits in about **600 LUTs + 0.5 BRAM**. Extra triggers, timestamps,
   decimation, segmenting, and more are compile-time options you enable only
@@ -120,12 +120,16 @@ use the same controls through the
 
 ## Will it work on my board?
 
-You need two things:
+You need one of two things:
 
-1. **A TAP wrapper for your FPGA family.** AMD/Xilinx, Intel/Altera, Gowin,
-   Microchip PolarFire, Lattice ECP5 and Efinix have one (AMD/Xilinx Versal
-   does not yet). Some wrappers take the TAP pads as explicit ports.
-2. **A way to reach the JTAG chain**, through one of these transports:
+1. **JTAG to the fabric and a TAP wrapper for your FPGA family.** Wrappers
+   exist for AMD/Xilinx, Intel/Altera, Gowin, Microchip PolarFire, Lattice ECP5
+   and Efinix (not yet AMD/Xilinx Versal); some take the TAP pads as explicit
+   ports.
+2. **Or two spare pins and a UART**, on any FPGA: the serial TAP bridge needs
+   no vendor JTAG at all. This is how the Forgix board's Efinix Trion runs.
+
+Then connect through one of these transports:
 
 | Transport | `--backend` | Works with | Hardware-validated on |
 |-----------|-------------|------------|-----------------------|
@@ -236,7 +240,7 @@ The canonical register / shift maps live in
 | Microchip PolarFire wrapper | ✅ Hardware-validated on the PolarFire SoC Discovery Kit (MPFS095T) over OpenOCD |
 | AMD/Xilinx UltraScale / UltraScale+ wrappers | ✅ Hardware-validated on Kria KV260 (`xck26`) and on a Kintex UltraScale KU035 (proprietary board); standalone UltraScale+ not yet tested |
 | ECP5 wrappers | RTL complete; host / hardware validation still limited |
-| Efinix (Trion / Titanium) wrapper | ⏳ Synthesized, placed and routed in Efinity 2025.1 (Trion T20F256, Titanium Ti60F225); hardware validation pending |
+| Efinix (Trion / Titanium) | ✅ Hardware-validated on Forgix (Trion T8F49) through the serial TAP bridge. ⏳ The JTAG User TAP wrapper is synthesized, placed and routed in Efinity 2025.1 (Trion T20F256, Titanium Ti60F225); its hardware validation is pending |
 | ELA / EIO / EJTAG-AXI / EJTAG-UART | ✅ Validated on Arty A7 and Kria KV260 (details in the manual) |
 
 The full, always-current matrix is in [Overview](https://github.com/lcapossio/fpgacapZero/blob/main/docs/01_overview.md) and
