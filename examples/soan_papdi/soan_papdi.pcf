@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Original Soan Papdi iCE40UP5K-SG48. Pin assignments are sourced in README.md.
+set_io clk 35
+set_io a0 6
+set_io d0 31
+set_io -pullup yes uart_rx 28  # IO0, adapter TX
+set_io uart_tx 27             # IO1, adapter RX

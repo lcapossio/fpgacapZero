@@ -269,7 +269,9 @@ TAP bridge for boards with no JTAG to the fabric:
   fabric.  The design instantiates `fcapz_ela_uart`, which rebuilds the
   TAP contract from a byte stream on two pins, and the host talks to it
   over a serial port.  Hardware-validated on the Forgix board (Efinix
-  Trion T8F49).  See [chapter 14](14_transports.md).
+  Trion T8F49).  The [Soan Papdi ELA and EIO demo](../examples/soan_papdi/README.md)
+  uses the same UART TAP with a core manager on an iCE40UP5K.  See
+  [chapter 14](14_transports.md).
 
 All transports implement the same `Transport` abstract base class,
 so the rest of the host stack does not care which one you use.  To

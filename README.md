@@ -248,6 +248,10 @@ The full, always-current matrix is in [Overview](https://github.com/lcapossio/fp
 
 ## Build from source
 
+The [Soan Papdi ELA and EIO demo](examples/soan_papdi/README.md) targets the
+Lattice iCE40UP5K. It uses the board's DFU bootloader for programming and a
+USB-to-UART adapter on the GPIO header for live debug.
+
 ```bash
 # Build the Arty A7 reference bitstream (Vivado)
 python examples/arty_a7/build.py
