@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import types
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 from fcapz import _version_tuple
 from fcapz.analyzer import (
@@ -401,6 +403,25 @@ class SlotEpochAcrossCaptureTests(unittest.TestCase):
         self.t.hooks[0x0024] = self.t.reset_slot  # TRIG_VALUE
         with self.assertRaisesRegex(ManagerResetError, "while it was configured"):
             self.a.configure(epoch_config())
+
+    def test_reset_after_trigger_setting_write_raises_manager_error(self):
+        write = self.t.write_reg
+        for field, addr in (("trigger_holdoff", 0x00DC), ("trigger_delay", 0x00D4)):
+            with self.subTest(field=field):
+                config = replace(epoch_config(), **{field: 5})
+
+                def write_then_reset(write_addr, value):
+                    write(write_addr, value)
+                    if write_addr == addr:
+                        self.t.reset_slot()
+                        self.t.regs[addr] = 0
+
+                with patch.object(self.t, "write_reg", side_effect=write_then_reset):
+                    with self.assertRaisesRegex(ManagerResetError, "while it was configured"):
+                        self.a.configure(config)
+
+                self.a.configure(config)
+                self.assertEqual(self.t.regs[addr], 5)
 
     def test_reset_before_arm_raises(self):
         self.a.configure(epoch_config())

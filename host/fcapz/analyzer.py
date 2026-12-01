@@ -1128,15 +1128,6 @@ class Analyzer:
         self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
-        # No capability bit says a core has them: fcapz_ela reads both back,
-        # a core without them (fcapz_ela_tiny) reads 0 and would capture at
-        # the undelayed trigger.
-        for name, addr, value in (
-            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
-            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
-        ):
-            if value and (self.transport.read_reg(addr) & 0xFFFF) != value:
-                raise ValueError(f"{name}={value} not supported: this core has no {name}")
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
@@ -1172,6 +1163,18 @@ class Analyzer:
                 self.transport.write_reg(base + 12, stage.value_b)
                 self.transport.write_reg(base + 16, stage.mask_b)
 
+        # Cores without delay or holdoff read back zero. A slot reset can
+        # also clear these registers, so check the epoch before rejecting
+        # either setting.
+        unsupported_trigger_setting = None
+        for name, addr, value in (
+            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
+            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
+        ):
+            if value and (_read(addr) & 0xFFFF) != value:
+                unsupported_trigger_setting = (name, value)
+                break
+
         state_after = self._slot_state()
         if state_after != state_before:
             raise ManagerResetError(
@@ -1181,6 +1184,9 @@ class Analyzer:
                 "reset, or another controller's slot select, sent some writes "
                 "elsewhere"
             )
+        if unsupported_trigger_setting is not None:
+            name, value = unsupported_trigger_setting
+            raise ValueError(f"{name}={value} not supported: this core has no {name}")
         self._config_state = state_after
         self._config = config
 

@@ -2989,6 +2989,28 @@ class SequencerTests(unittest.TestCase):
                 # Zero is what the core does: still accepted.
                 analyzer.configure(replace(cfg, **{field: 0}))
 
+    def test_trigger_delay_and_holdoff_use_stable_readback(self):
+        class StaleTriggerReadTransport(FakeTransport):
+            def read_reg(self, addr: int) -> int:
+                if addr in (0x00D4, 0x00DC):
+                    return 0
+                return super().read_reg(addr)
+
+            def read_reg_stable(self, addr: int) -> int:
+                return super().read_reg(addr)
+
+        analyzer = Analyzer(StaleTriggerReadTransport())
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1,
+            posttrigger=2,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+            sample_width=8,
+            depth=1024,
+            trigger_delay=5,
+            trigger_holdoff=7,
+        ))
+
     def test_trigger_holdoff_and_startup_arm_written(self):
         transport = FakeTransport()
         analyzer = Analyzer(transport)
