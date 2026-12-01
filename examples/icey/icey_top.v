@@ -10,7 +10,9 @@ module icey_top #(
     output wire led
 );
     localparam SAMPLE_HZ = 12_000_000;
+    localparam SAMPLE_W = 8;
     localparam DEPTH = 128;
+    localparam PTR_W = $clog2(DEPTH);
 
     wire clk;
     SB_HFOSC #(.CLKHF_DIV("0b10")) u_osc (
@@ -26,7 +28,6 @@ module icey_top #(
     (* ASYNC_REG = "TRUE" *) reg [2:0] controls_meta, controls;
     reg [4:0] counter;
     wire paused = controls[2];
-    wire pressed = controls[0];
     assign led = controls[1];
 
     always @(posedge clk) begin
@@ -63,21 +64,54 @@ module icey_top #(
         .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
     );
 
-    // Slot 0 is ELA; slot 1 is EIO. Both use the same virtual chain.
-    fcapz_debug_multi_core #(
-        .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(8), .DEPTH(DEPTH),
-        .DUAL_COMPARE(0), .USER1_DATA_EN(1), .BURST_EN(0), .READBACK_RAM(0),
-        .EIO_IN_W(3), .EIO_OUT_W(2)
-    ) u_debug (
-        .ela_sample_clk(clk), .ela_sample_rst(reset),
-        .ela_probe_in({controls, counter}), .ela_trigger_in(1'b0),
-        .ela_trigger_out(), .ela_armed_out(),
-        .eio_probe_in(controls), .eio_probe_out(eio_out),
+    // Slot 0 is the tiny ELA and slot 1 is EIO. Both use register-window
+    // access through the single virtual chain.
+    wire [1:0] slot_wr_en, slot_rd_en, slot_rst_req;
+    wire [31:0] slot_addr;
+    wire [63:0] slot_wdata, slot_rdata;
+    wire ela_rst, ela_reg_rst;
+    wire eio_rst = reg_rst | slot_rst_req[1];
+    fcapz_core_manager #(
+        .NUM_SLOTS(2), .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH),
+        .SLOT_CORE_IDS({16'h494F, 16'h4C41}), .SLOT_HAS_BURST(2'b00)
+    ) u_manager (
         .jtag_clk(reg_clk), .jtag_rst(reg_rst), .proto_rst(reg_rst), .tlr(1'b0),
         .jtag_wr_en(reg_wr_en), .jtag_rd_en(reg_rd_en), .jtag_addr(reg_addr),
         .jtag_wdata(reg_wdata), .jtag_rdata(reg_rdata),
-        .burst_rd_addr({$clog2(DEPTH){1'b0}}), .burst_rd_active(1'b0),
+        .slot_wr_en(slot_wr_en), .slot_rd_en(slot_rd_en), .slot_addr(slot_addr),
+        .slot_wdata(slot_wdata), .slot_rdata(slot_rdata),
+        .slot_rst({eio_rst, ela_reg_rst}), .slot_rst_req(slot_rst_req),
+        .burst_rd_addr({PTR_W{1'b0}}), .burst_rd_active(1'b0),
+        .slot_burst_rd_addr(), .slot_burst_rd_active(),
+        .slot_burst_rd_data({2*SAMPLE_W{1'b0}}), .slot_burst_rd_ts_data(2'b00),
+        .slot_burst_start(2'b00), .slot_burst_timestamp(2'b00),
+        .slot_burst_start_ptr({2*PTR_W{1'b0}}),
         .burst_rd_data(), .burst_rd_ts_data(), .burst_start(),
         .burst_timestamp(), .burst_start_ptr(), .burst_header()
+    );
+
+    // A manager reset request must reach both ELA domains, even with TCK idle.
+    reset_sync u_ela_rst (
+        .clk(clk), .arst(reset | slot_rst_req[0]), .srst(ela_rst)
+    );
+    reset_sync u_ela_reg_rst (.clk(reg_clk), .arst(ela_rst), .srst(ela_reg_rst));
+
+    fcapz_ela_tiny #(.SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH)) u_ela (
+        .sample_clk(clk), .sample_rst(ela_rst), .probe_in({controls, counter}),
+        .trigger_in(1'b0), .trigger_out(), .armed_out(),
+        .jtag_clk(reg_clk), .jtag_rst(ela_reg_rst),
+        .jtag_wr_en(slot_wr_en[0]), .jtag_rd_en(slot_rd_en[0]),
+        .jtag_addr(slot_addr[15:0]), .jtag_wdata(slot_wdata[31:0]),
+        .jtag_rdata(slot_rdata[31:0]),
+        .burst_rd_addr({PTR_W{1'b0}}), .burst_rd_active(1'b0),
+        .burst_rd_data(), .burst_rd_ts_data(), .burst_start(),
+        .burst_timestamp(), .burst_start_ptr()
+    );
+
+    fcapz_eio #(.IN_W(3), .OUT_W(2)) u_eio (
+        .probe_in(controls), .probe_out(eio_out),
+        .jtag_clk(reg_clk), .jtag_rst(eio_rst), .jtag_wr_en(slot_wr_en[1]),
+        .jtag_addr(slot_addr[31:16]), .jtag_wdata(slot_wdata[63:32]),
+        .jtag_rdata(slot_rdata[63:32])
     );
 endmodule

@@ -127,10 +127,10 @@ def _check_demo(tmp_path, capsys, port):
 
     capture_file = tmp_path / "icey.json"
 
-    def capture(mask, value, pre, post, *options):
+    def capture(mask, value, pre, post):
         run("--chain", "1", "--ela-instance", "0", "capture",
             "--trigger-mask", mask, "--trigger-value", value,
-            "--pretrigger", pre, "--posttrigger", post, *options,
+            "--pretrigger", pre, "--posttrigger", post,
             "--probe-file", str(EXAMPLE / "icey.prob"), "--out", str(capture_file))
         result = json.loads(capture_file.read_text(encoding="utf-8"))
         transport.connect()
@@ -141,20 +141,21 @@ def _check_demo(tmp_path, capsys, port):
             transport.close()
         return start, [sample["value"] for sample in result["samples"]]
 
-    paused_start, paused = capture("0x80", "0x80", "0", "4")
+    _, paused = capture("0x80", "0x80", "0", "4")
     assert len(paused) == 5 and len(set(paused)) == 1
     assert paused[0] & 0xE0 == 0xE0
 
     run("eio-write", *eio, "0x1")
     assert port.exchange("-1") == "1"  # SW2 released, LED1 still high.
     assert run("eio-read", *eio) == "0x2"
-    # DONE freezes the write pointer just past the paused capture. Time the
-    # holdoff from there so the next match, up to 31 clocks later, has samples
-    # on both sides of the RAM boundary in its 8-pre/40-post window.
+    # The simulator presses SW2 as the armed ELA approaches the RAM boundary.
+    # Match both SW2 and counter=31 to place the trigger in that window.
+    assert port.exchange("-3") == "1"
     depth = 128
-    next_write = (paused_start + len(paused)) % depth
-    holdoff = depth + (96 - next_write) % depth
-    start, captured = capture("0x1f", "0x1f", "8", "40", "--trigger-holdoff", str(holdoff))
+    start, captured = capture("0x3f", "0x3f", "8", "40")
     assert 0 <= start < depth
     assert start + len(captured) > depth, f"capture starts at {start} and stays within RAM"
-    assert captured == [0x40 | (value % 32) for value in range(23, 72)]
+    assert [sample & 0xDF for sample in captured] == [
+        0x40 | (value % 32) for value in range(23, 72)
+    ]
+    assert all(sample & 0x20 for sample in captured[8:])

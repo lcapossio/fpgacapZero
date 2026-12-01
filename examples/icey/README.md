@@ -6,12 +6,13 @@ channel A loads FPGA SRAM. Channel B carries the fpgacapZero serial TAP at
 
 | Slot | Core | Signals |
 | --- | --- | --- |
-| 0 | ELA | 128 × 8-bit samples at a nominal 12 MHz. Bits `[4:0]` are the counter, bit 5 is SW2 pressed, bit 6 is LED1, and bit 7 is counter pause. |
+| 0 | Tiny ELA (`fcapz_ela_tiny`) | 128 × 8-bit samples at a nominal 12 MHz. Bits `[4:0]` are the counter, bit 5 is SW2 pressed, bit 6 is LED1, and bit 7 is counter pause. |
 | 1 | EIO | Input bits `[2:0]` are pause, LED1, and SW2 pressed. Output bit 0 drives LED1, and bit 1 pauses the counter while high. |
 
 The counter advances once per sample and wraps from 31 to 0. Both EIO outputs
 power up clear, so the counter starts running with the LED off. The ELA reads
-its samples back through the register window on the same chain.
+its samples back through the register window on the same chain. The tiny core
+supports a single trigger stage with value matching and edge detection.
 
 ## Build and load
 
@@ -26,6 +27,9 @@ python -m pip install -e '.[serial]'
 The build writes `examples/icey/out/icey.bin` and leaves the synthesis and
 timing reports in the same directory. The design uses the UP5K-SG48's internal
 12 MHz oscillator and four pins from the rev‑1 constraints. [Icey rev‑1 pinout](https://github.com/darshg321/Icey/blob/1a545b1980492242ea84fb85fbb3549ea370b5a1/firmware/icey.pcf)
+
+The routed demo with the tiny ELA uses 1,575 of 5,280 logic cells, one block
+RAM, and six of eight global buffers. Both routed clocks meet the 12 MHz target.
 
 Plug into Icey's programming port (`USB2`). With the upstream Icey repository
 cloned at `../Icey`, set up its Python programmer and USB permissions, then load

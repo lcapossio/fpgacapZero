@@ -2962,6 +2962,33 @@ class SequencerTests(unittest.TestCase):
         analyzer.configure(cfg)
         self.assertEqual(transport.regs[0x00D4], 42)
 
+    def test_delay_and_holdoff_refused_by_core_without_them(self):
+        """A core that drops TRIG_DELAY/TRIG_HOLDOFF (fcapz_ela_tiny) reads
+        them back as 0: a nonzero setting is refused, not silently lost."""
+
+        class NoDelayTransport(FakeTransport):
+            def write_reg(self, addr: int, value: int) -> None:
+                if addr in (0x00D4, 0x00DC):
+                    value = 0
+                super().write_reg(addr, value)
+
+        for field in ("trigger_delay", "trigger_holdoff"):
+            with self.subTest(field=field):
+                analyzer = Analyzer(NoDelayTransport())
+                analyzer.connect()
+                cfg = CaptureConfig(
+                    pretrigger=1,
+                    posttrigger=2,
+                    trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+                    sample_width=8,
+                    depth=1024,
+                    **{field: 5},
+                )
+                with self.assertRaisesRegex(ValueError, f"{field}=5 not supported"):
+                    analyzer.configure(cfg)
+                # Zero is what the core does: still accepted.
+                analyzer.configure(replace(cfg, **{field: 0}))
+
     def test_trigger_holdoff_and_startup_arm_written(self):
         transport = FakeTransport()
         analyzer = Analyzer(transport)

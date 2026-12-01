@@ -20,10 +20,20 @@ module icey_uart_link #(
 
     reg host_tx = 1'b1;
     reg button_n = 1'b1;
+    reg press_during_capture = 1'b0;
     wire board_tx, led;
     icey_top #(.BAUD_RATE(BAUD_RATE)) dut (
         .uart_rx(host_tx), .uart_tx(board_tx), .button_n(button_n), .led(led)
     );
+
+    // Press SW2 near the end of the ring so the following counter match has
+    // pre/post-trigger samples on both sides of the last physical address.
+    always @(negedge dut.clk) begin
+        if (press_during_capture && dut.u_ela.armed_out && dut.u_ela.wr_ptr == 7'd92) begin
+            button_n = 1'b0;
+            press_during_capture = 1'b0;
+        end
+    end
 
     reg [7:0] response [0:255];
     integer response_size = 0;
@@ -44,11 +54,15 @@ module icey_uart_link #(
     integer command, length, value, previous_size;
     initial begin
         #1000;
-        // Positive lengths send UART bytes. A negative command sets SW2 and
-        // returns the LED pin. Zero ends the simulation.
+        // Positive lengths send UART bytes. Negative commands release SW2
+        // (-1), press it (-2), or schedule a press (-3), and return the LED.
+        // Zero ends the simulation.
         while ($fscanf(STDIN, "%d", command) == 1 && command != 0) begin
             if (command < 0) begin
-                button_n = (command == -1);
+                if (command == -3)
+                    press_during_capture = 1'b1;
+                else
+                    button_n = (command == -1);
                 #(4 * BIT_NS);
                 $display("%b", led);
             end else begin
