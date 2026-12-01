@@ -68,8 +68,8 @@ architecture rtl of fcapz_axil_regbus is
 
     constant RESP_OKAY : std_logic_vector(1 downto 0) := "00";
 
-    type state_t is (S_IDLE, S_WR, S_WRESP, S_RD, S_RWAIT, S_RCAP, S_RRESP, S_RWAIT2);
-    signal state : state_t := S_IDLE;
+    type state_t is (S_IDLE, S_WR, S_WRESP, S_RD, S_RWAIT, S_RCAP, S_RRESP, S_RWAIT2, S_RESET);
+    signal state : state_t := S_RESET;
 
     signal aw_seen, w_seen, ar_seen : std_logic := '0';
     signal awaddr_l, araddr_l : std_logic_vector(15 downto 0) := (others => '0');
@@ -94,10 +94,10 @@ begin
     process(axi_clk, axi_rst)
     begin
         if axi_rst = '1' then
-            state       <= S_IDLE;
-            awready_r   <= '1';
-            wready_r    <= '1';
-            arready_r   <= '1';
+            state       <= S_RESET;
+            awready_r   <= '0';
+            wready_r    <= '0';
+            arready_r   <= '0';
             bvalid_r    <= '0';
             bresp_r     <= RESP_OKAY;
             rvalid_r    <= '0';
@@ -121,10 +121,17 @@ begin
             reg_wr_en_r <= '0';
             reg_rd_en_r <= '0';
             case state is
+                when S_RESET =>
+                    -- Advertise empty slots once the local reset has cleared.
+                    awready_r <= '1';
+                    wready_r  <= '1';
+                    arready_r <= '1';
+                    state     <= S_IDLE;
+
                 when S_IDLE =>
                     -- Accept each channel independently; latch as it handshakes.
                     if awready_r = '1' and s_axi_awvalid = '1' then
-                        awaddr_l  <= s_axi_awaddr(15 downto 0);
+                        awaddr_l  <= std_logic_vector(resize(unsigned(s_axi_awaddr), awaddr_l'length));
                         awready_r <= '0';
                         aw_seen   <= '1';
                     end if;
@@ -134,7 +141,7 @@ begin
                         w_seen   <= '1';
                     end if;
                     if arready_r = '1' and s_axi_arvalid = '1' then
-                        araddr_l  <= s_axi_araddr(15 downto 0);
+                        araddr_l  <= std_logic_vector(resize(unsigned(s_axi_araddr), araddr_l'length));
                         arlen_l   <= s_axi_arlen;
                         arready_r <= '0';
                         ar_seen   <= '1';

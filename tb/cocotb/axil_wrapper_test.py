@@ -17,7 +17,7 @@ import os
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 
 ADDR_VERSION = 0x0000
@@ -31,6 +31,7 @@ ADDR_CAPTURE_LEN = 0x001C
 ADDR_TRIG_MODE = 0x0020
 ADDR_TRIG_VALUE = 0x0024
 ADDR_TRIG_MASK = 0x0028
+ADDR_DATA_OFFSET = 0x00F4
 ADDR_DATA_BASE = 0x0100   # USER1 sample data window (byte address, 1:1)
 
 # STATUS bit fields
@@ -139,6 +140,45 @@ async def setup(dut) -> AxilHarness:
 
 
 @cocotb.test()
+async def first_transactions_after_reset(dut):
+    """Hold a read and split AW/W across the wrapper's reset synchronizer."""
+    dut.axi_rst.value = 1
+    dut.sample_rst.value = 1
+    dut.probe_in.value = 0
+    dut.trigger_in.value = 0
+    dut.s_axi_arlen.value = 0
+    cocotb.start_soon(Clock(dut.axi_clk, 10, unit="ns").start())
+    cocotb.start_soon(Clock(dut.sample_clk, 8, unit="ns").start())
+    h = AxilHarness(dut)
+    h.master = AxiLiteMaster(
+        AxiLiteBus.from_prefix(dut, "s_axi"), dut.axi_clk, dut.axi_rst,
+        reset_active_level=True,
+    )
+    await ClockCycles(dut.axi_clk, 6)
+    await FallingEdge(dut.axi_clk)
+    for channel in ("ar", "aw", "w"):
+        assert int(getattr(dut, f"s_axi_{channel}ready").value) == 0
+    dut.axi_rst.value = 0
+
+    # The AXI master can issue requests even while sample reset is asserted.
+    h.master.write_if.w_channel.pause = True
+    read = cocotb.start_soon(h.read_reg(ADDR_VERSION))
+    write = cocotb.start_soon(h.write_reg(ADDR_TRIG_VALUE, 0x1234_5678))
+    await ClockCycles(dut.axi_clk, 3)
+    await FallingEdge(dut.axi_clk)
+    assert int(dut.s_axi_arvalid.value) == 1
+    assert int(dut.s_axi_awvalid.value) == 1
+    assert int(dut.s_axi_arready.value) == 0
+    assert int(dut.s_axi_awready.value) == 0
+    dut.sample_rst.value = 0
+
+    assert await with_timeout(read, 2, "us") & 0xFFFF == 0x4C41
+    h.master.write_if.w_channel.pause = False
+    await with_timeout(write, 2, "us")
+    assert await h.read_reg(ADDR_TRIG_VALUE) == 0x1234_5678
+
+
+@cocotb.test()
 async def identity_registers(dut):
     """Read-only identity/parameter registers over AXI."""
     h = await setup(dut)
@@ -239,6 +279,15 @@ async def sample_readback_over_axi(dut):
     expected = [((value - pre + i) & sample_mask) for i in range(capture_len)]
     got = [(word & sample_mask) for word in await h.read_samples(capture_len)]
     assert got == expected, f"data window over AXI: got {got} expected {expected}"
+
+    await h.write_reg(ADDR_DATA_OFFSET, 2 * WORDS_PER_SAMPLE)
+    got = [(word & sample_mask) for word in await h.read_samples(capture_len - 2)]
+    assert got == expected[2:]
+    await h.write_reg(ADDR_DATA_OFFSET, 0xFFFF_FFFF)
+    assert await h.read_reg(ADDR_DATA_OFFSET) == 0xFFFF_FFFF
+    assert await h.read_reg(ADDR_DATA_BASE) == 0
+    await h.write_reg(ADDR_CTRL, CTRL_ARM)
+    assert await h.read_reg(ADDR_DATA_OFFSET) == 0
 
 
 @cocotb.test()

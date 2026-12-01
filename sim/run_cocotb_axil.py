@@ -71,6 +71,7 @@ LOCK_TESTCASES = (
 )
 
 TESTCASES = (
+    "first_transactions_after_reset",
     "identity_registers",
     "register_roundtrip",
     "irq_idle_low",

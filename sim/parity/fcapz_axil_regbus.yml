@@ -32,6 +32,9 @@
         "name": "fcapz_axil_regbus",
         "param_sets": [
           {
+            "ADDR_W": 12
+          },
+          {
             "ADDR_W": 16
           },
           {

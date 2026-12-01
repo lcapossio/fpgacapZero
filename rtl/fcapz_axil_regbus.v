@@ -88,16 +88,17 @@ module fcapz_axil_regbus #(
 
     localparam RESP_OKAY = 2'b00;
 
-    localparam [2:0] S_IDLE  = 3'd0,
-                     S_WR    = 3'd1,   // reg_wr_en pulse cycle
-                     S_WRESP = 3'd2,   // hold BVALID until BREADY
-                     S_RD    = 3'd3,   // reg_rd_en pulse cycle (per beat)
-                     S_RWAIT = 3'd4,   // datawin pipeline cycle (reg_rdata N+2)
-                     S_RCAP  = 3'd5,   // reg_rdata valid; capture it into the R beat
-                     S_RRESP = 3'd6,   // hold RVALID until RREADY; then next beat or done
-                     S_RWAIT2 = 3'd7;  // EXTRA_RD_WAIT only: one more cycle (reg_rdata N+3)
+    localparam [3:0] S_IDLE  = 4'd0,
+                     S_WR    = 4'd1,   // reg_wr_en pulse cycle
+                     S_WRESP = 4'd2,   // hold BVALID until BREADY
+                     S_RD    = 4'd3,   // reg_rd_en pulse cycle (per beat)
+                     S_RWAIT = 4'd4,   // datawin pipeline cycle (reg_rdata N+2)
+                     S_RCAP  = 4'd5,   // reg_rdata valid; capture it into the R beat
+                     S_RRESP = 4'd6,   // hold RVALID until RREADY; then next beat or done
+                     S_RWAIT2 = 4'd7,  // EXTRA_RD_WAIT only: one more cycle (reg_rdata N+3)
+                     S_RESET = 4'd8;
 
-    reg [2:0]  state;
+    reg [3:0]  state;
     reg        aw_seen, w_seen, ar_seen;
     reg [15:0] awaddr_l, araddr_l;
     reg [31:0] wdata_l;
@@ -105,12 +106,23 @@ module fcapz_axil_regbus #(
     reg [8:0]  beat_cnt;     // 0..arlen_l (9-bit so the ==arlen_l terminal fits)
     reg [15:0] rd_addr;      // current beat's byte address (araddr_l + beat_cnt*4)
 
+    wire [15:0] awaddr, araddr;
+    generate
+        if (ADDR_W < 16) begin : g_extend_addr
+            assign awaddr = {{(16-ADDR_W){1'b0}}, s_axi_awaddr};
+            assign araddr = {{(16-ADDR_W){1'b0}}, s_axi_araddr};
+        end else begin : g_slice_addr
+            assign awaddr = s_axi_awaddr[15:0];
+            assign araddr = s_axi_araddr[15:0];
+        end
+    endgenerate
+
     always @(posedge axi_clk or posedge axi_rst) begin
         if (axi_rst) begin
-            state         <= S_IDLE;
-            s_axi_awready <= 1'b1;
-            s_axi_wready  <= 1'b1;
-            s_axi_arready <= 1'b1;
+            state         <= S_RESET;
+            s_axi_awready <= 1'b0;
+            s_axi_wready  <= 1'b0;
+            s_axi_arready <= 1'b0;
             s_axi_bvalid  <= 1'b0;
             s_axi_bresp   <= RESP_OKAY;
             s_axi_rvalid  <= 1'b0;
@@ -134,10 +146,18 @@ module fcapz_axil_regbus #(
             reg_wr_en <= 1'b0;
             reg_rd_en <= 1'b0;
             case (state)
+                S_RESET: begin
+                    // Advertise empty slots once the local reset has cleared.
+                    s_axi_awready <= 1'b1;
+                    s_axi_wready  <= 1'b1;
+                    s_axi_arready <= 1'b1;
+                    state         <= S_IDLE;
+                end
+
                 S_IDLE: begin
                     // Accept each channel independently; latch as it handshakes.
                     if (s_axi_awready && s_axi_awvalid) begin
-                        awaddr_l      <= s_axi_awaddr[15:0];
+                        awaddr_l      <= awaddr;
                         s_axi_awready <= 1'b0;
                         aw_seen       <= 1'b1;
                     end
@@ -147,7 +167,7 @@ module fcapz_axil_regbus #(
                         w_seen       <= 1'b1;
                     end
                     if (s_axi_arready && s_axi_arvalid) begin
-                        araddr_l      <= s_axi_araddr[15:0];
+                        araddr_l      <= araddr;
                         arlen_l       <= s_axi_arlen;
                         s_axi_arready <= 1'b0;
                         ar_seen       <= 1'b1;
