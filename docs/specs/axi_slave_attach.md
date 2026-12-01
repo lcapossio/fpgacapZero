@@ -24,6 +24,14 @@ within the DATA window and must fit the 64 KiB aperture and a 4 KiB AXI
 boundary. Reads of registers outside the DATA window should use one beat.
 The data-window address pipeline adds one AXI clock to readback.
 
+### TODO
+
+- [ ] Add an optional dedicated sample interface for DMA transfers to memory.
+  Evaluate a read-only AXI4 slave port for a memory-to-memory DMA engine and an
+  AXI4-Stream output for a stream-to-memory DMA engine. Keep control and status
+  accessible on the existing port during sample transfers. Compare the added
+  LUT, flip-flop, and BRAM usage of each option with the shared-port design.
+
 ## EIO control
 
 Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
