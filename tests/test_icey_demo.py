@@ -133,16 +133,28 @@ def _check_demo(tmp_path, capsys, port):
             "--pretrigger", pre, "--posttrigger", post, *options,
             "--probe-file", str(EXAMPLE / "icey.prob"), "--out", str(capture_file))
         result = json.loads(capture_file.read_text(encoding="utf-8"))
-        return [sample["value"] for sample in result["samples"]]
+        transport.connect()
+        try:
+            assert transport.read_reg(0xF008) == 0  # MGR_ACTIVE, ELA slot
+            start = transport.read_reg_stable(0x00C8)  # SEG_START, physical RAM address
+        finally:
+            transport.close()
+        return start, [sample["value"] for sample in result["samples"]]
 
-    paused = capture("0x80", "0x80", "0", "4")
+    paused_start, paused = capture("0x80", "0x80", "0", "4")
     assert len(paused) == 5 and len(set(paused)) == 1
     assert paused[0] & 0xE0 == 0xE0
 
     run("eio-write", *eio, "0x1")
     assert port.exchange("-1") == "1"  # SW2 released, LED1 still high.
     assert run("eio-read", *eio) == "0x2"
-    # With a 100-clock holdoff, the next counter match falls between clocks
-    # 100 and 131. This window spans the end of the 128-entry capture RAM.
-    captured = capture("0x1f", "0x1f", "8", "40", "--trigger-holdoff", "100")
+    # DONE freezes the write pointer just past the paused capture. Time the
+    # holdoff from there so the next match, up to 31 clocks later, has samples
+    # on both sides of the RAM boundary in its 8-pre/40-post window.
+    depth = 128
+    next_write = (paused_start + len(paused)) % depth
+    holdoff = depth + (96 - next_write) % depth
+    start, captured = capture("0x1f", "0x1f", "8", "40", "--trigger-holdoff", str(holdoff))
+    assert 0 <= start < depth
+    assert start + len(captured) > depth, f"capture starts at {start} and stays within RAM"
     assert captured == [0x40 | (value % 32) for value in range(23, 72)]

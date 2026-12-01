@@ -41,7 +41,7 @@ def main():
     ], cwd=ROOT, check=True)
     subprocess.run([
         nextpnr, "--up5k", "--package", "sg48", "--freq", "12",
-        "--json", "icey.json", "--pcf", str(HERE / "icey.pcf"),
+        "--json", "icey.json", "--pcf", (HERE / "icey.pcf").as_posix(),
         "--asc", "icey.asc", "--report", "nextpnr.json", "-l", "nextpnr.log",
     ], cwd=OUT, check=True)
     subprocess.run([icepack, "icey.asc", "icey.bin"], cwd=OUT, check=True)
