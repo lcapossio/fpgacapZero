@@ -120,30 +120,32 @@ use the same controls through the
 
 ## Will it work on my board?
 
-A board works over JTAG when its FPGA has a supported TAP wrapper (AMD/Xilinx
-Versal, for one, does not yet; some wrappers also take the TAP pads as explicit
-ports) and you can reach it through a supported transport. You drive it
-through **OpenOCD** (any
-OpenOCD-supported adapter — FTDI, WCH CH347, CMSIS-DAP, J-Link, …), the
-**AMD/Xilinx hw_server** (Vivado — hardware-validated on the Arty A7, the
-Arty S7-25 and the Kria KV260, a Zynq UltraScale+ MPSoC), or **Quartus
-`quartus_stp`** (Intel/Altera USB-Blaster — hardware-validated on the
-DE25-Nano / Agilex 5 and the DE0-Nano / Cyclone IV E with Quartus II 13.1), or
-**directly over an FTDI cable** (`--backend ftdi`: the FlashPro5 on Microchip
-boards, a Digilent cable, or any FT2232H/FT4232H, with no OpenOCD or vendor
-server — hardware-validated through FTDI's D2XX driver on the PolarFire SoC
-Discovery Kit, the Arty A7, where it also programs the bitstream, and the
-Kria KV260, where it reaches the FPGA past the ARM DAP on the JTAG chain; the
-libusb driver (`pip install "fpgacapzero[usb]"`) and multi-device chains are
-in 0.5.2, and libusb is validated for raw JTAG scans only, not yet a full
-session; loading a Gowin GW1NR-9C `.fs` into SRAM over FTDI is on `main`,
-unreleased). A board with **no JTAG to the fabric** can
-use the **serial TAP bridge** instead: two spare pins and a UART
-(`--backend serial`; hardware-validated on the Forgix board's Efinix Trion). On
-Zynq UltraScale+ MPSoC parts (Kria `xck24` / `xck26`, `xczu*`) the host picks
-the PS TAP's chain mode from the tap name, so all four USER chains work with no
-extra setup. The
-full per-vendor matrix and JTAG-chain rules are in the manual's
+You need two things:
+
+1. **A TAP wrapper for your FPGA family.** AMD/Xilinx, Intel/Altera, Gowin,
+   Microchip PolarFire, Lattice ECP5 and Efinix have one (AMD/Xilinx Versal
+   does not yet). Some wrappers take the TAP pads as explicit ports.
+2. **A way to reach the JTAG chain**, through one of these transports:
+
+| Transport | `--backend` | Works with | Hardware-validated on |
+|-----------|-------------|------------|-----------------------|
+| **AMD/Xilinx hw_server** (Vivado) | `hw_server` | AMD/Xilinx cables | Arty A7, Arty S7-25, Kria KV260 |
+| **Quartus `quartus_stp`** | `usb_blaster` | Intel/Altera USB-Blaster | DE25-Nano (Agilex 5), DE0-Nano (Cyclone IV E, Quartus II 13.1) |
+| **OpenOCD** | `openocd` | Any OpenOCD adapter: FTDI, WCH CH347, CMSIS-DAP, J-Link, … | Gowin BRS-100, PolarFire SoC Discovery Kit |
+| **Direct FTDI** | `ftdi` | FlashPro5, Digilent cables, any FT2232H/FT4232H; no OpenOCD or vendor server | PolarFire SoC Discovery Kit, Arty A7 (also programs the bitstream), Kria KV260 (past the ARM DAP on the chain) |
+| **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
+
+A few details:
+
+- **Direct FTDI** is validated through FTDI's D2XX driver. The libusb driver
+  (`pip install "fpgacapzero[usb]"`) and multi-device chains shipped in 0.5.2;
+  libusb is validated for raw JTAG scans only, not yet a full session. Loading
+  a Gowin GW1NR-9C `.fs` into SRAM over FTDI is on `main`, unreleased.
+- **Zynq UltraScale+ MPSoC** (Kria `xck24` / `xck26`, `xczu*`): the host picks
+  the PS TAP's chain mode from the tap name, so all four USER chains work with
+  no extra setup.
+
+The full per-vendor matrix and JTAG-chain rules are in the manual's
 [RTL integration chapter](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md); see also
 [Support status](#support-status) below.
 
