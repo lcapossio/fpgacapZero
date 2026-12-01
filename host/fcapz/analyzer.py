@@ -962,11 +962,10 @@ class Analyzer:
         a stale value is actively dangerous: if we held this token earlier, a
         stale read after a *lost* re-claim shows our own token and we conclude we
         won -- then write configuration over another owner’s capture. That is
-        precisely the race the lock exists to prevent, so use the same verified
-        accessor force_idle() uses rather than the plain read.
+        precisely the race the lock exists to prevent, so use the transport's
+        stable accessor here, as in force_idle().
         """
-        read = getattr(self.transport, "read_reg_verified", self.transport.read_reg)
-        return read(addr) & 0xFFFFFFFF
+        return self.transport.read_reg_stable(addr) & 0xFFFFFFFF
 
     def lock_supported(self) -> bool:
         """True if this bitstream was built with ``LOCK_EN=1``.
@@ -1075,23 +1074,21 @@ class Analyzer:
         finally:
             self.release(token)
 
-    def claim_and_idle(self, token: int, **claim_kwargs) -> None:
-        """Claim the lock and then drive the core to verified idle, or abort.
+    def claim_and_idle(self, token: int, config: CaptureConfig, **claim_kwargs) -> None:
+        """Claim the lock, apply ``config``, and bring the core to verified idle.
 
-        Call this AFTER :meth:`configure`, not instead of it: force_idle only
-        settles once configure() has cleared the runtime STARTUP_ARM register, so
-        on a STARTUP_ARM=1 core this raises if called first. :meth:`owned` models
-        the full order (claim, configure, force_idle, arm, capture, release).
-
-        Both steps must succeed before the caller touches capture state. A
-        failed :meth:`force_idle` releases the claim rather than leaving the lock
-        held by a client that is about to give up -- and, unlike the current
-        MicroBlaze firmware, it does **not** arm anyway.
+        Use a configuration with ``startup_arm=False`` so the core can settle
+        in idle. Configuration or idle failures release the claim. On success
+        the caller holds the lock until :meth:`release`. Use :meth:`owned` to
+        manage ownership for a whole capture with a context manager.
         """
+        if config.startup_arm:
+            raise ValueError("claim_and_idle requires startup_arm=False")
         self.claim(token, **claim_kwargs)
         try:
+            self.configure(config)
             self.force_idle()
-        except Exception:
+        except BaseException:
             self.release(token)
             raise
 

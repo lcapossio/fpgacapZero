@@ -87,6 +87,7 @@ def main() -> int:
     c = EjtagAxiController(t, chain=4)
     c.connect()
     failures: list[str] = []
+    have_lock = False
     try:
         deadline = time.time() + 20.0
         while c.axi_read(MB + READY) != READY_MAGIC:
@@ -101,7 +102,8 @@ def main() -> int:
               f"ELA1={int(bool(ann1))} (expect 0); "
               f"ELA0 CAPS=0x{caps0:08X} (expect 0x{CAPS_MAGIC:08X})")
         if not ann0 or caps0 != CAPS_MAGIC:
-            failures.append("ELA0 does not announce the lock; build it with LOCK_EN=1")
+            print("RESULT: FAIL  (ELA0 does not announce the lock; build it with LOCK_EN=1)")
+            return 1
         if ann1:
             failures.append("ELA1 announces a lock; it should be the LOCK_EN=0 control")
 
@@ -126,7 +128,9 @@ def main() -> int:
         owner = c.axi_read(ELA0 + ADDR_LOCK)
         print(f"[lock] host claim: owner=0x{owner:08X} (expect 0x{HOST_TOKEN:08X})")
         if owner != HOST_TOKEN:
-            failures.append(f"host could not claim ELA0 (owner=0x{owner:08X})")
+            print(f"RESULT: FAIL  (host could not claim ELA0, owner=0x{owner:08X})")
+            return 1
+        have_lock = True
         c.axi_write(ELA0 + ADDR_TRIG_VALUE, SENTINEL)
 
         print("[lock] asking the CPU for a capture while the host holds ELA0:")
@@ -157,6 +161,7 @@ def main() -> int:
         # ---- host releases; the CPU must now get through ----------------------
         print("[lock] host releases ELA0:")
         c.axi_write(ELA0 + ADDR_LOCK_REL, HOST_TOKEN)
+        have_lock = False
         freed = c.axi_read(ELA0 + ADDR_LOCK)
         print(f"  lock owner after release = 0x{freed:08X} (expect 0x00000000)")
         if freed != 0:
@@ -181,7 +186,11 @@ def main() -> int:
                 f"ELA0 TRIG_VALUE=0x{final_trig:08X}; the CPU's own capture should "
                 f"have written 0x{CPU_TRIGVAL:08X}")
     finally:
-        c.close()
+        try:
+            if have_lock:
+                c.axi_write(ELA0 + ADDR_LOCK_REL, HOST_TOKEN)
+        finally:
+            c.close()
 
     print()
     if failures:

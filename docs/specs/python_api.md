@@ -303,20 +303,15 @@ with a.owned(0x4A544147):
 #### `Analyzer.claim_and_idle`
 
 ```python
-claim_and_idle(token: int, **claim_kwargs) -> None
+claim_and_idle(token: int, config: CaptureConfig, **claim_kwargs) -> None
 ```
 
-Claim the lock and then drive the core to verified idle, or abort.
+Claim the lock, apply `config`, and bring the core to verified idle.
 
-Call this AFTER `configure`, not instead of it: force_idle only
-settles once configure() has cleared the runtime STARTUP_ARM register, so
-on a STARTUP_ARM=1 core this raises if called first. `owned` models
-the full order (claim, configure, force_idle, arm, capture, release).
-
-Both steps must succeed before the caller touches capture state. A
-failed `force_idle` releases the claim rather than leaving the lock
-held by a client that is about to give up -- and, unlike the current
-MicroBlaze firmware, it does **not** arm anyway.
+Use a configuration with `startup_arm=False` so the core can settle
+in idle. Configuration or idle failures release the claim. On success
+the caller holds the lock until `release`. Use `owned` to
+manage ownership for a whole capture with a context manager.
 
 #### `Analyzer.configure`
 
@@ -3323,6 +3318,16 @@ Write *value* (32-bit) to the register at *addr*.
 
 Raises `RuntimeError` if not connected or if the underlying I/O
 fails.
+
+#### `AxiAnalyzerTransport.read_window_block`
+
+```python
+read_window_block(addr: int, words: int) -> list[int]
+```
+
+Read the memory-mapped sample window within its advertised bounds.
+
+AXI read bursts still access the same window and obey the same bounds.
 
 #### `AxiAnalyzerTransport.read_block`
 

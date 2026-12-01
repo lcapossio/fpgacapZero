@@ -14,7 +14,7 @@ lock is easiest to get wrong:
     a loss leaks the lock, so the driver must retry;
   * only a different non-zero token is a loss, and it must be reported, not
     papered over;
-  * lock reads must use the transport's *verified* read. JTAG reads are
+  * lock reads must use the transport's stable read. JTAG reads are
     stale-first, and a stale readback of our own token after a lost re-claim is a
     false win -- exactly the race the lock exists to prevent;
   * the lock must be held across the whole operation and released afterwards,
@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import contextlib
 import unittest
+from unittest.mock import patch
 
-from fcapz.analyzer import Analyzer
+from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 
 _ADDR_STATUS = 0x0008
 _ADDR_COMPARE_CAPS = 0x00E0
@@ -45,7 +46,7 @@ class FakeTransport:
 
     ``read_reg`` returns the value from *before* the most recent write to that
     address the first time it is read after a write -- the JTAG shift-register
-    behaviour the real transport has. ``read_reg_verified`` does not. The lock
+    behaviour the real transport has. ``read_reg_stable`` does not. The lock
     driver must use the latter.
     """
 
@@ -101,16 +102,11 @@ class FakeTransport:
             return self.stale.pop(addr)
         return self._value(addr)
 
-    def read_reg_verified(self, addr: int) -> int:
+    def read_reg_stable(self, addr: int) -> int:
         addr &= 0xFFFF
-        self.ops.append(("rv", addr))
+        self.ops.append(("stable", addr))
         self.stale.pop(addr, None)
         return self._value(addr)
-
-    def read_reg_stable(self, addr: int) -> int:
-        # The base Transport behaviour: one plain read, stale hazard included.
-        return self.read_reg(addr)
-
 
 def _analyzer(transport: FakeTransport) -> Analyzer:
     return Analyzer(transport)
@@ -184,7 +180,7 @@ class SeamLockDriverTest(unittest.TestCase):
         self.assertEqual(t.owner, _TOKEN)
         self.assertGreaterEqual(t.writes_seen, 2)
 
-    def test_lock_reads_use_the_verified_accessor(self):
+    def test_lock_reads_use_the_stable_accessor(self):
         """A stale readback of our own token after a lost re-claim is a false win."""
         t = FakeTransport()
         a = _analyzer(t)
@@ -194,8 +190,10 @@ class SeamLockDriverTest(unittest.TestCase):
         # with our old token; the verified read must not.
         t.owner = 0xC0FFEE01
         t.stale[_ADDR_LOCK] = _TOKEN
+        with self.assertRaisesRegex(RuntimeError, "c0ffee01"):
+            a.claim(_TOKEN, timeout=0)
         self.assertEqual(a.lock_owner(), 0xC0FFEE01)
-        self.assertTrue(any(op[0] == "rv" for op in t.ops))
+        self.assertIn(("stable", _ADDR_LOCK), t.ops)
         self.assertFalse(any(op == ("r", _ADDR_LOCK) for op in t.ops))
 
     def test_owned_releases_even_when_the_body_raises(self):
@@ -213,9 +211,28 @@ class SeamLockDriverTest(unittest.TestCase):
         # STATUS never goes idle: armed stays set, and the fake's CTRL reset
         # does not clear it, whichever read force_idle polls with.
         t.mem[_ADDR_STATUS] = 0x1
-        with self.assertRaises(RuntimeError):
-            a.claim_and_idle(_TOKEN, timeout=0.5)
+        config = CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xff),
+        )
+        with patch.object(a, "configure") as configure:
+            with self.assertRaisesRegex(RuntimeError, "force_idle"):
+                a.claim_and_idle(_TOKEN, config, timeout=0.5)
+        configure.assert_called_once_with(config)
         self.assertEqual(t.owner, 0, "a failed force_idle must not leave the lock held")
+
+    def test_claim_and_idle_leaves_contended_configuration_alone(self):
+        t = FakeTransport()
+        t.owner = 0xDEADBEEF
+        a = _analyzer(t)
+        config = CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xff),
+        )
+        with self.assertRaisesRegex(RuntimeError, "deadbeef"):
+            a.claim_and_idle(_TOKEN, config, timeout=0)
+        self.assertEqual([op for op in t.ops if op[0] == "w"], [("w", _ADDR_LOCK, _TOKEN)])
+        self.assertEqual(t.owner, 0xDEADBEEF)
 
     def test_force_release_breaks_another_owner(self):
         t = FakeTransport()
