@@ -139,6 +139,9 @@ Then connect through one of these transports:
 | **Direct FTDI** | `ftdi` | FlashPro5, Digilent cables, any FT2232H/FT4232H; no OpenOCD or vendor server | PolarFire SoC Discovery Kit, Arty A7 (also programs the bitstream), Kria KV260 (past the ARM DAP on the chain) |
 | **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
 
+The [Icey rev-1 demo](examples/icey/README.md) provides ELA and EIO on the iCE40UP5K
+over the board's built-in USB UART.
+
 A few details:
 
 - **Direct FTDI** is validated through FTDI's D2XX driver. The libusb driver
