@@ -148,6 +148,7 @@ def main() -> int:
               f"axi_clk 100MHz vs sample_clk ~76.9MHz)")
 
         if not failures:
+            _check_data_offset(axi, expected, failures)
             _check_eio(ctrl, analyzer, axi, args.eio_base, iters, failures)
             _check_decerr(ctrl, failures)
     finally:
@@ -157,6 +158,23 @@ def main() -> int:
             print(f"[hw] warning: close failed: {exc}")
 
     return _report(failures)
+
+
+def _check_data_offset(axi, expected: list[int], failures: list[str]) -> None:
+    """Exercise valid and saturated DATA_OFFSET on the completed capture."""
+    addr_data_offset = 0x00F4
+    try:
+        axi.write_reg(addr_data_offset, 2)
+        shifted = axi.read_window_block(ADDR_DATA_BASE, len(expected) - 2)
+        if shifted != expected[2:]:
+            failures.append(f"DATA_OFFSET=2 returned {shifted}, expected {expected[2:]}")
+        axi.write_reg(addr_data_offset, 0xFFFF_FFFF)
+        if axi.read_reg(addr_data_offset) != 0xFFFF_FFFF or axi.read_reg(ADDR_DATA_BASE) != 0:
+            failures.append("DATA_OFFSET=0xFFFFFFFF did not read back raw and saturate the window")
+    finally:
+        axi.write_reg(addr_data_offset, 0)
+    if not failures:
+        print("[hw] DATA_OFFSET: shifted samples and saturated readback verified")
 
 
 def _check_eio(ctrl, analyzer, axi, eio_base: int, iters: int,

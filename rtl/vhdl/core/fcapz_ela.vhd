@@ -799,6 +799,7 @@ architecture rtl of fcapz_ela is
     signal datawin_is_ts_q        : std_logic := '0';
     signal datawin_chunk_q        : natural := 0;
     signal jtag_data_offset       : std_logic_vector(31 downto 0) := (others => '0');
+    signal jtag_data_offset_clamped : natural range 0 to DATA_WINDOW_WORDS := 0;
     -- Never reset; power-up value only (p_capture_gen).
     signal capture_gen            : unsigned(15 downto 0) := (others => '0');
     signal capture_gen_rst_d      : std_logic := '0';
@@ -1673,6 +1674,7 @@ begin
             -- all-ones (match nothing masked out), higher mask words 0.
             jtag_wide_sel <= (others => '0');
             jtag_data_offset <= (others => '0');
+            jtag_data_offset_clamped <= 0;
             for s in 0 to WORDS_PER_SAMPLE - 1 loop
                 wide_va(s) <= (others => '0');
                 if s = 0 then
@@ -1730,6 +1732,7 @@ begin
                         -- timestamps.
                         if jtag_wdata(0) = '1' or jtag_wdata(1) = '1' then
                             jtag_data_offset <= (others => '0');
+                            jtag_data_offset_clamped <= 0;
                             jtag_rle_ctrl(1) <= '0';
                         end if;
                     when ADDR_PRETRIG =>
@@ -1807,6 +1810,12 @@ begin
                     when ADDR_DATA_OFFSET =>
                         if USER1_DATA_EN /= 0 then
                             jtag_data_offset <= jtag_wdata;
+                            if unsigned(jtag_wdata) >= DATA_WINDOW_WORDS then
+                                jtag_data_offset_clamped <= DATA_WINDOW_WORDS;
+                            else
+                                jtag_data_offset_clamped <=
+                                    to_integer(unsigned(jtag_wdata(DATA_OFFSET_W - 1 downto 0)));
+                            end if;
                         end if;
                     when ADDR_TRIG_DELAY =>
                         jtag_trig_delay <= jtag_wdata(15 downto 0);
@@ -1853,41 +1862,28 @@ begin
         end if;
     end process;
 
-    -- Stage A: the window address DATA_OFFSET moves a read to, which
-    -- sub-window it is in, and its word index there. dwa_in = 0 for an index
-    -- past its sub-window (DATA_OFFSET or a high address can reach there in
-    -- the aux window) or an address below ADDR_DATA_BASE: out of bounds.
+    -- Stage A: work in words relative to DATA_BASE. The offset was saturated
+    -- when written, so the read path needs only the sum and window bounds.
     p_datawin_stage_a : process(all)
         variable addr : natural;
-        variable offset_v : natural;
-        variable word_index : natural;
+        variable pos : natural;
     begin
-        -- An offset past the windows moves the read to the word just past
-        -- them, which reads 0.
         addr := to_integer(unsigned(jtag_addr));
-        if addr >= ADDR_DATA_BASE then
-            if unsigned(jtag_data_offset) >= DATA_WINDOW_WORDS then
-                offset_v := DATA_WINDOW_WORDS;
-            else
-                offset_v := to_integer(unsigned(jtag_data_offset(DATA_OFFSET_W - 1 downto 0)));
-            end if;
-            addr := ADDR_DATA_BASE + ((addr - ADDR_DATA_BASE) / 4 + offset_v) * 4;
-        end if;
         dwa_is_ts <= '0';
         dwa_in <= '0';
         dwa_wi <= 0;
-        if AUX_W > 0 and addr >= ADDR_TS_DATA_BASE then
-            dwa_is_ts <= '1';
-            word_index := (addr - ADDR_TS_DATA_BASE) / 4;
-            if word_index < DW_T_WORDS then
-                dwa_in <= '1';
-                dwa_wi <= word_index;
+        if addr >= ADDR_DATA_BASE then
+            pos := (addr - ADDR_DATA_BASE) / 4 + jtag_data_offset_clamped;
+            if AUX_W > 0 and pos >= DW_S_WORDS then
+                dwa_is_ts <= '1';
             end if;
-        elsif addr >= ADDR_DATA_BASE then
-            word_index := (addr - ADDR_DATA_BASE) / 4;
-            if word_index < DW_S_WORDS then
+            if pos < DATA_WINDOW_WORDS then
                 dwa_in <= '1';
-                dwa_wi <= word_index;
+                if AUX_W > 0 and pos >= DW_S_WORDS then
+                    dwa_wi <= pos - DW_S_WORDS;
+                else
+                    dwa_wi <= pos;
+                end if;
             end if;
         end if;
     end process;

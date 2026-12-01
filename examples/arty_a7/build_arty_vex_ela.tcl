@@ -108,6 +108,7 @@ if {[file exists $project_xpr]} {
     }
     _mark_version_header $root
 } else {
+    file mkdir $project_dir
     create_project $project_name $project_dir -part $part -force
     add_files $src_list
     _mark_version_header $root
@@ -118,8 +119,7 @@ if {[file exists $project_xpr]} {
 set_property top arty_a7_vex_ela_top [current_fileset]
 
 # ── Synthesise + implement + write bitstream ──────────────────
-launch_runs impl_1 -to_step write_bitstream -jobs 4
-wait_on_run impl_1
+source [file join $example_dir build_timed_bitstream.tcl]
 
 # ── Copy bitfile to example directory ─────────────────────────
 file copy -force \

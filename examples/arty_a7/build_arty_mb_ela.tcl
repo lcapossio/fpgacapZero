@@ -64,6 +64,7 @@ if {[file exists $project_xpr]} {
         if {[llength [get_files -quiet $src]] == 0} { add_files $src }
     }
 } else {
+    file mkdir $project_dir
     create_project $project_name $project_dir -part $part -force
     add_files $src_list
     set_property file_type "Verilog Header" [get_files $root/rtl/fcapz_version.vh]
@@ -88,12 +89,7 @@ if {[llength [get_files -quiet mb_fw.elf]] == 0} {
 set_property SCOPED_TO_REF   mb_ela_sys   [get_files -quiet mb_fw.elf]
 set_property SCOPED_TO_CELLS microblaze_0 [get_files -quiet mb_fw.elf]
 
-launch_runs impl_1 -to_step write_bitstream -jobs 4
-wait_on_run impl_1
-
-if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
-    error "impl_1 did not complete (bitstream not written)"
-}
+source [file join $example_dir build_timed_bitstream.tcl]
 
 file copy -force \
     $project_dir/${project_name}.runs/impl_1/arty_a7_mb_ela_top.bit \

@@ -278,10 +278,6 @@ module fcapz_ela #(
         end
     endgenerate
 
-    // Phase 3: timestamp data base address.  Compared at full width: a deep
-    // core pushes it past 0xFFFF, and a truncated compare would alias the
-    // timestamp window onto sample data.
-    localparam ADDR_TS_DATA_BASE = ADDR_DATA_BASE + DEPTH * WORDS_PER_SAMPLE * 4;
     // Timestamp words per entry
     localparam TS_WORDS = (TIMESTAMP_W > 0) ? ((TIMESTAMP_W + 31) / 32) : 0;
     localparam TS_WORDS_SAFE = (TIMESTAMP_W > 0) ? ((TIMESTAMP_W + 31) / 32) : 1;
@@ -290,6 +286,7 @@ module fcapz_ela #(
     // window after it.
     localparam DATA_WINDOW_WORDS = DEPTH * WORDS_PER_SAMPLE
                                  + (HAS_AUX ? DEPTH * AUX_WORDS_SAFE : 0);
+    localparam DATA_OFFSET_W = $clog2(DATA_WINDOW_WORDS + 1);
 
     // DATA-window division by a constant word count d. A divider for a d that
     // is not a power of two (96-bit samples: d = 3) is a long carry chain that
@@ -814,6 +811,7 @@ module fcapz_ela #(
     reg                 datawin_is_ts_q;
     reg [31:0]          datawin_chunk_q;
     reg [31:0]          jtag_data_offset;
+    reg [DATA_OFFSET_W-1:0] jtag_data_offset_clamped;
 
     // ---- Capture generation -------------------------------------------------
     // Counts every CTRL write that arms or resets the core and every release
@@ -1077,17 +1075,11 @@ module fcapz_ela #(
     wire trigger_hit = (HAS_SEGMENTS && stream_on && stream_raw) ? store_enable : trigger_hit_cfg;
 
     // ---- JTAG-domain register writes ---------------------------------------
-    wire jtag_rd_data_window = HAS_USER1_DATA && (
-        (jtag_addr >= ADDR_DATA_BASE) ||
-        (HAS_AUX && {16'h0, jtag_addr} >= ADDR_TS_DATA_BASE));
-
-    // The window address DATA_OFFSET moves a read to.  An offset past the
-    // windows moves it to the word just past them, which reads 0.
-    wire [31:0] datawin_offset = (jtag_data_offset >= DATA_WINDOW_WORDS)
-        ? DATA_WINDOW_WORDS : jtag_data_offset;
-    wire [31:0] datawin_addr = (jtag_addr >= ADDR_DATA_BASE)
-        ? ADDR_DATA_BASE + ((({16'h0, jtag_addr} - ADDR_DATA_BASE) >> 2) + datawin_offset) * 4
-        : {16'h0, jtag_addr};
+    wire jtag_rd_data_window = HAS_USER1_DATA && (jtag_addr >= ADDR_DATA_BASE);
+    // Work in words relative to DATA_BASE. The offset was saturated when
+    // written, so the read path needs only this sum and the window bounds.
+    wire [31:0] datawin_pos = (({16'h0, jtag_addr} - ADDR_DATA_BASE) >> 2)
+        + {{(32-DATA_OFFSET_W){1'b0}}, jtag_data_offset_clamped};
     assign datawin_req_now = jtag_rd_en && jtag_rd_data_window;
 
     wire [SEG_IDX_W-1:0] jtag_seg_sel_clamped =
@@ -1118,13 +1110,9 @@ module fcapz_ela #(
     // sub-window; an index past it (DATA_OFFSET or a high address can reach
     // there in the aux window) is out of bounds by itself, so an inexact
     // quotient there is never used.
-    assign datawin_is_ts = HAS_AUX && (datawin_addr >= ADDR_TS_DATA_BASE);
-    assign datawin_word_index = (datawin_is_ts
-        ? (datawin_addr - ADDR_TS_DATA_BASE)
-        : (datawin_addr - ADDR_DATA_BASE)) >> 2;
-    wire datawin_past = datawin_is_ts
-        ? (datawin_word_index >= DW_T_WORDS)
-        : (datawin_word_index >= DW_S_WORDS);
+    assign datawin_is_ts = HAS_AUX && (datawin_pos >= DW_S_WORDS);
+    assign datawin_word_index = datawin_is_ts ? datawin_pos - DW_S_WORDS : datawin_pos;
+    wire datawin_past = datawin_pos >= DATA_WINDOW_WORDS;
 
     // Stage A (above: address + DATA_OFFSET -> word index) to stage B (below:
     // divide, bounds, buffer address). SEAM_RD_PIPE=1 puts a register between
@@ -1227,6 +1215,7 @@ module fcapz_ela #(
             // upper sample bits are don't-care until the host programs them).
             jtag_wide_sel <= 8'h0;
             jtag_data_offset <= 32'h0;
+            jtag_data_offset_clamped <= {DATA_OFFSET_W{1'b0}};
             for (s = 0; s < WORDS_PER_SAMPLE; s = s + 1) begin
                 wide_va[s] <= 32'h0;
                 wide_ma[s] <= (s == 0) ? 32'hFFFF_FFFF : 32'h0;
@@ -1241,7 +1230,10 @@ module fcapz_ela #(
                         // Every host arms or resets before a capture, so a
                         // DATA_OFFSET left by a session that died while
                         // paging cannot shift the next one's reads.
-                        if (jtag_wdata[0] || jtag_wdata[1]) jtag_data_offset <= 32'h0;
+                        if (jtag_wdata[0] || jtag_wdata[1]) begin
+                            jtag_data_offset <= 32'h0;
+                            jtag_data_offset_clamped <= {DATA_OFFSET_W{1'b0}};
+                        end
                         // Arm and reset return the DATA window to timestamps.
                         if (jtag_wdata[0] || jtag_wdata[1]) jtag_rle_ctrl[1] <= 1'b0;
                     end
@@ -1275,7 +1267,12 @@ module fcapz_ela #(
                     ADDR_TRIG_HOLDOFF: jtag_trig_holdoff <= jtag_wdata[15:0];
                     ADDR_TRIG_DELAY: jtag_trig_delay   <= jtag_wdata[15:0];
                     ADDR_SEG_SEL:    if (HAS_SEGMENTS) jtag_seg_sel <= jtag_wdata[SEG_IDX_W-1:0];
-                    ADDR_DATA_OFFSET: if (HAS_USER1_DATA) jtag_data_offset <= jtag_wdata;
+                    ADDR_DATA_OFFSET: if (HAS_USER1_DATA) begin
+                        jtag_data_offset <= jtag_wdata;
+                        jtag_data_offset_clamped <= (jtag_wdata >= DATA_WINDOW_WORDS)
+                            ? DATA_WINDOW_WORDS[DATA_OFFSET_W-1:0]
+                            : jtag_wdata[DATA_OFFSET_W-1:0];
+                    end
                     ADDR_BURST_PTR: begin
                         // Use the completed-capture snapshot; start pointers
                         // are written in sample_clk and must not feed USER2
