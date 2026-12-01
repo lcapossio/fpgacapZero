@@ -1127,14 +1127,6 @@ class Analyzer:
         self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
-        # Tiny ELA reads these registers as zero. Check nonzero requests so
-        # an unsupported setting cannot silently change the capture trigger.
-        for name, addr, value in (
-            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
-            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
-        ):
-            if value and (self.transport.read_reg(addr) & 0xFFFF) != value:
-                raise ValueError(f"{name}={value} not supported: this core has no {name}")
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
@@ -1170,6 +1162,17 @@ class Analyzer:
                 self.transport.write_reg(base + 12, stage.value_b)
                 self.transport.write_reg(base + 16, stage.mask_b)
 
+        # Tiny ELA and a slot reset can both return zero for a timing setting.
+        # Check manager state before reporting a mismatch as unsupported.
+        unsupported_trigger_timing = None
+        for name, addr, value in (
+            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
+            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
+        ):
+            if value and (_read(addr) & 0xFFFF) != value:
+                unsupported_trigger_timing = f"{name}={value} not supported: this core has no {name}"
+                break
+
         state_after = self._slot_state()
         if state_after != state_before:
             raise ManagerResetError(
@@ -1179,6 +1182,8 @@ class Analyzer:
                 "reset, or another controller's slot select, sent some writes "
                 "elsewhere"
             )
+        if unsupported_trigger_timing is not None:
+            raise ValueError(unsupported_trigger_timing)
         self._config_state = state_after
         self._config = config
 
