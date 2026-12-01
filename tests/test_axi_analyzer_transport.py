@@ -26,6 +26,7 @@ import unittest
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.eio import EioController
 from fcapz.ejtagaxi import AxiAnalyzerTransport
+from fcapz.transport import DataWindowError
 
 
 class RecordingAxiController:
@@ -207,6 +208,27 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             AxiAnalyzerTransport(RecordingAxiController(), base=-4)
 
+    def test_block_cannot_cross_aperture(self):
+        ctrl = BurstAxiController()
+        t = AxiAnalyzerTransport(ctrl)
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            t.read_block(0xFFFC, 2)
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            t.read_reg(-4)
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            t.write_reg(0x10000, 0)
+        self.assertEqual(ctrl.ops, [])
+
+    def test_lock_registers_are_accessible_outside_the_sample_window(self):
+        ctrl = BurstAxiController()
+        t = AxiAnalyzerTransport(ctrl)
+        t.data_window_end = 0xFFF4
+        ctrl.mem[0xFFF4] = 0x4C4B0001
+        with self.assertRaises(DataWindowError):
+            t.read_window_block(0xFFF0, 2)
+        self.assertEqual(ctrl.ops, [])
+        self.assertEqual(t.read_block(0xFFF4, 1), [0x4C4B0001])
+
 
 class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
     def test_owned_controller_connect_close(self):
@@ -284,6 +306,48 @@ class AnalyzerOverAxiTest(unittest.TestCase):
         self.assertEqual(analyzer.transport.read_reg(0x001C), len(expected))
         got = analyzer.transport.read_block(0x0100, len(expected))
         self.assertEqual(got, expected)
+
+    def test_sample_readback_rejects_a_core_with_no_window(self):
+        ela = FakeAxiEla(self.BASE)
+        ela.regs[0x00E0] = 1 << 21  # CAPTURE_GEN, with DATA_OFFSET absent
+        analyzer = Analyzer(AxiAnalyzerTransport(ela, base=self.BASE))
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1,
+            posttrigger=1,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+            sample_width=8,
+            depth=16,
+        ))
+        with self.assertRaisesRegex(DataWindowError, "USER1_DATA_EN=0"):
+            analyzer._read_data_words(4)
+
+    def test_sample_readback_pages_before_lock_registers(self):
+        lock_base = 0xFFF4
+        data_offset = 0x00F4
+        page_words = (lock_base - FakeAxiEla.DATA_BASE) // 4
+
+        class PagedAxiEla(BurstFakeAxiEla):
+            def axi_read(self, abs_addr: int) -> int:
+                addr = self._off(abs_addr)
+                if self.DATA_BASE <= addr < lock_base:
+                    return self.regs.get(data_offset, 0) + (addr - self.DATA_BASE) // 4 + 1
+                assert not lock_base <= addr < 0x10000, "sample read reached the lock"
+                return super().axi_read(abs_addr)
+
+        ela = PagedAxiEla(self.BASE, sample_w=32, depth=16384)
+        ela.regs[0x00E0] = (1 << 31) | (1 << 21) | (1 << 20)
+        analyzer = Analyzer(AxiAnalyzerTransport(ela, base=self.BASE))
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1,
+            posttrigger=1,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+            sample_width=32,
+            depth=16384,
+        ))
+        self.assertEqual(analyzer._read_data_words(page_words + 2), list(range(1, page_words + 3)))
+        self.assertEqual(ela.regs[data_offset], 0)
 
 
 class AxiAnalyzerTransportBurstTest(unittest.TestCase):

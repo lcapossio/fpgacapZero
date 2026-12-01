@@ -158,10 +158,39 @@ uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback
     return n;
 }
 
-void fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
-                            uint32_t sample_mask)
+int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
+                           uint32_t sample_mask)
 {
-    for (uint32_t i = 0; i < n; ++i) {
-        dst[i] = reg_rd(base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
+    if (n == 0u) {
+        return 0;
     }
+    uint32_t caps = reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS);
+    int can_page = (caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u;
+    uint32_t end = (caps & FCAPZ_COMPARE_CAPS_SEAM_LOCK) != 0u
+        ? FCAPZ_ADDR_LOCK_CAPS : FCAPZ_REG_APERTURE_END;
+    uint32_t page_words = (end - FCAPZ_ADDR_DATA_BASE) / 4u;
+    if ((!can_page && ((caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u
+                       || n > page_words))
+        || n > reg_rd(base, FCAPZ_ADDR_DEPTH)
+        || reg_rd(base, FCAPZ_ADDR_SAMPLE_W) > 32u) {
+        return -1;
+    }
+    uint32_t saved_offset = can_page ? reg_rd(base, FCAPZ_ADDR_DATA_OFFSET) : 0u;
+    for (uint32_t start = 0; start < n;) {
+        uint32_t count = n - start;
+        if (count > page_words) {
+            count = page_words;
+        }
+        if (can_page && (start != 0u || saved_offset != 0u)) {
+            reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, start);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            dst[start + i] = reg_rd(base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
+        }
+        start += count;
+    }
+    if (can_page && (n > page_words || saved_offset != 0u)) {
+        reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, saved_offset);
+    }
+    return 0;
 }

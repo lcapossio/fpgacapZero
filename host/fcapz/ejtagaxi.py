@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 import warnings
 
-from .transport import Transport
+from .transport import REG_ADDR_SPACE_END, Transport, check_data_window
 
 # Command codes
 CMD_NOP          = 0x0
@@ -945,17 +945,33 @@ class AxiAnalyzerTransport(Transport):
         """
 
     def read_reg(self, addr: int) -> int:
+        self._check_aperture(addr, 1)
         return self.axi.axi_read(self.base + addr) & 0xFFFFFFFF
 
     def write_reg(self, addr: int, value: int) -> None:
+        self._check_aperture(addr, 1)
         self.axi.axi_write(self.base + addr, value & 0xFFFFFFFF)
+
+    @staticmethod
+    def _check_aperture(addr: int, words: int) -> None:
+        if addr < 0 or addr + words * 4 > REG_ADDR_SPACE_END:
+            raise ValueError("AXI register access exceeds the core's 64 KiB aperture")
 
     #: AXI4 caps a burst at 256 beats; a burst also may not cross a 4 KB boundary.
     _AXI_MAX_BURST = 256
 
+    def read_window_block(self, addr: int, words: int) -> list[int]:
+        """Read the memory-mapped sample window within its advertised bounds.
+
+        AXI read bursts still access the same window and obey the same bounds.
+        """
+        check_data_window(addr, words, self.data_window_end)
+        return self.read_block(addr, words)
+
     def read_block(self, addr: int, words: int) -> list[int]:
         if words <= 0:
             return []
+        self._check_aperture(addr, words)
         if (self.base + addr) % 4:
             raise ValueError("read_block requires a word-aligned address")
         burst = getattr(self.axi, "burst_read", None)

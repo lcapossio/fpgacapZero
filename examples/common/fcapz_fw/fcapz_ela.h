@@ -69,8 +69,10 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // Read `n` samples from the data window into dst, masking each to sample_mask
 // ((1<<SAMPLE_W)-1). Assumes SAMPLE_W <= 32 (one word per sample); wide samples
 // would need little-endian chunk reassembly (analyzer.py:724-734).
-void fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
-                            uint32_t sample_mask);
+// Returns 0 on success or -1 if the window cannot serve the requested capture.
+// The caller must hold the advisory lock when the core implements it.
+int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
+                           uint32_t sample_mask);
 
 
 // ---- P4 advisory ownership lock -------------------------------------------

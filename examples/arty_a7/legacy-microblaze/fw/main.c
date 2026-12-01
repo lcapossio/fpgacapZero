@@ -194,7 +194,10 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
     if (out->caplen > ELA_DEPTH) {
         out->caplen = ELA_DEPTH;
     }
-    fcapz_ela_read_samples(base, samples, out->caplen, SAMPLE_MASK);
+    if (fcapz_ela_read_samples(base, samples, out->caplen, SAMPLE_MASK) != 0) {
+        out->result |= FCAPZ_MB_ERR_READOUT;
+        out->caplen = 0u;
+    }
 
     // Release only now: the samples are ours until they are read out.
     if (have_lock) {

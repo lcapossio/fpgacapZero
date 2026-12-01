@@ -93,5 +93,7 @@
 // P4: the CPU could not take the advisory lock, so another client owns the
 // core. The capture is ABORTED -- nothing is configured and nothing is armed.
 #define FCAPZ_MB_ERR_LOCK_LOST   (1u << 5)
+// The register window could not serve the captured samples.
+#define FCAPZ_MB_ERR_READOUT     (1u << 6)
 
 #endif // FCAPZ_MB_H
