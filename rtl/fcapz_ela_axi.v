@@ -79,10 +79,12 @@ module fcapz_ela_axi #(
 
     localparam PTR_W = $clog2(DEPTH);
 
-    // ---- Coherent reset: assert to both domains together, sync-release each ----
+    // Reset both sides of the capture CDC together. Only AXI reset may
+    // discard transactions already accepted by the AXI interfaces.
     wire arst_common = axi_rst | sample_rst;
-    wire seam_rst, samp_rst;
+    wire bus_rst, seam_rst, samp_rst;
 
+    reset_sync u_rst_bus (.clk(axi_clk), .arst(axi_rst), .srst(bus_rst));
     reset_sync u_rst_seam (
         .clk(axi_clk),   .arst(arst_common), .srst(seam_rst)
     );
@@ -94,18 +96,27 @@ module fcapz_ela_axi #(
     wire        reg_wr_en, reg_rd_en;
     wire [15:0] reg_addr;
     wire [31:0] reg_wdata, reg_rdata;
+    wire        ctrl_awready, ctrl_wready, ctrl_arready;
+
+    // Backpressure new control requests during capture reset. The bridge
+    // keeps its accepted address/data and can still drive B and R responses.
+    assign s_axi_awready = ctrl_awready && !seam_rst;
+    assign s_axi_wready = ctrl_wready && !seam_rst;
+    assign s_axi_arready = ctrl_arready && !seam_rst;
 
     // Core-side seam, downstream of the optional ownership lock.
     wire        core_wr_en, core_rd_en;
     wire [15:0] core_addr;
     wire [31:0] core_wdata, core_rdata;
 
-    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W), .REQUIRE_FULL_STRB(1)) u_regbus (
-        .axi_clk(axi_clk), .axi_rst(seam_rst),
-        .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
-        .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
+    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W), .REQUIRE_FULL_STRB(1), .REG_RESET_EN(1)) u_regbus (
+        .axi_clk(axi_clk), .axi_rst(bus_rst), .reg_rst(seam_rst),
+        .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid && !seam_rst), .s_axi_awready(ctrl_awready),
+        .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb),
+        .s_axi_wvalid(s_axi_wvalid && !seam_rst), .s_axi_wready(ctrl_wready),
         .s_axi_bresp(s_axi_bresp), .s_axi_bvalid(s_axi_bvalid), .s_axi_bready(s_axi_bready),
-        .s_axi_araddr(s_axi_araddr), .s_axi_arlen(8'd0), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
+        .s_axi_araddr(s_axi_araddr), .s_axi_arlen(8'd0),
+        .s_axi_arvalid(s_axi_arvalid && !seam_rst), .s_axi_arready(ctrl_arready),
         .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rlast(), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
         .reg_wr_en(reg_wr_en), .reg_rd_en(reg_rd_en), .reg_addr(reg_addr),
         .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
@@ -132,6 +143,7 @@ module fcapz_ela_axi #(
     localparam [1:0] RESP_OKAY = 2'b00, RESP_SLVERR = 2'b10;
 
     reg [2:0]  data_state;
+    reg        data_aborted;
     reg [15:0] data_addr;
     reg [7:0]  beats_left;
     wire [31:0] data_rdata;
@@ -143,24 +155,36 @@ module fcapz_ela_axi #(
                          (s_sample_axi_arsize == 3'd2) &&
                          (s_sample_axi_arburst == 2'b01) && !last_page_byte[12];
 
-    assign s_sample_axi_arready = !seam_rst && (data_state == DATA_IDLE);
+    wire data_failed = seam_rst || data_aborted;
+    assign s_sample_axi_arready = !bus_rst && !seam_rst && (data_state == DATA_IDLE);
     assign s_sample_axi_rvalid = (data_state == DATA_RESP);
     assign s_sample_axi_rlast = s_sample_axi_rvalid && (beats_left == 8'd0);
-    assign s_sample_axi_rdata = (s_sample_axi_rresp == RESP_OKAY) ? data_rdata : 32'd0;
+    assign s_sample_axi_rdata = (s_sample_axi_rvalid && s_sample_axi_rresp == RESP_OKAY)
+                                ? data_rdata : 32'd0;
 
     // The DATA window pipeline takes three edges from request to data ready
     // and holds its output until another read. Issue that read only after the
     // previous beat is accepted, so RDATA is stable under backpressure.
-    always @(posedge axi_clk or posedge seam_rst) begin
-        if (seam_rst) begin
+    always @(posedge axi_clk or posedge bus_rst) begin
+        if (bus_rst) begin
             data_state <= DATA_IDLE;
+            data_aborted <= 1'b0;
             data_addr <= 16'd0;
             beats_left <= 8'd0;
             s_sample_axi_rid <= {AXI_ID_W{1'b0}};
             s_sample_axi_rresp <= RESP_OKAY;
         end else begin
-            case (data_state)
-                DATA_IDLE: if (s_sample_axi_arvalid) begin
+            if (seam_rst && data_state != DATA_IDLE)
+                data_aborted <= 1'b1;
+
+            // A seam reset invalidates data still in the capture pipeline.
+            // Any beat already offered must keep its payload until accepted.
+            if (data_failed && data_state != DATA_IDLE && data_state != DATA_RESP) begin
+                s_sample_axi_rresp <= RESP_SLVERR;
+                data_state <= DATA_RESP;
+            end else case (data_state)
+                DATA_IDLE: if (s_sample_axi_arvalid && s_sample_axi_arready) begin
+                    data_aborted <= 1'b0;
                     data_addr <= s_sample_axi_araddr;
                     beats_left <= s_sample_axi_arlen;
                     s_sample_axi_rid <= s_sample_axi_arid;
@@ -175,9 +199,9 @@ module fcapz_ela_axi #(
                         data_state <= DATA_IDLE;
                     end else begin
                         beats_left <= beats_left - 8'd1;
-                        // For an invalid burst, drain all requested error
-                        // beats without reading capture RAM.
-                        if (s_sample_axi_rresp == RESP_OKAY) begin
+                        if (data_failed) begin
+                            s_sample_axi_rresp <= RESP_SLVERR;
+                        end else if (s_sample_axi_rresp == RESP_OKAY) begin
                             data_addr <= data_addr + 16'd4;
                             data_state <= DATA_ISSUE;
                         end
@@ -208,7 +232,8 @@ module fcapz_ela_axi #(
         .jtag_clk(axi_clk), .jtag_rst(seam_rst),
         .jtag_wr_en(core_wr_en), .jtag_rd_en(core_rd_en),
         .jtag_addr(core_addr), .jtag_wdata(core_wdata), .jtag_rdata(core_rdata),
-        .data_rd_en(data_state == DATA_ISSUE), .data_addr(data_addr), .data_rdata(data_rdata),
+        .data_rd_en(data_state == DATA_ISSUE && !data_failed),
+        .data_addr(data_addr), .data_rdata(data_rdata),
         // AXI sample readback uses the USER1 data window (regbus burst reads),
         // not the core's USER2 wide-DR burst port -- so tie that port off.
         .burst_rd_active(1'b0), .burst_rd_addr({PTR_W{1'b0}}),

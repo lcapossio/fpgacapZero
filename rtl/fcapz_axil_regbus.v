@@ -53,7 +53,8 @@
 module fcapz_axil_regbus #(
     parameter ADDR_W = 16,      // core register-offset width (byte address, 1:1)
     parameter EXTRA_RD_WAIT = 0, // 1 = capture reg_rdata three cycles after reg_rd_en
-    parameter REQUIRE_FULL_STRB = 0 // reject unsupported partial register writes
+    parameter REQUIRE_FULL_STRB = 0, // reject unsupported partial register writes
+    parameter REG_RESET_EN = 0      // complete transactions invalidated by reg_rst with SLVERR
 ) (
     input  wire              axi_clk,
     input  wire              axi_rst,      // active-high, synchronous release upstream
@@ -84,7 +85,8 @@ module fcapz_axil_regbus #(
     output reg               reg_rd_en,
     output reg  [15:0]       reg_addr,
     output reg  [31:0]       reg_wdata,
-    input  wire [31:0]       reg_rdata
+    input  wire [31:0]       reg_rdata,
+    input  wire              reg_rst       // register seam reset independent of axi_rst
 );
 
     localparam RESP_OKAY = 2'b00;
@@ -102,12 +104,17 @@ module fcapz_axil_regbus #(
 
     reg [3:0]  state;
     reg        aw_seen, w_seen, ar_seen;
+    reg        write_aborted, read_aborted;
     reg [15:0] awaddr_l, araddr_l;
     reg [31:0] wdata_l;
     reg        wstrb_ok;
     reg [7:0]  arlen_l;      // latched burst length - 1
     reg [8:0]  beat_cnt;     // 0..arlen_l (9-bit so the ==arlen_l terminal fits)
     reg [15:0] rd_addr;      // current beat's byte address (araddr_l + beat_cnt*4)
+
+    wire reg_resetting = REG_RESET_EN && reg_rst;
+    wire write_ok = (!REQUIRE_FULL_STRB || wstrb_ok) && !write_aborted && !reg_resetting;
+    wire read_ok = !read_aborted && !reg_resetting;
 
     wire [15:0] awaddr, araddr;
     generate
@@ -139,6 +146,8 @@ module fcapz_axil_regbus #(
             aw_seen       <= 1'b0;
             w_seen        <= 1'b0;
             ar_seen       <= 1'b0;
+            write_aborted <= 1'b0;
+            read_aborted  <= 1'b0;
             awaddr_l      <= 16'h0;
             araddr_l      <= 16'h0;
             wdata_l       <= 32'h0;
@@ -149,6 +158,15 @@ module fcapz_axil_regbus #(
         end else begin
             reg_wr_en <= 1'b0;
             reg_rd_en <= 1'b0;
+            // Keep both halves of any accepted write and the pending read
+            // across a seam reset. Responses already offered stay stable.
+            if (reg_resetting) begin
+                if (aw_seen || w_seen || (s_axi_awready && s_axi_awvalid) ||
+                    (s_axi_wready && s_axi_wvalid))
+                    write_aborted <= 1'b1;
+                if (ar_seen || (s_axi_arready && s_axi_arvalid))
+                    read_aborted <= 1'b1;
+            end
             case (state)
                 S_RESET: begin
                     // Advertise empty slots once the local reset has cleared.
@@ -182,12 +200,12 @@ module fcapz_axil_regbus #(
                     if (aw_seen && w_seen) begin
                         reg_addr      <= awaddr_l;
                         reg_wdata     <= wdata_l;
-                        reg_wr_en     <= !REQUIRE_FULL_STRB || wstrb_ok;
+                        reg_wr_en     <= write_ok;
                         s_axi_arready <= 1'b0;   // no new reads mid-write
                         state         <= S_WR;
                     end else if (ar_seen) begin
                         reg_addr      <= araddr_l;
-                        reg_rd_en     <= 1'b1;
+                        reg_rd_en     <= read_ok;
                         rd_addr       <= araddr_l;
                         beat_cnt      <= 9'h0;
                         s_axi_awready <= 1'b0;   // no new writes mid-read
@@ -197,9 +215,9 @@ module fcapz_axil_regbus #(
                 end
 
                 S_WR: begin
-                    // reg_wr_en was high this cycle; write committed on this edge.
+                    // A qualified reg_wr_en commits on this edge.
                     s_axi_bvalid <= 1'b1;
-                    s_axi_bresp  <= (!REQUIRE_FULL_STRB || wstrb_ok) ? RESP_OKAY : RESP_SLVERR;
+                    s_axi_bresp  <= write_ok ? RESP_OKAY : RESP_SLVERR;
                     state        <= S_WRESP;
                 end
 
@@ -208,6 +226,7 @@ module fcapz_axil_regbus #(
                         s_axi_bvalid  <= 1'b0;
                         aw_seen       <= 1'b0;
                         w_seen        <= 1'b0;
+                        write_aborted <= 1'b0;
                         s_axi_awready <= 1'b1;   // slot just freed
                         s_axi_wready  <= 1'b1;   // slot just freed
                         // Each READY means "my holding slot is free". The read
@@ -238,8 +257,8 @@ module fcapz_axil_regbus #(
                 end
 
                 S_RCAP: begin
-                    s_axi_rdata  <= reg_rdata;   // valid two (or three) cycles after reg_rd_en
-                    s_axi_rresp  <= RESP_OKAY;
+                    s_axi_rdata  <= read_ok ? reg_rdata : 32'd0;
+                    s_axi_rresp  <= read_ok ? RESP_OKAY : RESP_SLVERR;
                     s_axi_rlast  <= (beat_cnt == {1'b0, arlen_l});
                     s_axi_rvalid <= 1'b1;
                     state        <= S_RRESP;
@@ -252,6 +271,7 @@ module fcapz_axil_regbus #(
                             // Last beat accepted -- read transaction complete.
                             s_axi_rlast   <= 1'b0;
                             ar_seen       <= 1'b0;
+                            read_aborted  <= 1'b0;
                             // Same rule as S_WRESP: only re-open a slot that is
                             // actually free. An AW (or W) buffered behind this
                             // read is still pending, and re-raising AWREADY would
@@ -267,7 +287,7 @@ module fcapz_axil_regbus #(
                             beat_cnt  <= beat_cnt + 1'b1;
                             rd_addr   <= rd_addr + 16'd4;
                             reg_addr  <= rd_addr + 16'd4;
-                            reg_rd_en <= 1'b1;
+                            reg_rd_en <= read_ok;
                             state     <= S_RD;
                         end
                     end

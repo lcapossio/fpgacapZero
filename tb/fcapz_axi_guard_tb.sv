@@ -100,7 +100,7 @@ module fcapz_axi_guard_tb;
         .s_axi_rdata(m_rdata), .s_axi_rresp(m_rresp), .s_axi_rlast(m_rlast),
         .s_axi_rvalid(m_rvalid), .s_axi_rready(m_rready),
         .reg_wr_en(reg_wr_en), .reg_rd_en(reg_rd_en), .reg_addr(reg_addr),
-        .reg_wdata(reg_wdata), .reg_rdata(seam_rdata)
+        .reg_wdata(reg_wdata), .reg_rdata(seam_rdata), .reg_rst(1'b0)
     );
 
     // Tiny register file on the seam (16 words at 0x00..0x3C).

@@ -84,7 +84,8 @@ TESTCASES = (
 WIDE_TESTCASES = (
     "sample_readback_during_control",
     "sample_port_rejects_invalid_bursts",
-    "sample_reset_discards_stalled_burst",
+    "sample_reset_drains_stalled_burst",
+    "sample_reset_preserves_control_handshakes",
     "control_word_writes_and_lock",
 )
 

@@ -448,20 +448,86 @@ async def sample_port_rejects_invalid_bursts(dut):
 
 
 @cocotb.test()
-async def sample_reset_discards_stalled_burst(dut):
+async def sample_reset_drains_stalled_burst(dut):
     h = await setup(dut)
     dma = h.sample
+    dut.probe_in.value = 0x5A
+    for addr, value in ((ADDR_PRETRIG, 0), (ADDR_POSTTRIG, 2),
+                        (ADDR_TRIG_MODE, 1), (ADDR_TRIG_VALUE, 0x5A),
+                        (ADDR_TRIG_MASK, 0xFF), (ADDR_CTRL, CTRL_ARM)):
+        await h.write_reg(addr, value)
+    await h.wait_done()
+
     await dma.request(ADDR_DATA_BASE, 3, txn_id=1)
     await with_timeout(RisingEdge(dut.s_sample_axi_rvalid), 1, "us")
     await FallingEdge(dut.axi_clk)
+    held = dma.response()
+    assert held == (0x5A, 1, 0, 0)
     dut.sample_rst.value = 1
     await ClockCycles(dut.axi_clk, 4)
     assert int(dut.s_sample_axi_arready.value) == 0
-    assert int(dut.s_sample_axi_rvalid.value) == 0
+    assert int(dut.s_sample_axi_rvalid.value) == 1
+    assert dma.response() == held
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 4)
+    assert await dma.beat() == held
+    assert await dma.collect(2, txn_id=1, resp=2) == [0, 0]
+
+    # A reset before the first response invalidates every beat.
+    await dma.request(ADDR_DATA_BASE, 2, txn_id=3)
+    dut.sample_rst.value = 1
+    assert await dma.collect(2, txn_id=3, resp=2) == [0, 0]
     dut.sample_rst.value = 0
     await dma.request(ADDR_DATA_BASE, 1, txn_id=2)
     assert await dma.collect(1, txn_id=2) == [0]
     assert await h.read_reg(ADDR_VERSION) & 0xFFFF == 0x4C41
+
+
+@cocotb.test()
+async def sample_reset_preserves_control_handshakes(dut):
+    h = await setup(dut)
+    master = h.master
+    baseline = await h.read_reg(ADDR_TRIG_VALUE)
+    write_channel = master.write_if.w_channel
+    read_channel = master.read_if.r_channel
+    write_channel.pause = True
+    result = cocotb.start_soon(master.write(ADDR_TRIG_VALUE, b"\x78\x56\x34\x12"))
+    await with_timeout(RisingEdge(dut.s_axi_awvalid), 1, "us")
+    await RisingEdge(dut.axi_clk)
+    assert int(dut.s_axi_awready.value)
+
+    # Stall a resolved control read while only the write address is buffered.
+    read_channel.pause = True
+    read = cocotb.start_soon(master.read(ADDR_VERSION, 4))
+    await with_timeout(RisingEdge(dut.s_axi_rvalid), 1, "us")
+    await FallingEdge(dut.axi_clk)
+    held = int(dut.s_axi_rdata.value)
+    assert held & 0xFFFF == 0x4C41
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.axi_clk, 4)
+    assert int(dut.s_axi_rvalid.value) == 1
+    assert int(dut.s_axi_rdata.value) == held
+    assert int(dut.s_axi_rresp.value) == 0
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 4)
+    read_channel.pause = False
+    assert int((await with_timeout(read, 1, "us")).resp) == 0
+    write_channel.pause = False
+    assert int((await with_timeout(result, 1, "us")).resp) == 2
+    assert await h.read_reg(ADDR_TRIG_VALUE) == baseline
+
+    # A read whose register access has yet to complete must still respond.
+    read = cocotb.start_soon(master.read(ADDR_VERSION, 4))
+    await with_timeout(RisingEdge(dut.s_axi_arvalid), 1, "us")
+    await RisingEdge(dut.axi_clk)
+    assert int(dut.s_axi_arready.value)
+    await FallingEdge(dut.axi_clk)
+    dut.sample_rst.value = 1
+    assert int((await with_timeout(read, 1, "us")).resp) == 2
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 4)
+    await h.write_reg(ADDR_TRIG_VALUE, 0x12345678)
+    assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
 
 
 @cocotb.test()

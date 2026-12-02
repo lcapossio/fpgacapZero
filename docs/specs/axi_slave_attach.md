@@ -12,9 +12,11 @@ ownership registers when `LOCK_EN=1`. For example, STATUS is at control offset
 `0x0008`. Control writes require all four byte strobes.
 
 Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
-asserts both internal resets, which release synchronously in their respective
-clock domains. The active-high `irq_out` signal mirrors STATUS done in
-`axi_clk`. ARM or RESET clears it.
+resets both sides of the capture logic. The AXI transaction state resets
+only with `axi_rst`. A sample-only reset preserves responses already
+presented and completes invalidated requests with `SLVERR`. New requests
+wait until capture reset releases. The active-high
+`irq_out` signal mirrors STATUS done in `axi_clk`. ARM or RESET clears it.
 
 ### Sample readback
 

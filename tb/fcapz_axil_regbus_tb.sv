@@ -56,7 +56,7 @@ module fcapz_axil_regbus_tb;
         .s_axi_araddr(s_axi_araddr), .s_axi_arlen(s_axi_arlen), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
         .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rlast(s_axi_rlast), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
         .reg_wr_en(reg_wr_en), .reg_rd_en(reg_rd_en), .reg_addr(reg_addr),
-        .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
+        .reg_wdata(reg_wdata), .reg_rdata(reg_rdata), .reg_rst(1'b0)
     );
 
     // Free-running probe counter for the sample-readback test (gated by probe_run

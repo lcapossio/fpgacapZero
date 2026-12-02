@@ -29,7 +29,8 @@ entity fcapz_axil_regbus is
         -- 1 = capture reg_rdata three cycles after reg_rd_en, for a core built
         -- with SEAM_RD_PIPE = 1 (fcapz_ela), as in rtl/fcapz_axil_regbus.v.
         EXTRA_RD_WAIT : natural  := 0;
-        REQUIRE_FULL_STRB : natural := 0
+        REQUIRE_FULL_STRB : natural := 0;
+        REG_RESET_EN  : natural := 0
     );
     port (
         axi_clk       : in  std_logic;
@@ -61,7 +62,8 @@ entity fcapz_axil_regbus is
         reg_rd_en     : out std_logic;
         reg_addr      : out std_logic_vector(15 downto 0);
         reg_wdata     : out std_logic_vector(31 downto 0);
-        reg_rdata     : in  std_logic_vector(31 downto 0)
+        reg_rdata     : in  std_logic_vector(31 downto 0);
+        reg_rst       : in  std_logic := '0'
     );
 end entity fcapz_axil_regbus;
 
@@ -74,6 +76,8 @@ architecture rtl of fcapz_axil_regbus is
     signal state : state_t := S_RESET;
 
     signal aw_seen, w_seen, ar_seen : std_logic := '0';
+    signal write_aborted, read_aborted : std_logic := '0';
+    signal reg_resetting, write_ok, read_ok : boolean;
     signal awaddr_l, araddr_l : std_logic_vector(15 downto 0) := (others => '0');
     signal wdata_l : std_logic_vector(31 downto 0) := (others => '0');
     signal wstrb_ok : std_logic := '0';
@@ -93,6 +97,10 @@ architecture rtl of fcapz_axil_regbus is
     signal reg_wdata_r : std_logic_vector(31 downto 0) := (others => '0');
 
 begin
+    reg_resetting <= REG_RESET_EN /= 0 and reg_rst = '1';
+    write_ok <= (REQUIRE_FULL_STRB = 0 or wstrb_ok = '1') and
+                write_aborted = '0' and not reg_resetting;
+    read_ok <= read_aborted = '0' and not reg_resetting;
 
     process(axi_clk, axi_rst)
     begin
@@ -114,6 +122,8 @@ begin
             aw_seen     <= '0';
             w_seen      <= '0';
             ar_seen     <= '0';
+            write_aborted <= '0';
+            read_aborted  <= '0';
             awaddr_l    <= (others => '0');
             araddr_l    <= (others => '0');
             wdata_l     <= (others => '0');
@@ -124,6 +134,17 @@ begin
         elsif rising_edge(axi_clk) then
             reg_wr_en_r <= '0';
             reg_rd_en_r <= '0';
+            -- Keep accepted channels and any response already offered.
+            if reg_resetting then
+                if aw_seen = '1' or w_seen = '1' or
+                   (awready_r = '1' and s_axi_awvalid = '1') or
+                   (wready_r = '1' and s_axi_wvalid = '1') then
+                    write_aborted <= '1';
+                end if;
+                if ar_seen = '1' or (arready_r = '1' and s_axi_arvalid = '1') then
+                    read_aborted <= '1';
+                end if;
+            end if;
             case state is
                 when S_RESET =>
                     -- Advertise empty slots once the local reset has cleared.
@@ -155,12 +176,12 @@ begin
                     if aw_seen = '1' and w_seen = '1' then
                         reg_addr_r  <= awaddr_l;
                         reg_wdata_r <= wdata_l;
-                        reg_wr_en_r <= '1' when REQUIRE_FULL_STRB = 0 or wstrb_ok = '1' else '0';
+                        reg_wr_en_r <= '1' when write_ok else '0';
                         arready_r   <= '0';   -- no new reads mid-write
                         state       <= S_WR;
                     elsif ar_seen = '1' then
                         reg_addr_r  <= araddr_l;
-                        reg_rd_en_r <= '1';
+                        reg_rd_en_r <= '1' when read_ok else '0';
                         rd_addr     <= unsigned(araddr_l);
                         beat_cnt    <= (others => '0');
                         awready_r   <= '0';   -- no new writes mid-read
@@ -170,7 +191,7 @@ begin
 
                 when S_WR =>
                     bvalid_r <= '1';
-                    bresp_r  <= RESP_OKAY when REQUIRE_FULL_STRB = 0 or wstrb_ok = '1' else RESP_SLVERR;
+                    bresp_r  <= RESP_OKAY when write_ok else RESP_SLVERR;
                     state    <= S_WRESP;
 
                 when S_WRESP =>
@@ -178,6 +199,7 @@ begin
                         bvalid_r  <= '0';
                         aw_seen   <= '0';
                         w_seen    <= '0';
+                        write_aborted <= '0';
                         awready_r <= '1';   -- slot just freed
                         wready_r  <= '1';   -- slot just freed
                         -- Each READY means "my holding slot is free". The read
@@ -204,8 +226,8 @@ begin
                     state <= S_RCAP;
 
                 when S_RCAP =>
-                    rdata_r  <= reg_rdata;   -- valid two (or three) cycles after reg_rd_en
-                    rresp_r  <= RESP_OKAY;
+                    rdata_r  <= reg_rdata when read_ok else (others => '0');
+                    rresp_r  <= RESP_OKAY when read_ok else RESP_SLVERR;
                     if beat_cnt = unsigned('0' & arlen_l) then
                         rlast_r <= '1';
                     else
@@ -221,6 +243,7 @@ begin
                             -- Last beat accepted -- read transaction complete.
                             rlast_r   <= '0';
                             ar_seen   <= '0';
+                            read_aborted <= '0';
                             -- Same rule as S_WRESP: only re-open a slot that is
                             -- actually free, or a second AW would overwrite a
                             -- buffered one and commit the first master's W data
@@ -235,7 +258,7 @@ begin
                             beat_cnt    <= beat_cnt + 1;
                             rd_addr     <= rd_addr + 4;
                             reg_addr_r  <= std_logic_vector(rd_addr + 4);
-                            reg_rd_en_r <= '1';
+                            reg_rd_en_r <= '1' when read_ok else '0';
                             state       <= S_RD;
                         end if;
                     end if;

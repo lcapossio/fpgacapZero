@@ -2405,10 +2405,10 @@ module fcapz_ela #(
     generate
         if (SPLIT_DATA_PORT) begin : g_datawin_response
             reg [31:0] data_rdata_q;
-            always @(posedge jtag_clk or posedge jtag_rst) begin
-                if (jtag_rst)
-                    data_rdata_q <= 32'h0;
-                else if (datawin_reply_q)
+            // The front end may already be offering this beat while the
+            // capture seam resets. Hold it until the next completed read.
+            always @(posedge jtag_clk) begin
+                if (!jtag_rst && datawin_reply_q)
                     data_rdata_q <= datawin_rdata;
             end
             assign data_rdata = data_rdata_q;

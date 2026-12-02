@@ -91,22 +91,35 @@ module arty_a7_ela #(
 
     localparam [15:0] ADDR_CTRL = 16'h0004, ADDR_DATA_OFFSET = 16'h00F4;
 
-    reset_sync u_dma_rst (.clk(axi_clk), .arst(axi_rst | sample_rst), .srst(dma_rst));
+    wire capture_rst;
+    reset_sync u_dma_rst (.clk(axi_clk), .arst(axi_rst), .srst(dma_rst));
+    reset_sync u_capture_rst (.clk(axi_clk), .arst(sample_rst), .srst(capture_rst));
 
     // The DMA always reads the whole capture from offset zero. The software
     // DATA_OFFSET register selects a window in the resulting RAM.
     wire ctrl_write = g_bvalid && g_bready && (g_bresp == 2'b00);
-    wire capture_clear = ctrl_write && (g_awaddr == ADDR_CTRL) && (|g_wdata[1:0]);
+    wire capture_clear = capture_rst ||
+                         (ctrl_write && (g_awaddr == ADDR_CTRL) && (|g_wdata[1:0]));
     reg [31:0] data_offset;
     reg [4:0] offset_words;
+    reg offset_reset_pending;
 
-    assign g_rdata = (g_araddr == ADDR_DATA_OFFSET) ? data_offset : core_rdata;
+    wire read_offset = (g_araddr == ADDR_DATA_OFFSET) && (g_rresp == 2'b00);
+    wire offset_response_stalled = read_offset && g_rvalid && !g_rready;
+    assign g_rdata = read_offset ? data_offset : core_rdata;
     wire [31:0] core_wdata = (g_awaddr == ADDR_DATA_OFFSET) ? 32'd0 : g_wdata;
 
     always @(posedge axi_clk) begin
-        if (dma_rst || capture_clear) begin
+        if (dma_rst) begin
+            offset_reset_pending <= 1'b0;
             data_offset <= 32'd0;
             offset_words <= 5'd0;
+        end else if (capture_clear || offset_reset_pending) begin
+            // Sample reset invalidates DMA without withdrawing an AXI beat.
+            offset_words <= 5'd0;
+            offset_reset_pending <= offset_response_stalled;
+            if (!offset_response_stalled)
+                data_offset <= 32'd0;
         end else if (ctrl_write && (g_awaddr == ADDR_DATA_OFFSET)) begin
             data_offset <= g_wdata;
             offset_words <= (g_wdata >= 32'd16) ? 5'd16 : g_wdata[4:0];

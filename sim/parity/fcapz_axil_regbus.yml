@@ -46,7 +46,8 @@
           },
           {
             "ADDR_W": 16,
-            "REQUIRE_FULL_STRB": 1
+            "REQUIRE_FULL_STRB": 1,
+            "REG_RESET_EN": 1
           }
         ]
       }

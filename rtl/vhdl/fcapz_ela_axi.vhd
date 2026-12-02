@@ -88,6 +88,7 @@ end entity fcapz_ela_axi;
 architecture rtl of fcapz_ela_axi is
 
     signal arst_common : std_logic;
+    signal bus_rst     : std_logic;
     signal seam_rst    : std_logic;
     signal samp_rst    : std_logic;
 
@@ -96,6 +97,7 @@ architecture rtl of fcapz_ela_axi is
     signal reg_addr  : std_logic_vector(15 downto 0);
     signal reg_wdata : std_logic_vector(31 downto 0);
     signal reg_rdata : std_logic_vector(31 downto 0);
+    signal ctrl_awready, ctrl_wready, ctrl_arready : std_logic;
 
     -- Core-side seam, downstream of the optional ownership lock.
     signal core_wr_en : std_logic;
@@ -110,6 +112,8 @@ architecture rtl of fcapz_ela_axi is
 
     type data_state_t is (DATA_IDLE, DATA_ISSUE, DATA_WAIT, DATA_SETTLE, DATA_RESP);
     signal data_state : data_state_t;
+    signal data_aborted : std_logic;
+    signal data_failed : boolean;
     signal data_addr : unsigned(15 downto 0);
     signal beats_left : unsigned(7 downto 0);
     signal data_rd_en : std_logic;
@@ -121,8 +125,12 @@ architecture rtl of fcapz_ela_axi is
 
 begin
 
-    -- Coherent reset: assert to both domains together, sync-release per clock.
+    -- Reset the capture CDC together. Only AXI reset may discard transactions
+    -- already accepted by the AXI interfaces.
     arst_common <= axi_rst or sample_rst;
+
+    u_rst_bus : entity work.reset_sync
+        port map (clk => axi_clk, arst => axi_rst, srst => bus_rst);
 
     u_rst_seam : entity work.reset_sync
         port map (clk => axi_clk, arst => arst_common, srst => seam_rst);
@@ -130,14 +138,22 @@ begin
     u_rst_samp : entity work.reset_sync
         port map (clk => sample_clk, arst => arst_common, srst => samp_rst);
 
+    -- Backpressure new requests during capture reset and drain accepted ones.
+    s_axi_awready <= ctrl_awready and not seam_rst;
+    s_axi_wready  <= ctrl_wready and not seam_rst;
+    s_axi_arready <= ctrl_arready and not seam_rst;
+
     u_regbus : entity work.fcapz_axil_regbus
-        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1)
+        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1, REG_RESET_EN => 1)
         port map (
-            axi_clk => axi_clk, axi_rst => seam_rst,
-            s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid, s_axi_awready => s_axi_awready,
-            s_axi_wdata => s_axi_wdata, s_axi_wstrb => s_axi_wstrb, s_axi_wvalid => s_axi_wvalid, s_axi_wready => s_axi_wready,
+            axi_clk => axi_clk, axi_rst => bus_rst, reg_rst => seam_rst,
+            s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid and not seam_rst,
+            s_axi_awready => ctrl_awready,
+            s_axi_wdata => s_axi_wdata, s_axi_wstrb => s_axi_wstrb,
+            s_axi_wvalid => s_axi_wvalid and not seam_rst, s_axi_wready => ctrl_wready,
             s_axi_bresp => s_axi_bresp, s_axi_bvalid => s_axi_bvalid, s_axi_bready => s_axi_bready,
-            s_axi_araddr => s_axi_araddr, s_axi_arlen => x"00", s_axi_arvalid => s_axi_arvalid, s_axi_arready => s_axi_arready,
+            s_axi_araddr => s_axi_araddr, s_axi_arlen => x"00",
+            s_axi_arvalid => s_axi_arvalid and not seam_rst, s_axi_arready => ctrl_arready,
             s_axi_rdata => s_axi_rdata, s_axi_rresp => s_axi_rresp, s_axi_rlast => open, s_axi_rvalid => s_axi_rvalid, s_axi_rready => s_axi_rready,
             reg_wr_en => reg_wr_en, reg_rd_en => reg_rd_en, reg_addr => reg_addr,
             reg_wdata => reg_wdata, reg_rdata => reg_rdata
@@ -163,51 +179,68 @@ begin
                      s_sample_axi_araddr(1 downto 0) = "00" and
                      s_sample_axi_arsize = "010" and
                      s_sample_axi_arburst = "01" and last_page_byte(12) = '0';
-    s_sample_axi_arready <= '1' when seam_rst = '0' and data_state = DATA_IDLE else '0';
+    data_failed <= seam_rst = '1' or data_aborted = '1';
+    s_sample_axi_arready <= '1' when bus_rst = '0' and seam_rst = '0' and
+                                    data_state = DATA_IDLE else '0';
     s_sample_axi_rvalid <= '1' when data_state = DATA_RESP else '0';
     s_sample_axi_rlast <= '1' when data_state = DATA_RESP and beats_left = 0 else '0';
-    s_sample_axi_rdata <= data_rdata when s_sample_axi_rresp = RESP_OKAY else (others => '0');
-    data_rd_en <= '1' when data_state = DATA_ISSUE else '0';
+    s_sample_axi_rdata <= data_rdata when s_sample_axi_rvalid = '1' and
+                                        s_sample_axi_rresp = RESP_OKAY else (others => '0');
+    data_rd_en <= '1' when data_state = DATA_ISSUE and not data_failed else '0';
 
-    p_sample_read : process(axi_clk, seam_rst)
+    p_sample_read : process(axi_clk, bus_rst)
     begin
-        if seam_rst = '1' then
+        if bus_rst = '1' then
             data_state <= DATA_IDLE;
+            data_aborted <= '0';
             data_addr <= (others => '0');
             beats_left <= (others => '0');
             s_sample_axi_rid <= (others => '0');
             s_sample_axi_rresp <= RESP_OKAY;
         elsif rising_edge(axi_clk) then
-            case data_state is
-                when DATA_IDLE =>
-                    if s_sample_axi_arvalid = '1' then
-                        data_addr <= unsigned(s_sample_axi_araddr);
-                        beats_left <= unsigned(s_sample_axi_arlen);
-                        s_sample_axi_rid <= s_sample_axi_arid;
-                        if valid_request then
-                            s_sample_axi_rresp <= RESP_OKAY;
-                            data_state <= DATA_ISSUE;
-                        else
-                            s_sample_axi_rresp <= RESP_SLVERR;
-                            data_state <= DATA_RESP;
-                        end if;
-                    end if;
-                when DATA_ISSUE => data_state <= DATA_WAIT;
-                when DATA_WAIT => data_state <= DATA_SETTLE;
-                when DATA_SETTLE => data_state <= DATA_RESP;
-                when DATA_RESP =>
-                    if s_sample_axi_rready = '1' then
-                        if beats_left = 0 then
-                            data_state <= DATA_IDLE;
-                        else
-                            beats_left <= beats_left - 1;
-                            if s_sample_axi_rresp = RESP_OKAY then
-                                data_addr <= data_addr + 4;
+            if seam_rst = '1' and data_state /= DATA_IDLE then
+                data_aborted <= '1';
+            end if;
+
+            -- A presented beat stays valid through a capture seam reset.
+            if data_failed and data_state /= DATA_IDLE and data_state /= DATA_RESP then
+                s_sample_axi_rresp <= RESP_SLVERR;
+                data_state <= DATA_RESP;
+            else
+                case data_state is
+                    when DATA_IDLE =>
+                        if s_sample_axi_arvalid = '1' and s_sample_axi_arready = '1' then
+                            data_aborted <= '0';
+                            data_addr <= unsigned(s_sample_axi_araddr);
+                            beats_left <= unsigned(s_sample_axi_arlen);
+                            s_sample_axi_rid <= s_sample_axi_arid;
+                            if valid_request then
+                                s_sample_axi_rresp <= RESP_OKAY;
                                 data_state <= DATA_ISSUE;
+                            else
+                                s_sample_axi_rresp <= RESP_SLVERR;
+                                data_state <= DATA_RESP;
                             end if;
                         end if;
-                    end if;
-            end case;
+                    when DATA_ISSUE => data_state <= DATA_WAIT;
+                    when DATA_WAIT => data_state <= DATA_SETTLE;
+                    when DATA_SETTLE => data_state <= DATA_RESP;
+                    when DATA_RESP =>
+                        if s_sample_axi_rready = '1' then
+                            if beats_left = 0 then
+                                data_state <= DATA_IDLE;
+                            else
+                                beats_left <= beats_left - 1;
+                                if data_failed then
+                                    s_sample_axi_rresp <= RESP_SLVERR;
+                                elsif s_sample_axi_rresp = RESP_OKAY then
+                                    data_addr <= data_addr + 4;
+                                    data_state <= DATA_ISSUE;
+                                end if;
+                            end if;
+                        end if;
+                end case;
+            end if;
         end if;
     end process;
 

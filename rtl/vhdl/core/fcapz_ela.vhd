@@ -2805,14 +2805,11 @@ begin
         sample_chunk_word(sample_mem_dout_b, datawin_chunk_q);
 
     g_datawin_response : if SPLIT_DATA_PORT /= 0 generate
-        process(jtag_clk, jtag_rst)
+        -- Hold a completed beat while the capture seam resets.
+        process(jtag_clk)
         begin
-            if jtag_rst = '1' then
-                data_rdata <= (others => '0');
-            elsif rising_edge(jtag_clk) then
-                if datawin_reply_q = '1' then
-                    data_rdata <= datawin_rdata;
-                end if;
+            if rising_edge(jtag_clk) and jtag_rst = '0' and datawin_reply_q = '1' then
+                data_rdata <= datawin_rdata;
             end if;
         end process;
     else generate
