@@ -179,6 +179,7 @@ module fcapz_ela_uart #(
         .trigger_in(trigger_in),
         .trigger_out(trigger_out),
         .armed_out(armed_out),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
         .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),

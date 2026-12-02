@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Run the shared cocotb bench for fcapz_ela_axil (ELA behind AXI4-Lite).
+"""Run the shared cocotb bench for fcapz_ela_axi.
 
 Runs the identical AXI-driven stimulus against the Verilog and VHDL wrappers --
 the project's behavioral-parity gate for the AXI4-Lite front end. Usage:
@@ -33,7 +33,7 @@ VERILOG_SOURCES = [
     RTL / "fcapz_ela.v",
     RTL / "fcapz_axil_regbus.v",
     RTL / "fcapz_seam_lock.v",
-    RTL / "fcapz_ela_axil.v",
+    RTL / "fcapz_ela_axi.v",
 ]
 
 # Same hierarchy in native VHDL (packages -> dpram -> core -> reset_sync ->
@@ -48,7 +48,7 @@ VHDL_SOURCES = [
     RTL / "vhdl" / "core" / "fcapz_axil_regbus.vhd",
     # must analyze before the wrapper that instantiates it
     RTL / "vhdl" / "core" / "fcapz_seam_lock.vhd",
-    RTL / "vhdl" / "fcapz_ela_axil.vhd",
+    RTL / "vhdl" / "fcapz_ela_axi.vhd",
 ]
 
 # Small, deterministic config with decimation + external trigger enabled so the
@@ -81,6 +81,13 @@ TESTCASES = (
     "coherent_reset_no_phantom",
 )
 
+WIDE_TESTCASES = (
+    "sample_readback_during_control",
+    "sample_port_rejects_invalid_bursts",
+    "sample_reset_discards_stalled_burst",
+    "control_word_writes_and_lock",
+)
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -96,6 +103,8 @@ def parse_args() -> argparse.Namespace:
         help="build with LOCK_EN=1 and run the P4 contention tests instead",
     )
     parser.add_argument("--clean", action="store_true")
+    parser.add_argument("--wide", action="store_true",
+                        help="test wide samples, timestamps, and concurrent control access")
     return parser.parse_args()
 
 
@@ -118,21 +127,26 @@ def main() -> None:
     sim = args.sim or ("icarus" if args.hdl == "verilog" else "ghdl")
     sources = VERILOG_SOURCES if args.hdl == "verilog" else VHDL_SOURCES
     default_cases = LOCK_TESTCASES if args.lock else TESTCASES
+    if args.wide:
+        default_cases = WIDE_TESTCASES
+    top = "fcapz_ela_axi"
     testcases = tuple(args.testcase) if args.testcase else default_cases
-    build_dir = BUILD_ROOT / (f"{args.hdl}_{sim}_lock" if args.lock
-                              else f"{args.hdl}_{sim}")
+    suffix = ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
+    build_dir = BUILD_ROOT / f"{args.hdl}_{sim}{suffix}"
     results_xml = build_dir / "results.xml"
 
     parameters = dict(BASE_PARAMETERS)
     if args.lock:
         parameters["LOCK_EN"] = 1
+    if args.wide:
+        parameters.update(SAMPLE_W=40, TIMESTAMP_W=32, LOCK_EN=1)
 
     runner = get_runner(sim)
     runner.build(
         sources=sources,
         includes=[RTL],
         parameters=parameters,
-        hdl_toplevel="fcapz_ela_axil",
+        hdl_toplevel=top,
         build_dir=build_dir,
         clean=args.clean,
         always=True,
@@ -143,7 +157,7 @@ def main() -> None:
     )
     runner.test(
         test_module="axil_wrapper_test",
-        hdl_toplevel="fcapz_ela_axil",
+        hdl_toplevel=top,
         hdl_toplevel_lang=args.hdl,
         test_filter="|".join(rf".*\.{re.escape(case)}$" for case in testcases),
         build_dir=build_dir,
@@ -158,8 +172,8 @@ def main() -> None:
         },
     )
     check_results(results_xml)
-    mode = "LOCK_EN=1 contention" if args.lock else "parity"
-    print(f"cocotb AXI-Lite wrapper [{args.hdl}, {mode}] OK: "
+    mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
+    print(f"cocotb AXI ELA [{args.hdl}, {mode}] OK: "
           f"{build_dir.relative_to(ROOT)}")
 
 

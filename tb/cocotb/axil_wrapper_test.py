@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Shared cocotb tests for fcapz_ela_axil (ELA behind AXI4-Lite).
+"""Shared cocotb tests for the AXI ELA control and sample ports.
 
 Runs the same stimulus against the Verilog and VHDL wrappers to confirm
 functional parity of the AXI->seam bridge, the level done/irq output, and the
@@ -54,10 +54,11 @@ WORDS_PER_SAMPLE = (SAMPLE_W + 31) // 32
 
 
 class AxilHarness:
-    """AXI4-Lite master + capture-side driver for fcapz_ela_axil."""
+    """AXI4-Lite control and AXI4 sample masters for fcapz_ela_axi."""
 
     def __init__(self, dut) -> None:
         self.dut = dut
+        self.sample = SampleAxiRead(dut)
         self.master: AxiLiteMaster | None = None
         self._counter_task = None
 
@@ -70,7 +71,6 @@ class AxilHarness:
         self.dut.sample_rst.value = 1
         self.dut.probe_in.value = 0
         self.dut.trigger_in.value = 0
-        self.dut.s_axi_arlen.value = 0  # AXI-Lite BFM issues single-beat reads.
 
         self.master = AxiLiteMaster(
             AxiLiteBus.from_prefix(self.dut, "s_axi"),
@@ -92,7 +92,8 @@ class AxilHarness:
 
     async def read_samples(self, count: int, *, base: int = ADDR_DATA_BASE) -> list[int]:
         words = count * WORDS_PER_SAMPLE
-        return [await self.read_reg(base + i * 4) for i in range(words)]
+        await self.sample.request(base, words, txn_id=3)
+        return await self.sample.collect(words, txn_id=3)
 
     async def wait_sample(self, cycles: int) -> None:
         for _ in range(cycles):
@@ -146,7 +147,6 @@ async def first_transactions_after_reset(dut):
     dut.sample_rst.value = 1
     dut.probe_in.value = 0
     dut.trigger_in.value = 0
-    dut.s_axi_arlen.value = 0
     cocotb.start_soon(Clock(dut.axi_clk, 10, unit="ns").start())
     cocotb.start_soon(Clock(dut.sample_clk, 8, unit="ns").start())
     h = AxilHarness(dut)
@@ -285,7 +285,7 @@ async def sample_readback_over_axi(dut):
     assert got == expected[2:]
     await h.write_reg(ADDR_DATA_OFFSET, 0xFFFF_FFFF)
     assert await h.read_reg(ADDR_DATA_OFFSET) == 0xFFFF_FFFF
-    assert await h.read_reg(ADDR_DATA_BASE) == 0
+    assert await h.read_samples(1) == [0] * WORDS_PER_SAMPLE
     await h.write_reg(ADDR_CTRL, CTRL_ARM)
     assert await h.read_reg(ADDR_DATA_OFFSET) == 0
 
@@ -310,6 +310,173 @@ async def coherent_reset_no_phantom(dut):
     await h.wait_sample(30)
     assert int(dut.armed_out.value) == 0, "phantom arm after lone axi_rst"
     assert int(dut.irq_out.value) == 0, "phantom irq after lone axi_rst"
+
+
+class SampleAxiRead:
+    """Read-only master with manual RREADY for backpressure and invalid bursts."""
+
+    def __init__(self, dut):
+        self.dut = dut
+        dut.s_sample_axi_arvalid.value = 0
+        dut.s_sample_axi_araddr.value = 0
+        dut.s_sample_axi_arid.value = 0
+        dut.s_sample_axi_arlen.value = 0
+        dut.s_sample_axi_arsize.value = 2
+        dut.s_sample_axi_arburst.value = 1
+        dut.s_sample_axi_rready.value = 0
+
+    async def request(self, addr, count, *, txn_id, size=2, burst=1):
+        dut = self.dut
+        await FallingEdge(dut.axi_clk)
+        dut.s_sample_axi_araddr.value = addr
+        dut.s_sample_axi_arid.value = txn_id
+        dut.s_sample_axi_arlen.value = count - 1
+        dut.s_sample_axi_arsize.value = size
+        dut.s_sample_axi_arburst.value = burst
+        dut.s_sample_axi_arvalid.value = 1
+        for _ in range(50):
+            await RisingEdge(dut.axi_clk)
+            if int(dut.s_sample_axi_arready.value):
+                await FallingEdge(dut.axi_clk)
+                dut.s_sample_axi_arvalid.value = 0
+                return
+        raise AssertionError("sample AR handshake timed out")
+
+    def response(self):
+        dut = self.dut
+        return (int(dut.s_sample_axi_rdata.value), int(dut.s_sample_axi_rid.value),
+                int(dut.s_sample_axi_rresp.value), int(dut.s_sample_axi_rlast.value))
+
+    async def beat(self):
+        dut = self.dut
+        dut.s_sample_axi_rready.value = 1
+        for _ in range(50):
+            await RisingEdge(dut.axi_clk)
+            if int(dut.s_sample_axi_rvalid.value):
+                reply = self.response()
+                await FallingEdge(dut.axi_clk)
+                dut.s_sample_axi_rready.value = 0
+                return reply
+        raise AssertionError("sample R handshake timed out")
+
+    async def collect(self, count, *, txn_id, resp=0):
+        words = []
+        for beat in range(count):
+            word, rid, got_resp, last = await self.beat()
+            assert (rid, got_resp, last) == (txn_id, resp, int(beat == count - 1))
+            words.append(word)
+        return words
+
+
+@cocotb.test()
+async def sample_readback_during_control(dut):
+    """Read live control registers while a wide capture burst is backpressured."""
+    h = await setup(dut)
+    dma = h.sample
+
+    async def probe_counter():
+        value = 0
+        while True:
+            await FallingEdge(dut.sample_clk)
+            value = (value + 1) & 0xFF
+            dut.probe_in.value = ((0x5A ^ value) << 32) | 0x120000 | value
+
+    cocotb.start_soon(probe_counter())
+    for addr, value in ((ADDR_PRETRIG, 2), (ADDR_POSTTRIG, 3),
+                        (ADDR_TRIG_MODE, 1), (ADDR_TRIG_VALUE, 0x20),
+                        (ADDR_TRIG_MASK, 0xFF), (ADDR_CTRL, CTRL_ARM)):
+        await h.write_reg(addr, value)
+    await h.wait_done()
+    assert int(dut.irq_out.value) == 1
+    expected = [word for value in range(0x1E, 0x24)
+                for word in (0x120000 | value, 0x5A ^ value)]
+
+    await dma.request(ADDR_DATA_BASE, len(expected), txn_id=9)
+    await with_timeout(RisingEdge(dut.s_sample_axi_rvalid), 1, "us")
+    await FallingEdge(dut.axi_clk)
+    stalled = dma.response()
+    assert stalled == (expected[0], 9, 0, 0)
+    assert await h.read_reg(ADDR_VERSION) & 0xFFFF == 0x4C41
+    assert await h.read_reg(ADDR_CAPTURE_LEN) == 6
+    await h.write_reg(ADDR_TRIG_VALUE, 0xA6)
+    assert await h.read_reg(ADDR_TRIG_VALUE) == 0xA6
+    assert await h.read_reg(ADDR_DATA_BASE) == 0
+    assert int(dut.s_sample_axi_arready.value) == 0
+    assert int(dut.s_sample_axi_rvalid.value) == 1
+    assert dma.response() == stalled
+
+    # Keep control reads moving through the sample response edges as well.
+    async def statuses():
+        for _ in range(4):
+            assert await h.read_reg(ADDR_STATUS) & STATUS_DONE
+
+    control = cocotb.start_soon(statuses())
+    assert await dma.collect(len(expected), txn_id=9) == expected
+    await control
+
+    await h.write_reg(ADDR_DATA_OFFSET, 2)
+    await dma.request(ADDR_DATA_BASE, len(expected) - 2, txn_id=4)
+    assert await dma.collect(len(expected) - 2, txn_id=4) == expected[2:]
+    await h.write_reg(ADDR_DATA_OFFSET, 0)
+    ts_base = ADDR_DATA_BASE + DEPTH * WORDS_PER_SAMPLE * 4
+    await dma.request(ts_base, 6, txn_id=5)
+    ts = await dma.collect(6, txn_id=5)
+    assert ts == list(range(ts[0], ts[0] + 6))
+
+
+@cocotb.test()
+async def sample_port_rejects_invalid_bursts(dut):
+    h = await setup(dut)
+    dma = h.sample
+    for addr, count, size, burst in (
+        (ADDR_STATUS, 256, 2, 1),
+        (0x0102, 2, 2, 1),
+        (0x0100, 2, 1, 1),
+        (0x0100, 2, 2, 0),
+        (0x0100, 2, 2, 2),
+        (0x0FFC, 2, 2, 1),
+        (0xFFFC, 2, 2, 1),
+    ):
+        await dma.request(addr, count, txn_id=7, size=size, burst=burst)
+        assert await dma.collect(count, txn_id=7, resp=2) == [0] * count
+
+    # Every offset in the sample aperture is independent of the control-side
+    # lock tail. Its last aligned word can be read without crossing a page.
+    assert await h.read_reg(0xFFF4) == 0x4C4B0001
+    await dma.request(0xFFF4, 3, txn_id=3)
+    assert await dma.collect(3, txn_id=3) == [0, 0, 0]
+
+
+@cocotb.test()
+async def sample_reset_discards_stalled_burst(dut):
+    h = await setup(dut)
+    dma = h.sample
+    await dma.request(ADDR_DATA_BASE, 3, txn_id=1)
+    await with_timeout(RisingEdge(dut.s_sample_axi_rvalid), 1, "us")
+    await FallingEdge(dut.axi_clk)
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.axi_clk, 4)
+    assert int(dut.s_sample_axi_arready.value) == 0
+    assert int(dut.s_sample_axi_rvalid.value) == 0
+    dut.sample_rst.value = 0
+    await dma.request(ADDR_DATA_BASE, 1, txn_id=2)
+    assert await dma.collect(1, txn_id=2) == [0]
+    assert await h.read_reg(ADDR_VERSION) & 0xFFFF == 0x4C41
+
+
+@cocotb.test()
+async def control_word_writes_and_lock(dut):
+    h = await setup(dut)
+    await h.write_reg(ADDR_TRIG_VALUE, 0x12345678)
+    partial = await h.master.write(ADDR_TRIG_VALUE + 1, b"\xA5")
+    assert int(partial.resp) == 2
+    assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
+
+    token = 0xA1234567
+    await h.write_reg(0xFFF8, token)
+    assert await h.read_reg(0xFFF8) == token
+    await h.write_reg(0xFFFC, token)
+    assert await h.read_reg(0xFFF8) == 0
 
 
 # ---------------------------------------------------------------------------

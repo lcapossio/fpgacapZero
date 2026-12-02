@@ -5,7 +5,7 @@
 
 // fpgacapZero EIO behind an AXI4-Lite slave (no BSCAN/JTAG).  P3a.
 //
-// fcapz_eio + fcapz_axil_regbus, exactly mirroring fcapz_ela_axil minus the
+// fcapz_eio + fcapz_axil_regbus, exactly mirroring fcapz_ela_axi minus the
 // data plane.  The register map is unchanged: the AXI byte address maps 1:1 to
 // the core register offset, so a host reads `base + 0x10` for IN[0] exactly as
 // it reads offset 0x10 over JTAG today.

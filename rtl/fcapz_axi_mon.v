@@ -215,6 +215,7 @@ module fcapz_axi_mon #(
         .trigger_in(trigger_in),
         .trigger_out(trigger_out),
         .armed_out(armed_out),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk),
         .jtag_rst(jtag_rst),
         .jtag_wr_en(jtag_wr_en),

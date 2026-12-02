@@ -46,7 +46,8 @@ entity fcapz_ela is
         READBACK_RAM     : natural  := 1;
         -- 1 = register the DATA window address decode: a window read answers
         -- one seam cycle later (three after jtag_rd_en), as in rtl/fcapz_ela.v.
-        SEAM_RD_PIPE     : natural  := 0
+        SEAM_RD_PIPE     : natural  := 0;
+        SPLIT_DATA_PORT  : natural  := 0
     );
     port (
         sample_clk       : in  std_logic;
@@ -78,7 +79,12 @@ entity fcapz_ela is
         burst_rd_ts_data : out std_logic_vector(fcapz_nonzero_width(fcapz_ela_aux_w(TIMESTAMP_W, RLE_W)) - 1 downto 0);
         burst_start      : out std_logic;
         burst_timestamp  : out std_logic;
-        burst_start_ptr  : out std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0)
+        burst_start_ptr  : out std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0);
+
+        -- Optional DATA window read port in the jtag_clk domain.
+        data_rd_en       : in  std_logic := '0';
+        data_addr        : in  std_logic_vector(15 downto 0) := (others => '0');
+        data_rdata       : out std_logic_vector(31 downto 0)
     );
 end entity fcapz_ela;
 
@@ -323,7 +329,6 @@ architecture rtl of fcapz_ela is
 
     -- Full-width comparator A programmability (mirrors the Verilog WIDE_TRIG).
     constant HAS_WIDE_TRIG : boolean := (WIDE_TRIG /= 0) and (SAMPLE_W > 32);
-    constant ADDR_TS_DATA_BASE : natural := ADDR_DATA_BASE + DEPTH * WORDS_PER_SAMPLE * 4;
     -- Words in the DATA window and the auxiliary (timestamp / run count)
     -- window after it.
     constant DATA_WINDOW_WORDS : natural := DEPTH * WORDS_PER_SAMPLE
@@ -780,6 +785,9 @@ architecture rtl of fcapz_ela is
     signal rb_stream_cur_jtag       : std_logic := '0';
 
     signal jtag_rd_data_window    : std_logic := '0';
+    signal datawin_addr           : std_logic_vector(15 downto 0);
+    signal datawin_select         : std_logic;
+    signal datawin_rdata          : std_logic_vector(31 downto 0);
     signal datawin_req_now        : std_logic := '0';
     signal datawin_is_ts_comb     : std_logic := '0';
     signal datawin_oob_comb       : std_logic := '0';
@@ -973,10 +981,12 @@ begin
     mem_addr_b <= burst_rd_addr when burst_rd_active = '1' else
                   datawin_mem_addr_comb when dw_req = '1' and datawin_oob_comb = '0' else
                   (others => '0');
-    jtag_rd_data_window <= '1' when USER1_DATA_EN /= 0 and
-                           (to_integer(unsigned(jtag_addr)) >= ADDR_DATA_BASE or
-                            (AUX_W > 0 and to_integer(unsigned(jtag_addr)) >= ADDR_TS_DATA_BASE)) else '0';
-    datawin_req_now <= jtag_rd_en and jtag_rd_data_window;
+    datawin_addr <= data_addr when SPLIT_DATA_PORT /= 0 else jtag_addr;
+    datawin_select <= '1' when USER1_DATA_EN /= 0 and
+                            unsigned(datawin_addr) >= ADDR_DATA_BASE else '0';
+    jtag_rd_data_window <= datawin_select when SPLIT_DATA_PORT = 0 else '0';
+    datawin_req_now <= datawin_select and data_rd_en when SPLIT_DATA_PORT /= 0
+                       else datawin_select and jtag_rd_en;
     rb_meta_sample_busy <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
     -- As in rtl/fcapz_ela.v: seg_count wraps to 0 on the last segment, so a
     -- finished segmented capture refreshes on done falling.
@@ -1868,7 +1878,7 @@ begin
         variable addr : natural;
         variable pos : natural;
     begin
-        addr := to_integer(unsigned(jtag_addr));
+        addr := to_integer(unsigned(datawin_addr));
         dwa_is_ts <= '0';
         dwa_in <= '0';
         dwa_wi <= 0;
@@ -2783,21 +2793,31 @@ begin
                 jtag_rdata_i <= jtag_rdata_mux;
             end if;
 
-            if datawin_reply_q = '1' then
-                if datawin_oob_q = '1' then
-                    jtag_rdata_i <= (others => '0');
-                elsif datawin_is_ts_q = '1' then
-                    if jtag_rle_ctrl(1) = '1' then
-                        jtag_rdata_i <= aux_chunk_word(aux_rle_b, datawin_chunk_q);
-                    else
-                        jtag_rdata_i <= aux_chunk_word(aux_ts_b, datawin_chunk_q);
-                    end if;
-                else
-                    jtag_rdata_i <= sample_chunk_word(sample_mem_dout_b, datawin_chunk_q);
-                end if;
+            if SPLIT_DATA_PORT = 0 and datawin_reply_q = '1' then
+                jtag_rdata_i <= datawin_rdata;
             end if;
         end if;
     end process;
+
+    datawin_rdata <= (others => '0') when datawin_oob_q = '1' else
+        aux_chunk_word(aux_rle_b, datawin_chunk_q) when datawin_is_ts_q = '1' and jtag_rle_ctrl(1) = '1' else
+        aux_chunk_word(aux_ts_b, datawin_chunk_q) when datawin_is_ts_q = '1' else
+        sample_chunk_word(sample_mem_dout_b, datawin_chunk_q);
+
+    g_datawin_response : if SPLIT_DATA_PORT /= 0 generate
+        process(jtag_clk, jtag_rst)
+        begin
+            if jtag_rst = '1' then
+                data_rdata <= (others => '0');
+            elsif rising_edge(jtag_clk) then
+                if datawin_reply_q = '1' then
+                    data_rdata <= datawin_rdata;
+                end if;
+            end if;
+        end process;
+    else generate
+        data_rdata <= (others => '0');
+    end generate;
 
     p_cfg_hi_dec : process(all)
         variable addr : natural;

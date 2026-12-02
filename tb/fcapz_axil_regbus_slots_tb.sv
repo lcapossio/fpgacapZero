@@ -76,6 +76,7 @@ module fcapz_axil_regbus_slots_tb;
         .sample_clk(axi_clk), .sample_rst(axi_rst),
         .probe_in({SAMPLE_W{1'b0}}),
         .trigger_in(1'b0), .trigger_out(), .armed_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(axi_clk), .jtag_rst(axi_rst),
         .jtag_wr_en(reg_wr_en), .jtag_rd_en(reg_rd_en),
         .jtag_addr(reg_addr), .jtag_wdata(reg_wdata), .jtag_rdata(reg_rdata),

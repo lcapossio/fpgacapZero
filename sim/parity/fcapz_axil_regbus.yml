@@ -43,6 +43,10 @@
           {
             "ADDR_W": 16,
             "EXTRA_RD_WAIT": 1
+          },
+          {
+            "ADDR_W": 16,
+            "REQUIRE_FULL_STRB": 1
           }
         ]
       }

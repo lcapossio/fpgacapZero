@@ -246,3 +246,7 @@ jobs:
       - name: Run AXI ELA lock contention simulation
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --lock
+
+      - name: Run AXI ELA wide-sample simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --wide

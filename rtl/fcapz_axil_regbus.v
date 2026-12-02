@@ -52,7 +52,8 @@
 
 module fcapz_axil_regbus #(
     parameter ADDR_W = 16,      // core register-offset width (byte address, 1:1)
-    parameter EXTRA_RD_WAIT = 0 // 1 = capture reg_rdata three cycles after reg_rd_en
+    parameter EXTRA_RD_WAIT = 0, // 1 = capture reg_rdata three cycles after reg_rd_en
+    parameter REQUIRE_FULL_STRB = 0 // reject unsupported partial register writes
 ) (
     input  wire              axi_clk,
     input  wire              axi_rst,      // active-high, synchronous release upstream
@@ -62,7 +63,7 @@ module fcapz_axil_regbus #(
     input  wire              s_axi_awvalid,
     output reg               s_axi_awready,
     input  wire [31:0]       s_axi_wdata,
-    input  wire [3:0]        s_axi_wstrb,   // accepted, not honored (word-only regs)
+    input  wire [3:0]        s_axi_wstrb,   // word-only regs; optionally require all lanes
     input  wire              s_axi_wvalid,
     output reg               s_axi_wready,
     output reg  [1:0]        s_axi_bresp,
@@ -87,6 +88,7 @@ module fcapz_axil_regbus #(
 );
 
     localparam RESP_OKAY = 2'b00;
+    localparam RESP_SLVERR = 2'b10;
 
     localparam [3:0] S_IDLE  = 4'd0,
                      S_WR    = 4'd1,   // reg_wr_en pulse cycle
@@ -102,6 +104,7 @@ module fcapz_axil_regbus #(
     reg        aw_seen, w_seen, ar_seen;
     reg [15:0] awaddr_l, araddr_l;
     reg [31:0] wdata_l;
+    reg        wstrb_ok;
     reg [7:0]  arlen_l;      // latched burst length - 1
     reg [8:0]  beat_cnt;     // 0..arlen_l (9-bit so the ==arlen_l terminal fits)
     reg [15:0] rd_addr;      // current beat's byte address (araddr_l + beat_cnt*4)
@@ -139,6 +142,7 @@ module fcapz_axil_regbus #(
             awaddr_l      <= 16'h0;
             araddr_l      <= 16'h0;
             wdata_l       <= 32'h0;
+            wstrb_ok      <= 1'b0;
             arlen_l       <= 8'h0;
             beat_cnt      <= 9'h0;
             rd_addr       <= 16'h0;
@@ -163,6 +167,7 @@ module fcapz_axil_regbus #(
                     end
                     if (s_axi_wready && s_axi_wvalid) begin
                         wdata_l      <= s_axi_wdata;
+                        wstrb_ok     <= s_axi_wstrb == 4'hF;
                         s_axi_wready <= 1'b0;
                         w_seen       <= 1'b1;
                     end
@@ -177,7 +182,7 @@ module fcapz_axil_regbus #(
                     if (aw_seen && w_seen) begin
                         reg_addr      <= awaddr_l;
                         reg_wdata     <= wdata_l;
-                        reg_wr_en     <= 1'b1;
+                        reg_wr_en     <= !REQUIRE_FULL_STRB || wstrb_ok;
                         s_axi_arready <= 1'b0;   // no new reads mid-write
                         state         <= S_WR;
                     end else if (ar_seen) begin
@@ -194,7 +199,7 @@ module fcapz_axil_regbus #(
                 S_WR: begin
                     // reg_wr_en was high this cycle; write committed on this edge.
                     s_axi_bvalid <= 1'b1;
-                    s_axi_bresp  <= RESP_OKAY;
+                    s_axi_bresp  <= (!REQUIRE_FULL_STRB || wstrb_ok) ? RESP_OKAY : RESP_SLVERR;
                     state        <= S_WRESP;
                 end
 

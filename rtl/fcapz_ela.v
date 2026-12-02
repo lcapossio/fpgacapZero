@@ -26,7 +26,7 @@
 //                  read answers on jtag_rdata three seam cycles after
 //                  jtag_rd_en instead of two (register reads are unchanged).
 //                  For front ends that clock the seam fast and can wait the
-//                  extra cycle (fcapz_ela_axil); a JTAG front end cannot.
+//                  extra cycle (fcapz_ela_axi); a JTAG front end cannot.
 
 module fcapz_ela #(
     parameter SAMPLE_W    = 32,
@@ -55,7 +55,8 @@ module fcapz_ela #(
                                     // inferred RAM (with the sequencer); 0=in flops.
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
-    parameter SEAM_RD_PIPE = 0      // 1=DATA window reads answer one seam cycle later
+    parameter SEAM_RD_PIPE = 0,     // 1=DATA window reads answer one seam cycle later
+    parameter SPLIT_DATA_PORT = 0   // 1=route DATA window reads to the separate seam
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -88,7 +89,12 @@ module fcapz_ela #(
     output wire [((TIMESTAMP_W > 0) ? TIMESTAMP_W : (RLE_W > 0) ? RLE_W : 1)-1:0] burst_rd_ts_data,
     output reg                       burst_start,
     output reg                       burst_timestamp,
-    output reg  [$clog2(DEPTH)-1:0]  burst_start_ptr
+    output reg  [$clog2(DEPTH)-1:0]  burst_start_ptr,
+
+    // Optional DATA window read port, in the same clock domain as jtag_*.
+    input  wire                 data_rd_en,
+    input  wire [15:0]          data_addr,
+    output wire [31:0]          data_rdata
 );
 
     // ---- Address map -------------------------------------------------------
@@ -1075,12 +1081,14 @@ module fcapz_ela #(
     wire trigger_hit = (HAS_SEGMENTS && stream_on && stream_raw) ? store_enable : trigger_hit_cfg;
 
     // ---- JTAG-domain register writes ---------------------------------------
-    wire jtag_rd_data_window = HAS_USER1_DATA && (jtag_addr >= ADDR_DATA_BASE);
+    wire [15:0] datawin_addr = SPLIT_DATA_PORT ? data_addr : jtag_addr;
+    wire datawin_select = HAS_USER1_DATA && (datawin_addr >= ADDR_DATA_BASE);
+    wire jtag_rd_data_window = !SPLIT_DATA_PORT && datawin_select;
     // Work in words relative to DATA_BASE. The offset was saturated when
     // written, so the read path needs only this sum and the window bounds.
-    wire [31:0] datawin_pos = (({16'h0, jtag_addr} - ADDR_DATA_BASE) >> 2)
+    wire [31:0] datawin_pos = (({16'h0, datawin_addr} - ADDR_DATA_BASE) >> 2)
         + {{(32-DATA_OFFSET_W){1'b0}}, jtag_data_offset_clamped};
-    assign datawin_req_now = jtag_rd_en && jtag_rd_data_window;
+    assign datawin_req_now = datawin_select && (SPLIT_DATA_PORT ? data_rd_en : jtag_rd_en);
 
     wire [SEG_IDX_W-1:0] jtag_seg_sel_clamped =
         (HAS_SEGMENTS && jtag_seg_sel < NUM_SEGMENTS) ? jtag_seg_sel : {SEG_IDX_W{1'b0}};
@@ -2367,6 +2375,11 @@ module fcapz_ela #(
         end
     end
 
+    wire [31:0] datawin_rdata = datawin_oob_q ? 32'h0 :
+        datawin_is_ts_q ? aux_chunk_word(jtag_rle_ctrl[1] ? aux_rle_b : aux_ts_b,
+                                       datawin_chunk_q) :
+                          sample_chunk_word(mem_dout_b, datawin_chunk_q);
+
     always @(posedge jtag_clk or posedge jtag_rst) begin
         if (jtag_rst) begin
             jtag_rdata       <= 32'h0;
@@ -2382,17 +2395,27 @@ module fcapz_ela #(
 
             if (jtag_rd_en && !jtag_rd_data_window)
                 jtag_rdata <= jtag_rdata_mux;
-            if (datawin_reply_q) begin
-                if (datawin_oob_q)
-                    jtag_rdata <= 32'h0;
-                else if (datawin_is_ts_q)
-                    jtag_rdata <= aux_chunk_word(jtag_rle_ctrl[1] ? aux_rle_b : aux_ts_b,
-                                                 datawin_chunk_q);
-                else
-                    jtag_rdata <= sample_chunk_word(mem_dout_b, datawin_chunk_q);
-            end
+            if (!SPLIT_DATA_PORT && datawin_reply_q)
+                jtag_rdata <= datawin_rdata;
         end
     end
+
+    // There is one capture RAM read path. Only its address source and response
+    // register change in split mode, so control reads can proceed concurrently.
+    generate
+        if (SPLIT_DATA_PORT) begin : g_datawin_response
+            reg [31:0] data_rdata_q;
+            always @(posedge jtag_clk or posedge jtag_rst) begin
+                if (jtag_rst)
+                    data_rdata_q <= 32'h0;
+                else if (datawin_reply_q)
+                    data_rdata_q <= datawin_rdata;
+            end
+            assign data_rdata = data_rdata_q;
+        end else begin : g_no_datawin_response
+            assign data_rdata = 32'h0;
+        end
+    endgenerate
 
     // ---- Readback-only upper bits of the value / mask registers -----------
     // Below 32 sample bits, a comparator value or mask register only uses

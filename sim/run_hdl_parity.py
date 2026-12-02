@@ -78,6 +78,7 @@ CORES = (
             "USER1_DATA_EN",
             "RLE_W",
             "SEAM_RD_PIPE",
+            "SPLIT_DATA_PORT",
         ),
         constants=(
             "ADDR_VERSION",

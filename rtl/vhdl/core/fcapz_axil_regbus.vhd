@@ -28,7 +28,8 @@ entity fcapz_axil_regbus is
         ADDR_W        : positive := 16;  -- core register-offset width (byte address, 1:1)
         -- 1 = capture reg_rdata three cycles after reg_rd_en, for a core built
         -- with SEAM_RD_PIPE = 1 (fcapz_ela), as in rtl/fcapz_axil_regbus.v.
-        EXTRA_RD_WAIT : natural  := 0
+        EXTRA_RD_WAIT : natural  := 0;
+        REQUIRE_FULL_STRB : natural := 0
     );
     port (
         axi_clk       : in  std_logic;
@@ -67,6 +68,7 @@ end entity fcapz_axil_regbus;
 architecture rtl of fcapz_axil_regbus is
 
     constant RESP_OKAY : std_logic_vector(1 downto 0) := "00";
+    constant RESP_SLVERR : std_logic_vector(1 downto 0) := "10";
 
     type state_t is (S_IDLE, S_WR, S_WRESP, S_RD, S_RWAIT, S_RCAP, S_RRESP, S_RWAIT2, S_RESET);
     signal state : state_t := S_RESET;
@@ -74,6 +76,7 @@ architecture rtl of fcapz_axil_regbus is
     signal aw_seen, w_seen, ar_seen : std_logic := '0';
     signal awaddr_l, araddr_l : std_logic_vector(15 downto 0) := (others => '0');
     signal wdata_l : std_logic_vector(31 downto 0) := (others => '0');
+    signal wstrb_ok : std_logic := '0';
 
     -- Read-burst state.
     signal arlen_l  : std_logic_vector(7 downto 0) := (others => '0'); -- burst len - 1
@@ -114,6 +117,7 @@ begin
             awaddr_l    <= (others => '0');
             araddr_l    <= (others => '0');
             wdata_l     <= (others => '0');
+            wstrb_ok    <= '0';
             arlen_l     <= (others => '0');
             beat_cnt    <= (others => '0');
             rd_addr     <= (others => '0');
@@ -137,6 +141,7 @@ begin
                     end if;
                     if wready_r = '1' and s_axi_wvalid = '1' then
                         wdata_l  <= s_axi_wdata;
+                        wstrb_ok <= '1' when s_axi_wstrb = "1111" else '0';
                         wready_r <= '0';
                         w_seen   <= '1';
                     end if;
@@ -150,7 +155,7 @@ begin
                     if aw_seen = '1' and w_seen = '1' then
                         reg_addr_r  <= awaddr_l;
                         reg_wdata_r <= wdata_l;
-                        reg_wr_en_r <= '1';
+                        reg_wr_en_r <= '1' when REQUIRE_FULL_STRB = 0 or wstrb_ok = '1' else '0';
                         arready_r   <= '0';   -- no new reads mid-write
                         state       <= S_WR;
                     elsif ar_seen = '1' then
@@ -165,7 +170,7 @@ begin
 
                 when S_WR =>
                     bvalid_r <= '1';
-                    bresp_r  <= RESP_OKAY;
+                    bresp_r  <= RESP_OKAY when REQUIRE_FULL_STRB = 0 or wstrb_ok = '1' else RESP_SLVERR;
                     state    <= S_WRESP;
 
                 when S_WRESP =>

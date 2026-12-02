@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "fcapz_eio_axil_parity",
-  "description": "Formal Verilog/VHDL parity for the EIO AXI4-Lite wrapper (P3a). Single-clock, unlike fcapz_ela_axil: the EIO has no config/arm toggle CDC, so SEC is expected to close cleanly here.",
+  "description": "Formal Verilog/VHDL parity for the EIO AXI4-Lite wrapper (P3a). Single-clock, unlike fcapz_ela_axi: the EIO has no config/arm toggle CDC, so SEC is expected to close cleanly here.",
   "golden": {
     "language": "verilog",
     "top": "fcapz_eio_axil",

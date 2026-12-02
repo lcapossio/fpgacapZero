@@ -163,6 +163,15 @@ TARGETS = (
         top="fcapz_ela",
         sources=ELA_CORE,
     ),
+    LintTarget(
+        name="fcapz_ela_axi",
+        top="fcapz_ela_axi",
+        sources=ELA_CORE + (
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_seam_lock.v",
+            RTL / "fcapz_ela_axi.v",
+        ),
+    ),
     # Run-length capture: counts on their own lane, and on the timestamp
     # lane with the input pipe and segments.
     LintTarget(

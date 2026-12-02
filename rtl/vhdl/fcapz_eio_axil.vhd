@@ -4,7 +4,7 @@
 -- fpgacapZero EIO behind an AXI4-Lite slave (no BSCAN/JTAG).  P3a.
 -- VHDL parity of rtl/fcapz_eio_axil.v -- see that file for the full contract.
 --
--- fcapz_eio + fcapz_axil_regbus, mirroring fcapz_ela_axil minus the data plane.
+-- fcapz_eio + fcapz_axil_regbus, mirroring fcapz_ela_axi minus the data plane.
 -- The AXI byte address maps 1:1 to the core register offset.  Single clock
 -- domain: the EIO has no config/arm toggle CDC, so the ELA's P0 risk #1 does not
 -- transfer and this parity is single-clock.  probe_in is synchronised per word
