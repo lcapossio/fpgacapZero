@@ -84,11 +84,11 @@ module fcapz_eio_axil_tb;
     );
 
     // ---- BFMs -----------------------------------------------------------------
-    task axi_write(input [15:0] addr, input [31:0] data);
+    task axi_write(input [15:0] addr, input [31:0] data, input [3:0] strobes = 4'hF);
         begin
             @(posedge axi_clk); #1;
             s_axi_awaddr = addr; s_axi_awvalid = 1'b1;
-            s_axi_wdata  = data; s_axi_wstrb = 4'hF; s_axi_wvalid = 1'b1;
+            s_axi_wdata  = data; s_axi_wstrb = strobes; s_axi_wvalid = 1'b1;
             s_axi_bready = 1'b1;
             wait (s_axi_awready && s_axi_wready);
             @(posedge axi_clk); #1;
@@ -181,6 +181,12 @@ module fcapz_eio_axil_tb;
         check("VERSION core_id is 'IO'", rd & 32'h0000_FFFF, 32'h0000_494F);
         axi_read(ADDR_IN_W,  rd);   check("EIO_IN_W", rd, IN_W);
         axi_read(ADDR_OUT_W, rd);   check("EIO_OUT_W", rd, OUT_W);
+
+        axi_write(ADDR_OUT_BASE, 32'hAABB_CCDD, 4'b0001);
+        check("partial OUT write returns SLVERR", {30'd0, s_axi_bresp}, 32'd2);
+        axi_read(ADDR_OUT_BASE, rd);
+        check("partial OUT write leaves the register clear", rd, 32'd0);
+        check_probe_out("after rejected partial write");
 
         // --- outputs: same writes down both paths, then compare everything ---
         for (i = 0; i < OUT_WORDS; i = i + 1) begin

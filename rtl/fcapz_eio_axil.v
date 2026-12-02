@@ -79,7 +79,7 @@ module fcapz_eio_axil #(
     wire [15:0] reg_addr;
     wire [31:0] reg_wdata, reg_rdata;
 
-    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W)) u_regbus (
+    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W), .REQUIRE_FULL_STRB(1)) u_regbus (
         .axi_clk(axi_clk), .axi_rst(seam_rst),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),

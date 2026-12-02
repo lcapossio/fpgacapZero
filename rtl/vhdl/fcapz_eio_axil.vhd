@@ -68,7 +68,7 @@ begin
         port map (clk => axi_clk, arst => axi_rst, srst => seam_rst);
 
     u_regbus : entity work.fcapz_axil_regbus
-        generic map (ADDR_W => AXI_ADDR_W)
+        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1)
         port map (
             axi_clk => axi_clk, axi_rst => seam_rst,
             s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid, s_axi_awready => s_axi_awready,

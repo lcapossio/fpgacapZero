@@ -76,7 +76,8 @@ samples in RAM.
 
 Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
 the [EIO register map](register_map.md). AXI writes drive EIO outputs
-and AXI reads return probe inputs or output state.
+and AXI reads return probe inputs or output state. Writes without all four
+byte strobes return `SLVERR` and leave the outputs unchanged.
 
 The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
 ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI
