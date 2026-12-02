@@ -48,7 +48,7 @@
 //                    re-claim -- NOT nested: one release frees it).  A claim
 //                    against a different live owner is ignored, so the claimant
 //                    must read this register back and proceed only on an exact
-//                    match.  Token 0 is rejected, since 0 means "free".
+//                    match. Token 0 (free) and FORCE_KEY are reserved.
 //   ADDR_REL   (WO)  write the token you hold to release it.  A non-owner token
 //                    is ignored.  Writing FORCE_KEY breaks the lock regardless
 //                    of owner -- that is REVOCATION, not safe takeover: the
@@ -125,7 +125,8 @@ module fcapz_seam_lock #(
                 owner <= 32'h0;
             end else if (u_wr_en && sel_lock) begin
                 // Test-and-set. Token 0 is not a valid claim (0 means free).
-                if (u_wdata != 32'h0 && (owner == 32'h0 || owner == u_wdata))
+                if (u_wdata != 32'h0 && u_wdata != FORCE_KEY &&
+                    (owner == 32'h0 || owner == u_wdata))
                     owner <= u_wdata;
                 // else: claim rejected, ownership unchanged. The claimant finds
                 // out by reading ADDR_LOCK back and not seeing its own token.

@@ -241,6 +241,17 @@ class SeamLockDriverTest(unittest.TestCase):
         a.force_release()
         self.assertEqual(t.owner, 0)
 
+    def test_force_release_key_is_reserved_for_revocation(self):
+        t = FakeTransport()
+        t.owner = 0xDEADBEEF
+        a = _analyzer(t)
+        with self.assertRaisesRegex(ValueError, "reserved for force release"):
+            a.claim(0x464F5243, timeout=0)
+        with self.assertRaisesRegex(ValueError, "reserved for force release"):
+            a.release(0x464F5243)
+        self.assertEqual(t.owner, 0xDEADBEEF)
+        self.assertFalse(any(op[0] == "w" for op in t.ops))
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

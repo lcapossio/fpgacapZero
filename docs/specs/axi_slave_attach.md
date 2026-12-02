@@ -126,8 +126,9 @@ interrupt delivery and checks that each capture reports a timeout.
 
 Set LOCK_EN=1 on the ELA wrapper to enable the
 [ownership registers](register_map.md#regmap-seam-lock). The C driver and
-Python Analyzer both support claiming a nonzero owner token, checking it,
-and releasing it. Hold the claim from configuration through sample readout.
+Python Analyzer both support claiming, checking, and releasing owner tokens.
+Choose a token other than 0 or the force-release key `0x464F5243`. Hold
+the claim from configuration through sample readout.
 The lock coordinates clients that check ownership before configuring or
 arming, so all masters sharing this ELA must follow that protocol.
 

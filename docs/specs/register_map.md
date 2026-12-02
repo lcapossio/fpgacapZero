@@ -102,7 +102,7 @@ DATA window reads at `0xFFF4` when the lock is enabled.
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
 | `0xFFF4` | LOCK_CAPS | RO | `0x4C4B0001`: the lock's magic and version. |
-| `0xFFF8` | LOCK | RW | Read: owner token, 0 = free. Write a non-zero token to claim; the write is ignored while someone else owns the lock. |
+| `0xFFF8` | LOCK | RW | Read: owner token, 0 = free. Write a token other than 0 or `0x464F5243` to claim. The write is ignored while someone else owns the lock. |
 | `0xFFFC` | LOCK_REL | WO | Write the owner's token to release, or `0x464F5243` ("FORC") to revoke whoever holds it. Reads 0. |
 
 A lock build reads back `COMPARE_CAPS` with bit 31 set, which distinguishes

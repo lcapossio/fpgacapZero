@@ -82,7 +82,7 @@ begin
             elsif rising_edge(clk) then
                 if u_wr_en = '1' and sel_lock = '1' then
                     -- Test-and-set. Token 0 is not a valid claim (0 = free).
-                    if u_wdata /= x"00000000"
+                    if u_wdata /= x"00000000" and u_wdata /= FORCE_KEY
                        and (owner = x"00000000" or owner = u_wdata) then
                         owner <= u_wdata;
                     end if;

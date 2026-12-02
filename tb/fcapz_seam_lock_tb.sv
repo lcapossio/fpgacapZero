@@ -154,6 +154,10 @@ module fcapz_seam_lock_tb;
         seam_read(ADDR_LOCK, rd);
         check("lock starts free", rd, 32'h0);
 
+        seam_write(ADDR_LOCK, FORCE_KEY);
+        seam_read (ADDR_LOCK, rd);
+        check("force-release key cannot be claimed as a token", rd, 32'h0);
+
         // ---- claim / contend -------------------------------------------------
         seam_write(ADDR_LOCK, TOK_A);
         seam_read (ADDR_LOCK, rd);

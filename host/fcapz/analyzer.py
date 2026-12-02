@@ -1005,13 +1005,15 @@ class Analyzer:
           Treating 0 as a loss leaks the lock, so this retries until the timeout.
 
         Raises:
-            ValueError: if ``token`` is 0, which the RTL reserves for "free".
+            ValueError: if ``token`` is reserved for "free" or force release.
             RuntimeError: if the lock is absent (``LOCK_EN=0``) or held by
                 another client when the timeout expires.
         """
         token &= 0xFFFFFFFF
         if token == 0:
             raise ValueError("claim: token 0 is reserved for 'lock free'")
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("claim: token 0x464f5243 is reserved for force release")
         if not self.lock_supported():
             raise RuntimeError(
                 "claim: this bitstream has no seam lock. Build with LOCK_EN=1 to enable it."
@@ -1040,6 +1042,8 @@ class Analyzer:
     def release(self, token: int) -> None:
         """Release a lock we hold. A non-owner token is ignored by the RTL."""
         token &= 0xFFFFFFFF
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("release: token 0x464f5243 is reserved for force release")
         with self._selected():
             self.transport.write_reg(_ADDR_LOCK_REL, token)
 

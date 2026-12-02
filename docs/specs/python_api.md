@@ -256,7 +256,7 @@ readback is where the subtlety lives:
 
 **Raises:**
 
-- `ValueError`: if `token` is 0, which the RTL reserves for "free".
+- `ValueError`: if `token` is reserved for "free" or force release.
 - `RuntimeError`: if the lock is absent (`LOCK_EN=0`) or held by another client when the timeout expires.
 
 #### `Analyzer.release`

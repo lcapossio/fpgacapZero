@@ -98,8 +98,8 @@ uint32_t fcapz_lock_owner(uintptr_t base)
 
 int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
 {
-    if (token == 0u) {
-        return -1;                      // 0 encodes "free"; never a valid claim
+    if (token == 0u || token == FCAPZ_LOCK_FORCE_KEY) {
+        return -1;
     }
     if (!fcapz_lock_supported(base)) {
         return -1;                      // LOCK_EN=0: LOCK reads 0 through the
@@ -121,7 +121,9 @@ int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
 
 void fcapz_lock_release(uintptr_t base, uint32_t token)
 {
-    reg_wr(base, FCAPZ_ADDR_LOCK_REL, token);
+    if (token != FCAPZ_LOCK_FORCE_KEY) {
+        reg_wr(base, FCAPZ_ADDR_LOCK_REL, token);
+    }
 }
 
 void fcapz_lock_force_release(uintptr_t base)
