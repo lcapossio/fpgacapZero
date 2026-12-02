@@ -60,11 +60,16 @@ flash boot wiring prevents loading this image at power-up. [Icey rev‑1 program
 
 ## Read SW2, drive LED1, and capture a waveform
 
-Once the programmer has exited, use the `icey-spi` backend. It opens the FTDI
-device through PyFtdi and libusb. On Windows, channel A needs a libusb-compatible
-driver binding. With multiple FT2232H devices, use `--spi-url` to select the
-same channel A URL you supplied to `iceyprog.py`. In PowerShell, put the last
-command on one line.
+Load this demo's `icey.bin` and wait for the programmer to exit before opening
+`icey-spi`. Other Icey bitstreams can drive the shared SPI pins as a master.
+CDONE reports that configuration completed. The backend can identify the
+demo only after it enables the FTDI SPI outputs. End the debug session before
+loading another image or pressing the FPGA reset button (SW3).
+
+The backend opens the FTDI device through PyFtdi and libusb. On Windows,
+channel A needs a libusb-compatible driver binding. With multiple FT2232H
+devices, use `--spi-url` to select the same channel A URL you supplied to
+`iceyprog.py`. In PowerShell, put the last command on one line.
 
 ```sh
 fcapz --backend icey-spi --no-broker discover --chains 1 --no-bridges

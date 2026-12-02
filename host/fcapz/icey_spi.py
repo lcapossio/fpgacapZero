@@ -77,19 +77,29 @@ class IceySpiTransport(Transport):
             raise
 
     def close(self) -> None:
-        if self._controller is None:
+        controller = self._controller
+        if controller is None:
             return
         try:
             self._release_ownership_on_close()
             if self._wake_flash:
                 self._flash_command(0xAB)
         finally:
+            inputs_released = False
             try:
-                self._controller.close()
+                # Reset mode restores UART outputs on SCK, MISO and CRESET_B.
+                # Leave the shared pins as inputs when releasing the USB port.
+                ftdi = controller.ftdi
+                if ftdi.is_connected:
+                    ftdi.set_bitmode(0, ftdi.BitMode.BITBANG)
+                inputs_released = True
             finally:
-                self._controller = None
-                self._spi = None
-                self._wake_flash = False
+                try:
+                    controller.close(freeze=inputs_released)
+                finally:
+                    self._controller = None
+                    self._spi = None
+                    self._wake_flash = False
 
     def _exchange(self, data: bytes) -> bytes:
         if self._spi is None:

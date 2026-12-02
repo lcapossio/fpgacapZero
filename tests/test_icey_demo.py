@@ -27,6 +27,11 @@ class SimulatedSpi:
         self.lines = Queue()
         self.reader = Thread(target=self._read_lines, daemon=True)
         self.reader.start()
+        self.ftdi = SimpleNamespace(
+            is_connected=True,
+            BitMode=SimpleNamespace(BITBANG=1),
+            set_bitmode=self.set_bitmode,
+        )
 
     def _read_lines(self):
         for line in iter(self.process.stdout.readline, b""):
@@ -64,8 +69,11 @@ class SimulatedSpi:
     def get_gpio(self):
         return SimpleNamespace(read=lambda: 1 << 5)  # CDONE high after SRAM load
 
-    def close(self, *, freeze=False):
-        assert isinstance(freeze, bool)
+    def set_bitmode(self, direction, mode):
+        assert direction == 0 and mode == self.ftdi.BitMode.BITBANG
+
+    def close(self, *, freeze):
+        assert freeze
 
 
 @pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")),
@@ -167,13 +175,15 @@ def _check_demo(tmp_path, capsys, port):
     assert port.exchange(b"\x9f\x00\x00\x00", duplex=True) == b"\xff\xef\x40\x18"
 
 
-def test_icey_spi_aborts_before_debug_if_flash_stays_awake(monkeypatch):
-    commands = []
-    closed = []
+@pytest.mark.parametrize("wake_up_fails", [False, True])
+def test_icey_spi_aborts_before_debug_if_flash_stays_awake(monkeypatch, wake_up_fails):
+    calls = []
 
     def exchange(data, *, duplex):
         assert duplex
-        commands.append(data[0])
+        calls.append(data[0])
+        if wake_up_fails and data[0] == 0xAB and calls.count(0xAB) == 2:
+            raise OSError("Flash wake failed")
         if data[0] == 0x9F:
             return b"\xff\xef\x40\x18"
         return b"\xff" * len(data)
@@ -183,7 +193,12 @@ def test_icey_spi_aborts_before_debug_if_flash_stays_awake(monkeypatch):
         configure=lambda *_args, **_kwargs: None,
         get_port=lambda *_args, **_kwargs: port,
         get_gpio=lambda: SimpleNamespace(read=lambda: 1 << 5),
-        close=lambda: closed.append(True),
+        ftdi=SimpleNamespace(
+            is_connected=True,
+            BitMode=SimpleNamespace(BITBANG=1),
+            set_bitmode=lambda direction, mode: calls.append(("bitmode", direction, mode)),
+        ),
+        close=lambda *, freeze: calls.append(("close", freeze)),
     )
     probe = SimpleNamespace(
         open_bitbang_from_url=lambda *_args, **_kwargs: None,
@@ -195,8 +210,7 @@ def test_icey_spi_aborts_before_debug_if_flash_stays_awake(monkeypatch):
                         SimpleNamespace(SpiController=lambda **_kwargs: controller))
     with pytest.raises(RuntimeError, match="flash did not release MISO"):
         IceySpiTransport().connect()
-    assert commands == [0xAB, 0x9F, 0xB9, 0x9F, 0xAB]
-    assert closed == [True]
+    assert calls == [0xAB, 0x9F, 0xB9, 0x9F, 0xAB, ("bitmode", 0, 1), ("close", True)]
 
 
 def test_icey_spi_checks_cdone_before_driving_spi(monkeypatch):
