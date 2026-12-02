@@ -8,9 +8,10 @@
 // CI verifies this header is in sync (`python tools/sync_version.py --check`).
 `include "fcapz_version.vh"
 
-// Per-bitstream id. tools/gen_fcapz_build_id.py writes fcapz_build_id.vh,
-// which `defines FCAPZ_BUILD_ID. A build that does not run the script leaves
-// the macro undefined, and BUILD_ID stays 0 so this file still compiles.
+// Per-bitstream id. The included header defines FCAPZ_BUILD_ID.
+// rtl/fcapz_build_id.vh is 0. tools/gen_fcapz_build_id.py writes a
+// per-bitstream copy; put that directory ahead of rtl/ on the include path.
+`include "fcapz_build_id.vh"
 `ifndef FCAPZ_BUILD_ID
   `define FCAPZ_BUILD_ID 32'h0000_0000
 `endif
@@ -63,8 +64,8 @@ module fcapz_ela #(
                                     // inferred RAM (with the sequencer); 0=in flops.
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
-    // Readable at ADDR_BUILD_ID. 0 when fcapz_build_id.vh was not included
-    // and the instantiation did not override it.
+    // Readable at ADDR_BUILD_ID. Comes from the included fcapz_build_id.vh
+    // unless the instantiation overrides it.
     parameter BUILD_ID = `FCAPZ_BUILD_ID
 ) (
     input  wire                              sample_clk,

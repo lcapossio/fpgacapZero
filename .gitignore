@@ -1,9 +1,11 @@
 # Python
 __pycache__/
 
-# Per-bitstream id from tools/gen_fcapz_build_id.py
+# Per-bitstream id from tools/gen_fcapz_build_id.py.
+# rtl/fcapz_build_id.vh is the committed default (0) the cores include.
 fcapz_build_id.vh
 fcapz_build_id.txt
+!rtl/fcapz_build_id.vh
 *.pyc
 .pytest_cache/
 *.egg-info/

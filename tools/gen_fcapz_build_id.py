@@ -4,10 +4,12 @@
 
 """Draw one 32-bit bitstream id and write its Verilog header and sidecars.
 
-The header `defines FCAPZ_BUILD_ID. fcapz_ela compiles that into ADDR_BUILD_ID
-(0x00E8). A tree that does not run this script leaves the macro undefined and
-the register reads 0. The sidecar is the same value as text so a host session
-can compare it with Analyzer.check_build_id.
+The header `defines FCAPZ_BUILD_ID. fcapz_ela and fcapz_ela_uart include
+fcapz_build_id.vh, and that value is what ADDR_BUILD_ID (0x00E8) returns.
+rtl/fcapz_build_id.vh is the committed default and reads 0. Pass --header
+for the generated copy and put its directory ahead of rtl/ on the include
+path. The sidecar is the same value as text so a host session can compare
+it with Analyzer.check_build_id.
 """
 
 from __future__ import annotations
