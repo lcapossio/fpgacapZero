@@ -19,7 +19,10 @@ register-bus mux at offset `0x8000`.
 | `brs_100_gw1nr9_top.v` | Top-level reference design |
 | `brs_100_gw1nr9_loc.cst` | Gowin pin constraints |
 | `brs_100_gw1nr9_timing.sdc` | Clock and false-path constraints |
-| `build.py` | Preferred Gowin batch-build launcher |
+| `build.py` | Reference design build launcher |
+| `build_oss.py` | Yosys, nextpnr-himbaechel and Apicula build |
+| `sources.txt` | RTL source list shared by the two build flows |
+| `brs_100_gw1nr9_oss_timing.sdc` | Clock constraints for nextpnr |
 | `build_brs_100_gw1nr9.tcl` | Gowin project/script used by `build.py` |
 | `brs_100_gw1nr9.cfg` | OpenOCD config for the board JTAG adapter |
 | `brs_100_gw1nr9_manager_top.v` | Core-manager variant: two ELAs and two EIOs behind one hub |
@@ -62,6 +65,8 @@ domain, and exposed two ways: through **EIO `probe_in[1:0]`** (host-readable via
 
 ## Build
 
+### Gowin EDA
+
 From the repository root:
 
 ```sh
@@ -87,6 +92,40 @@ the `gw_sh` executable explicitly:
 python examples/brs_100_gw1nr9/build.py --gowin /path/to/Gowin
 python examples/brs_100_gw1nr9/build.py --gowin /path/to/gw_sh
 ```
+
+### Open-source tools
+
+The open-source build targets the same GW1NR-LV9QN88PC7/I6 rev C device and
+routes the ELA and EIO through the built-in JTAG TAP. The verified tool bundle
+is [OSS CAD Suite 2026-12-01](https://github.com/YosysHQ/oss-cad-suite-build/releases/tag/2026-12-01)
+with Yosys 0.71+164, nextpnr `2b232794` and Apicula `b39277375`.
+
+Activate the suite so `yosys` and `nextpnr-himbaechel` are on `PATH`. Use the
+suite's Python with Apicula installed (`tabbypy3` on Linux, `lib/python3.exe`
+in the Windows suite). For the first build, get the
+[matching nextpnr source](https://github.com/YosysHQ/nextpnr/tree/2b232794).
+Build its `bbasm` with CMake, a C++17 compiler and Boost.Program_options, then
+add the directory containing `bbasm` to `PATH`.
+
+```sh
+cmake -S /path/to/nextpnr/bba -B build/brs-bbasm
+cmake --build build/brs-bbasm --config Release
+tabbypy3 examples/brs_100_gw1nr9/build.py --toolchain oss --nextpnr-source /path/to/nextpnr
+```
+
+The launcher extends Apicula's bundled GW1N-9C database with the JTAG
+placement and routing information, then uses Apicula's existing ER1 and ER2
+fuse logic to pack the bitstream. Subsequent builds reuse the generated
+database and can omit `--nextpnr-source`. Use `--chipdb` to supply a compatible
+database with native GW_JTAG support.
+
+The default build writes `routed.json`, `timing.json` and
+`fcapz_brs_100_gw1nr9.fs` to `build/brs_100_gw1nr9/default/`. The timing report
+checks the sample and JTAG helper clocks at 60 MHz and 18 MHz, respectively.
+The programming commands below take the generated `.fs` path.
+
+With this tool bundle, the core-manager variant still misses its 60 MHz
+sample-clock target in nextpnr. Use the Gowin EDA build for that variant.
 
 ## Program And Connect
 
