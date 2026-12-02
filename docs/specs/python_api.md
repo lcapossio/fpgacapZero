@@ -3223,6 +3223,7 @@ AxiAnalyzerTransport(
     base: int = 0,
     *,
     owns_controller: bool = True,
+    sample_base: int | None = None,
 ) -> None
 ```
 
@@ -3246,6 +3247,10 @@ at the 4 KB boundary and the bridge FIFO / 256-beat limits). A read longer
 than one burst uses `EjtagAxiController.stream_read` instead when the
 bridge has the streaming read (FEATURES[24], `STREAM_EN=1`). Without a
 burst engine it falls back to one AXI read per word.
+
+For a split-port ELA, set `sample_base` to the start of the sample
+aperture. Register operations use `base` and single-beat accesses;
+sample and timestamp reads use the same window offsets at `sample_base`.
 
 Lifecycle mirrors `fcapz.analyzer.Analyzer`/`EioController`:
 `connect` opens, `close` closes. Pass `owns_controller=False` to share
@@ -3293,7 +3298,7 @@ select_chain(chain: int) -> None
 
 No-op: a core on the bus has no JTAG user chains to choose between.
 
-Every access already goes to `base`. Accepting any chain lets a
+The AXI address selects the core. Accepting any chain lets a
 controller whose default chain is not 1 (`EioController` uses 3) run
 unchanged over AXI.
 

@@ -902,6 +902,10 @@ class AxiAnalyzerTransport(Transport):
     bridge has the streaming read (FEATURES[24], ``STREAM_EN=1``). Without a
     burst engine it falls back to one AXI read per word.
 
+    For a split-port ELA, set ``sample_base`` to the start of the sample
+    aperture. Register operations use ``base`` and single-beat accesses;
+    sample and timestamp reads use the same window offsets at ``sample_base``.
+
     Lifecycle mirrors :class:`~fcapz.analyzer.Analyzer`/:class:`EioController`:
     ``connect`` opens, ``close`` closes. Pass ``owns_controller=False`` to share
     an already-open bridge session (JTAG→AXI transport shared with, e.g., an
@@ -916,11 +920,15 @@ class AxiAnalyzerTransport(Transport):
         base: int = 0,
         *,
         owns_controller: bool = True,
+        sample_base: int | None = None,
     ) -> None:
         if base < 0:
             raise ValueError(f"base must be >= 0, got {base}")
         self.axi = axi
         self.base = int(base)
+        if sample_base is not None and (sample_base < 0 or sample_base % 0x1000):
+            raise ValueError("sample_base must be a nonnegative 4 KiB-aligned address")
+        self.sample_base = int(sample_base) if sample_base is not None else None
         self._owns_controller = bool(owns_controller)
 
     def connect(self) -> None:
@@ -939,7 +947,7 @@ class AxiAnalyzerTransport(Transport):
     def select_chain(self, chain: int) -> None:
         """No-op: a core on the bus has no JTAG user chains to choose between.
 
-        Every access already goes to ``base``. Accepting any chain lets a
+        The AXI address selects the core. Accepting any chain lets a
         controller whose default chain is not 1 (``EioController`` uses 3) run
         unchanged over AXI.
         """
@@ -966,19 +974,25 @@ class AxiAnalyzerTransport(Transport):
         AXI read bursts still access the same window and obey the same bounds.
         """
         check_data_window(addr, words, self.data_window_end)
-        return self.read_block(addr, words)
+        if self.sample_base is None:
+            return self.read_block(addr, words)
+        return self._read_block(self.sample_base, addr, words)
 
     def read_block(self, addr: int, words: int) -> list[int]:
+        return self._read_block(self.base, addr, words, bursts=self.sample_base is None)
+
+    def _read_block(self, base: int, addr: int, words: int, *, bursts: bool = True) -> list[int]:
         if words <= 0:
             return []
         self._check_aperture(addr, words)
-        if (self.base + addr) % 4:
+        start = base + addr
+        if start % 4:
             raise ValueError("read_block requires a word-aligned address")
-        burst = getattr(self.axi, "burst_read", None)
+        burst = getattr(self.axi, "burst_read", None) if bursts else None
         if burst is None:
             # No burst engine: one AXI read per word (byte stride 4).
             return [
-                self.axi.axi_read(self.base + addr + i * 4) & 0xFFFFFFFF
+                self.axi.axi_read(start + i * 4) & 0xFFFFFFFF
                 for i in range(words)
             ]
         max_beats = self._AXI_MAX_BURST
@@ -990,14 +1004,14 @@ class AxiAnalyzerTransport(Transport):
             # a few long scans. A single burst is one batch, cheaper than the
             # stream's RESET / RSTART / response round trips.
             return [v & 0xFFFFFFFF
-                    for v in self.axi.stream_read(self.base + addr, words)]
+                    for v in self.axi.stream_read(start, words)]
         # Chunk to <= min(FIFO depth, 256 beats) and never cross a 4 KB boundary,
         # then stitch. The regbus walks base+i*4 for each burst, so the stitched
         # result is the same ordered sample sequence as the JTAG data window.
         out: list[int] = []
         offset = 0
         while offset < words:
-            byte_addr = self.base + addr + offset * 4
+            byte_addr = start + offset * 4
             to_boundary = (0x1000 - (byte_addr & 0xFFF)) // 4
             chunk = min(words - offset, max_beats, to_boundary)
             out.extend(int(v) & 0xFFFFFFFF for v in burst(byte_addr, chunk))

@@ -1500,6 +1500,7 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
+        window_read = self.transport.read_window_block
 
         # Wide, single-chain cores (the 160-bit AXI monitor) keep their timestamp
         # window on the same BSCAN instance as their samples, so the two-chain
@@ -1528,10 +1529,7 @@ class Analyzer:
                     return [v & mask for v in raw]
             # The two-chain burst can't reach a single-chain core, so skip it and
             # read the timestamp words directly (deterministic, just slower).
-            raw = self._read_window(
-                ts_base, ts_word_count, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
             return _join_timestamp_words(raw, ts_words_per, mask)
 
         # read_timestamp_block returns whole timestamps.  The JTAG transports
@@ -1550,10 +1548,7 @@ class Analyzer:
         ):
             raw = timestamp_burst(ts_base, total, self._hw_timestamp_w)
             return [v & mask for v in raw]
-        raw = self._read_window(
-            ts_base, ts_word_count, self.transport.read_block,
-            self.transport.read_window_block,
-        )
+        raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
         return _join_timestamp_words(raw, ts_words_per, mask)
 
     def _read_window(self, addr: int, words: int, read, page_read) -> list[int]:

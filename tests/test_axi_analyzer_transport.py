@@ -124,7 +124,7 @@ class FakeAxiEla:
         self.closed += 1
 
     def _off(self, abs_addr: int) -> int:
-        # fcapz_ela_axil decodes 16 address bits: the host probes 0xF000 for
+        # fcapz_ela_axi decodes 16 address bits: the host probes 0xF000 for
         # a core manager, so the whole 64 KB aperture is the slave's.
         assert self.base <= abs_addr < self.base + 0x10000, (
             f"access 0x{abs_addr:X} outside ELA slave window "
@@ -229,6 +229,14 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
         self.assertEqual(ctrl.ops, [])
         self.assertEqual(t.read_block(0xFFF4, 1), [0x4C4B0001])
 
+    def test_split_sample_aperture_keeps_control_on_single_beats(self):
+        ctrl = BurstAxiController()
+        t = AxiAnalyzerTransport(ctrl, base=0x4000, sample_base=0x8000)
+        ctrl.mem.update({0x4000: 0x4C41, 0x4004: 2, 0x8100: 7, 0x8104: 8})
+        self.assertEqual(t.read_block(0, 2), [0x4C41, 2])
+        self.assertEqual(t.read_window_block(0x0100, 2), [7, 8])
+        self.assertEqual(ctrl.ops, [("r", 0x4000), ("r", 0x4004), ("burst", 0x8100, 2)])
+
 
 class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
     def test_owned_controller_connect_close(self):
@@ -306,6 +314,37 @@ class AnalyzerOverAxiTest(unittest.TestCase):
         self.assertEqual(analyzer.transport.read_reg(0x001C), len(expected))
         got = analyzer.transport.read_block(0x0100, len(expected))
         self.assertEqual(got, expected)
+
+    def test_capture_reads_from_split_sample_aperture(self):
+        sample_base = 0x24000
+        timestamp_base = 0x140  # 16 one-word sample slots above DATA_BASE
+
+        class SplitAxiEla(BurstFakeAxiEla):
+            def axi_read(self, abs_addr: int) -> int:
+                if sample_base <= abs_addr < sample_base + 0x10000:
+                    offset = abs_addr - sample_base
+                    assert offset >= self.DATA_BASE
+                    return self.regs.get(offset, 0)
+                if self.base + self.DATA_BASE <= abs_addr < self.base + 0x10000:
+                    return 0  # DATA and timestamps are absent on the control port
+                return super().axi_read(abs_addr)
+
+        ela = SplitAxiEla(self.BASE)
+        ela.regs[0x00C4] = 16  # TIMESTAMP_W
+        analyzer = Analyzer(AxiAnalyzerTransport(ela, self.BASE, sample_base=sample_base))
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0x20, mask=0xFF),
+        ))
+        analyzer.arm()
+        ela.complete_capture([0x1F, 0x20, 0x21])
+        timestamps = [0x1234, 0x1237, 0x123A]
+        for i, timestamp in enumerate(timestamps):
+            ela.regs[timestamp_base + i * 4] = timestamp
+        capture = analyzer.capture()
+        self.assertEqual(capture.samples, [0x1F, 0x20, 0x21])
+        self.assertEqual(capture.timestamps, timestamps)
 
     def test_sample_readback_rejects_a_core_with_no_window(self):
         ela = FakeAxiEla(self.BASE)
