@@ -106,6 +106,8 @@ localparam int DEPTH                = 64;
         .NUM_EIOS       (2),
         .SAMPLE_W       (SAMPLE_W),
         .DEPTH          (DEPTH),
+        // Register the trigger comparisons and RAM write command at 60 MHz.
+        .INPUT_PIPE     (1),
         .EIO_IN_W       (8),
         .EIO_OUT_W      (8)
     ) u_debug (

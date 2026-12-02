@@ -124,8 +124,10 @@ The default build writes `routed.json`, `timing.json` and
 checks the sample and JTAG helper clocks at 60 MHz and 18 MHz, respectively.
 The programming commands below take the generated `.fs` path.
 
-With this tool bundle, the core-manager variant still misses its 60 MHz
-sample-clock target in nextpnr. Use the Gowin EDA build for that variant.
+Use `--variant manager` to build the core-manager bitstream at
+`build/brs_100_gw1nr9/manager/fcapz_brs_100_gw1nr9_manager.fs`. The manager build
+also checks both clock targets and writes its routed design and timing report
+to that directory.
 
 ## Program And Connect
 
@@ -270,7 +272,11 @@ one `fcapz_debug_multi_gowin` hub on `GW_JTAG` ER1, carrying four slots:
 
 The Gowin hub is register-only: every slot reports no burst, and the host reads
 captures through the register window. Clocking, pins and the JTAG helper clock
-are those of the reference design.
+are those of the reference design. Both ELAs use `INPUT_PIPE=1` to register the
+probe input, trigger comparisons, and RAM write command at 60 MHz. The extra
+pipeline latency preserves alignment between the trigger and the captured
+sample. A board or slot reset asserts asynchronously and releases after two
+sample-clock edges, with the JTAG register side following it.
 
 ```sh
 python examples/brs_100_gw1nr9/build.py --variant manager
@@ -278,9 +284,8 @@ fcapz --backend ftdi --hardware "USB Debugger A"   --program examples/brs_100_gw
 FPGACAP_BACKEND=ftdi FPGACAP_FTDI_DEVICE="USB Debugger A"   python -m pytest examples/brs_100_gw1nr9/test_hw_manager.py -v
 ```
 
-The variant builds with timing met (about 25 % of the logic) and passes
-`test_hw_manager.py` on the board, over OpenOCD through
-`fcapz openocd-bridge` and over `--backend ftdi`.  The board's
+The same hardware tests can run over OpenOCD through
+`fcapz openocd-bridge` or over `--backend ftdi`. The board's
 FT2232-compatible adapter has no MPSSE pin I/O; the bridge detects that and
 serves it with clocked commands.
 

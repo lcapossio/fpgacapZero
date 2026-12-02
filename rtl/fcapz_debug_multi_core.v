@@ -246,7 +246,6 @@ module fcapz_debug_multi_core #(
             wire [ELA_SAMPLE_W-1:0] ela_burst_rd_data;
             wire [ELA_TS_W_SAFE-1:0] ela_burst_rd_ts_data;
             wire [ELA_PTR_W-1:0] ela_burst_start_ptr;
-            wire ela_soft_rst;
             wire ela_rst;
             wire ela_jtag_rst;
 
@@ -276,14 +275,13 @@ module fcapz_debug_multi_core #(
                 end
             end
 
-            // MGR_CTRL's one-TCK request, held on the sample clock until it
-            // runs: a stopped clock leaves the slot in reset.
+            // Either reset source asserts immediately and holds the slot in
+            // reset until the sample clock can synchronize its release.
             reset_sync u_soft_rst (
                 .clk(ela_sample_clk[i]),
-                .arst(slot_rst_req[i]),
-                .srst(ela_soft_rst)
+                .arst(ela_sample_rst[i] | slot_rst_req[i]),
+                .srst(ela_rst)
             );
-            assign ela_rst = ela_sample_rst[i] | ela_soft_rst;
             // The register side follows the sample side, as in a standalone
             // ELA wrapper.
             reset_sync u_jtag_rst (

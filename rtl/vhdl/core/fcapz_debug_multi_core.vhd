@@ -227,7 +227,6 @@ begin
         signal ela_burst_rd_data_i     : std_logic_vector(ELA_SAMPLE_W_I - 1 downto 0);
         signal ela_burst_rd_ts_data_i  : std_logic_vector(ELA_TS_W_SAFE_I - 1 downto 0);
         signal ela_burst_start_ptr_i   : std_logic_vector(ELA_PTR_W_I - 1 downto 0);
-        signal ela_soft_rst            : std_logic;
         signal ela_rst                 : std_logic;
         signal ela_jtag_rst            : std_logic;
     begin
@@ -250,11 +249,14 @@ begin
                    " has no burst and USER1_DATA_EN=0, so its capture cannot be read"
             severity failure;
 
-        -- MGR_CTRL's request, held on the sample clock until it runs; the
-        -- register side follows the sample side.
+        -- Either reset source asserts immediately. The slot stays in reset
+        -- until the sample clock can synchronize its release.
         u_soft_rst : entity work.reset_sync
-            port map (clk => ela_sample_clk(i), arst => slot_rst_req(i), srst => ela_soft_rst);
-        ela_rst <= ela_sample_rst(i) or ela_soft_rst;
+            port map (
+                clk => ela_sample_clk(i),
+                arst => ela_sample_rst(i) or slot_rst_req(i),
+                srst => ela_rst
+            );
         u_jtag_rst : entity work.reset_sync
             port map (clk => jtag_clk, arst => ela_rst, srst => ela_jtag_rst);
         slot_rst(i) <= ela_jtag_rst;
