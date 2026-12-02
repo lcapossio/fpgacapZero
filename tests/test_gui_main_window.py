@@ -12,7 +12,9 @@ Mark real on-target tests with ``@pytest.mark.hw``; default CI uses ``-m "not hw
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+import threading
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, call, patch
@@ -22,11 +24,14 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QPushButton, QToolBar, QToolButton, QTreeWidget
 
+import shiboken6
+
 from fcapz.analyzer import CaptureResult
+from fcapz.gui import app_window
 from fcapz.gui.app_window import MainWindow
 from fcapz.gui.settings import GuiSettings
 
@@ -45,6 +50,44 @@ def _toolbar_action(tb: QToolBar, text: str) -> QAction:
     raise AssertionError(f"no toolbar QAction with text {text!r}")
 
 
+class _FakeTransport:
+    """Plain transport double for the connect worker.
+
+    A ``MagicMock`` creates attributes (and reference cycles) on first use,
+    on whichever thread touches them first; here that is the connect
+    worker's thread.  USER1 answers as an ELA (``"LA"``), so the worker also
+    asks for the core-manager block, which this core does not have.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def read_reg(self, addr: int) -> int:
+        return 0x0004_4C41
+
+    def read_reg_stable(self, addr: int, *args: Any, **kwargs: Any) -> int:
+        return self.read_reg(addr)
+
+    def write_reg(self, addr: int, value: int) -> None:
+        pass
+
+    def select_chain(self, chain: int) -> None:
+        pass
+
+    @contextmanager
+    def slot_scope(self, slot: int | None, *, chain: int | None = None) -> Iterator[None]:
+        yield
+
+    def transaction_lock(self) -> threading.RLock:
+        return self._lock
+
+    def close(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+
 def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     ex.enter_context(
         patch("fcapz.gui.app_window.default_gui_config_path", return_value=gui_path),
@@ -54,9 +97,7 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     )
     ex.enter_context(patch("fcapz.gui.app_window.save_gui_settings"))
 
-    mock_transport = MagicMock(name="transport")
-    # USER1 answers as an ELA ("LA"), so the worker may read the manager block.
-    mock_transport.read_reg.return_value = 0x0004_4C41
+    mock_transport = _FakeTransport()
     ex.enter_context(
         patch(
             "fcapz.gui.worker.transport_from_connection",
@@ -65,7 +106,9 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
     )
 
     mock_an = MagicMock(name="analyzer")
-    mock_an.probe.return_value = {
+    # The connect worker calls probe_optional(); probe() is kept for callers
+    # that probe again after connecting.
+    mock_an.probe_optional.return_value = mock_an.probe.return_value = {
         "version_major": 0,
         "version_minor": 3,
         "core_id": 0x4C41,
@@ -82,6 +125,11 @@ def _enter_successful_connect_mocks(ex: ExitStack, gui_path: Path) -> MagicMock:
         "trig_stages": 4,
     }
     mock_an.transport = mock_transport
+    # Create the child mocks the connect worker calls here, on the GUI
+    # thread, not lazily on the worker's.
+    mock_an.connect.return_value = None
+    mock_an.select_instance.return_value = None
+    mock_an.close.return_value = None
     last_cfg: dict = {}
 
     def _configure(cfg: object) -> None:
@@ -187,6 +235,149 @@ def test_connect_and_disconnect_mocked(qtbot: Any, tmp_path: Path) -> None:
         qtbot.mouseClick(_button_with_text(w, "Disconnect"), Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         assert w._analyzer is None
+
+
+@pytest.mark.gui
+def test_connect_worker_is_deleted_on_its_thread(qtbot: Any, tmp_path: Path) -> None:
+    """The finished worker's C++ object is gone before the window drops it.
+
+    It is deleted on its own thread as that thread stops, so a Python
+    reference that outlives the window (or a garbage-collection pass on
+    another thread) can no longer destroy it from the wrong thread.
+    """
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
+        # Hold the connect until the observer below is attached.
+        observing = threading.Event()
+        mock_an.connect.side_effect = lambda *a, **k: observing.wait()
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+
+        off_gui_thread: list[bool] = []
+        gui_thread = QApplication.instance().thread()
+        try:
+            qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+            worker = w._connect_worker
+            assert worker is not None
+            worker.destroyed.connect(
+                lambda *_: off_gui_thread.append(QThread.currentThread() is not gui_thread),
+                Qt.ConnectionType.DirectConnection,
+            )
+        finally:
+            observing.set()
+        qtbot.waitUntil(lambda: w._connect_thread is None, timeout=5000)
+        assert w._analyzer is not None
+        assert not shiboken6.isValid(worker)
+        assert off_gui_thread == [True]
+
+
+@pytest.mark.gui
+def test_parking_a_capture_keeps_its_already_queued_result(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    """A result the run queued before a timed-out stop is still recorded."""
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        for meth in ("critical", "warning", "about"):
+            ex.enter_context(patch(f"fcapz.gui.app_window.QMessageBox.{meth}"))
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None, timeout=5000)
+
+        release = threading.Event()
+        started = threading.Event()
+        configured = mock_an.capture.side_effect
+
+        def _blocking_capture(timeout: float) -> CaptureResult:
+            started.set()
+            assert release.wait(10)
+            return configured(timeout)
+
+        mock_an.capture.side_effect = _blocking_capture
+        before = w._history._table.rowCount()
+        qtbot.mouseClick(_button_with_text(w, "Trigger Immediate"), Qt.MouseButton.LeftButton)
+        assert started.wait(5)
+        worker = w._cap_worker
+        # A result emitted off the GUI thread and still queued, as a finished
+        # continuous cycle would leave it while the next cycle waits.
+        emitter = threading.Thread(target=lambda: worker.progress.emit(configured(1.0)))
+        emitter.start()
+        emitter.join()
+        w._console_interrupt_shutdown = True  # short stop wait, so the run is parked
+        try:
+            assert w._stop_capture_thread()
+        finally:
+            w._console_interrupt_shutdown = False
+            release.set()
+        assert w._history._table.rowCount() == before + 1
+
+
+@pytest.mark.gui
+def test_parked_capture_finishing_late_leaves_the_next_one_alone(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    """A capture parked by a timed-out stop must not clear or feed the next one."""
+    gui_path = tmp_path / "gui.toml"
+    with ExitStack() as ex:
+        mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        for meth in ("critical", "warning", "about"):
+            ex.enter_context(patch(f"fcapz.gui.app_window.QMessageBox.{meth}"))
+
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None, timeout=5000)
+
+        releases = [threading.Event(), threading.Event()]
+        calls: list[int] = []
+        configured = mock_an.capture.side_effect
+
+        def _blocking_capture(timeout: float) -> CaptureResult:
+            n = len(calls)
+            calls.append(n)
+            assert releases[n].wait(10)
+            return configured(timeout)
+
+        mock_an.capture.side_effect = _blocking_capture
+        before = w._history._table.rowCount()
+        trigger = _button_with_text(w, "Trigger Immediate")
+
+        qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: calls == [0], timeout=5000)
+        thread_a = w._cap_thread
+        run_a = w._cap_run
+        w._console_interrupt_shutdown = True  # short stop wait, so A is parked
+        try:
+            w._stop_capture_thread()
+        finally:
+            w._console_interrupt_shutdown = False
+        assert w._cap_thread is None
+        assert run_a in app_window._parked_runs and not run_a.active
+
+        qtbot.mouseClick(trigger, Qt.MouseButton.LeftButton)
+        thread_b = w._cap_thread
+        assert thread_b is not None and thread_b is not thread_a
+
+        releases[0].set()  # A finishes late; B then gets the transaction lock
+        qtbot.waitUntil(lambda: calls == [0, 1], timeout=5000)
+        # A's thread stops and the run is released on the GUI thread.
+        qtbot.waitUntil(lambda: run_a not in app_window._parked_runs, timeout=5000)
+        assert run_a.thread is None
+        for _ in range(5):
+            QApplication.processEvents()
+        assert w._cap_thread is thread_b
+        assert w._capture_running()
+
+        releases[1].set()
+        qtbot.waitUntil(lambda: not w._capture_running(), timeout=5000)
+        # Only B's result is recorded; A's was cut off when it was parked.
+        assert w._history._table.rowCount() == before + 1
 
 
 @pytest.mark.gui
@@ -768,3 +959,41 @@ def test_settings_dialog_keeps_capture_profiles(qtbot: Any) -> None:
     dlg = SettingsDialog(GuiSettings(capture_profiles={"p": prof}))
     qtbot.addWidget(dlg)
     assert dlg.merged_settings().capture_profiles == {"p": prof}
+
+
+@pytest.mark.gui
+def test_worker_results_while_closing_show_no_dialog(qtbot: Any, tmp_path: Path) -> None:
+    """Results delivered during closeEvent must not block shutdown on a modal."""
+    with ExitStack() as ex:
+        _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        info = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.information"))
+        warn = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.warning"))
+        crit = ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        w._closing = True
+        w._on_connect_worker_cancelled()
+        w._on_connect_worker_failed("no cable")
+        w._on_worker_failed("timeout")
+        info.assert_not_called()
+        warn.assert_not_called()
+        crit.assert_not_called()
+        w._closing = False
+        w._on_connect_worker_cancelled()
+        info.assert_called_once()
+
+
+@pytest.mark.gui
+def test_no_new_runs_once_closing(qtbot: Any, tmp_path: Path) -> None:
+    """A click delivered by a close-time event pump must not start a thread."""
+    with ExitStack() as ex:
+        _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        qtbot.mouseClick(_button_with_text(w, "Connect"), Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: w._analyzer is not None and w._connect_run is None, timeout=5000)
+        w._closing = True
+        w._on_connect()
+        w._on_capture_clicked()
+        w._on_arm_clicked()
+        assert w._connect_run is None and w._cap_run is None
