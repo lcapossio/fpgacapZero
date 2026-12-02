@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Diagnostic pin map for the original Soan Papdi iCE40UP5K-SG48.
+# USB assignments are from Nitro's iCEBreaker Bitsy v0 board.
+# Verify all three USB signals on Soan Papdi before programming this image.
+set_io clk 35
+set_io a0 6
+set_io d0 31
+set_io usb_dp 43
+set_io usb_dn 42
+set_io usb_pullup 38

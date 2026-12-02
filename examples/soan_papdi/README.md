@@ -80,22 +80,41 @@ Supply a USB VID:PID assigned for your use and distinct from the board's DFU
 identity. `1209:0001` is shared and reserved for private testing.
 [Test PID terms](https://pid.codes/1209/0001/)
 
-### Synthesize with upstream USB timing
+### Build with Synplify Pro and iCEcube2
 
-From the repository root, generate a Synplify Pro project for the UP5K-SG48.
-The project uses the original upstream setup and hold constraints, including
-the pin-specific paths. It defines the 48 MHz USB and 12 MHz application clocks
-and sets `BIT_SAMPLES` to 4. [Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
+Install iCEcube2 with a license that supports the Synplify flow and put
+`tclsh` on `PATH`. Set `LM_LICENSE_FILE` to your iCEcube2 license file or
+server. Run this from the repository root with a verified board PCF using
+`set_io <port> <pin>` assignments for the six ports listed above.
+[iCEcube2 command-line guide](https://www.latticesemi.com/view_document?document_id=53168#page=177)
 
 ```sh
-python examples/soan_papdi/synthesize_usb.py --usb-id 1209:0001
+python examples/soan_papdi/synthesize_usb.py --icecube2 "/path/to/iCEcube2" --usb-pcf verified-board.pcf --usb-id 1209:0001
 ```
 
-Add `--synplify /path/to/synplify_pro` to run synthesis with a licensed
-installation. The project requests an EDIF netlist and place-and-route
-constraints. Check `mylog.txt` in the run output for the objects matched by
-the upstream selectors. A programmable image still requires verified USB
-pin assignments and place-and-route timing checks.
+Use `--usb-pcf examples/soan_papdi/usb_bitsy_v0_trial.pcf` to reproduce
+the Bitsy v0 pinout trial. Verify those USB connections on the Soan Papdi
+board before programming an image built with that file.
+[Nitro Bitsy v0 pin assignments](https://github.com/no2fpga/no2bootloader/blob/37dda02fba084f85f6da31ee228d3bbabbb91add/gateware/ice40/data/top-bitsy-v0.pcf#L7-L10)
+
+The script uses the Synplify wrapper bundled with iCEcube2. To select a
+standalone Synplify batch executable, also pass `--synplify`. Synplify
+reads the upstream setup and hold constraints with the 48 MHz USB and
+12 MHz application clocks. The iCEcube2 backend consumes the forwarded
+`.scf` beside the EDIF and uses its multicycle exceptions for setup analysis.
+The script prints the paths to the generated `soan_papdi_usb.bin` and
+post-route timing report. It requires the 12 MHz and 48 MHz clock results
+and stops before publishing on a reported timing violation. Pass
+`--timing-allow-fail` to publish a diagnostic bitstream with reported
+violations. Check setup and hold timing before using the image.
+Timing coverage for the USB-to-application clock crossings and the
+generated TAP clock still needs verification.
+[Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
+· [iCEcube2 multicycle timing](https://www.latticesemi.com/api/document/download?id=44573#page=9)
+
+To prepare the Synplify project only, run the script with just `--usb-id`.
+Add `--synplify /path/to/synplify_pro` for standalone synthesis. Synplify
+writes the objects matched by the upstream selectors to `mylog.txt`.
 
 ### Build and upload with nextpnr
 

@@ -64,3 +64,42 @@ def test_usb_build_only_publishes_successful_pack(tmp_path, monkeypatch, failure
         assert not image.exists()
     assert (image.parent / "nextpnr.log").read_text(encoding="ascii") == "route report"
     assert not list(image.parent.glob("build-*"))
+
+
+@pytest.mark.parametrize("frequency,allow_failure,expected_error", [
+    ("51.15", False, None),
+    ("23.98", True, None),
+    ("23.98", False, "Post-route timing failed"),
+    ("N/A", True, "Timing report lacks the 48 MHz"),
+])
+def test_icecube2_bitstream_publication(tmp_path, monkeypatch, frequency, allow_failure,
+                                      expected_error):
+    monkeypatch.syspath_prepend(str(BUILD.parent))
+    flow = runpy.run_path(str(BUILD.with_name("synthesize_usb.py")))
+    top = flow["TOP"]
+    design = flow["DESIGN"]
+    implementation = tmp_path / "impl"
+    outputs = implementation / "sbt" / "outputs"
+    bitmap = outputs / "bitmap" / f"{top}_bitmap.bin"
+    report = outputs / "timer" / f"{top}_timing.rpt"
+    bitmap.parent.mkdir(parents=True)
+    report.parent.mkdir()
+    bitmap.write_bytes(b"routed bitstream")
+    (implementation / f"{design}.edf").write_text("netlist", encoding="ascii")
+    (implementation / f"{design}.scf").write_text(
+        "set_multicycle_path 4 -setup -from [get_cells {endpoint_q}]\n", encoding="ascii",
+    )
+    report.write_text(
+        "Clock: clk_app | Frequency: 80.84 MHz | Target: 12.00 MHz |\n"
+        f"Clock: clk_usb | Frequency: {frequency} MHz | Target: 48.01 MHz |\n",
+        encoding="ascii",
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    image = tmp_path / f"{design}.bin"
+    if expected_error:
+        with pytest.raises(SystemExit, match=expected_error):
+            flow["place_and_route"](tmp_path, "tclsh", {}, allow_failure)
+        assert not image.exists()
+    else:
+        flow["place_and_route"](tmp_path, "tclsh", {}, allow_failure)
+        assert image.read_bytes() == bitmap.read_bytes()
