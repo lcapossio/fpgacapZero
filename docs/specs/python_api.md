@@ -3013,6 +3013,14 @@ _STREAM_SLACK = 64
 _STREAM_MAX_EMPTY = 64
 ```
 
+#### `EjtagAxiController.transaction_lock`
+
+```python
+transaction_lock() -> threading.RLock
+```
+
+Share the physical transport's lock across adapters on this bridge.
+
 #### `EjtagAxiController.has_stream`
 
 ```python
@@ -3289,6 +3297,19 @@ close() -> None
 ```
 
 Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `AxiAnalyzerTransport.transaction_lock`
+
+```python
+transaction_lock() -> threading.RLock
+```
+
+Return the shared host-side lock for multi-register transactions.
+
+Analyzer and EIO controllers can share one physical JTAG transport while
+selecting different core-manager slots.  This lock serializes those
+higher-level register sequences so one controller cannot switch
+`MGR_ACTIVE` between another controller's read/modify/write halves.
 
 #### `AxiAnalyzerTransport.select_chain`
 

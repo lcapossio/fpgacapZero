@@ -22,11 +22,12 @@ EjtagAxiController without the 72-bit DR protocol.
 from __future__ import annotations
 
 import unittest
+from unittest.mock import Mock
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.eio import EioController
-from fcapz.ejtagaxi import AxiAnalyzerTransport
-from fcapz.transport import DataWindowError
+from fcapz.ejtagaxi import AxiAnalyzerTransport, EjtagAxiController
+from fcapz.transport import DataWindowError, Transport
 
 
 class RecordingAxiController:
@@ -239,6 +240,20 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
 
 
 class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
+    def test_adapters_share_physical_transaction_lock(self):
+        physical = Mock(spec=Transport)
+        ctrl = EjtagAxiController(physical)
+        first = AxiAnalyzerTransport(ctrl, owns_controller=False)
+        second = AxiAnalyzerTransport(ctrl, base=0x10000, owns_controller=False)
+        self.assertIs(first.transaction_lock(), second.transaction_lock())
+        self.assertIs(first.transaction_lock(), physical.transaction_lock())
+
+    def test_duck_typed_adapters_share_fallback_transaction_lock(self):
+        ctrl = RecordingAxiController()
+        first = AxiAnalyzerTransport(ctrl, owns_controller=False)
+        second = AxiAnalyzerTransport(ctrl, owns_controller=False)
+        self.assertIs(first.transaction_lock(), second.transaction_lock())
+
     def test_owned_controller_connect_close(self):
         ctrl = RecordingAxiController()
         t = AxiAnalyzerTransport(ctrl, base=0x1000)

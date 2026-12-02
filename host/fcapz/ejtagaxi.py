@@ -19,6 +19,7 @@ DR format (72 bits, LSB first):
 
 from __future__ import annotations
 
+import threading
 import time
 import warnings
 
@@ -94,6 +95,10 @@ def _stream_words(raw: int, nslots: int) -> list[int]:
 
 class EjtagAxiController:
     """Controller for the fcapz_ejtagaxi JTAG-to-AXI4 bridge."""
+
+    def transaction_lock(self) -> threading.RLock:
+        """Share the physical transport's lock across adapters on this bridge."""
+        return self._transport.transaction_lock()
 
     # Status bit masks
     _PREV_VALID    = 0x1
@@ -943,6 +948,13 @@ class AxiAnalyzerTransport(Transport):
         # Only tear down the bridge/transport if we opened it (idempotent).
         if self._owns_controller:
             self.axi.close()
+
+    # Older duck-typed controllers may not expose the physical transport lock.
+    _fallback_transaction_lock = threading.RLock()
+
+    def transaction_lock(self) -> threading.RLock:
+        bridge_lock = getattr(self.axi, "transaction_lock", None)
+        return bridge_lock() if bridge_lock is not None else self._fallback_transaction_lock
 
     def select_chain(self, chain: int) -> None:
         """No-op: a core on the bus has no JTAG user chains to choose between.
