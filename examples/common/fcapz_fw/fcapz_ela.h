@@ -74,6 +74,10 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
                            uint32_t sample_mask);
 
+// Read samples with independently mapped control and DATA apertures.
+// Both bases are the starts of their respective 64 KiB apertures.
+int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
+                               uint32_t *dst, uint32_t n, uint32_t sample_mask);
 
 // ---- P4 advisory ownership lock -------------------------------------------
 // Present only in bitstreams built with LOCK_EN=1. ADVISORY: it serializes

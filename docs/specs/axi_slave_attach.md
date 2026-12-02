@@ -96,6 +96,9 @@ If the caller manages the bridge connection, pass owns_controller=False.
 When the ELA ports have separate addresses, use `AxiAnalyzerTransport(axi, control_base,
 sample_base=sample_base)`, with both bases pointing to the start of their
 apertures. The host sends capture readback through the sample port.
+In the bare-metal C driver, use
+`fcapz_ela_read_samples_from(control_base, sample_base, ...)` for this mapping.
+Use `fcapz_ela_read_samples(base, ...)` for the combined Arty aperture.
 
 Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
 boundaries. With EJTAG streaming enabled, a block larger than one burst
