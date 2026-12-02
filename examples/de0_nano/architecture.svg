@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="748" viewBox="0 0 1120 748"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">DE0-Nano reference system</title>
-  <desc id="description">DE0-Nano host access over the onboard USB-Blaster. Virtual JTAG instances 1 and 2 access ELA registers and burst readback, and instance 3 accesses EIO. The 50 MHz domain captures keys and counter data and EIO drives the LEDs.</desc>
+  <desc id="description">DE0-Nano host access over the onboard USB-Blaster. Virtual JTAG instances 1 and 2 access ELA registers and burst readback, and instance 3 accesses EIO. The 50 MHz domain captures keys and counter data and EIO drives the LEDs. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -53,6 +53,8 @@
   <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">de0_nano_top</text>
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="725" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="690.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Cyclone IV E FPGA · EP4CE22</text>
   <text x="447" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Fabric debug and board I/O</text>
   <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
@@ -72,11 +74,11 @@
   <text x="362" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">2 · Burst</text>
   <rect x="747.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="779" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">3 · EIO</text>
-  <rect x="153" y="355" width="286" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="153" y="355" width="286" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="167" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
   <text x="167" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Separate control and data instances</text>
   <text x="167" y="421" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">10-bit probes · 1024 samples</text>
-  <rect x="638" y="355" width="282" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="638" y="355" width="282" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="652" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded I/O</text>
   <text x="652" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Input and output registers</text>
   <text x="652" y="421" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit inputs and outputs</text>

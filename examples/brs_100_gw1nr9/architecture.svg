@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="826" viewBox="0 0 1120 826"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">BRS-100-GW1NR9 reference system</title>
-  <desc id="description">BRS-100-GW1NR9 host access through GW_JTAG. One register-bus mux routes access to a six-channel ELA and the EIO at 0x8000. Board buttons, header I/O, LED outputs, and both PLL clocks are shown.</desc>
+  <desc id="description">BRS-100-GW1NR9 host access through GW_JTAG. One register-bus mux routes access to a six-channel ELA and the EIO at 0x8000. Board buttons, header I/O, LED outputs, and both PLL clocks are shown. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -55,6 +55,8 @@
   <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">brs_100_gw1nr9_top</text>
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="725" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="690.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Gowin FPGA · GW1NR-9</text>
   <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Fabric debug and board I/O</text>
   <rect x="386" y="350" width="348" height="72" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
@@ -75,11 +77,11 @@
   <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
   <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">Chain 1</text>
-  <rect x="153" y="450" width="286" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="153" y="450" width="286" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="167" y="476" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
   <text x="167" y="498" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">6 × 8-bit probes · 64 samples</text>
   <text x="167" y="516" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Channel select through registers</text>
-  <rect x="638" y="450" width="282" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="638" y="450" width="282" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="652" y="476" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded I/O</text>
   <text x="652" y="498" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">2-bit input / 6-bit output</text>
   <text x="652" y="516" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Active-low LEDs</text>

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="898" viewBox="0 0 1120 898"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">KV260 post-synthesis debug</title>
-  <desc id="description">KV260 post-synthesis debug example. USB-JTAG and BSCANE2 USER1 reach the inserted core manager and its two ELAs and one EIO. Tick starts ELA1, ELA1 cross-triggers ELA0, and ELA0 armed and EIO control signals are available for readback.</desc>
+  <desc id="description">KV260 post-synthesis debug example. USB-JTAG and BSCANE2 USER1 reach the inserted core manager and its two ELAs and one EIO. Tick starts ELA1, ELA1 cross-triggers ELA0, and ELA0 armed and EIO control signals are available for readback. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -60,6 +60,8 @@
   <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">insert_demo_top · instrumented netlist</text>
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="725" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="690.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">K26 programmable logic</text>
   <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Inserted debug cores and marked nets</text>
   <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
@@ -75,18 +77,18 @@
   <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
   <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER1</text>
-  <rect x="385" y="355" width="350" height="74" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="385" y="355" width="350" height="74" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="399" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
   <text x="399" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Post-synthesis insertion by Vivado</text>
-  <rect x="66" y="483" width="257" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="66" y="483" width="257" height="105" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="80" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA0 · slot 0</text>
   <text x="80" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">pl_clk0 · 1024 samples</text>
   <text x="80" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Armed level drives armed_flag</text>
-  <rect x="437" y="483" width="246" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="437" y="483" width="246" height="105" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="451" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA1 · slot 1</text>
   <text x="451" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">pl_clk0 / 3 · 512 samples</text>
   <text x="451" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Trigger output starts ELA0</text>
-  <rect x="798" y="483" width="256" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="798" y="483" width="256" height="105" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="812" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO · slot 2</text>
   <text x="812" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Host writes ctrl</text>
   <text x="812" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">ctrl is registered as ctrl_q</text>

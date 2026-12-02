@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="892" viewBox="0 0 1240 892"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">Arty A7 VexRiscv system</title>
-  <desc id="description">The fpgacapZero host reaches the FPGA TAP over USB and the onboard Digilent JTAG adapter. BSCANE2 USER1 connects to the core manager, which controls ELA0, ELA1, EIO0 and EIO1. EIO0 drives the LEDs and can trigger ELA0. Separate counters feed the ELA probes. USER2 accesses the AXI monitor, USER4 accesses the EJTAG-AXI master, and USER3 is unused. The bridge and VexRiscv share the AXI4 crossbar and test slave. The monitor passively taps that shared bus. The board's 100 MHz clock feeds the AXI fabric and the two MMCMs for the 150 and 130 MHz sample clocks.</desc>
+  <desc id="description">The fpgacapZero host reaches the FPGA TAP over USB and the onboard Digilent JTAG adapter. BSCANE2 USER1 connects to the core manager, which controls ELA0, ELA1, EIO0 and EIO1. EIO0 drives the LEDs and can trigger ELA0. Separate counters feed the ELA probes. USER2 accesses the AXI monitor, USER4 accesses the EJTAG-AXI master, and USER3 is unused. The bridge and VexRiscv share the AXI4 crossbar and test slave. The monitor passively taps that shared bus. The board's 100 MHz clock feeds the AXI fabric and the two MMCMs for the 150 and 130 MHz sample clocks. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/>
@@ -23,6 +23,7 @@
       .board { fill: #101a2b; stroke: #3b5069; stroke-width: 1.2; }
       .region { fill: #141f32; stroke: #2e425a; stroke-width: 1.1; }
       .card { fill: #1b2a3e; stroke: #425974; stroke-width: 1.2; }
+      .core-card { fill: #1b3f6a; stroke: #6aadff; stroke-width: 1.7; }
       .jtag-card { fill: #222740; stroke: #74699d; stroke-width: 1.2; }
       .probe { fill: #162337; stroke: #3a506a; stroke-width: 1; }
       .port { fill: #292d49; stroke: #8f80bc; stroke-width: 1; }
@@ -44,6 +45,8 @@
   <text x="35" y="50" fill="#f3f7ff" font-size="32" font-weight="700">Arty A7 VexRiscv system</text>
   <text x="36" y="74" class="note">arty_a7_vex_top</text>
   <g class="note">
+    <rect x="759" y="41" width="26" height="12" rx="3" class="core-card"/>
+    <text x="794" y="52">fpgacapZero RTL</text>
     <path d="M927 47H956" class="jtag"/>
     <text x="965" y="52">JTAG / slot access</text>
     <path d="M1092 47H1121" class="axi"/>
@@ -96,7 +99,7 @@
       <circle cx="326" cy="479" r="2.8"/>
       <circle cx="412" cy="479" r="2.8"/>
     </g>
-    <rect x="202" y="390" width="248" height="62" rx="10" class="jtag-card"/>
+    <rect x="202" y="390" width="248" height="62" rx="10" class="core-card"/>
     <text x="218" y="415" class="node">Core manager</text>
     <text x="218" y="437" class="note">Slot registers and capture readback</text>
     <text x="343" y="471" class="small">Managed slot access</text>
@@ -116,10 +119,10 @@
     <text x="162" y="617" fill="#f5c286" font-size="11">OUT[3:0]</text>
 
     <g>
-      <rect x="61" y="515" width="108" height="81" rx="10" class="card"/>
-      <rect x="246" y="515" width="104" height="81" rx="10" class="card"/>
-      <rect x="360" y="515" width="104" height="81" rx="10" class="card"/>
-      <rect x="475" y="515" width="115" height="81" rx="10" class="card"/>
+      <rect x="61" y="515" width="108" height="81" rx="10" class="core-card"/>
+      <rect x="246" y="515" width="104" height="81" rx="10" class="core-card"/>
+      <rect x="360" y="515" width="104" height="81" rx="10" class="core-card"/>
+      <rect x="475" y="515" width="115" height="81" rx="10" class="core-card"/>
       <g class="node">
         <text x="72" y="540">EIO0</text>
         <text x="257" y="540">ELA0</text>
@@ -173,8 +176,8 @@
     <text x="997" y="480" class="small" text-anchor="end">Passive tap</text>
     <text x="1007" y="590" fill="#b5f5ea" font-size="11" font-weight="700" text-anchor="middle">M_BUS</text>
 
-    <rect x="645" y="390" width="168" height="64" rx="10" class="jtag-card"/>
-    <rect x="1028" y="390" width="146" height="64" rx="10" class="jtag-card"/>
+    <rect x="645" y="390" width="168" height="64" rx="10" class="core-card"/>
+    <rect x="1028" y="390" width="146" height="64" rx="10" class="core-card"/>
     <rect x="643" y="504" width="176" height="152" rx="10" class="card"/>
     <rect x="841" y="521" width="145" height="101" rx="10" class="card"/>
     <rect x="1028" y="521" width="146" height="101" rx="10" class="card"/>

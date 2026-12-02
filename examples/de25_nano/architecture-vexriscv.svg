@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="870" viewBox="0 0 1120 870"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">DE25-Nano VexRiscv system</title>
-  <desc id="description">DE25-Nano VexRiscv variant. The USB-Blaster III reaches the ELA, EIO, bridge and monitor through virtual JTAG. The CPU and bridge share one AXI4 crossbar and test slave observed by the monitor.</desc>
+  <desc id="description">DE25-Nano VexRiscv variant. The USB-Blaster III reaches the ELA, EIO, bridge and monitor through virtual JTAG. The CPU and bridge share one AXI4 crossbar and test slave observed by the monitor. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -67,13 +67,15 @@
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="904" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4 traffic</text>
   <text x="756" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="612" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="577.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Agilex 5 FPGA</text>
   <text x="228" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">50 MHz probes</text>
-  <rect x="62" y="374" width="155" height="104" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="62" y="374" width="155" height="104" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="76" y="400" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA</text>
   <text x="76" y="422" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">2 × 8-bit channels</text>
   <text x="76" y="440" fill="#b9c9dc" font-size="11" font-weight="400" text-anchor="start">Register and burst access</text>
-  <rect x="292" y="374" width="165" height="104" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="292" y="374" width="165" height="104" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="306" y="400" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO</text>
   <text x="306" y="422" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">16-bit input probes</text>
   <text x="306" y="440" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit output register</text>
@@ -112,11 +114,11 @@
   <text x="596" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">4 · AXI</text>
   <rect x="936.5" y="281" width="85" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="979" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">5 · Monitor</text>
-  <rect x="508" y="373" width="176" height="86" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="508" y="373" width="176" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="522" y="399" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-AXI bridge</text>
   <text x="522" y="421" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Host AXI master</text>
   <text x="522" y="439" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">32-bit transfers</text>
-  <rect x="906" y="373" width="145" height="86" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="906" y="373" width="145" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="920" y="399" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI monitor</text>
   <text x="920" y="421" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">AXI4-Lite view</text>
   <text x="920" y="439" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Passive capture</text>

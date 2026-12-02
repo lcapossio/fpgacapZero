@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="707" viewBox="0 0 1120 707"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">Forgix UART capture system</title>
-  <desc id="description">Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED.</desc>
+  <desc id="description">Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -47,6 +47,8 @@
   <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">forgix_top</text>
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">USB / UART / TAP</text>
+  <text x="725" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="690.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Efinix Trion T8F49 FPGA</text>
   <rect x="127" y="86" width="247" height="65" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
   <text x="141" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
@@ -61,13 +63,13 @@
   <text x="817" y="204" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Pin reuse after DONE</text>
   <text x="817" y="226" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">CCK and CDI carry SPI during load</text>
   <text x="817" y="244" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">UART0 uses the same pins in user mode</text>
-  <rect x="449" y="256" width="295" height="91" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="449" y="256" width="295" height="91" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="463" y="282" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">UART TAP bridge</text>
   <text x="463" y="304" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">1 Mbaud, 8N1</text>
   <text x="463" y="322" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Virtual TAP control and burst chains</text>
   <rect x="555.0" y="378" width="82" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="596" y="394" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">Fabric TAP</text>
-  <rect x="449" y="434" width="295" height="89" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="449" y="434" width="295" height="89" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="463" y="460" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
   <text x="463" y="482" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit probe · 1024 samples</text>
   <text x="463" y="500" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Burst capture readback</text>

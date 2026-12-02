@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="818" viewBox="0 0 1120 818"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">BRS-100-GW1NR9 managed debug</title>
-  <desc id="description">BRS-100-GW1NR9 core-manager variant. GW_JTAG ER1 reaches two ELA slots and two EIO slots over the register window. Slot 2 drives the board LEDs and slot 3 loops back.</desc>
+  <desc id="description">BRS-100-GW1NR9 core-manager variant. GW_JTAG ER1 reaches two ELA slots and two EIO slots over the register window. Slot 2 drives the board LEDs and slot 3 loops back. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -60,6 +60,8 @@
   <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">brs_100_gw1nr9_manager_top</text>
   <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
   <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="725" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="690.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Gowin FPGA · GW1NR-9</text>
   <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Managed debug and board I/O</text>
   <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
@@ -75,28 +77,28 @@
   <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
   <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">ER1</text>
-  <rect x="387.0" y="355" width="346" height="72" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="387.0" y="355" width="346" height="72" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="401" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
   <text x="401" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot registers and register-window capture</text>
-  <rect x="63" y="483" width="237" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="63" y="483" width="237" height="72" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="77" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA0</text>
   <text x="77" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 0 · 64 samples</text>
   <rect x="63" y="599" width="237" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="77" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">8-bit counter</text>
   <text x="77" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">60 MHz probe</text>
-  <rect x="315" y="483" width="237" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="315" y="483" width="237" height="72" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="329" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA1</text>
   <text x="329" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 1 · 64 samples</text>
   <rect x="315" y="599" width="237" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="329" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">8-bit counter</text>
   <text x="329" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">XOR 0xA5</text>
-  <rect x="567" y="483" width="237" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="567" y="483" width="237" height="72" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="581" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO0</text>
   <text x="581" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 2 · 8 in / 8 out</text>
   <rect x="567" y="599" width="237" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="581" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">Buttons + slow counter</text>
   <text x="581" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Drives LED[5:0]</text>
-  <rect x="819" y="483" width="237" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <rect x="819" y="483" width="237" height="72" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="833" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO1</text>
   <text x="833" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 3 · 8 in / 8 out</text>
   <rect x="819" y="599" width="237" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
