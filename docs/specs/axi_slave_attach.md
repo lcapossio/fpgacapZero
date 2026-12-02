@@ -32,6 +32,12 @@ The data-window address pipeline adds one AXI clock to readback.
   accessible on the existing port during sample transfers. Compare the added
   LUT, flip-flop, and BRAM usage of each option with the shared-port design.
 
+- [ ] Add an AXI-accessible wrapper for `fcapz_axi_mon` using
+  `fcapz_axil_regbus`. Keep the monitor's tap passive and expose trigger
+  configuration, monitor status, and burst sample readout through the AXI slave
+  port. If the port shares the observed bus, account for the monitor's own
+  register traffic with an address filter or a separate access bus.
+
 ## EIO control
 
 Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
