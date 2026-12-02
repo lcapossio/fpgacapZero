@@ -17,6 +17,8 @@ Digilent Arty A7-100T (`xc7a100tcsg324-1`). It instantiates the Xilinx
 The design is intentionally self-stimulating, so you can build it, program the
 board, and exercise the debug cores without adding any external user logic.
 
+![Arty A7 VexRiscv system. The host USB-JTAG connection reaches the FPGA TAP. USER1 reaches the core manager and four debug slots, USER2 reaches the AXI monitor, and USER4 reaches the EJTAG-AXI bridge. The diagram also shows the shared AXI4 bus, probe and LED wiring, and clock and reset inputs.](vexriscv_axi.svg)
+
 ### VexRiscv shared AXI bus (default)
 
 The default top-level, `arty_a7_vex_top`, puts an **open-source VexRiscv**
@@ -25,13 +27,7 @@ merged by the vendor-neutral `fcapz_axi_interconnect` (a generated 2×1 AXI4
 crossbar shared with the DE25-Nano example) onto one 32-word `axi4_test_slave`
 that the AXI monitor passively taps, so the monitor captures **real CPU bus
 traffic** as well as host traffic — with no proprietary CPU, licence, `mb-gcc`,
-or vendor block design:
-
-```
-VexRiscv (M_CPU) ─┐
-                  ├─ fcapz_axi_interconnect ─ shared bus ─┬─ axi4_test_slave
-EJTAG-AXI (USER4) ┘   (USER3 free, no MDM)                └─ AXI monitor (USER2)
-```
+or vendor block design.
 
 The whole AXI fabric runs on a dedicated 100 MHz clock (the counter-capture
 ELAs stay at 150/130 MHz). The CPU subsystem is shared, vendor-neutral RTL:
