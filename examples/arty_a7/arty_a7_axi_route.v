@@ -6,7 +6,7 @@
 // fcapz_axi_interconnect is a generated 2-master x 1-slave crossbar: its single
 // downstream port spans the whole 4 GiB map, which is all the DE25/Arty traffic
 // designs needed (one axi4_test_slave). A CPU-driven ELA example needs three
-// slaves behind that one port -- two fcapz_ela_axil instances and the host
+// slaves behind that one port -- two fcapz_ela_axi instances and the host
 // mailbox -- and the axiZero generator is not vendored here, so the map is
 // decoded downstream instead of regenerating the crossbar for 2x3.
 //

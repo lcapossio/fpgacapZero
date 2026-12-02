@@ -6,13 +6,13 @@
 // Arty A7-100T bring-up for P2a/P2b: the MicroBlaze drives two ELAs over AXI,
 // and is told they finished by an interrupt rather than by polling.
 //
-//   host --JTAG(USER4)--> fcapz_ejtagaxi_xilinx7 --\    +-- guard --> fcapz_ela_axil  @ 0x4000_0000  STARTUP_ARM=0
+//   host --JTAG(USER4)--> fcapz_ejtagaxi_xilinx7 --\    +-- ELA control and DMA readout  @ 0x4000_0000  STARTUP_ARM=0
 //                                                       |
 //                                    >-- SmartConnect --+--> fcapz_axi_mailbox        @ 0x4001_0000
 //                                                       |
 //   MicroBlaze M_AXI_DP ---------------------------/    +--> axi_intc (in BD)         @ 0x4002_0000
 //                                                       |
-//                                                       +-- guard --> fcapz_ela_axil  @ 0x4003_0000  STARTUP_ARM=1
+//                                                       +-- ELA control and DMA readout  @ 0x4003_0000  STARTUP_ARM=1
 //
 //   both cores' irq_out --> axi_intc --> MicroBlaze Interrupt
 //
@@ -39,12 +39,9 @@
 // probe_in is a free-running 8-bit counter in the sample domain, so a
 // value-match trigger captures a contiguous counter run the host can verify.
 //
-// The ELA slave takes single-beat writes and honours AR read bursts; the CPU
-// driver reads the data window one word at a time (ARLEN=0), which is the
-// ARLEN=0 case of the same FSM. Because its port has no awlen/awsize/awburst/
-// wlast inputs to check, fcapz_axi_guard sits in front and enforces those
-// shapes, answering SLVERR for anything else rather than letting it reach the
-// register seam and corrupt a later write.
+// The guard routes DATA reads to the sample port and register accesses to
+// AXI4-Lite within each ELA's existing 64 KiB aperture. The CPU reads sample
+// words one at a time. The sample port also accepts AXI4 read bursts.
 
 module arty_a7_mb_ela_top (
     input  wire       clk,       // 100 MHz board oscillator (E3)
@@ -142,14 +139,6 @@ module arty_a7_mb_ela_top (
     wire        ela_arvalid, ela_arready, ela_rvalid, ela_rready, ela_rlast;
 
     // Guard -> the ELA's reduced slave port.
-    wire [15:0] g_awaddr, g_araddr;
-    wire [31:0] g_wdata, g_rdata;
-    wire [7:0]  g_arlen;
-    wire [3:0]  g_wstrb;
-    wire [1:0]  g_bresp, g_rresp;
-    wire        g_awvalid, g_awready, g_wvalid, g_wready;
-    wire        g_bvalid, g_bready;
-    wire        g_arvalid, g_arready, g_rvalid, g_rready, g_rlast;
 
     // Second ELA (STARTUP_ARM=1), same guarded arrangement.
     wire [31:0] e2_awaddr, e2_wdata, e2_araddr, e2_rdata;
@@ -161,14 +150,6 @@ module arty_a7_mb_ela_top (
     wire        e2_bvalid, e2_bready;
     wire        e2_arvalid, e2_arready, e2_rvalid, e2_rready, e2_rlast;
 
-    wire [15:0] h_awaddr, h_araddr;
-    wire [31:0] h_wdata, h_rdata;
-    wire [7:0]  h_arlen;
-    wire [3:0]  h_wstrb;
-    wire [1:0]  h_bresp, h_rresp;
-    wire        h_awvalid, h_awready, h_wvalid, h_wready;
-    wire        h_bvalid, h_bready;
-    wire        h_arvalid, h_arready, h_rvalid, h_rready, h_rlast;
 
     wire ela_irq, ela2_irq;
 
@@ -208,7 +189,7 @@ module arty_a7_mb_ela_top (
         .M_EJTAG_rdata  (br_rdata), .M_EJTAG_rresp (br_rresp),
         .M_EJTAG_rlast  (br_rlast), .M_EJTAG_rvalid(br_rvalid),
         .M_EJTAG_rready (br_rready),
-        // ---- M_ELA -> fcapz_axi_guard -> fcapz_ela_axil @ 0x4000_0000 ----
+        // ---- M_ELA -> fcapz_axi_ELA control and DMA readout @ 0x4000_0000 ----
         // The burst/size qualifiers ARE consumed now: the guard enforces the
         // transaction shapes the ELA register file can actually service and
         // answers SLVERR for the rest. Only prot/cache/lock/qos stay open --
@@ -284,7 +265,12 @@ module arty_a7_mb_ela_top (
     // firmware that happens to be running. Anything else gets SLVERR and never
     // touches the core. See fcapz_axi_guard.v for why that matters (the failure
     // mode is silent corruption of a LATER write, not an obvious hang).
-    fcapz_axi_guard #(.ADDR_W(16)) u_ela_guard (
+
+
+    // ---- the ELA, driven by the CPU ----
+    wire ela_trig, ela_armed;
+
+    arty_a7_ela #(.LOCK_EN(1)) u_ela (
         .axi_clk(axi_clk), .axi_rst(axi_rst),
         .s_awaddr(ela_awaddr), .s_awlen(ela_awlen), .s_awsize(ela_awsize),
         .s_awburst(ela_awburst), .s_awvalid(ela_awvalid), .s_awready(ela_awready),
@@ -295,34 +281,7 @@ module arty_a7_mb_ela_top (
         .s_arburst(ela_arburst), .s_arvalid(ela_arvalid), .s_arready(ela_arready),
         .s_rdata(ela_rdata), .s_rresp(ela_rresp), .s_rlast(ela_rlast),
         .s_rvalid(ela_rvalid), .s_rready(ela_rready),
-        .m_awaddr(g_awaddr), .m_awvalid(g_awvalid), .m_awready(g_awready),
-        .m_wdata(g_wdata), .m_wstrb(g_wstrb), .m_wvalid(g_wvalid), .m_wready(g_wready),
-        .m_bresp(g_bresp), .m_bvalid(g_bvalid), .m_bready(g_bready),
-        .m_araddr(g_araddr), .m_arlen(g_arlen), .m_arvalid(g_arvalid),
-        .m_arready(g_arready),
-        .m_rdata(g_rdata), .m_rresp(g_rresp), .m_rlast(g_rlast),
-        .m_rvalid(g_rvalid), .m_rready(g_rready)
-    );
-
-    // ---- the ELA, driven by the CPU ----
-    wire ela_trig, ela_armed;
-
-    fcapz_ela_axil #(
-        .SAMPLE_W(8), .DEPTH(16),
-        .DECIM_EN(1), .EXT_TRIG_EN(1),
-        .AXI_ADDR_W(16),
-        // P4 delivery 3: ELA0 carries the advisory ownership lock so the
-        // JTAG host and the MicroBlaze genuinely contend for one core.
-        // ELA1 stays LOCK_EN=0, so a single build shows both the contended
-        // core and an unaffected neighbour.
-        .LOCK_EN(1)
-    ) u_ela (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
-        .s_axi_awaddr(g_awaddr), .s_axi_awvalid(g_awvalid), .s_axi_awready(g_awready),
-        .s_axi_wdata(g_wdata), .s_axi_wstrb(g_wstrb), .s_axi_wvalid(g_wvalid), .s_axi_wready(g_wready),
-        .s_axi_bresp(g_bresp), .s_axi_bvalid(g_bvalid), .s_axi_bready(g_bready),
-        .s_axi_araddr(g_araddr), .s_axi_arlen(g_arlen), .s_axi_arvalid(g_arvalid), .s_axi_arready(g_arready),
-        .s_axi_rdata(g_rdata), .s_axi_rresp(g_rresp), .s_axi_rlast(g_rlast), .s_axi_rvalid(g_rvalid), .s_axi_rready(g_rready),
+        .dma_pause(1'b0), .dma_stalled(), .dma_done(),
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_ctr),
         .trigger_in(1'b0), .trigger_out(ela_trig), .armed_out(ela_armed),
@@ -337,26 +296,6 @@ module arty_a7_mb_ela_top (
     // precondition genuinely existed rather than take it on trust.
     wire ela2_trig, ela2_armed;
 
-    fcapz_axi_guard #(.ADDR_W(16)) u_ela2_guard (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
-        .s_awaddr(e2_awaddr), .s_awlen(e2_awlen), .s_awsize(e2_awsize),
-        .s_awburst(e2_awburst), .s_awvalid(e2_awvalid), .s_awready(e2_awready),
-        .s_wdata(e2_wdata), .s_wstrb(e2_wstrb), .s_wlast(e2_wlast),
-        .s_wvalid(e2_wvalid), .s_wready(e2_wready),
-        .s_bresp(e2_bresp), .s_bvalid(e2_bvalid), .s_bready(e2_bready),
-        .s_araddr(e2_araddr), .s_arlen(e2_arlen), .s_arsize(e2_arsize),
-        .s_arburst(e2_arburst), .s_arvalid(e2_arvalid), .s_arready(e2_arready),
-        .s_rdata(e2_rdata), .s_rresp(e2_rresp), .s_rlast(e2_rlast),
-        .s_rvalid(e2_rvalid), .s_rready(e2_rready),
-        .m_awaddr(h_awaddr), .m_awvalid(h_awvalid), .m_awready(h_awready),
-        .m_wdata(h_wdata), .m_wstrb(h_wstrb), .m_wvalid(h_wvalid), .m_wready(h_wready),
-        .m_bresp(h_bresp), .m_bvalid(h_bvalid), .m_bready(h_bready),
-        .m_araddr(h_araddr), .m_arlen(h_arlen), .m_arvalid(h_arvalid),
-        .m_arready(h_arready),
-        .m_rdata(h_rdata), .m_rresp(h_rresp), .m_rlast(h_rlast),
-        .m_rvalid(h_rvalid), .m_rready(h_rready)
-    );
-
     // STARTUP_ARM=1 alone is not enough to create the hazard P2 criterion 2 is
     // about.  With the reset-default trigger config (trig_mask=0) the startup
     // capture matches immediately, so the core races to DONE and the driver
@@ -368,18 +307,18 @@ module arty_a7_mb_ela_top (
     // which is the actual precondition force_idle-before-arm exists to survive.
     // The driver's configure() writes ext_trigger_mode=0 and the value is
     // latched at arm, so ordinary captures are unaffected.
-    fcapz_ela_axil #(
-        .SAMPLE_W(8), .DEPTH(16),
-        .DECIM_EN(1), .EXT_TRIG_EN(1),
-        .AXI_ADDR_W(16),
-        .STARTUP_ARM(1), .DEFAULT_TRIG_EXT(2)
-    ) u_ela2 (
+    arty_a7_ela #(.STARTUP_ARM(1), .DEFAULT_TRIG_EXT(2)) u_ela2 (
         .axi_clk(axi_clk), .axi_rst(axi_rst),
-        .s_axi_awaddr(h_awaddr), .s_axi_awvalid(h_awvalid), .s_axi_awready(h_awready),
-        .s_axi_wdata(h_wdata), .s_axi_wstrb(h_wstrb), .s_axi_wvalid(h_wvalid), .s_axi_wready(h_wready),
-        .s_axi_bresp(h_bresp), .s_axi_bvalid(h_bvalid), .s_axi_bready(h_bready),
-        .s_axi_araddr(h_araddr), .s_axi_arlen(h_arlen), .s_axi_arvalid(h_arvalid), .s_axi_arready(h_arready),
-        .s_axi_rdata(h_rdata), .s_axi_rresp(h_rresp), .s_axi_rlast(h_rlast), .s_axi_rvalid(h_rvalid), .s_axi_rready(h_rready),
+        .s_awaddr(e2_awaddr), .s_awlen(e2_awlen), .s_awsize(e2_awsize),
+        .s_awburst(e2_awburst), .s_awvalid(e2_awvalid), .s_awready(e2_awready),
+        .s_wdata(e2_wdata), .s_wstrb(e2_wstrb), .s_wlast(e2_wlast),
+        .s_wvalid(e2_wvalid), .s_wready(e2_wready),
+        .s_bresp(e2_bresp), .s_bvalid(e2_bvalid), .s_bready(e2_bready),
+        .s_araddr(e2_araddr), .s_arlen(e2_arlen), .s_arsize(e2_arsize),
+        .s_arburst(e2_arburst), .s_arvalid(e2_arvalid), .s_arready(e2_arready),
+        .s_rdata(e2_rdata), .s_rresp(e2_rresp), .s_rlast(e2_rlast),
+        .s_rvalid(e2_rvalid), .s_rready(e2_rready),
+        .dma_pause(1'b0), .dma_stalled(), .dma_done(),
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_ctr),
         .trigger_in(1'b0), .trigger_out(ela2_trig), .armed_out(ela2_armed),

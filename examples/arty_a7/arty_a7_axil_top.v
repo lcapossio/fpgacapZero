@@ -7,7 +7,7 @@
 // hardware proof).
 //
 //   host --JTAG--> fcapz_ejtagaxi_xilinx7 (AXI4 master, USER4)
-//        --AXI--> arty_a7_axi_route --+-- 0x0000_0000 guard -> fcapz_ela_axil
+//        --AXI--> arty_a7_axi_route --+-- 0x0000_0000 ELA control and DMA readout
 //                                   +-- 0x0001_0000 guard -> fcapz_eio_axil
 //
 // The on-chip EJTAG-AXI bridge is exactly the master the host's
@@ -222,16 +222,11 @@ module arty_a7_axil_top (
     );
 
     // ---- ELA @ 0x0000_0000 (guarded) ----
-    wire [15:0] g_awaddr, g_araddr;
-    wire [31:0] g_wdata, g_rdata;
-    wire [7:0]  g_arlen;
-    wire [3:0]  g_wstrb;
-    wire [1:0]  g_bresp, g_rresp;
-    wire        g_awvalid, g_awready, g_wvalid, g_wready;
-    wire        g_bvalid, g_bready;
-    wire        g_arvalid, g_arready, g_rvalid, g_rready, g_rlast;
 
-    fcapz_axi_guard #(.ADDR_W(16)) u_ela_guard (
+    wire        ela_trig, ela_armed, ela_irq;
+    wire [7:0]  eio_out;
+
+    arty_a7_ela u_ela (
         .axi_clk(axi_clk), .axi_rst(axi_rst),
         .s_awaddr(d0_awaddr), .s_awlen(d0_awlen), .s_awsize(d0_awsize),
         .s_awburst(d0_awburst), .s_awvalid(d0_awvalid), .s_awready(d0_awready),
@@ -242,29 +237,7 @@ module arty_a7_axil_top (
         .s_arburst(d0_arburst), .s_arvalid(d0_arvalid), .s_arready(d0_arready),
         .s_rdata(d0_rdata), .s_rresp(d0_rresp), .s_rlast(d0_rlast),
         .s_rvalid(d0_rvalid), .s_rready(d0_rready),
-        .m_awaddr(g_awaddr), .m_awvalid(g_awvalid), .m_awready(g_awready),
-        .m_wdata(g_wdata), .m_wstrb(g_wstrb), .m_wvalid(g_wvalid), .m_wready(g_wready),
-        .m_bresp(g_bresp), .m_bvalid(g_bvalid), .m_bready(g_bready),
-        .m_araddr(g_araddr), .m_arlen(g_arlen), .m_arvalid(g_arvalid),
-        .m_arready(g_arready),
-        .m_rdata(g_rdata), .m_rresp(g_rresp), .m_rlast(g_rlast),
-        .m_rvalid(g_rvalid), .m_rready(g_rready)
-    );
-
-    wire        ela_trig, ela_armed, ela_irq;
-    wire [7:0]  eio_out;
-
-    fcapz_ela_axil #(
-        .SAMPLE_W(8), .DEPTH(16),
-        .DECIM_EN(1), .EXT_TRIG_EN(1),
-        .AXI_ADDR_W(16)
-    ) u_ela (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
-        .s_axi_awaddr(g_awaddr), .s_axi_awvalid(g_awvalid), .s_axi_awready(g_awready),
-        .s_axi_wdata(g_wdata), .s_axi_wstrb(g_wstrb), .s_axi_wvalid(g_wvalid), .s_axi_wready(g_wready),
-        .s_axi_bresp(g_bresp), .s_axi_bvalid(g_bvalid), .s_axi_bready(g_bready),
-        .s_axi_araddr(g_araddr), .s_axi_arlen(g_arlen), .s_axi_arvalid(g_arvalid), .s_axi_arready(g_arready),
-        .s_axi_rdata(g_rdata), .s_axi_rresp(g_rresp), .s_axi_rlast(g_rlast), .s_axi_rvalid(g_rvalid), .s_axi_rready(g_rready),
+        .dma_pause(eio_out[1]), .dma_stalled(ela_dma_stalled), .dma_done(ela_dma_done),
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_ctr),
         .trigger_in(eio_out[0]), .trigger_out(ela_trig), .armed_out(ela_armed),
@@ -298,7 +271,10 @@ module arty_a7_axil_top (
         .m_araddr(e_araddr), .m_arlen(e_arlen), .m_arvalid(e_arvalid),
         .m_arready(e_arready),
         .m_rdata(e_rdata), .m_rresp(e_rresp), .m_rlast(e_rlast),
-        .m_rvalid(e_rvalid), .m_rready(e_rready)
+        .m_rvalid(e_rvalid), .m_rready(e_rready),
+        .sample_arvalid(), .sample_arready(1'b0),
+        .sample_rdata(32'd0), .sample_rresp(2'd0), .sample_rlast(1'b0),
+        .sample_rvalid(1'b0), .sample_rready()
     );
 
     fcapz_eio_axil #(
@@ -311,7 +287,7 @@ module arty_a7_axil_top (
         .s_axi_bresp(e_bresp), .s_axi_bvalid(e_bvalid), .s_axi_bready(e_bready),
         .s_axi_araddr(e_araddr), .s_axi_arlen(e_arlen), .s_axi_arvalid(e_arvalid), .s_axi_arready(e_arready),
         .s_axi_rdata(e_rdata), .s_axi_rresp(e_rresp), .s_axi_rlast(e_rlast), .s_axi_rvalid(e_rvalid), .s_axi_rready(e_rready),
-        .probe_in({2'b00, ela_irq, ela_armed, btn, eio_out}),
+        .probe_in({ela_dma_done, ela_dma_stalled, ela_irq, ela_armed, btn, eio_out}),
         .probe_out(eio_out)
     );
 

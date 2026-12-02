@@ -1,42 +1,76 @@
 # AXI attachment for fpgacapZero
 
-## ELA control
+## ELA
 
-Instantiate `fcapz_ela_axil` in Verilog or VHDL and map a 64 KiB aperture to its
-AXI4-Lite port. The byte offsets match the
-[ELA register map](register_map.md), so `base + 0x08` reads STATUS. The
-wrapper accepts full 32-bit writes. With `USER1_DATA_EN=1`, the DATA window
-returns captured sample words.
+Instantiate `fcapz_ela_axi` in Verilog or VHDL. It has AXI4-Lite control and
+read-only AXI4 sample ports. For independent access, map each port to its own
+64 KiB region, or connect the sample port directly to a DMA master as the
+Arty examples do.
 
-`axi_clk` clocks the control interface and `sample_clk` clocks capture. Both
-resets assert together when either input is high and release synchronized to
-their respective clocks. `irq_out` is an active-high level in the AXI clock
-domain and mirrors the STATUS done bit. ARM or RESET clears it.
+The control port uses the [ELA register map](register_map.md), including the
+ownership registers when `LOCK_EN=1`. For example, STATUS is at control offset
+`0x0008`. Control writes require all four byte strobes.
 
-Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` to check
-register access, sample readback, completion interrupts and coherent reset.
+Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
+asserts both internal resets, which release synchronously in their respective
+clock domains. The active-high `irq_out` signal mirrors STATUS done in
+`axi_clk`. ARM or RESET clears it.
 
-## AXI sample readback
+### Sample readback
 
-Connect AXI4 ARLEN and RLAST to the ELA wrapper for burst reads. Tie ARLEN
-low when using an AXI4-Lite master. Bursts use 32-bit incrementing beats
-within the DATA window and must fit the 64 KiB aperture and a 4 KiB AXI
-boundary. Reads of registers outside the DATA window should use one beat.
-The data-window address pipeline adds one AXI clock to readback.
+The sample port is read-only and the DATA window still starts at offset
+`0x0100`. It accepts one aligned 32-bit AXI4 incrementing read burst at a time,
+with up to 256 beats per burst. Each burst must stay within a 4 KiB page. The
+slave echoes `ARID` on `RID`. Set `AXI_ID_W` to match the connecting master's
+ID width. The sample port completes an unsupported request with one
+`SLVERR` response per requested beat. It uses the existing capture RAM read
+port. An interconnect that can reach the two ports independently lets
+control transactions complete while the DMA master stalls a sample response.
+
+Start DMA after the capture-complete interrupt. Keep `DATA_OFFSET`,
+`SEG_SEL`, and the capture unchanged until the transfer completes. Use the
+control port to select a new segment or data page between DMA requests.
+Offsets `0xFFF4` through `0xFFFC` belong to the DATA window on the sample
+port. Set `USER1_DATA_EN=1` to enable sample reads.
+
+Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` for basic
+capture and reset tests. Add `--wide` for timestamps, burst validation,
+backpressure, and simultaneous control access.
 
 ### TODO
 
-- [ ] Add an optional dedicated sample interface for DMA transfers to memory.
-  Evaluate a read-only AXI4 slave port for a memory-to-memory DMA engine and an
-  AXI4-Stream output for a stream-to-memory DMA engine. Keep control and status
-  accessible on the existing port during sample transfers. Compare the added
-  LUT, flip-flop, and BRAM usage of each option with the shared-port design.
+- [ ] Evaluate an AXI4-Stream sample output for a stream-to-memory DMA engine.
+  Compare its LUT, flip-flop, and BRAM usage with the memory-mapped option.
 
 - [ ] Add an AXI-accessible wrapper for `fcapz_axi_mon` using
   `fcapz_axil_regbus`. Keep the monitor's tap passive and expose trigger
   configuration, monitor status, and burst sample readout through the AXI slave
   port. If the port shares the observed bus, account for the monitor's own
   register traffic with an address filter or a separate access bus.
+
+## Arty sample DMA
+
+Each Arty AXI ELA has a dedicated DMA reader wired to its sample port.
+`irq_out` starts a 16-word AXI4 burst into local on-chip RAM. The CPU and
+JTAG-to-AXI bridge reach the AXI4-Lite control port independently of that
+transfer.
+
+The Arty examples keep their existing 64 KiB ELA apertures. Control accesses
+use the AXI4-Lite port and DATA reads use the DMA RAM. A DATA read accepted
+before capture completion returns zeros. A read accepted after the capture
+interrupt can wait for the copy to finish. `DATA_OFFSET` selects the read
+position in the RAM and can be changed during the copy. ARM or RESET
+invalidates the previous copy. If a read of that capture is pending, an
+already presented beat remains stable and subsequent beats return `SLVERR`.
+Control register bursts are converted to single AXI4-Lite reads. Each burst
+must stay within a control register range or the DATA window.
+When `LOCK_EN=1`, offsets `0xFFF4` through `0xFFFC` select the ownership
+registers.
+
+The standalone EIO uses output bit 1 to pause DMA and input bits 14 and 15 to
+report a stalled sample beat and a completed copy. The hardware smoke test
+pauses a transfer, reads and writes ELA control, and then verifies the
+samples in RAM.
 
 ## EIO control
 
@@ -56,6 +90,9 @@ uses an EjtagAxiController to reach the core's AXI base address. For
 example, EioController(AxiAnalyzerTransport(axi, 0x0001_0000)) controls
 the EIO in the Arty example. Allocate a transport per AXI address.
 If the caller manages the bridge connection, pass owns_controller=False.
+When the ELA ports have separate addresses, use `AxiAnalyzerTransport(axi, control_base,
+sample_base=sample_base)`, with both bases pointing to the start of their
+apertures. The host sends capture readback through the sample port.
 
 Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
 boundaries. With EJTAG streaming enabled, a block larger than one burst
@@ -66,8 +103,8 @@ a time. The hardware smoke test lives in examples/arty_a7/hw_axil_smoke.py.
 
 The Arty A7 MicroBlaze and VexRiscv designs use the shared bare-metal driver
 in examples/common/fcapz_fw. Each CPU configures and arms two ELAs over AXI,
-waits for each capture-complete interrupt, and copies the samples into a shared
-mailbox read by the host over JTAG. Both tops use the same address map and
+waits for each capture-complete interrupt, and copies data from the DMA RAM
+into a shared mailbox read by the host over JTAG. Both tops use the same address map and
 mailbox layout. The second core starts armed so the test exercises the
 driver's force-idle sequence.
 

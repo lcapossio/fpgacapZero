@@ -136,8 +136,10 @@ same hardware suite.
 ### AXI-attached ELA and EIO
 
 Build with examples/arty_a7/build_arty_axil.tcl for host control of ELA and
-EIO over the same AXI bus. The interrupt-driven MicroBlaze and VexRiscv
-examples use two ELAs and a host-readable mailbox. Build commands and
+EIO over the same AXI bus. Each ELA's interrupt starts a dedicated AXI4 DMA
+read into on-chip RAM while AXI4-Lite control remains available. The
+interrupt-driven MicroBlaze and VexRiscv examples read two ELA DMA buffers
+and publish the samples in a host-readable mailbox. Build commands and
 access details are in the
 [AXI attachment guide](../../docs/specs/axi_slave_attach.md).
 

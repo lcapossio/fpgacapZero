@@ -76,7 +76,7 @@ set src_list [list \
     $root/rtl/fcapz_ela.v \
     $root/rtl/fcapz_axil_regbus.v \
     $root/rtl/fcapz_seam_lock.v \
-    $root/rtl/fcapz_ela_axil.v \
+    $root/rtl/fcapz_ela_axi.v \
     $root/rtl/jtag_tap/jtag_tap_xilinx7.v \
     $root/rtl/fcapz_async_fifo.v \
     $root/rtl/fcapz_ejtagaxi.v \
@@ -84,6 +84,8 @@ set src_list [list \
     $root/rtl/fcapz_axi_interconnect.v \
     $example_dir/arty_a7_axi_route.v \
     $example_dir/fcapz_axi_guard.v \
+    $example_dir/arty_a7_ela_dma.v \
+    $example_dir/arty_a7_ela.v \
     $example_dir/fcapz_axi_mailbox.v \
     $example_dir/arty_a7_vex_ela_top.v \
     $root/third_party/vexriscv/VexRiscv_Lite.v \
@@ -99,6 +101,8 @@ proc _mark_version_header {root} {
 
 if {[file exists $project_xpr]} {
     open_project $project_xpr
+    set old_ela_source [get_files -quiet $root/rtl/fcapz_ela_axil.v]
+    if {[llength $old_ela_source] != 0} { remove_files $old_ela_source }
     if {[get_runs -quiet impl_1]  ne {}} { reset_run impl_1 }
     if {[get_runs -quiet synth_1] ne {}} { reset_run synth_1 }
     foreach src $src_list {
@@ -118,10 +122,10 @@ if {[file exists $project_xpr]} {
 
 set_property top arty_a7_vex_ela_top [current_fileset]
 
-# ── Synthesise + implement + write bitstream ──────────────────
+# â”€â”€ Synthesise + implement + write bitstream â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 source [file join $example_dir build_timed_bitstream.tcl]
 
-# ── Copy bitfile to example directory ─────────────────────────
+# â”€â”€ Copy bitfile to example directory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 file copy -force \
     $project_dir/${project_name}.runs/impl_1/arty_a7_vex_ela_top.bit \
     $example_dir/arty_a7_vex_ela_top.bit

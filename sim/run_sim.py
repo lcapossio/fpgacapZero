@@ -216,6 +216,10 @@ TESTBENCHES = {
         TB / "arty_a7_axi_route_tb.sv",
         [ROOT / "examples" / "arty_a7" / "arty_a7_axi_route.v"],
     ),
+    "arty_a7_ela_dma": (
+        TB / "arty_a7_ela_dma_tb.sv",
+        [ROOT / "examples" / "arty_a7" / "arty_a7_ela_dma.v"],
+    ),
     "fcapz_axil_regbus": (
         TB / "fcapz_axil_regbus_tb.sv",
         [
@@ -234,16 +238,17 @@ TESTBENCHES = {
             ROOT / "examples" / "arty_a7" / "fcapz_axi_mailbox.v",
         ],
     ),
-    "fcapz_ela_axil_lock": (
-        TB / "fcapz_ela_axil_lock_tb.sv",
+    "fcapz_ela_axi_lock": (
+        TB / "fcapz_ela_axi_lock_tb.sv",
         [
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_guard.v",
             RTL / "reset_sync.v",
             RTL / "fcapz_ela.v",
             RTL / "dpram.v",
             RTL / "trig_compare.v",
             RTL / "fcapz_axil_regbus.v",
             RTL / "fcapz_seam_lock.v",
-            RTL / "fcapz_ela_axil.v",
+            RTL / "fcapz_ela_axi.v",
         ],
     ),
     # P4: advisory ownership lock on the seam, both LOCK_EN branches.
@@ -253,8 +258,8 @@ TESTBENCHES = {
             RTL / "fcapz_seam_lock.v",
         ],
     ),
-    "fcapz_ela_axil": (
-        TB / "fcapz_ela_axil_tb.sv",
+    "fcapz_ela_axi": (
+        TB / "fcapz_ela_axi_tb.sv",
         [
             RTL / "reset_sync.v",
             RTL / "fcapz_ela.v",
@@ -262,7 +267,7 @@ TESTBENCHES = {
             RTL / "trig_compare.v",
             RTL / "fcapz_axil_regbus.v",
             RTL / "fcapz_seam_lock.v",
-            RTL / "fcapz_ela_axil.v",
+            RTL / "fcapz_ela_axi.v",
         ],
     ),
 }
@@ -271,11 +276,12 @@ DEFAULT_TESTBENCHES = [
     "fcapz_axil_regbus",
     "fcapz_eio_axil",
     "arty_a7_axi_route",
+    "arty_a7_ela_dma",
     "fcapz_axi_guard",
     "fcapz_seam_lock",
-    "fcapz_ela_axil_lock",
+    "fcapz_ela_axi_lock",
     "fcapz_axil_regbus_slots",
-    "fcapz_ela_axil",
+    "fcapz_ela_axi",
     "trig_compare",
     "fcapz_ela",
     "fcapz_ela_bug_probe",
@@ -298,7 +304,7 @@ DEFAULT_TESTBENCHES = [
 
 LINT_TARGETS = [
     RTL / "fcapz_axil_regbus.v",
-    RTL / "fcapz_ela_axil.v",
+    RTL / "fcapz_ela_axi.v",
     RTL / "dpram.v",
     RTL / "reset_sync.v",
     RTL / "dff_reg_sync.v",

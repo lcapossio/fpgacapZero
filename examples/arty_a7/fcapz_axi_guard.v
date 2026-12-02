@@ -3,40 +3,20 @@
 
 `timescale 1ns/1ps
 
-// AXI4 -> fcapz_ela_axil qualifier guard (example-level bring-up hardening).
+// AXI4 qualifier guard for the Arty debug examples.
 //
-// The ELA's register seam is word-only and single-beat on the write path, and its
-// slave port simply has no awlen/awsize/awburst/wlast/arsize/arburst inputs to
-// check. Wired straight to a full AXI4 master port that is a silent-corruption
-// hazard, not merely an unsupported case:
+// The downstream register bus accepts full-word single-beat writes. Reads
+// use 32-bit INCR beats. For the ELA, DATA bursts go to the sample port and
+// register bursts are split into single beats on the AXI4-Lite control port.
+// When the lock is enabled, the last three words are control registers.
 //
-//   * a write burst (AWLEN>0) gets BVALID after beat 0, then the surplus W beats
-//     latch in the regbus with no matching address -- so the NEXT legitimate
-//     write pairs stale data with a new address. Silent, and arbitrarily later.
-//   * a narrow write (WSTRB != 4'hF) commits the whole 32-bit WDATA anyway,
-//     because the seam has no byte enables.
-//   * a FIXED or WRAP read, or a narrow read, is serviced as if it were INCR/32
-//     and returns OKAY, so the master silently gets the wrong words.
-//
-// Nothing in the P2a firmware or host path issues any of those today (the CPU
-// does 32-bit aligned singles; the host's read_block issues ARLEN=0 singles), so
-// the hazard is unreachable -- but "unreachable by the current software" is not a
-// property the hardware enforces. This guard makes it one.
-//
-// Policy: pass through exactly what the slave really supports --
-//   writes  : AWLEN==0, AWSIZE==2 (4 bytes), AWBURST==INCR, WSTRB==4'hF
-//   reads   : ARSIZE==2, ARBURST==INCR, any ARLEN (the P1 burst-read path)
-// Anything else is answered with SLVERR and never reaches the slave. An illegal
-// write still consumes its W beats to WLAST and an illegal read still returns
-// ARLEN+1 beats, so a rejected transaction cannot wedge the interconnect.
-//
-// One outstanding transaction per direction; read and write are independent.
-// This is example glue, deliberately not in rtl/: the productised aperture (range
-// checks, 4 KB boundary, per-segment guards) is P3 and lands in the core with a
-// VHDL twin and a formal parity manifest. See docs/specs/axi_slave_attach.md.
+// Bad writes are drained through WLAST. Bad reads return ARLEN+1 SLVERR beats
+// with RLAST on the final beat. One read and one write can be outstanding.
 
 module fcapz_axi_guard #(
-    parameter ADDR_W = 16          // address bits forwarded to the ELA slave
+    parameter ADDR_W = 16,
+    parameter ELA_DATA_PORT = 0,    // route DATA reads to the ELA's sample port
+    parameter ELA_LOCK_EN = 0       // leave lock addresses on the control port
 ) (
     input  wire              axi_clk,
     input  wire              axi_rst,       // active-high
@@ -81,13 +61,23 @@ module fcapz_axi_guard #(
     output reg               m_bready,
     output wire [ADDR_W-1:0] m_araddr,
     output reg  [7:0]        m_arlen,
-    output reg               m_arvalid,
+    output wire              m_arvalid,
     input  wire              m_arready,
     input  wire [31:0]       m_rdata,
     input  wire [1:0]        m_rresp,
     input  wire              m_rlast,
     input  wire              m_rvalid,
-    output wire              m_rready
+    output wire              m_rready,
+
+    // The sample port shares the latched m_araddr/m_arlen values. The guard
+    // has already validated 32-bit INCR reads before asserting sample_arvalid.
+    output wire              sample_arvalid,
+    input  wire              sample_arready,
+    input  wire [31:0]       sample_rdata,
+    input  wire [1:0]        sample_rresp,
+    input  wire              sample_rlast,
+    input  wire              sample_rvalid,
+    output wire              sample_rready
 );
 
     localparam [1:0] RESP_OKAY   = 2'b00;
@@ -219,23 +209,44 @@ module fcapz_axi_guard #(
 
     reg [1:0]        r_state;
     reg [ADDR_W-1:0] araddr_l;
-    reg [7:0]        r_left;       // error beats still owed
+    reg [7:0]        r_left;       // remaining control or error beats
+    reg              read_sample_l, arvalid_l;
+
+    wire read_sample = ELA_DATA_PORT && (s_araddr[15:0] >= 16'h0100) &&
+                       (!ELA_LOCK_EN || (s_araddr[15:0] < 16'hFFF4));
+    wire [10:0] last_page_word = {1'b0, s_araddr[11:2]} + {3'b0, s_arlen};
+    wire hits_data = (s_araddr[15:8] == 8'h00) && (last_page_word >= 11'd64);
+    wire hits_lock_tail = ELA_LOCK_EN && (s_araddr[15:12] == 4'hF) &&
+                          (last_page_word >= 11'd1021);
+    wire bad_ela_read = ELA_DATA_PORT && ((s_araddr[1:0] != 2'b00) ||
+                        last_page_word[10] || hits_data || (read_sample && hits_lock_tail));
+    wire control_read = ELA_DATA_PORT && !read_sample_l;
 
     assign m_araddr = araddr_l;
+    assign m_arvalid = arvalid_l && !read_sample_l;
+    assign sample_arvalid = arvalid_l && read_sample_l;
+
+    wire       arready = read_sample_l ? sample_arready : m_arready;
+    wire [31:0] rdata  = read_sample_l ? sample_rdata : m_rdata;
+    wire [1:0]  rresp  = read_sample_l ? sample_rresp : m_rresp;
+    wire        rlast  = read_sample_l ? sample_rlast : m_rlast;
+    wire        rvalid = read_sample_l ? sample_rvalid : m_rvalid;
 
     // R channel: relay the slave verbatim, or drive the error response locally.
-    assign s_rdata  = (r_state == R_RELAY) ? m_rdata : 32'h0;
-    assign s_rresp  = (r_state == R_RELAY) ? m_rresp : RESP_SLVERR;
-    assign s_rlast  = (r_state == R_RELAY) ? m_rlast : (r_left == 8'd0);
-    assign s_rvalid = (r_state == R_RELAY) ? m_rvalid
+    assign s_rdata  = (r_state == R_RELAY) ? rdata : 32'h0;
+    assign s_rresp  = (r_state == R_RELAY) ? rresp : RESP_SLVERR;
+    assign s_rlast  = (r_state == R_RELAY && !control_read) ? rlast : (r_left == 8'd0);
+    assign s_rvalid = (r_state == R_RELAY) ? rvalid
                     : (r_state == R_ERR)   ? 1'b1 : 1'b0;
-    assign m_rready = (r_state == R_RELAY) ? s_rready : 1'b0;
+    assign m_rready = (r_state == R_RELAY) && !read_sample_l && s_rready;
+    assign sample_rready = (r_state == R_RELAY) && read_sample_l && s_rready;
 
     always @(posedge axi_clk) begin
         if (axi_rst) begin
             r_state   <= R_IDLE;
             s_arready <= 1'b1;
-            m_arvalid <= 1'b0;
+            arvalid_l <= 1'b0;
+            read_sample_l <= 1'b0;
             m_arlen   <= 8'd0;
             araddr_l  <= {ADDR_W{1'b0}};
             r_left    <= 8'd0;
@@ -244,31 +255,38 @@ module fcapz_axi_guard #(
                 R_IDLE: begin
                     if (s_arvalid && s_arready) begin
                         araddr_l  <= s_araddr[ADDR_W-1:0];
-                        m_arlen   <= s_arlen;
+                        read_sample_l <= read_sample;
+                        m_arlen   <= (ELA_DATA_PORT && !read_sample) ? 8'd0 : s_arlen;
                         r_left    <= s_arlen;
                         s_arready <= 1'b0;
-                        // ARLEN is fine (the P1 burst path); only the shape of a
-                        // beat and the burst type have to be right.
-                        if ((s_arsize != SIZE_4B) || (s_arburst != BURST_INCR)) begin
+                        if ((s_arsize != SIZE_4B) || (s_arburst != BURST_INCR) ||
+                            bad_ela_read) begin
                             r_state <= R_ERR;
                         end else begin
-                            m_arvalid <= 1'b1;
+                            arvalid_l <= 1'b1;
                             r_state   <= R_ADDR;
                         end
                     end
                 end
 
                 R_ADDR: begin
-                    if (m_arvalid && m_arready) begin
-                        m_arvalid <= 1'b0;
+                    if (arvalid_l && arready) begin
+                        arvalid_l <= 1'b0;
                         r_state   <= R_RELAY;
                     end
                 end
 
                 R_RELAY: begin
-                    if (m_rvalid && s_rready && m_rlast) begin
-                        s_arready <= 1'b1;
-                        r_state   <= R_IDLE;
+                    if (rvalid && s_rready) begin
+                        if (s_rlast) begin
+                            s_arready <= 1'b1;
+                            r_state   <= R_IDLE;
+                        end else if (control_read) begin
+                            araddr_l  <= araddr_l + 'd4;
+                            r_left    <= r_left - 8'd1;
+                            arvalid_l <= 1'b1;
+                            r_state   <= R_ADDR;
+                        end
                     end
                 end
 

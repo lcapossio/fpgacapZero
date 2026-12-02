@@ -76,7 +76,10 @@ module fcapz_axi_guard_tb;
         .m_araddr(m_araddr), .m_arlen(m_arlen), .m_arvalid(m_arvalid),
         .m_arready(m_arready),
         .m_rdata(m_rdata), .m_rresp(m_rresp), .m_rlast(m_rlast),
-        .m_rvalid(m_rvalid), .m_rready(m_rready)
+        .m_rvalid(m_rvalid), .m_rready(m_rready),
+        .sample_arvalid(), .sample_arready(1'b0),
+        .sample_rdata(32'd0), .sample_rresp(2'd0), .sample_rlast(1'b0),
+        .sample_rvalid(1'b0), .sample_rready()
     );
 
     // The real seam adapter, so the guard is tested against the actual slave
@@ -84,6 +87,7 @@ module fcapz_axi_guard_tb;
     wire        reg_wr_en, reg_rd_en;
     wire [15:0] reg_addr;
     wire [31:0] reg_wdata;
+    wire [31:0] seam_rdata;
 
     fcapz_axil_regbus #(.ADDR_W(16)) dut_regbus (
         .axi_clk(clk), .axi_rst(rst),
@@ -101,7 +105,7 @@ module fcapz_axi_guard_tb;
 
     // Tiny register file on the seam (16 words at 0x00..0x3C).
     reg [31:0] seam_mem [0:15];
-    wire [31:0] seam_rdata = seam_mem[reg_addr[5:2]];
+    assign seam_rdata = seam_mem[reg_addr[5:2]];
     integer si;
     always @(posedge clk) begin
         if (reg_wr_en) seam_mem[reg_addr[5:2]] <= reg_wdata;

@@ -27,7 +27,7 @@
 `timescale 1ns/1ps
 `include "fcapz_version.vh"
 
-module fcapz_ela_axil_lock_tb;
+module fcapz_ela_axi_lock_tb;
 
     localparam SAMPLE_W = 8;
     localparam DEPTH    = 16;
@@ -62,16 +62,47 @@ module fcapz_ela_axil_lock_tb;
     reg  [15:0] s_axi_awaddr;  reg s_axi_awvalid;  wire s_axi_awready;
     reg  [31:0] s_axi_wdata;   reg [3:0] s_axi_wstrb; reg s_axi_wvalid; wire s_axi_wready;
     wire [1:0]  s_axi_bresp;   wire s_axi_bvalid;   reg  s_axi_bready;
-    reg  [15:0] s_axi_araddr;  reg [7:0] s_axi_arlen; reg s_axi_arvalid;  wire s_axi_arready;
-    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rlast; wire s_axi_rvalid; reg s_axi_rready;
+    reg  [15:0] s_axi_araddr; reg s_axi_arvalid;  wire s_axi_arready;
+    wire [31:0] s_axi_rdata;   wire [1:0] s_axi_rresp; wire s_axi_rvalid; reg s_axi_rready;
+    reg  [7:0]  s_axi_arlen;
+    wire s_axi_rlast;
 
     wire trigger_out, armed_out, irq_out;
+
+    wire [15:0] rd_addr;
+    wire [7:0] rd_len;
+    wire ctrl_arvalid, ctrl_arready, ctrl_rvalid, ctrl_rready;
+    wire sample_arvalid, sample_arready, sample_rvalid, sample_rready, sample_rlast;
+    wire [31:0] ctrl_rdata, sample_rdata;
+    wire [1:0] ctrl_rresp, sample_rresp;
+
+    fcapz_axi_guard #(.ELA_DATA_PORT(1), .ELA_LOCK_EN(1)) u_read_guard (
+        .axi_clk(axi_clk), .axi_rst(axi_rst),
+        .s_awaddr(32'd0), .s_awlen(8'd0), .s_awsize(3'd2), .s_awburst(2'b01),
+        .s_awvalid(1'b0), .s_awready(),
+        .s_wdata(32'd0), .s_wstrb(4'd0), .s_wlast(1'b0), .s_wvalid(1'b0),
+        .s_wready(), .s_bresp(), .s_bvalid(), .s_bready(1'b0),
+        .m_awaddr(), .m_awvalid(), .m_awready(1'b0),
+        .m_wdata(), .m_wstrb(), .m_wvalid(), .m_wready(1'b0),
+        .m_bresp(2'd0), .m_bvalid(1'b0), .m_bready(),
+        .s_araddr({16'd0, s_axi_araddr}), .s_arlen(s_axi_arlen),
+        .s_arsize(3'd2), .s_arburst(2'b01),
+        .s_arvalid(s_axi_arvalid), .s_arready(s_axi_arready),
+        .s_rdata(s_axi_rdata), .s_rresp(s_axi_rresp), .s_rlast(s_axi_rlast),
+        .s_rvalid(s_axi_rvalid), .s_rready(s_axi_rready),
+        .m_araddr(rd_addr), .m_arlen(rd_len), .m_arvalid(ctrl_arvalid), .m_arready(ctrl_arready),
+        .m_rdata(ctrl_rdata), .m_rresp(ctrl_rresp), .m_rlast(ctrl_rvalid),
+        .m_rvalid(ctrl_rvalid), .m_rready(ctrl_rready),
+        .sample_arvalid(sample_arvalid), .sample_arready(sample_arready),
+        .sample_rdata(sample_rdata), .sample_rresp(sample_rresp), .sample_rlast(sample_rlast),
+        .sample_rvalid(sample_rvalid), .sample_rready(sample_rready)
+    );
 
     // Free-running probe so the capture has something to trigger on.
     reg [SAMPLE_W-1:0] probe_ctr = {SAMPLE_W{1'b0}};
     always @(posedge sample_clk) probe_ctr <= probe_ctr + 1'b1;
 
-    fcapz_ela_axil #(
+    fcapz_ela_axi #(
         .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH), .DECIM_EN(1), .EXT_TRIG_EN(1),
         .LOCK_EN(1)
     ) dut (
@@ -79,8 +110,15 @@ module fcapz_ela_axil_lock_tb;
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bresp(s_axi_bresp), .s_axi_bvalid(s_axi_bvalid), .s_axi_bready(s_axi_bready),
-        .s_axi_araddr(s_axi_araddr), .s_axi_arlen(s_axi_arlen), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
-        .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rlast(s_axi_rlast), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
+        .s_axi_araddr(rd_addr), .s_axi_arvalid(ctrl_arvalid), .s_axi_arready(ctrl_arready),
+        .s_axi_rdata(ctrl_rdata), .s_axi_rresp(ctrl_rresp), .s_axi_rvalid(ctrl_rvalid),
+        .s_axi_rready(ctrl_rready),
+        .s_sample_axi_araddr(rd_addr), .s_sample_axi_arid(4'd0),
+        .s_sample_axi_arlen(rd_len), .s_sample_axi_arsize(3'd2), .s_sample_axi_arburst(2'b01),
+        .s_sample_axi_arvalid(sample_arvalid), .s_sample_axi_arready(sample_arready),
+        .s_sample_axi_rdata(sample_rdata), .s_sample_axi_rid(), .s_sample_axi_rresp(sample_rresp),
+        .s_sample_axi_rlast(sample_rlast), .s_sample_axi_rvalid(sample_rvalid),
+        .s_sample_axi_rready(sample_rready),
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_ctr),
         .trigger_in(1'b0), .trigger_out(trigger_out), .armed_out(armed_out),
@@ -113,9 +151,37 @@ module fcapz_ela_axil_lock_tb;
             @(posedge axi_clk); #1;
             s_axi_arvalid = 1'b0;
             wait (s_axi_rvalid);
-            last_rresp = s_axi_rresp;
+            @(posedge axi_clk);
+            last_rresp = s_axi_rresp; data = s_axi_rdata;
+            #1; s_axi_rready = 1'b0;
+        end
+    endtask
+
+    task axi_read_two_beats(
+        input [15:0] addr,
+        input [31:0] first,
+        input [31:0] second,
+        input [1:0] response
+    );
+        integer beat;
+        begin
             @(posedge axi_clk); #1;
-            data = s_axi_rdata; s_axi_rready = 1'b0;
+            s_axi_araddr = addr; s_axi_arlen = 8'd1;
+            s_axi_arvalid = 1'b1; s_axi_rready = 1'b0;
+            wait (s_axi_arready);
+            @(posedge axi_clk); #1;
+            s_axi_arvalid = 1'b0;
+            for (beat = 0; beat < 2; beat = beat + 1) begin
+                wait (s_axi_rvalid);
+                repeat (2) @(posedge axi_clk);
+                check("burst RVALID under backpressure", {31'd0, s_axi_rvalid}, 32'd1);
+                #1; s_axi_rready = 1'b1;
+                @(posedge axi_clk);
+                check("burst RDATA", s_axi_rdata, beat == 0 ? first : second);
+                check("burst RRESP", {30'd0, s_axi_rresp}, {30'd0, response});
+                check("burst RLAST", {31'd0, s_axi_rlast}, beat);
+                #1; s_axi_rready = 1'b0;
+            end
         end
     endtask
 
@@ -140,6 +206,10 @@ module fcapz_ela_axil_lock_tb;
         repeat (6) @(posedge axi_clk);
         axi_rst = 1'b0; sample_rst = 1'b0;
         repeat (4) @(posedge axi_clk);
+
+        axi_read_two_beats(16'h00FC, 0, 0, 2'b10);
+        axi_read_two_beats(ADDR_CAPS - 16'd4, 0, 0, 2'b10);
+        axi_read_two_beats(ADDR_CAPS, CAPS_MAGIC, 0, 2'b00);
 
         // ---- 1. lock registers survive the adapter's N+2 read capture --------
         axi_read(ADDR_CAPS, rd);
@@ -186,6 +256,7 @@ module fcapz_ela_axil_lock_tb;
         // The lock traffic above sits between config writes, so a lock write
         // that disturbed the core's settings would show up here.
         axi_write(ADDR_TRIG_MASK, 32'h0000_00FF);
+        axi_read_two_beats(ADDR_TRIG_VALUE, TRIG_VAL, 32'h0000_00FF, 2'b00);
         axi_read (ADDR_TRIG_VALUE, rd);
         check("TRIG_VALUE survived the interleaved lock traffic", rd, TRIG_VAL);
         axi_write(ADDR_PRETRIG,  32'h0000_0002);
@@ -222,14 +293,14 @@ module fcapz_ela_axil_lock_tb;
         check("the owner releases over AXI", rd, 32'h0);
 
         $display("=== Summary: %0d passed, %0d failed ===", passed, failed);
-        if (failed != 0) $fatal(1, "fcapz_ela_axil lock testbench: failures detected");
+        if (failed != 0) $fatal(1, "fcapz_ela_axi lock testbench: failures detected");
         $finish;
     end
 
     initial begin
         #2000000;
         $display("  FAIL: timeout");
-        $fatal(1, "fcapz_ela_axil lock testbench: timeout");
+        $fatal(1, "fcapz_ela_axi lock testbench: timeout");
     end
 
 endmodule

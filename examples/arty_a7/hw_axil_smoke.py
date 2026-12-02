@@ -4,7 +4,7 @@
 """Hardware smoke test: an ELA and an EIO reached over AXI on a real Arty A7-100T.
 
 Programs arty_a7_axil_top.bit, then drives both cores entirely over the AXI path
-(host -> JTAG -> EJTAG-AXI master -> demux -> fcapz_ela_axil / fcapz_eio_axil)
+(host -> JTAG -> EJTAG-AXI master -> ELA control, DMA RAM, and EIO)
 using the same AxiAnalyzerTransport an application would use:
 
     ELA: probe -> configure(value trigger on the on-chip counter) -> arm
@@ -47,8 +47,12 @@ SAMPLE_W = 8
 DEPTH = 16
 
 # Register offsets (byte address, 1:1 with the AXI slave).
+ADDR_VERSION = 0x0000
+ADDR_CTRL = 0x0004
 ADDR_STATUS = 0x0008
 ADDR_CAPTURE_LEN = 0x001C
+ADDR_TRIG_VALUE = 0x0024
+ADDR_DATA_OFFSET = 0x00F4
 ADDR_DATA_BASE = 0x0100
 STATUS_ARMED, STATUS_TRIGGERED, STATUS_DONE = 0x1, 0x2, 0x4
 
@@ -57,6 +61,9 @@ EIO_BASE = 0x0001_0000
 EIO_IN_W, EIO_OUT_W = 16, 8
 EIO_IN_ELA_ARMED = 1 << 12
 EIO_IN_ELA_IRQ = 1 << 13
+EIO_IN_DMA_STALLED = 1 << 14
+EIO_IN_DMA_DONE = 1 << 15
+EIO_DMA_PAUSE_BIT = 1
 UNMAPPED_ADDR = 0x0002_0000  # first address past the demux window
 
 
@@ -83,10 +90,14 @@ def main() -> int:
     ctrl = EjtagAxiController(transport, chain=4)
     axi = AxiAnalyzerTransport(ctrl, base=args.base)
     analyzer = Analyzer(axi)
+    eio = EioController(AxiAnalyzerTransport(ctrl, base=args.eio_base, owns_controller=False))
 
     failures: list[str] = []
     try:
         analyzer.connect()
+        eio.attach()
+        # An already configured board may still have DMA paused.
+        eio.set_bit(EIO_DMA_PAUSE_BIT, 0)
 
         # 1) Identity / features over AXI.
         info = analyzer.probe()
@@ -100,6 +111,14 @@ def main() -> int:
             failures.append(f"sample_width {info['sample_width']} != {SAMPLE_W}")
         if info["depth"] != DEPTH:
             failures.append(f"depth {info['depth']} != {DEPTH}")
+
+        # The upstream guard serializes control bursts onto AXI4-Lite.
+        expected_control = [axi.read_reg(ADDR_VERSION), axi.read_reg(ADDR_CTRL)]
+        control = axi.read_block(ADDR_VERSION, len(expected_control))
+        if control == expected_control:
+            print("[hw] two-beat control register read verified")
+        else:
+            failures.append(f"control burst returned {control}, expected {expected_control}")
 
         # 2-3) Value-triggered captures on the free-running counter, read back
         # over AXI. Repeated with a walking trigger value so the arm toggle
@@ -149,7 +168,8 @@ def main() -> int:
 
         if not failures:
             _check_data_offset(axi, expected, failures)
-            _check_eio(ctrl, analyzer, axi, args.eio_base, iters, failures)
+            _check_dma_concurrency(eio, analyzer, axi, failures)
+            _check_eio(eio, analyzer, axi, args.eio_base, iters, failures)
             _check_decerr(ctrl, failures)
     finally:
         try:
@@ -162,30 +182,78 @@ def main() -> int:
 
 def _check_data_offset(axi, expected: list[int], failures: list[str]) -> None:
     """Exercise valid and saturated DATA_OFFSET on the completed capture."""
-    addr_data_offset = 0x00F4
     try:
-        axi.write_reg(addr_data_offset, 2)
+        axi.write_reg(ADDR_DATA_OFFSET, 2)
         shifted = axi.read_window_block(ADDR_DATA_BASE, len(expected) - 2)
         if shifted != expected[2:]:
             failures.append(f"DATA_OFFSET=2 returned {shifted}, expected {expected[2:]}")
-        axi.write_reg(addr_data_offset, 0xFFFF_FFFF)
-        if axi.read_reg(addr_data_offset) != 0xFFFF_FFFF or axi.read_reg(ADDR_DATA_BASE) != 0:
+        axi.write_reg(ADDR_DATA_OFFSET, 0xFFFF_FFFF)
+        if axi.read_reg(ADDR_DATA_OFFSET) != 0xFFFF_FFFF or axi.read_reg(ADDR_DATA_BASE) != 0:
             failures.append("DATA_OFFSET=0xFFFFFFFF did not read back raw and saturate the window")
     finally:
-        axi.write_reg(addr_data_offset, 0)
+        axi.write_reg(ADDR_DATA_OFFSET, 0)
     if not failures:
         print("[hw] DATA_OFFSET: shifted samples and saturated readback verified")
 
 
-def _check_eio(ctrl, analyzer, axi, eio_base: int, iters: int,
+def _wait_eio(eio, flag: int, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if eio.read_inputs() & flag:
+            return True
+    return False
+
+
+def _check_dma_concurrency(eio: EioController, analyzer, axi, failures: list[str]) -> None:
+    """Hold a sample beat while accessing ELA control, then verify DMA RAM."""
+    eio.write_outputs(0)
+    eio.set_bit(EIO_DMA_PAUSE_BIT, 1)
+    try:
+        analyzer.reset()
+        analyzer.configure(CaptureConfig(
+            pretrigger=2, posttrigger=3, sample_width=SAMPLE_W, depth=DEPTH,
+            trigger=TriggerConfig(mode="value_match", value=0x40, mask=0xFF),
+        ))
+        analyzer.arm()
+        if not analyzer.wait_done(timeout=5.0) or not _wait_eio(eio, EIO_IN_DMA_STALLED):
+            failures.append("DMA did not present a stalled sample beat after the capture IRQ")
+            return
+
+        status = axi.read_reg(ADDR_STATUS)
+        length = axi.read_reg(ADDR_CAPTURE_LEN)
+        axi.write_reg(ADDR_TRIG_VALUE, 0xA9)
+        axi.write_reg(ADDR_DATA_OFFSET, 2)
+        dma_status = eio.read_inputs()
+        if (
+            not status & STATUS_DONE or length != 6
+            or axi.read_reg(ADDR_TRIG_VALUE) != 0xA9
+            or axi.read_reg(ADDR_DATA_OFFSET) != 2
+            or not dma_status & EIO_IN_DMA_STALLED or dma_status & EIO_IN_DMA_DONE
+        ):
+            failures.append("ELA control did not remain responsive during the paused DMA burst")
+            return
+
+        eio.set_bit(EIO_DMA_PAUSE_BIT, 0)
+        if not _wait_eio(eio, EIO_IN_DMA_DONE):
+            failures.append("DMA did not complete after the sample port was unpaused")
+            return
+        shifted = axi.read_window_block(ADDR_DATA_BASE, 4)
+        if shifted != [0x40, 0x41, 0x42, 0x43]:
+            failures.append(f"DMA RAM returned unexpected shifted samples: {shifted}")
+            return
+        print("[dma] verified control reads and writes during an IRQ-triggered burst to RAM")
+    finally:
+        eio.set_bit(EIO_DMA_PAUSE_BIT, 0)
+        axi.write_reg(ADDR_DATA_OFFSET, 0)
+
+
+def _check_eio(eio: EioController, analyzer, axi, eio_base: int, iters: int,
                failures: list[str]) -> None:
     """EIO over AXI: identity, out->in loopback, and triggering the ELA from it.
 
     The bridge session is shared with the ELA (owns_controller=False), so this
     never reopens or closes it.
     """
-    eio = EioController(AxiAnalyzerTransport(ctrl, base=eio_base, owns_controller=False))
-    eio.attach()
     print(f"[eio] core_id=0x{eio.core_id:04X} in_w={eio.in_w} out_w={eio.out_w} "
           f"@0x{eio_base:08X}")
     if (eio.core_id, eio.in_w, eio.out_w) != (EIO_CORE_ID, EIO_IN_W, EIO_OUT_W):

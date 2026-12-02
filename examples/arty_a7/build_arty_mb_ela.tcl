@@ -3,7 +3,7 @@
 #
 # Vivado build for P2a: the MicroBlaze drives the ELA over AXI
 # (arty_a7_mb_ela_top).  Block design mb_ela_sys = create_mb_bd.tcl with
-# with_ela=1, i.e. two external masters: M_ELA (0x4000_0000 -> fcapz_ela_axil)
+# with_ela=1, i.e. two external masters: M_ELA (0x4000_0000 -> fcapz_ela_axi)
 # and M_MB (0x4001_0000 -> the CPU<->host mailbox).  The firmware ELF is baked
 # into the LMB BRAM so the CPU runs a capture with no debugger attached.
 #
@@ -43,12 +43,14 @@ set src_list [list \
     $root/rtl/fcapz_ela.v \
     $root/rtl/fcapz_axil_regbus.v \
     $root/rtl/fcapz_seam_lock.v \
-    $root/rtl/fcapz_ela_axil.v \
+    $root/rtl/fcapz_ela_axi.v \
     $root/rtl/fcapz_async_fifo.v \
     $root/rtl/fcapz_ejtagaxi.v \
     $root/rtl/fcapz_ejtagaxi_xilinx7.v \
     $root/rtl/jtag_tap/jtag_tap_xilinx7.v \
     $example_dir/fcapz_axi_guard.v \
+    $example_dir/arty_a7_ela_dma.v \
+    $example_dir/arty_a7_ela.v \
     $example_dir/fcapz_axi_mailbox.v \
     $example_dir/arty_a7_mb_ela_top.v \
 ]
@@ -58,6 +60,8 @@ set src_list [list \
 # which looks like a mysteriously unchanged bitstream rather than an error.
 if {[file exists $project_xpr]} {
     open_project $project_xpr
+    set old_ela_source [get_files -quiet $root/rtl/fcapz_ela_axil.v]
+    if {[llength $old_ela_source] != 0} { remove_files $old_ela_source }
     if {[get_runs -quiet impl_1]  ne {}} { reset_run impl_1 }
     if {[get_runs -quiet synth_1] ne {}} { reset_run synth_1 }
     foreach src $src_list {
@@ -72,7 +76,7 @@ if {[file exists $project_xpr]} {
     add_files -fileset constrs_1 $example_dir/arty_a7_mb_ela.xdc
 }
 
-# ── MicroBlaze block design (with_ela=1) + HDL wrapper ─────────
+# â”€â”€ MicroBlaze block design (with_ela=1) + HDL wrapper â”€â”€â”€â”€â”€â”€â”€â”€â”€
 source $example_dir/legacy-microblaze/create_mb_bd.tcl
 source $example_dir/legacy-microblaze/build_fw.tcl
 if {[llength [get_files -quiet mb_ela_sys.bd]] == 0} {
@@ -81,7 +85,7 @@ if {[llength [get_files -quiet mb_ela_sys.bd]] == 0} {
 }
 set_property top arty_a7_mb_ela_top [current_fileset]
 
-# ── Firmware ELF baked into the LMB BRAM ──────────────────────
+# â”€â”€ Firmware ELF baked into the LMB BRAM â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 set fw_elf [fcapz_build_fw $project_dir ela]
 if {[llength [get_files -quiet mb_fw.elf]] == 0} {
     add_files -norecurse $fw_elf

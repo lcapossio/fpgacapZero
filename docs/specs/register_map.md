@@ -82,11 +82,11 @@ in that bridge’s section.
 <a id="regmap-seam-lock"></a>
 ### Advisory seam lock (`LOCK_EN=1`)
 
-`fcapz_ela_axil` built with `LOCK_EN=1` puts `rtl/fcapz_seam_lock.v` between
-the bus and the core. Every address below the DATA window is taken, so its
-three registers are the last three words of the aperture. They shadow DATA
-window words there, and hosts end DATA window reads at `0xFFF4` on a lock
-build.
+`fcapz_ela_axi` built with `LOCK_EN=1` puts `rtl/fcapz_seam_lock.v` between
+the AXI4-Lite control port and the core. Its three registers occupy the last
+three words of the control aperture. Designs such as the Arty examples that
+address both ports through one aperture route those words to the lock and end
+DATA window reads at `0xFFF4` when the lock is enabled.
 
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
@@ -94,11 +94,9 @@ build.
 | `0xFFF8` | LOCK | RW | Read: owner token, 0 = free. Write a non-zero token to claim; the write is ignored while someone else owns the lock. |
 | `0xFFFC` | LOCK_REL | WO | Write the owner's token to release, or `0x464F5243` ("FORC") to revoke whoever holds it. Reads 0. |
 
-A lock build reads back `COMPARE_CAPS` with bit 31 set; that bit, not
-`LOCK_CAPS`, is how a driver tells "no lock" from "free", since without the
-lock `0xFFF4` is an ordinary DATA window word. Writes to the three addresses
-never reach the core. The lock is advisory: it does not block a master that
-ignores it.
+A lock build reads back `COMPARE_CAPS` with bit 31 set, which distinguishes
+an implemented lock from an absent one. The shim handles writes to these
+addresses. The lock coordinates clients that check ownership before access.
 
 <a id="regmap-seq-cfg"></a>
 ### SEQ_STAGE_N_CFG encoding

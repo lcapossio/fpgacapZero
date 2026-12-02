@@ -3,7 +3,7 @@
 
 """Host-driver contract for the P4 advisory seam lock.
 
-The RTL is checked by tb/fcapz_seam_lock_tb.sv and tb/fcapz_ela_axil_lock_tb.sv.
+The RTL is checked by tb/fcapz_seam_lock_tb.sv and tb/fcapz_ela_axi_lock_tb.sv.
 What those cannot check is the *driver* half of the protocol, which is where the
 lock is easiest to get wrong:
 

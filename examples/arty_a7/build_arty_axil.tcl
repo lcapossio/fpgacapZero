@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 #
 # Standalone Vivado build for the AXI-attached ELA hardware bring-up
-# (arty_a7_axil_top): EJTAG-AXI bridge master -> demux -> fcapz_ela_axil and
+# (arty_a7_axil_top): EJTAG-AXI bridge master -> demux -> fcapz_ela_axi and
 # fcapz_eio_axil slaves, no MicroBlaze/BD. Fast to build and self-contained.
 #
 # Usage (from project root):
@@ -41,11 +41,13 @@ set src_list [list \
     $root/rtl/fcapz_ela.v \
     $root/rtl/fcapz_axil_regbus.v \
     $root/rtl/fcapz_seam_lock.v \
-    $root/rtl/fcapz_ela_axil.v \
+    $root/rtl/fcapz_ela_axi.v \
     $root/rtl/fcapz_eio.v \
     $root/rtl/fcapz_eio_axil.v \
     $example_dir/arty_a7_axi_route.v \
     $example_dir/fcapz_axi_guard.v \
+    $example_dir/arty_a7_ela_dma.v \
+    $example_dir/arty_a7_ela.v \
     $root/rtl/fcapz_async_fifo.v \
     $root/rtl/fcapz_ejtagaxi.v \
     $root/rtl/fcapz_ejtagaxi_xilinx7.v \
@@ -55,6 +57,8 @@ set src_list [list \
 
 if {[file exists $project_xpr]} {
     open_project $project_xpr
+    set old_ela_source [get_files -quiet $root/rtl/fcapz_ela_axil.v]
+    if {[llength $old_ela_source] != 0} { remove_files $old_ela_source }
     if {[get_runs -quiet impl_1]  ne {}} { reset_run impl_1 }
     if {[get_runs -quiet synth_1] ne {}} { reset_run synth_1 }
     # Add any source newer than the project, so a reopened project never
