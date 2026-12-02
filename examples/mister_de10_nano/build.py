@@ -83,6 +83,15 @@ def add_debug_core(build_dir: Path, core: Core, key: str) -> None:
             b"set_global_assignment -name QIP_FILE fcapz/fcapz_intel.qip\n"
             b"set_global_assignment -name SYSTEMVERILOG_FILE fcapz/mister_fcapz_ela.sv\n"
         )
+        if key == "nes":
+            reader = "mister_fcapz_burst_read"
+            shutil.copyfile(EXAMPLE / f"{reader}.v", debug_rtl / f"{reader}.v")
+            # Select the compact reader in the staged copy of fcapz's Intel wrapper.
+            replace_once(
+                debug_rtl / "fcapz_ela_intel.v", b"    jtag_burst_read #(",
+                f"    {reader} #(".encode(),
+            )
+            qip.write(f"set_global_assignment -name VERILOG_FILE fcapz/{reader}.v\n".encode())
 
 
 def main() -> int:
@@ -94,6 +103,10 @@ def main() -> int:
     parser.add_argument("--baseline", action="store_true", help="Build without the analyzer")
     parser.add_argument("--prepare-only", action="store_true", help="Stage sources without Quartus")
     parser.add_argument(
+        "--hdmi-setup-margin", action="store_true",
+        help="Add 0.20 ns of HDMI pixel-clock setup margin to the NES debug build",
+    )
+    parser.add_argument(
         "--no-auto-carry-chains", action="store_true",
         help="Disable automatic carry-chain synthesis for Quartus optimizer troubleshooting",
     )
@@ -103,6 +116,8 @@ def main() -> int:
         parser.error("quartus_sh was not found. Pass --quartus-sh with a Cyclone V edition.")
     if args.source is not None and not args.source.is_dir():
         parser.error(f"Local source directory does not exist: {args.source}")
+    if args.hdmi_setup_margin and (args.core != "nes" or args.baseline):
+        parser.error("--hdmi-setup-margin requires an NES debug build")
 
     core = CORES[args.core]
     variant = "baseline" if args.baseline else "fcapz"
@@ -114,9 +129,14 @@ def main() -> int:
         stage_core(build_dir, core, args.source)
         if not args.baseline:
             add_debug_core(build_dir, core, args.core)
+        settings = build_dir / f"{core.project}.qsf"
+        if args.hdmi_setup_margin:
+            shutil.copyfile(EXAMPLE / "nes_hdmi_setup.sdc", build_dir / "fcapz/nes_hdmi_setup.sdc")
+            with settings.open("ab") as qsf:
+                qsf.write(b"\nset_global_assignment -name SDC_FILE fcapz/nes_hdmi_setup.sdc\n")
         if args.no_auto_carry_chains:
-            with (build_dir / f"{core.project}.qsf").open("ab") as settings:
-                settings.write(b"\nset_global_assignment -name AUTO_CARRY_CHAINS OFF\n")
+            with settings.open("ab") as qsf:
+                qsf.write(b"\nset_global_assignment -name AUTO_CARRY_CHAINS OFF\n")
         if args.prepare_only:
             return 0
 
