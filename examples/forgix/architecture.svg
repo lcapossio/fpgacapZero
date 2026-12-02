@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="707" viewBox="0 0 1120 707"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">Forgix UART capture system</title>
+  <desc id="description">Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="jtag-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="axi-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="signal-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="trigger-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="trigger-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#f5c286"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1119" height="706" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <rect x="30" y="168" width="1060" height="514" rx="16" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <path d="M982 45 L1009 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M834 45 L861 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M374 118 L449 118" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M551 151 L551 256" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#jtag-arrow)"/>
+  <path d="M644 256 L644 151" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#jtag-arrow)"/>
+  <path d="M596 347 L596 434" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M332 479 L449 479" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M744 479 L830 479" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#trigger-arrow)"/>
+  <path d="M329 612 L383 612" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M677 612 L730 612" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Forgix UART capture system</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">forgix_top</text>
+  <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
+  <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">USB / UART / TAP</text>
+  <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Efinix Trion T8F49 FPGA</text>
+  <rect x="127" y="86" width="247" height="65" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="141" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
+  <text x="141" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Serial transport</text>
+  <rect x="449" y="86" width="295" height="65" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="463" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Raspberry Pi RP2354</text>
+  <text x="463" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Bitstream loader → transparent UART</text>
+  <text x="411" y="105" fill="#bdabff" font-size="12" font-weight="400" text-anchor="middle">USB CDC</text>
+  <text x="539" y="211" fill="#bdabff" font-size="12" font-weight="400" text-anchor="end">GPIO2 → CCK (F3)</text>
+  <text x="656" y="211" fill="#bdabff" font-size="12" font-weight="400" text-anchor="start">CDI (F2) → GPIO3</text>
+  <rect x="803" y="178" width="267" height="89" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="817" y="204" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Pin reuse after DONE</text>
+  <text x="817" y="226" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">CCK and CDI carry SPI during load</text>
+  <text x="817" y="244" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">UART0 uses the same pins in user mode</text>
+  <rect x="449" y="256" width="295" height="91" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="463" y="282" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">UART TAP bridge</text>
+  <text x="463" y="304" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">1 Mbaud, 8N1</text>
+  <text x="463" y="322" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Virtual TAP control and burst chains</text>
+  <rect x="555.0" y="378" width="82" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="596" y="394" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">Fabric TAP</text>
+  <rect x="449" y="434" width="295" height="89" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="463" y="460" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
+  <text x="463" y="482" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit probe · 1024 samples</text>
+  <text x="463" y="500" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Burst capture readback</text>
+  <rect x="65" y="434" width="267" height="89" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="79" y="460" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Probe counter</text>
+  <text x="79" y="482" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit free-running ramp</text>
+  <text x="79" y="500" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">32 MHz sample domain</text>
+  <rect x="830" y="434" width="240" height="89" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="844" y="460" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Board armed LED</text>
+  <text x="844" y="482" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Active-low led_armed_n</text>
+  <text x="844" y="500" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">From ELA armed state</text>
+  <text x="390" y="467" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="middle">probe_in</text>
+  <text x="785" y="467" fill="#f5c286" font-size="12" font-weight="400" text-anchor="middle">armed</text>
+  <text x="62" y="563" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Clock and reset</text>
+  <rect x="62" y="578" width="267" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="76" y="604" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">32 MHz oscillator</text>
+  <text x="76" y="626" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">clk_in input</text>
+  <rect x="383" y="578" width="294" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="397" y="604" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Fabric clock and POR</text>
+  <text x="397" y="626" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">UART baud divider and sample domain</text>
+  <rect x="730" y="578" width="340" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="744" y="604" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Internal TAP clock</text>
+  <text x="744" y="626" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Generated by the UART TAP</text>
+</svg>

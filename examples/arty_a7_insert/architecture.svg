@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="898" viewBox="0 0 1120 898"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">Arty A7 post-synthesis debug</title>
+  <desc id="description">Arty A7 post-synthesis debug example. USB-JTAG and BSCANE2 USER1 reach the inserted core manager and its two ELAs and one EIO. Tick starts ELA1, ELA1 cross-triggers ELA0, and ELA0 armed and EIO control signals are available for readback.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="jtag-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="axi-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="signal-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="trigger-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="trigger-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#f5c286"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1119" height="897" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <rect x="30" y="168" width="1060" height="705" rx="16" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="48" y="318" width="1024" height="451" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M982 45 L1009 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M834 45 L861 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M381 116 L440 116" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 147 L560 184" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 246 L560 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 272 L560 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 272 L560 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 429 L560 458" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M194 458 L925 458" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="560" cy="458" r="3" fill="#bdabff"/>
+  <path d="M194 458 L194 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 458 L560 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M925 458 L925 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M437 522 L323 522" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#trigger-arrow)"/>
+  <path d="M194 638 L194 588" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M626 638 L626 588" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M982 638 L982 588" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M323 558 L362 558 L362 746 L925 746 L925 730" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M323 664 L357 664" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M367 664 L400 664 L400 612 L484 612 L484 588" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#trigger-arrow)"/>
+  <path d="M347 830 L408 830" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M692 830 L753 830" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Arty A7 post-synthesis debug</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">insert_demo_top · instrumented netlist</text>
+  <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
+  <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Arty A7-100T FPGA</text>
+  <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Inserted debug cores and marked nets</text>
+  <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="149" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
+  <text x="149" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Vivado hw_server</text>
+  <rect x="440.0" y="86" width="240" height="61" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">USB–JTAG adapter</text>
+  <text x="454" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Onboard Digilent JTAG transport</text>
+  <text x="410.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
+  <rect x="440.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">FPGA JTAG TAP</text>
+  <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">7-series BSCANE2</text>
+  <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
+  <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER1</text>
+  <rect x="385" y="355" width="350" height="74" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="399" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
+  <text x="399" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Post-synthesis insertion by Vivado</text>
+  <rect x="66" y="483" width="257" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="80" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA0 · slot 0</text>
+  <text x="80" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">100 MHz · 1024 samples</text>
+  <text x="80" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Armed level drives armed_flag</text>
+  <rect x="437" y="483" width="246" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="451" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA1 · slot 1</text>
+  <text x="451" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">62.5 MHz · 512 samples</text>
+  <text x="451" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Trigger output starts ELA0</text>
+  <rect x="798" y="483" width="256" height="105" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="812" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO · slot 2</text>
+  <text x="812" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Host writes ctrl</text>
+  <text x="812" y="549" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">ctrl is registered as ctrl_q</text>
+  <rect x="66" y="638" width="257" height="92" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="80" y="664" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Primary-domain probes</text>
+  <text x="80" y="686" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">count, lfsr, tick, u_gen/triple</text>
+  <text x="80" y="704" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Registered ctrl_q</text>
+  <rect x="437" y="638" width="246" height="92" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="451" y="664" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Divided-domain probes</text>
+  <text x="451" y="686" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">slow_count and slow_lfsr</text>
+  <rect x="798" y="638" width="256" height="92" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="812" y="664" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO input probes</text>
+  <text x="812" y="686" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">ctrl_q and armed_flag</text>
+  <text x="812" y="704" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Registered switches (sw_q)</text>
+  <text x="380" y="510" fill="#f5c286" font-size="12" font-weight="400" text-anchor="middle">Cross-trigger</text>
+  <text x="655" y="738" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="middle">armed_flag</text>
+  <text x="435" y="604" fill="#f5c286" font-size="12" font-weight="400" text-anchor="middle">tick</text>
+  <text x="62" y="787" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Sample clocks</text>
+  <rect x="62" y="796" width="285" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="76" y="822" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">100 MHz board clock</text>
+  <text x="76" y="844" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Primary probe logic and ELA0</text>
+  <rect x="408" y="796" width="284" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="422" y="822" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">MMCM clock synthesis</text>
+  <text x="422" y="844" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">100 MHz to 62.5 MHz</text>
+  <rect x="753" y="796" width="292" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="767" y="822" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Divided sample clock</text>
+  <text x="767" y="844" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">62.5 MHz domain → ELA1</text>
+</svg>

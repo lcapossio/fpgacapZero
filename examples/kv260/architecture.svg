@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="824" viewBox="0 0 1240 824"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">Kria KV260 reference system</title>
+  <desc id="description">KV260 USB-JTAG access through the MPSoC PL TAP. USER1 reaches the four-slot core manager, USER2 the AXI monitor, USER3 the UART loopback, and USER4 the AXI bridge and test slave. The PS supplies pl_clk0 for the fabric.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="jtag-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="axi-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="signal-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="trigger-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="trigger-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#f5c286"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="823" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <rect x="30" y="168" width="1180" height="631" rx="16" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="48" y="318" width="592" height="373" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="659" y="318" width="533" height="373" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M1102 45 L1129 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M989 45 L1016 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M841 45 L868 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M441 116 L500 116" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M620 147 L620 184" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M620 246 L620 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M344 272 L1101 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="620.0" cy="272" r="3" fill="#bdabff"/>
+  <path d="M344 272 L344 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M752 272 L752 372" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="752" cy="272" r="3" fill="#bdabff"/>
+  <path d="M930 272 L930 372" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="930" cy="272" r="3" fill="#bdabff"/>
+  <path d="M1101 272 L1101 372" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M344 427 L344 459" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M121.5 459 L565.5 459" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="344.0" cy="459" r="3" fill="#bdabff"/>
+  <path d="M121.5 459 L121.5 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M301.5 459 L301.5 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="301.5" cy="459" r="3" fill="#bdabff"/>
+  <path d="M433.5 459 L433.5 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="433.5" cy="459" r="3" fill="#bdabff"/>
+  <path d="M565.5 459 L565.5 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M121.5 599 L121.5 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M301.5 599 L301.5 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M433.5 599 L433.5 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M565.5 599 L565.5 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M180 522 L243 522" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#trigger-arrow)"/>
+  <path d="M752 455 L752 571 L885 571" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#axi-arrow)"/>
+  <circle cx="820" cy="571" r="3" fill="#6ee5d5"/>
+  <path d="M820 571 L820 480 L930 480 L930 455" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M1071 455 L1071 487 L1134 487 L1134 455" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M310 757 L380 757" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M705 757 L776 757" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Kria KV260 reference system</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">kv260_top</text>
+  <text x="1137" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
+  <text x="1024" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4 traffic</text>
+  <text x="876" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Zynq UltraScale+ MPSoC · K26 programmable logic</text>
+  <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Managed debug</text>
+  <text x="773" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Fabric buses</text>
+  <rect x="195.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="209" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
+  <text x="209" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">hw_server / FTDI</text>
+  <rect x="500.0" y="86" width="240" height="61" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="514" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">USB–JTAG adapter</text>
+  <text x="514" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Onboard KV260 carrier FTDI</text>
+  <text x="470.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
+  <rect x="500.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="514" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">MPSoC JTAG chain</text>
+  <text x="514" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">PL TAP + Arm DAP</text>
+  <text x="634" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
+  <rect x="312.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="344" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER1</text>
+  <rect x="720.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="752" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER4</text>
+  <rect x="898.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="930" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER2</text>
+  <rect x="1069.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="1101" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER3</text>
+  <text x="676" y="265" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">PL BSCANE2 USER chains</text>
+  <rect x="171.0" y="355" width="346" height="72" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="185" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
+  <text x="185" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot registers and single-chain burst readback</text>
+  <rect x="63" y="483" width="117" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="77" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO0</text>
+  <text x="77" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 2</text>
+  <rect x="63" y="599" width="117" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="77" y="625" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Status probes</text>
+  <text x="77" y="647" fill="#b9c9dc" font-size="11" font-weight="400" text-anchor="start">Armed + slow ctr</text>
+  <rect x="243" y="483" width="117" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="257" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA0</text>
+  <text x="257" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 0</text>
+  <rect x="243" y="599" width="117" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="257" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">8-bit counter</text>
+  <text x="257" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Raw probe</text>
+  <rect x="375" y="483" width="117" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="389" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA1</text>
+  <text x="389" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 1</text>
+  <rect x="375" y="599" width="117" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="389" y="625" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">16-bit counter</text>
+  <text x="389" y="647" fill="#b9c9dc" font-size="11" font-weight="400" text-anchor="start">Low byte XOR A5</text>
+  <rect x="507" y="483" width="117" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="521" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO1</text>
+  <text x="521" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 3</text>
+  <rect x="507" y="599" width="117" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="521" y="625" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">32-bit counter</text>
+  <text x="521" y="647" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Clock-rate probe</text>
+  <text x="211.5" y="510" fill="#f5c286" font-size="11" font-weight="400" text-anchor="middle">Trigger [4]</text>
+  <rect x="674" y="372" width="156" height="83" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="688" y="398" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">EJTAG-AXI bridge</text>
+  <text x="688" y="420" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Host AXI master</text>
+  <rect x="851" y="372" width="159" height="83" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="865" y="398" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI monitor</text>
+  <text x="865" y="420" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Passive capture</text>
+  <rect x="1031" y="372" width="141" height="83" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="1045" y="398" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG UART</text>
+  <text x="1045" y="420" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">JTAG byte stream</text>
+  <rect x="885" y="529" width="243" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="899" y="555" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI4 test slave</text>
+  <text x="899" y="577" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">32 × 32-bit words</text>
+  <text x="832" y="507" fill="#6ee5d5" font-size="12" font-weight="400" text-anchor="start">Passive tap</text>
+  <text x="764" y="559" fill="#6ee5d5" font-size="13" font-weight="400" text-anchor="start">AXI4</text>
+  <text x="1102" y="508" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="middle">TX → RX loopback</text>
+  <text x="62" y="709" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Clock and reset</text>
+  <rect x="62" y="723" width="248" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="76" y="749" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Processing system</text>
+  <text x="76" y="771" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Boot firmware sets pl_clk0</text>
+  <rect x="380" y="723" width="325" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="394" y="749" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">PL clock and reset</text>
+  <text x="394" y="771" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">pl_clk0 and local power-on reset</text>
+  <rect x="776" y="723" width="397" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="790" y="749" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Fabric clock domain</text>
+  <text x="790" y="771" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">ELA samples, UART and AXI · 200 MHz timing constraint</text>
+</svg>

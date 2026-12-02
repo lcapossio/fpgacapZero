@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="826" viewBox="0 0 1120 826"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">DE25-Nano managed debug</title>
+  <desc id="description">DE25-Nano core-manager variant. Virtual JTAG instance 1 reaches the four managed ELA and EIO slots, including burst readback. Instance 4 independently reaches the EJTAG-AXI bridge and test slave. The two ELAs sample at 50 MHz.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="jtag-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="axi-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="signal-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="trigger-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="trigger-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#f5c286"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1119" height="825" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <rect x="30" y="168" width="1060" height="633" rx="16" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="48" y="318" width="612" height="372" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="679" y="318" width="393" height="372" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M982 45 L1009 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M869 45 L896 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M721 45 L748 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M381 116 L440 116" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 147 L560 184" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 246 L560 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M354 272 L875 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="560.0" cy="272" r="3" fill="#bdabff"/>
+  <path d="M354 272 L354 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M875 272 L875 374" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M354 427 L354 459" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M130 459 L577 459" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="354.0" cy="459" r="3" fill="#bdabff"/>
+  <path d="M130 459 L130 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M279 459 L279 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="279.0" cy="459" r="3" fill="#bdabff"/>
+  <path d="M428 459 L428 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="428.0" cy="459" r="3" fill="#bdabff"/>
+  <path d="M577 459 L577 483" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M130 599 L130 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M279 599 L279 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M428 599 L428 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)" marker-start="url(#signal-back)"/>
+  <path d="M577 599 L577 555" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M875 456 L875 542" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#axi-arrow)"/>
+  <path d="M308 750 L380 750" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">DE25-Nano managed debug</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">de25_nano_manager_top</text>
+  <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
+  <text x="904" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4 traffic</text>
+  <text x="756" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Agilex 5 FPGA</text>
+  <text x="64" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Managed debug and board I/O</text>
+  <text x="695" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">50 MHz AXI4 fabric</text>
+  <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="149" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
+  <text x="149" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">USB-Blaster via quartus_stp</text>
+  <rect x="440.0" y="86" width="240" height="61" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">USB-Blaster III</text>
+  <text x="454" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Onboard Terasic adapter</text>
+  <text x="410.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
+  <rect x="440.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">FPGA JTAG TAP</text>
+  <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">sld_virtual_jtag instances</text>
+  <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
+  <rect x="309.5" y="281" width="89" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="354" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">1 · Manager</text>
+  <rect x="843.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="875" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">4 · AXI</text>
+  <rect x="181.0" y="355" width="346" height="72" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="195" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
+  <text x="195" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot registers and burst readback</text>
+  <rect x="63" y="483" width="134" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="77" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA0</text>
+  <text x="77" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 0 · 50 MHz</text>
+  <rect x="63" y="599" width="134" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="77" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">8-bit counter A</text>
+  <text x="77" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Raw counter</text>
+  <rect x="212" y="483" width="134" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="226" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA1</text>
+  <text x="226" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 1 · 50 MHz</text>
+  <rect x="212" y="599" width="134" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="226" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">8-bit counter B</text>
+  <text x="226" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">XOR 0xA5</text>
+  <rect x="361" y="483" width="134" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="375" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO0</text>
+  <text x="375" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 2</text>
+  <rect x="361" y="599" width="134" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="375" y="625" fill="#f3f7ff" font-size="12" font-weight="600" text-anchor="start">Switches + slow ctr</text>
+  <text x="375" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Drives LEDR[7:0]</text>
+  <rect x="510" y="483" width="134" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="524" y="509" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO1</text>
+  <text x="524" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 3</text>
+  <rect x="510" y="599" width="134" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="524" y="625" fill="#f3f7ff" font-size="12" font-weight="600" text-anchor="start">Keys + counter bits</text>
+  <text x="524" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Output readback</text>
+  <rect x="754" y="374" width="242" height="82" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="768" y="400" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-AXI bridge</text>
+  <text x="768" y="422" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Direct host AXI master</text>
+  <rect x="754" y="542" width="242" height="82" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="768" y="568" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI4 test slave</text>
+  <text x="768" y="590" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">16 × 32-bit words</text>
+  <text x="890" y="501" fill="#6ee5d5" font-size="13" font-weight="400" text-anchor="start">AXI4</text>
+  <text x="62" y="706" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Clock and reset</text>
+  <rect x="62" y="716" width="246" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="76" y="742" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">50 MHz board clock</text>
+  <text x="76" y="764" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">CLOCK1_50 input</text>
+  <rect x="380" y="716" width="365" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="394" y="742" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Sample and AXI domain</text>
+  <text x="394" y="764" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Power-on reset and synchronized debug I/O</text>
+</svg>

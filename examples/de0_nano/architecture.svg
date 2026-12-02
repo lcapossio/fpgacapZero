@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="748" viewBox="0 0 1120 748"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">DE0-Nano reference system</title>
+  <desc id="description">DE0-Nano host access over the onboard USB-Blaster. Virtual JTAG instances 1 and 2 access ELA registers and burst readback, and instance 3 accesses EIO. The 50 MHz domain captures keys and counter data and EIO drives the LEDs.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="jtag-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="axi-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="signal-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="trigger-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="trigger-back" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="0" refY="4.5" orient="auto">
+      <path d="M8 0L0 4.5L8 9Z" fill="#f5c286"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1119" height="747" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <rect x="30" y="168" width="1060" height="555" rx="16" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="48" y="318" width="1024" height="280" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M982 45 L1009 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M834 45 L861 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M381 116 L440 116" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 147 L560 184" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M560 246 L560 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M231 272 L779 272" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="560.0" cy="272" r="3" fill="#bdabff"/>
+  <path d="M231 272 L231 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M362 272 L362 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="362" cy="272" r="3" fill="#bdabff"/>
+  <path d="M779 272 L779 355" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M296 497 L296 441" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M677 497 L677 441" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <path d="M884 441 L884 481 L933 481 L933 497" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#trigger-arrow)"/>
+  <path d="M308 672 L367 672" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">DE0-Nano reference system</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">de0_nano_top</text>
+  <text x="1017" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe / clock</text>
+  <text x="869" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG / slot access</text>
+  <text x="50" y="201" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Cyclone IV E FPGA · EP4CE22</text>
+  <text x="447" y="343" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Fabric debug and board I/O</text>
+  <rect x="135.0" y="86" width="246" height="61" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="149" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fpgacapZero host</text>
+  <text x="149" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">USB-Blaster via quartus_stp</text>
+  <rect x="440.0" y="86" width="240" height="61" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Onboard USB-Blaster</text>
+  <text x="454" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Terasic JTAG cable</text>
+  <text x="410.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
+  <rect x="440.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="454" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">FPGA JTAG TAP</text>
+  <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">sld_virtual_jtag instances</text>
+  <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
+  <rect x="185.0" y="281" width="92" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="231" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">1 · Registers</text>
+  <rect x="327.0" y="281" width="70" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="362" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">2 · Burst</text>
+  <rect x="747.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
+  <text x="779" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">3 · EIO</text>
+  <rect x="153" y="355" width="286" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="167" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
+  <text x="167" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Separate control and data instances</text>
+  <text x="167" y="421" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">10-bit probes · 1024 samples</text>
+  <rect x="638" y="355" width="282" height="86" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="652" y="381" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded I/O</text>
+  <text x="652" y="403" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Input and output registers</text>
+  <text x="652" y="421" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">8-bit inputs and outputs</text>
+  <rect x="153" y="497" width="286" height="86" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="167" y="523" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA sample inputs</text>
+  <text x="167" y="545" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">KEY[1:0] and 8-bit counter</text>
+  <rect x="533" y="497" width="251" height="86" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="547" y="523" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO input probes</text>
+  <text x="547" y="545" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">KEY[1:0] and SW[3:0]</text>
+  <rect x="823" y="497" width="222" height="86" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="837" y="523" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Board LEDs</text>
+  <text x="837" y="545" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">LED[7:0] from EIO out[7:0]</text>
+  <text x="895" y="456" fill="#f5c286" font-size="12" font-weight="400" text-anchor="start">Probe outputs</text>
+  <text x="62" y="625" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Clock and reset</text>
+  <rect x="62" y="638" width="246" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="76" y="664" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">50 MHz board clock</text>
+  <text x="76" y="686" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">CLOCK_50 input</text>
+  <rect x="367" y="638" width="286" height="68" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="381" y="664" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Sample domain and POR</text>
+  <text x="381" y="686" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">ELA and 8-bit probe counter</text>
+</svg>
