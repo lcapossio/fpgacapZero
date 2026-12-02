@@ -145,7 +145,7 @@ localparam int DEPTH                = 64;
         .FBDIV_SEL  (1),
             // NOTE: CLKOUT = 18 MHz (range: 3.125-500 MHz)
         .ODIV_SEL   (32)
-            // NOTE: VCO = 432 MHz (range: 400-1000 MHz)
+            // NOTE: VCO = 576 MHz (range: 400-1000 MHz)
     ) rpll_18mhz_inst (
         .CLKIN      (pad_clk_27Mhz),
         .CLKOUT     (i_jtagclk),
