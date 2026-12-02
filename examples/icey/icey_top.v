@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 `timescale 1ns/1ps
 
-module icey_top #(
-    parameter BAUD_RATE = 115_200
-) (
-    input  wire uart_rx,
-    output wire uart_tx,
+module icey_top (
+    input  wire spi_sck,
+    input  wire spi_cs_n,
+    input  wire spi_mosi,
+    output wire spi_miso,
     input  wire button_n,
     output wire led
 );
-    localparam SAMPLE_HZ = 12_000_000;
     localparam SAMPLE_W = 8;
     localparam DEPTH = 128;
     localparam PTR_W = $clog2(DEPTH);
@@ -19,8 +18,6 @@ module icey_top #(
         .CLKHFPU(1'b1), .CLKHFEN(1'b1), .CLKHF(clk)
     );
 
-    // The UART generates TCK only during a command. Release the adapter and
-    // manager reset on the running clock before the first scan arrives.
     wire reset;
     reset_sync u_por (.clk(clk), .arst(1'b0), .srst(reset));
 
@@ -43,29 +40,25 @@ module icey_top #(
         end
     end
 
-    wire tck, tdi, tdo, capture, shift, update, sel;
-    fcapz_uart_tap #(
-        .CLK_HZ(SAMPLE_HZ), .BAUD_RATE(BAUD_RATE),
-        .NUM_CHAINS(1), .MAX_DR_BITS(49)
-    ) u_tap (
-        .clk(clk), .arst(reset), .uart_rxd(uart_rx), .uart_txd(uart_tx),
-        .tck(tck), .tdi(tdi), .tdo(tdo),
-        .capture(capture), .shift(shift), .update(update), .sel(sel)
-    );
-
     wire reg_clk, reg_rst, reg_wr_en, reg_rd_en;
     wire [15:0] reg_addr;
     wire [31:0] reg_wdata, reg_rdata;
-    jtag_reg_iface u_reg (
-        .arst(reset), .tck(tck), .tdi(tdi), .tdo(tdo), .tdo_next(),
-        .capture(capture), .shift_en(shift), .update(update), .sel(sel),
-        .reg_clk(reg_clk), .reg_rst(reg_rst),
+    wire miso_data, miso_enable;
+
+    // F1/F2 are distinct from W25Q128JV instructions and from the leading
+    // bytes in the Icey SRAM load. The shared MISO stays high-Z until reply.
+    fcapz_spi_reg_iface #(.CMD_READ(8'hF1), .CMD_WRITE(8'hF2)) u_reg (
+        .spi_sck(spi_sck), .spi_cs_n(spi_cs_n), .spi_mosi(spi_mosi),
+        .spi_miso(miso_data), .spi_miso_oe(miso_enable), .reg_clk(reg_clk),
         .reg_wr_en(reg_wr_en), .reg_rd_en(reg_rd_en),
         .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
     );
+    assign spi_miso = miso_enable && !spi_cs_n && !reg_rst ? miso_data : 1'bz;
+    // The opcode and address clocks release reset before any register strobe.
+    reset_sync u_reg_rst (.clk(reg_clk), .arst(reset), .srst(reg_rst));
 
     // Slot 0 is the tiny ELA and slot 1 is EIO. Both use register-window
-    // access through the single virtual chain.
+    // access through the SPI interface.
     wire [1:0] slot_wr_en, slot_rd_en, slot_rst_req;
     wire [31:0] slot_addr;
     wire [63:0] slot_wdata, slot_rdata;

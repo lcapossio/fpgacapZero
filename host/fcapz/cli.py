@@ -241,6 +241,10 @@ def _ir_table_for_tap(tap: str) -> dict[int, int] | None:
 
 
 def _make_transport(args: argparse.Namespace):
+    if args.backend == "icey-spi":
+        from .icey_spi import IceySpiTransport
+
+        return IceySpiTransport(args.spi_url or IceySpiTransport.DEFAULT_URL)
     if args.backend == "serial":
         # Byte-stream virtual TAP (rtl/fcapz_uart_tap.v): a serial port in place
         # of a probe daemon, so no host/port/tap and no IR table -- chains are
@@ -308,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--backend",
-        choices=["openocd", "hw_server", "usb_blaster", "ftdi", "serial"],
+        choices=["openocd", "hw_server", "usb_blaster", "ftdi", "serial", "icey-spi"],
         default="hw_server",
         help="Transport to use (serial is the byte-stream TAP bridge, not a JTAG probe)",
     )
@@ -363,6 +367,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PORT",
         help="serial only: port of the TAP bridge, e.g. COM5 or /dev/ttyACM0",
+    )
+    p.add_argument(
+        "--spi-url",
+        metavar="URL",
+        help="icey-spi only: FTDI device URL (default: ftdi://ftdi:2232h/1)",
     )
     p.add_argument(
         "--baud",
@@ -1708,6 +1717,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "broker":
         return _run_broker_admin(args)
     if _use_broker(args):
+        if args.backend == "icey-spi":
+            return _refuse_broker(args)
         return _run_via_broker(args)
 
     transport = _make_transport(args)

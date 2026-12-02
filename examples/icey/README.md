@@ -1,8 +1,22 @@
 # Icey rev‑1 ELA and EIO demo
 
-Use Icey’s programming USB‑C port to load the demo and debug it. The FT2232H’s
-channel A loads FPGA SRAM. Channel B carries the fpgacapZero serial TAP at
-115200 baud, 8N1. Both debug cores share virtual chain 1.
+Use Icey’s programming USB‑C port (`USB2`) for both SRAM loading and debug.
+Both use FT2232H channel A and the same four SPI traces. After loading, fcapz
+uses SPI mode 0 at 1 MHz. The debug cores share logical chain 1.
+
+| SPI signal | FT2232H channel A | FPGA pin |
+| --- | --- | --- |
+| SCK | ADBUS0 | 15 |
+| MOSI | ADBUS1 | 17 |
+| MISO | ADBUS2 | 14 |
+| CS# | ADBUS3 | 16 |
+
+The onboard W25Q128JV flash shares CS# and MISO. On connect, fcapz checks CDONE
+with the FTDI pins set to inputs before driving SPI. It then checks the flash
+ID, puts the flash into deep power-down, and verifies that it
+releases MISO before attempting a debug read. The FPGA drives MISO only during
+a debug read reply. Closing the session wakes the flash. This sequence uses no
+flash erase or program commands. [Icey wiring](https://github.com/darshg321/Icey/blob/1a545b1980492242ea84fb85fbb3549ea370b5a1/firmware/README.md#board-notes-from-bring-up) · [W25Q128JV datasheet](https://www.mouser.com/catalog/specsheets/Winbond-Electronics-Corporation_W25Q128JV_Series.pdf#page=45)
 
 | Slot | Core | Signals |
 | --- | --- | --- |
@@ -21,15 +35,15 @@ on `PATH`. The corresponding YoWASP commands also work.
 
 ```sh
 python examples/icey/build.py
-python -m pip install -e '.[serial]'
+python -m pip install -e '.[spi]'
 ```
 
 The build writes `examples/icey/out/icey.bin` and leaves the synthesis and
 timing reports in the same directory. The design uses the UP5K-SG48's internal
-12 MHz oscillator and four pins from the rev‑1 constraints. [Icey rev‑1 pinout](https://github.com/darshg321/Icey/blob/1a545b1980492242ea84fb85fbb3549ea370b5a1/firmware/icey.pcf)
+12 MHz oscillator and the rev‑1 SPI, SW2, and LED1 pins. [Icey rev‑1 pinout](https://github.com/darshg321/Icey/blob/1a545b1980492242ea84fb85fbb3549ea370b5a1/firmware/icey.pcf)
 
-The routed demo with the tiny ELA uses 1,575 of 5,280 logic cells, one block
-RAM, and six of eight global buffers. Both routed clocks meet the 12 MHz target.
+The routed demo with the tiny ELA uses 1,062 of 5,280 logic cells, one block
+RAM, and six of eight global buffers. The sample clock meets the 12 MHz target.
 
 Plug into Icey's programming port (`USB2`). With the upstream Icey repository
 cloned at `../Icey`, set up its Python programmer and USB permissions, then load
@@ -46,16 +60,16 @@ flash boot wiring prevents loading this image at power-up. [Icey rev‑1 program
 
 ## Read SW2, drive LED1, and capture a waveform
 
-Run `fcapz list-ports` and use the FT2232H **channel B** port. It is often
-`/dev/ttyUSB1` on Linux and a `COM` port on Windows. The example uses a POSIX
-shell. In PowerShell, set `$port = 'COM7'` with your board's port and put the
-last command on one line.
+Once the programmer has exited, use the `icey-spi` backend. It opens the FTDI
+device through PyFtdi and libusb. On Windows, channel A needs a libusb-compatible
+driver binding. With multiple FT2232H devices, use `--spi-url` to select the
+same channel A URL you supplied to `iceyprog.py`. In PowerShell, put the last
+command on one line.
 
 ```sh
-port=/dev/ttyUSB1
-fcapz --backend serial --serial-port "$port" --baud 115200 discover --chains 1 --no-bridges
-fcapz --backend serial --serial-port "$port" --baud 115200 eio-write --chain 1 --instance 1 0x1
-fcapz --backend serial --serial-port "$port" --baud 115200 eio-read --chain 1 --instance 1
+fcapz --backend icey-spi --no-broker discover --chains 1 --no-bridges
+fcapz --backend icey-spi --no-broker eio-write --chain 1 --instance 1 0x1
+fcapz --backend icey-spi --no-broker eio-read --chain 1 --instance 1
 ```
 
 Discovery reports the two managed slots. The write turns on LED1. With SW2
@@ -64,7 +78,7 @@ Writing `0x3` leaves LED1 on and pauses the counter. Write `0x1` again to resume
 before running the capture.
 
 ```sh
-fcapz --backend serial --serial-port "$port" --baud 115200 --chain 1 --ela-instance 0 capture \
+fcapz --backend icey-spi --no-broker --chain 1 --ela-instance 0 capture \
   --trigger-mask 0x1f --trigger-value 0x1f --pretrigger 8 --posttrigger 16 \
   --probe-file examples/icey/icey.prob --format vcd --out examples/icey/out/icey.vcd
 ```
@@ -76,5 +90,6 @@ Open `icey.vcd` in a waveform viewer. The 25 samples show the counter reaching
 ## Verify without a board
 
 With Icarus Verilog and pytest installed, run `python -m pytest tests/test_icey_demo.py`.
-The test drives the RTL UART pins through the production serial backend and CLI,
-checks the first register read after reset, and verifies EIO and ELA readback.
+The test drives the RTL SPI pins through the production backend and CLI. It
+models the shared flash, checks that it releases MISO during debug, and verifies
+EIO and ELA readback across the physical RAM boundary.

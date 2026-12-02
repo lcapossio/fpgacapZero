@@ -1,5 +1,7 @@
 # Icey rev 1, iCE40UP5K-SG48. Source: upstream firmware/icey.pcf.
 set_io button_n 6   # SW2, active low with board pull-up
 set_io led      9   # LED1, active high
-set_io uart_rx  46  # FT2232H channel B to FPGA (PROG_TX)
-set_io uart_tx  47  # FPGA to FT2232H channel B (PROG_RX)
+set_io spi_sck  15  # FT2232H channel A clock
+set_io -pullup yes spi_cs_n 16  # ADBUS3, shared with flash
+set_io spi_mosi 17  # ADBUS1
+set_io -pullup yes spi_miso 14  # ADBUS2, shared with flash DO

@@ -140,7 +140,7 @@ Then connect through one of these transports:
 | **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
 
 The [Icey rev-1 demo](examples/icey/README.md) provides ELA and EIO on the iCE40UP5K
-over the board's built-in USB UART.
+over the board's built-in USB-to-SPI programming connection.
 
 A few details:
 
