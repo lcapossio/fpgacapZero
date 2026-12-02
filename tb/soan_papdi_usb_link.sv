@@ -42,6 +42,56 @@ module soan_papdi_usb_link;
     reg [6:0] address = 0;
     reg [15:0] datain_toggle = 0, dataout_toggle = 0;
 
+    task automatic expect_control_in(input [3:0] expected_pid, input [63:0] expected,
+                                     input integer expected_bytes, input bit ack);
+        reg [3:0] pid, endpoint;
+        reg [6:0] packet_address;
+        reg [10:0] frame;
+        reg [8*MAX_BYTES-1:0] data;
+        reg [63:0] payload;
+        integer bytes;
+        token_tx(PID_IN, address, ENDP_CTRL, 8, `BIT_TIME);
+        packet_rx(pid, packet_address, endpoint, frame, data, bytes, `BIT_TIME, 6);
+        payload = data >> (8*(MAX_BYTES-bytes));
+        if (pid !== expected_pid || bytes != expected_bytes ||
+            (bytes != 0 && payload !== expected))
+            $fatal(1, "EP0 IN: expected PID %h and %0d bytes (%h), got PID %h and %0d bytes (%h)",
+                   expected_pid, expected_bytes, expected, pid, bytes, payload);
+        #`BIT_TIME;
+        if (ack)
+            handshake_tx(PID_ACK, 8, `BIT_TIME);
+        #(3*`BIT_TIME);
+    endtask
+
+    task automatic finish_control_read;
+        reg [3:0] pid;
+        token_tx(PID_OUT, address, ENDP_CTRL, 8, `BIT_TIME);
+        zlp_tx(PID_DATA1, 8, `BIT_TIME);
+        handshake_rx(pid, `BIT_TIME, 6);
+        if (pid !== PID_ACK)
+            $fatal(1, "EP0 OUT status: expected ACK, got PID %h", pid);
+        #`BIT_TIME;
+    endtask
+
+    task automatic check_control_retries;
+        reg [15:0] in_toggle, out_toggle;
+        test_setup_transaction(address, 8'h80, STD_REQ_GET_DESCRIPTOR, 16'h0100, 0, 18,
+                               in_toggle, out_toggle);
+        expect_control_in(PID_DATA1, 64'h12_01_00_02_02_02_00_08, 8, 0);
+        expect_control_in(PID_DATA1, 64'h12_01_00_02_02_02_00_08, 8, 1);
+        expect_control_in(PID_DATA0, 64'h00_00_00_00_10_01_00_00, 8, 0);
+        expect_control_in(PID_DATA0, 64'h00_00_00_00_10_01_00_00, 8, 1);
+        expect_control_in(PID_DATA1, 64'h00_01, 2, 0);
+        expect_control_in(PID_DATA1, 64'h00_01, 2, 1);
+        finish_control_read();
+
+        test_setup_transaction(address, 8'hA1, ACM_REQ_GET_LINE_CODING, 0, 0, 7,
+                               in_toggle, out_toggle);
+        expect_control_in(PID_DATA1, {8'b0, DEFAULT_CODING}, 7, 0);
+        expect_control_in(PID_DATA1, {8'b0, DEFAULT_CODING}, 7, 1);
+        finish_control_read();
+    endtask
+
     task automatic read_line_coding(input [55:0] expected);
         test_setup_in(address, 8'hA1, ACM_REQ_GET_LINE_CODING, 0, 0, 7,
                       expected, 7, PID_ACK, NO_ZLP);
@@ -74,6 +124,9 @@ module soan_papdi_usb_link;
         test_set_address(7'd3, address);
         test_set_configuration(address);
 
+        $display("EP0 retries without ACK");
+        check_control_retries();
+
         $display("CDC line coding");
         read_line_coding(DEFAULT_CODING);
         test_setup_out(address, 8'h21, ACM_REQ_SET_LINE_CODING, 0, 0, 7,
@@ -103,6 +156,8 @@ module soan_papdi_usb_link;
         test_set_address(7'd3, address);
         test_set_configuration(address);
         read_line_coding(DEFAULT_CODING);
+        if (errors != 0 || warnings != 0)
+            $fatal(1, "USB decoder reported %0d errors and %0d warnings", errors, warnings);
         $display("Soan Papdi CDC session and line coding passed");
         $finish;
     end

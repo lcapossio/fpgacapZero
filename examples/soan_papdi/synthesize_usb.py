@@ -17,7 +17,11 @@ TOP = "soan_papdi_usb_synplify_top"
 DESIGN = "soan_papdi_usb"
 BOARD_PINS = {"clk": 35, "a0": 6, "d0": 31}
 USB_PORTS = {"usb_dp", "usb_dn", "usb_pullup"}
-TARGET_MHZ = {"clk_app": 12.0, "clk_usb": 48.0}
+TARGET_MHZ = {"clk_app": 12.0, "clk_usb": 48.0, "clk_tap": 6.0}
+CLOCK_CROSSINGS = (
+    ("clk_app", "clk_usb"), ("clk_usb", "clk_app"),
+    ("clk_app", "clk_tap"), ("clk_tap", "clk_app"),
+)
 
 
 def check_pin_map(pcf_text):
@@ -73,6 +77,26 @@ def timing_violations(report):
         f"{name} reached {frequency:g} MHz against {target:g} MHz"
         for name, (frequency, target) in clocks.items() if frequency < target
     ]
+    # Each row has a constraint and slack value for each launch/capture
+    # edge pair. An untimed pair reports N/A or False path in both columns.
+    relationships = {}
+    header = re.search(r"Launch Clock[ \t]+Capture Clock[ \t]+Constraint\(R-R\)", contents)
+    summary = contents[header.end():] if header else ""
+    summary = summary.partition("End of Clock Relationship Summary")[0]
+    for row in summary.splitlines():
+        fields = re.split(r" {2,}|\t+", row.strip())
+        pair = tuple(fields[:2])
+        if pair in CLOCK_CROSSINGS:
+            relationships[pair] = [
+                int(slack) for constraint, slack in zip(fields[2::2], fields[3::2])
+                if re.fullmatch(r"-?\d+", constraint) and re.fullmatch(r"-?\d+", slack)
+            ]
+    for launch, capture in CLOCK_CROSSINGS:
+        slacks = relationships.get((launch, capture))
+        if not slacks:
+            raise SystemExit(f"Timing report lacks a timed {launch} to {capture} crossing: {report}")
+        if min(slacks) < 0:
+            violations.append(f"{launch} to {capture} has {min(slacks)} ps slack")
     if re.search(r"(?mi)^\s*Path slack\s*:\s*-\s*\d", contents):
         violations.append("the report contains negative path slack")
     return violations

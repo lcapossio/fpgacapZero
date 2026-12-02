@@ -103,12 +103,11 @@ reads the upstream setup and hold constraints with the 48 MHz USB and
 12 MHz application clocks. The iCEcube2 backend consumes the forwarded
 `.scf` beside the EDIF and uses its multicycle exceptions for setup analysis.
 The script prints the paths to the generated `soan_papdi_usb.bin` and
-post-route timing report. It requires the 12 MHz and 48 MHz clock results
-and stops before publishing on a reported timing violation. Pass
-`--timing-allow-fail` to publish a diagnostic bitstream with reported
-violations. Check setup and hold timing before using the image.
-Timing coverage for the USB-to-application clock crossings and the
-generated TAP clock still needs verification.
+post-route timing report. It requires results for the 12 MHz application,
+48 MHz USB, and 6 MHz TAP clocks, with timed crossings between the
+application clock and both other clocks. Pass `--timing-allow-fail` to
+publish a diagnostic bitstream with reported violations. Review setup and
+hold timing before programming the board.
 [Upstream timing constraints](https://github.com/ulixxe/usb_cdc/blob/6798bf42d43be81368d4e5e2c26b262b41e9fb6a/examples/common/synplifypro/usb_cdc.sdc)
 · [iCEcube2 multicycle timing](https://www.latticesemi.com/api/document/download?id=44573#page=9)
 
@@ -174,7 +173,8 @@ The tests use the actual CLI and serial transport against the demo's simulated
 UART pins. The first register read after reset runs at 115200 baud. Discovery,
 A0 and D0, pause and resume, and ELA sample ordering use an accelerated UART
 rate. The USB test drives simulated D+ and D− pins to verify line-coding
-readback and queue resets. The build tests cover routing and packing failures.
+readback, control IN retransmissions, and queue resets. Decoder warnings
+fail the simulation. The build tests cover timing, routing, and packing failures.
 
 The board's DFU upload and live I/O still need physical verification. To run
 the hardware smoke test after programming, set `FPGACAP_SOAN_PAPDI_PORT` to your

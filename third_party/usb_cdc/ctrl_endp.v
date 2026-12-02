@@ -427,6 +427,7 @@ module ctrl_endp
 
    reg [2:0]              state_q, state_d;
    reg [BC_WIDTH-1:0]     byte_cnt_q, byte_cnt_d;
+   reg [BC_WIDTH-1:0]     in_acked_cnt_q;
    reg [BC_WIDTH-1:0]     max_length_q, max_length_d;
    reg                    in_dir_q, in_dir_d;
    reg                    class_q, class_d;
@@ -510,6 +511,7 @@ module ctrl_endp
       if (~rstn) begin
          state_q <= ST_IDLE;
          byte_cnt_q <= 'd0;
+         in_acked_cnt_q <= 'd0;
          max_length_q <= 'd0;
          in_dir_q <= 1'b0;
          class_q <= 1'b0;
@@ -531,6 +533,7 @@ module ctrl_endp
                     state_q <= ST_IDLE;
                end else if (out_ready_i & setup_i) begin
                   state_q <= ST_SETUP;
+                  in_acked_cnt_q <= 'd0;
                end else if ((in_ready_i == 1'b1 &&
                              ((state_q == ST_SETUP) ||
                               (state_q == ST_OUT_DATA && in_req_i == 1'b0) ||
@@ -546,6 +549,8 @@ module ctrl_endp
                end else begin
                   state_q <= state_d;
                   byte_cnt_q <= byte_cnt_d;
+                  if (state_q == ST_IN_DATA && in_ready_i && in_data_ack_i)
+                    in_acked_cnt_q <= byte_cnt_q;
                   max_length_q <= max_length_d;
                   in_dir_q <= in_dir_d;
                   class_q <= class_d;
@@ -566,7 +571,7 @@ module ctrl_endp
 
    always @(/*AS*/addr_q or addr_qq or byte_cnt_q or class_q
             or dev_state_q or dev_state_qq or endp_q or in_data_ack_i
-            or in_dir_q or in_endp_q or in_req_i or in_toggle_endps
+            or in_acked_cnt_q or in_dir_q or in_endp_q or in_req_i or in_toggle_endps
             or max_length_q or out_data_i or out_toggle_endps
             or out_valid_i or rec_q or req_q or state_q
             or string_index_q or line_coding or line_coding_request or line_channel_q) begin
@@ -924,7 +929,8 @@ module ctrl_endp
            end
         end
         ST_IN_DATA : begin
-           byte_cnt_d = byte_cnt_q;
+           // A new IN token retries the last packet until an ACK commits it.
+           byte_cnt_d = in_req_i ? in_acked_cnt_q : byte_cnt_q;
            if (byte_cnt_q == max_length_q ||
                (byte_cnt_q == 'h12 && req_q == REQ_GET_DESCRIPTOR_DEVICE) ||
                (byte_cnt_q == CDL[BC_WIDTH-1:0] && req_q == REQ_GET_DESCRIPTOR_CONFIGURATION) ||

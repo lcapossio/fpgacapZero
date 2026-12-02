@@ -66,14 +66,16 @@ def test_usb_build_only_publishes_successful_pack(tmp_path, monkeypatch, failure
     assert not list(image.parent.glob("build-*"))
 
 
-@pytest.mark.parametrize("frequency,allow_failure,expected_error", [
-    ("51.15", False, None),
-    ("23.98", True, None),
-    ("23.98", False, "Post-route timing failed"),
-    ("N/A", True, "Timing report lacks the 48 MHz"),
+@pytest.mark.parametrize("frequency,crossing,allow_failure,expected_error", [
+    ("51.15", "20830     300", False, None),
+    ("23.98", "20830     300", True, None),
+    ("23.98", "20830     300", False, "Post-route timing failed"),
+    ("N/A", "20830     300", True, "Timing report lacks the 48 MHz"),
+    ("51.15", "False path     False path", True, "lacks a timed clk_app to clk_usb crossing"),
+    ("51.15", "20830     -300", False, "clk_app to clk_usb has -300 ps slack"),
 ])
-def test_icecube2_bitstream_publication(tmp_path, monkeypatch, frequency, allow_failure,
-                                      expected_error):
+def test_icecube2_bitstream_publication(tmp_path, monkeypatch, frequency, crossing,
+                                      allow_failure, expected_error):
     monkeypatch.syspath_prepend(str(BUILD.parent))
     flow = runpy.run_path(str(BUILD.with_name("synthesize_usb.py")))
     top = flow["TOP"]
@@ -91,7 +93,14 @@ def test_icecube2_bitstream_publication(tmp_path, monkeypatch, frequency, allow_
     )
     report.write_text(
         "Clock: clk_app | Frequency: 80.84 MHz | Target: 12.00 MHz |\n"
-        f"Clock: clk_usb | Frequency: {frequency} MHz | Target: 48.01 MHz |\n",
+        f"Clock: clk_usb | Frequency: {frequency} MHz | Target: 48.01 MHz |\n"
+        "Clock: clk_tap | Frequency: 16.82 MHz | Target: 6.00 MHz |\n"
+        "Launch Clock   Capture Clock   Constraint(R-R)   Slack(R-R)\n"
+        f"clk_app      clk_usb      {crossing}\n"
+        "clk_usb      clk_app      20830       300\n"
+        "clk_app      clk_tap      83330       1200\n"
+        "clk_tap      clk_app      83330       1000\n"
+        "End of Clock Relationship Summary\n",
         encoding="ascii",
     )
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
