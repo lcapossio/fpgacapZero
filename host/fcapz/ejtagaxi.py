@@ -907,9 +907,9 @@ class AxiAnalyzerTransport(Transport):
     bridge has the streaming read (FEATURES[24], ``STREAM_EN=1``). Without a
     burst engine it falls back to one AXI read per word.
 
-    For a split-port ELA, set ``sample_base`` to the start of the sample
-    aperture. Register operations use ``base`` and single-beat accesses;
-    sample and timestamp reads use the same window offsets at ``sample_base``.
+    For a split-port ELA, set ``sample_base`` to the 64 KiB-aligned start of
+    the sample aperture. Register operations use ``base`` and single-beat
+    accesses. Capture readback uses the same window offsets at ``sample_base``.
 
     Lifecycle mirrors :class:`~fcapz.analyzer.Analyzer`/:class:`EioController`:
     ``connect`` opens, ``close`` closes. Pass ``owns_controller=False`` to share
@@ -931,8 +931,8 @@ class AxiAnalyzerTransport(Transport):
             raise ValueError(f"base must be >= 0, got {base}")
         self.axi = axi
         self.base = int(base)
-        if sample_base is not None and (sample_base < 0 or sample_base % 0x1000):
-            raise ValueError("sample_base must be a nonnegative 4 KiB-aligned address")
+        if sample_base is not None and (sample_base < 0 or sample_base % REG_ADDR_SPACE_END):
+            raise ValueError("sample_base must be a nonnegative 64 KiB-aligned address")
         self.sample_base = int(sample_base) if sample_base is not None else None
         self._owns_controller = bool(owns_controller)
 

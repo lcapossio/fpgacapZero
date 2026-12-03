@@ -230,13 +230,19 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
         self.assertEqual(ctrl.ops, [])
         self.assertEqual(t.read_block(0xFFF4, 1), [0x4C4B0001])
 
+    def test_split_sample_base_requires_nonnegative_64_kib_alignment(self):
+        for sample_base in (-0x10000, 0x24000):
+            with self.subTest(sample_base=sample_base):
+                with self.assertRaisesRegex(ValueError, "nonnegative 64 KiB-aligned"):
+                    AxiAnalyzerTransport(RecordingAxiController(), sample_base=sample_base)
+
     def test_split_sample_aperture_keeps_control_on_single_beats(self):
         ctrl = BurstAxiController()
-        t = AxiAnalyzerTransport(ctrl, base=0x4000, sample_base=0x8000)
-        ctrl.mem.update({0x4000: 0x4C41, 0x4004: 2, 0x8100: 7, 0x8104: 8})
+        t = AxiAnalyzerTransport(ctrl, base=0x10000, sample_base=0x20000)
+        ctrl.mem.update({0x10000: 0x4C41, 0x10004: 2, 0x20100: 7, 0x20104: 8})
         self.assertEqual(t.read_block(0, 2), [0x4C41, 2])
         self.assertEqual(t.read_window_block(0x0100, 2), [7, 8])
-        self.assertEqual(ctrl.ops, [("r", 0x4000), ("r", 0x4004), ("burst", 0x8100, 2)])
+        self.assertEqual(ctrl.ops, [("r", 0x10000), ("r", 0x10004), ("burst", 0x20100, 2)])
 
 
 class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
@@ -331,25 +337,32 @@ class AnalyzerOverAxiTest(unittest.TestCase):
         self.assertEqual(got, expected)
 
     def test_capture_reads_from_split_sample_aperture(self):
-        sample_base = 0x24000
+        sample_base = 0x20000
         timestamp_base = 0x140  # 16 one-word sample slots above DATA_BASE
+        rle_ctrl = 0x00A8
+        run_lengths = [3, 1, 6]
 
         class SplitAxiEla(BurstFakeAxiEla):
             def axi_read(self, abs_addr: int) -> int:
                 if sample_base <= abs_addr < sample_base + 0x10000:
                     offset = abs_addr - sample_base
                     assert offset >= self.DATA_BASE
+                    if offset >= timestamp_base and self.regs.get(rle_ctrl, 0) & 2:
+                        return run_lengths[(offset - timestamp_base) // 4] - 1
                     return self.regs.get(offset, 0)
                 if self.base + self.DATA_BASE <= abs_addr < self.base + 0x10000:
                     return 0  # DATA and timestamps are absent on the control port
                 return super().axi_read(abs_addr)
 
-        ela = SplitAxiEla(self.BASE)
+        # Model a split ELA with RLE support to exercise the host fallback.
+        control_base = 0x10000
+        ela = SplitAxiEla(control_base)
         ela.regs[0x00C4] = 16  # TIMESTAMP_W
-        analyzer = Analyzer(AxiAnalyzerTransport(ela, self.BASE, sample_base=sample_base))
+        ela.regs[0x00CC] = 8   # RLE_W
+        analyzer = Analyzer(AxiAnalyzerTransport(ela, control_base, sample_base=sample_base))
         analyzer.connect()
         analyzer.configure(CaptureConfig(
-            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16, rle=True,
             trigger=TriggerConfig(mode="value_match", value=0x20, mask=0xFF),
         ))
         analyzer.arm()
@@ -360,6 +373,8 @@ class AnalyzerOverAxiTest(unittest.TestCase):
         capture = analyzer.capture()
         self.assertEqual(capture.samples, [0x1F, 0x20, 0x21])
         self.assertEqual(capture.timestamps, timestamps)
+        self.assertEqual(capture.run_lengths, run_lengths)
+        self.assertEqual(ela.regs[rle_ctrl], 1)
 
     def test_sample_readback_rejects_a_core_with_no_window(self):
         ela = FakeAxiEla(self.BASE)

@@ -3256,9 +3256,9 @@ than one burst uses `EjtagAxiController.stream_read` instead when the
 bridge has the streaming read (FEATURES[24], `STREAM_EN=1`). Without a
 burst engine it falls back to one AXI read per word.
 
-For a split-port ELA, set `sample_base` to the start of the sample
-aperture. Register operations use `base` and single-beat accesses;
-sample and timestamp reads use the same window offsets at `sample_base`.
+For a split-port ELA, set `sample_base` to the 64 KiB-aligned start of
+the sample aperture. Register operations use `base` and single-beat
+accesses. Capture readback uses the same window offsets at `sample_base`.
 
 Lifecycle mirrors `fcapz.analyzer.Analyzer`/`EioController`:
 `connect` opens, `close` closes. Pass `owns_controller=False` to share

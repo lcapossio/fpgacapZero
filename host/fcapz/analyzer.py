@@ -1639,11 +1639,9 @@ class Analyzer:
         self.transport.write_reg(
             _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
         )
+        window_read = self.transport.read_window_block
         try:
-            raw = self._read_window(
-                base, total * words_per, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(base, total * words_per, window_read, window_read)
         finally:
             self.transport.write_reg(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE)
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]
