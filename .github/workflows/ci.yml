@@ -176,6 +176,8 @@ jobs:
         run: |
           iverilog -V 2>&1 | sed -n 1p
           python sim/run_sim.py --lint-only
+      - name: Run the SPI register protocol regression
+        run: python sim/run_sim.py --skip-lint fcapz_spi_reg_iface
 
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:

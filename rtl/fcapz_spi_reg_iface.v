@@ -13,9 +13,10 @@
 //
 // The target runs on reg_clk (SCK), which can stop between clock edges and
 // may run with CS high. Keep CS high at startup and between frames to reset
-// the parser and release MISO asynchronously. Meet reset recovery timing
-// from CS falling to the first SCK edge. During a reply MISO changes on SCK
-// falling edges, leaving a half-cycle to the master's rising-edge sample.
+// the parser and release MISO asynchronously. Meet the reset minimum pulse
+// width and recovery timing, and hold CS low past the final sampled SCK
+// edge for the required hold time. During a reply MISO changes on falling
+// edges, leaving a half-cycle to the master's rising-edge sample.
 // The wrapper supplies the pad and any shared-bus isolation using spi_miso_oe.
 module fcapz_spi_reg_iface #(
     parameter [7:0] CMD_READ = 8'h00,
@@ -24,13 +25,13 @@ module fcapz_spi_reg_iface #(
     input  wire        spi_sck,
     input  wire        spi_cs_n,
     input  wire        spi_mosi,
-    output reg         spi_miso = 1'b0,
-    output reg         spi_miso_oe = 1'b0,
+    output reg         spi_miso,
+    output reg         spi_miso_oe,
     output wire        reg_clk,
     output wire        reg_wr_en,
     output wire        reg_rd_en,
-    output reg  [15:0] reg_addr = 16'b0,
-    output reg  [31:0] reg_wdata = 32'b0,
+    output reg  [15:0] reg_addr,
+    output reg  [31:0] reg_wdata,
     input  wire [31:0] reg_rdata
 );
     generate
@@ -39,14 +40,27 @@ module fcapz_spi_reg_iface #(
         end
     endgenerate
 
-    reg [2:0] bit_index = 3'b0;
-    reg [3:0] byte_index = 4'b0;
-    reg [6:0] rx_shift = 7'b0;
-    reg [31:0] tx_shift = 32'b0;
-    reg read_cmd = 1'b0;
-    reg write_cmd = 1'b0;
+    reg [2:0] bit_index;
+    reg [3:0] byte_index;
+    reg [6:0] rx_shift;
+    reg [31:0] tx_shift;
+    reg read_cmd;
+    reg write_cmd;
     wire [7:0] rx_byte = {rx_shift, spi_mosi};
     wire replying = read_cmd && byte_index >= 4 && byte_index < 8;
+
+    initial begin
+        bit_index = 0;
+        byte_index = 0;
+        rx_shift = 0;
+        tx_shift = 0;
+        read_cmd = 0;
+        write_cmd = 0;
+        reg_addr = 0;
+        reg_wdata = 0;
+        spi_miso = 0;
+        spi_miso_oe = 0;
+    end
 
     assign reg_clk = spi_sck;
     assign reg_rd_en = !spi_cs_n && read_cmd && byte_index == 3 && bit_index == 0;

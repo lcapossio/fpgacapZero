@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 `timescale 1ns/1ps
 
-module fcapz_spi_reg_iface_tb #(
+module fcapz_spi_reg_iface_case #(
     parameter [7:0] READ_OPCODE = 8'h00,
     parameter [7:0] WRITE_OPCODE = 8'h80
+) (
+    output reg done = 1'b0
 );
+    // Differ from the read opcode at bit 7 and from the write opcode at bit 6.
+    localparam [7:0] UNKNOWN_OPCODE = {~READ_OPCODE[7], ~WRITE_OPCODE[6], 6'b0};
     localparam [15:0] READ_ADDR = 16'hFEDC;
     localparam [15:0] WRITE_ADDR = 16'h8123;
     localparam [31:0] READ_DATA = 32'hA569_C73D;
@@ -158,7 +162,7 @@ module fcapz_spi_reg_iface_tb #(
         if (write_count != 2) $fatal(1, "Overlong frame committed more than once");
 
         select_frame(0, 0);
-        shift_byte(8'h37);  // Unknown opcode for both exercised configurations.
+        shift_byte(UNKNOWN_OPCODE);
         repeat (12) begin
             shift_byte(READ_OPCODE);
             shift_byte(WRITE_OPCODE);
@@ -171,7 +175,19 @@ module fcapz_spi_reg_iface_tb #(
         if (read_count != 3 || write_count != 2)
             $fatal(1, "Unexpected access totals: %0d reads, %0d writes", read_count, write_count);
 
-        $display("fcapz_spi_reg_iface_tb PASS");
+        done = 1'b1;
+    end
+endmodule
+
+module fcapz_spi_reg_iface_tb;
+    wire default_done, custom_done;
+    fcapz_spi_reg_iface_case u_default (.done(default_done));
+    fcapz_spi_reg_iface_case #(.READ_OPCODE(8'h37), .WRITE_OPCODE(8'hF2))
+        u_custom (.done(custom_done));
+
+    initial begin
+        wait (default_done && custom_done);
+        $display("fcapz_spi_reg_iface_tb PASS (default and custom opcodes)");
         $finish;
     end
 endmodule

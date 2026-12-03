@@ -332,6 +332,11 @@ TARGETS = (
         sources=(RTL / "fcapz_tap_bridge.v", RTL / "fcapz_uart_tap.v"),
     ),
     LintTarget(
+        name="fcapz_spi_reg_iface",
+        top="fcapz_spi_reg_iface",
+        sources=(RTL / "fcapz_spi_reg_iface.v",),
+    ),
+    LintTarget(
         name="fcapz_ela_uart",
         top="fcapz_ela_uart",
         sources=(

@@ -209,13 +209,17 @@ bytes are big-endian. `CMD_READ` and `CMD_WRITE` must differ.
 | Write (`CMD_WRITE` defaults to `0x80`) | Opcode, 2 address bytes, 4 data bytes, then 1 padding byte | The first rising edge of the padding byte commits the write. Raising CS before that edge discards the incomplete write. |
 
 The target uses SCK as `reg_clk`. It must tolerate pauses and rising edges
-with CS high. Drive CS high at startup and between frames to reset the SPI
-state, and meet reset recovery timing before the first SCK edge. During a
-reply, MISO and its enable update on falling edges, leaving half an SCK period
-for output, board, and host setup delays. Raising CS releases MISO even when
-SCK is stopped. Deselecting after a register strobe leaves that access in
-effect. Extra clocks beyond the first eight bytes are ignored, as are unknown
-opcodes.
+with CS high. Keep CS high at startup and between frames for the adapter's
+asynchronous-reset minimum pulse width. Allow reset recovery from CS falling
+to the first SCK edge. Before raising CS, meet the target's hold time after
+the last sampled edge, including when sending only the first padding bit of
+a write.
+
+During a reply, MISO and its enable update on falling edges, leaving half an
+SCK period for output, board, and host setup delays. Raising CS releases MISO
+even when SCK is stopped. Deselecting after a register strobe leaves that
+access in effect. Extra clocks beyond the first eight bytes are ignored, as
+are unknown opcodes.
 
 Run the standalone protocol regression with
 `python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
