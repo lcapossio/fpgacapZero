@@ -269,6 +269,11 @@ sample reset reset the whole hub: `MGR_ACTIVE`, every EIO output, and the
 register side of every ELA, which made another ELA that had been armed once see
 a phantom arm and re-arm over its capture.
 
+Wrappers that enable `SYNC_SAMPLE_RST`, such as the BRS-100 core-manager
+example, also hold board reset until two sample-clock edges after
+`ela_sample_rst` is released. A slot reset from `MGR_CTRL` always waits for
+sample-clock edges before it releases.
+
 The burst protocol (the JTAG pipe and the manager's burst start) resets on the
 power-up reset, and, when the hub is built with `TLR_RESET_EN=1` (`MGR_CAPS[6]`),
 whenever the TAP passes through Test-Logic-Reset, so a host that restarts in

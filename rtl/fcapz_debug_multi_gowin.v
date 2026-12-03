@@ -62,7 +62,8 @@ module fcapz_debug_multi_gowin #(
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_IN_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
-        {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}}
+        {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
+    parameter SYNC_SAMPLE_RST = 0
 ) (
     // Oversampling clock for GW_JTAG; also the register-bus clock.
     input  wire clk,
@@ -183,7 +184,8 @@ module fcapz_debug_multi_gowin #(
         .ELA_DEFAULT_TRIG_EXTS(ELA_DEFAULT_TRIG_EXTS),
         .ELA_REL_COMPARES(ELA_REL_COMPARES), .ELA_DUAL_COMPARES(ELA_DUAL_COMPARES),
         .ELA_USER1_DATA_ENS(ELA_USER1_DATA_ENS),
-        .EIO_IN_WS(EIO_IN_WS), .EIO_OUT_WS(EIO_OUT_WS)
+        .EIO_IN_WS(EIO_IN_WS), .EIO_OUT_WS(EIO_OUT_WS),
+        .SYNC_SAMPLE_RST(SYNC_SAMPLE_RST)
     ) u_core (
         .ela_sample_clk(ela_sample_clk),
         .ela_sample_rst(ela_sample_rst),

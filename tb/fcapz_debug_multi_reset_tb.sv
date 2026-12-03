@@ -13,7 +13,7 @@ module fcapz_debug_multi_reset_tb;
 
     fcapz_debug_multi_core #(
         .NUM_ELAS(2), .NUM_EIOS(0), .SAMPLE_W(8), .DEPTH(64),
-        .EIO_IN_W(8), .INPUT_PIPE(1), .BURST_EN(0)
+        .EIO_IN_W(8), .INPUT_PIPE(1), .BURST_EN(0), .SYNC_SAMPLE_RST(1)
     ) dut (
         .ela_sample_clk({2{sample_clk}}), .ela_sample_rst(board_rst),
         .ela_probe_in(16'b0), .ela_trigger_in(2'b0), .eio_probe_in(8'b0),
@@ -23,7 +23,7 @@ module fcapz_debug_multi_reset_tb;
         .burst_rd_addr(6'b0), .burst_rd_active(1'b0)
     );
 
-    wire [1:0] sample_rst = {dut.g_elas[1].ela_rst, dut.g_elas[0].ela_rst};
+    wire [1:0] sample_rst = {dut.g_elas[1].ela_reset, dut.g_elas[0].ela_reset};
 
     task automatic tick_sample;
         #5 sample_clk = 1;

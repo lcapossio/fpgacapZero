@@ -114,8 +114,9 @@ tabbypy3 examples/brs_100_gw1nr9/build.py --toolchain oss --nextpnr-source /path
 ```
 
 The launcher extends Apicula's bundled GW1N-9C database with the JTAG
-placement and routing information, then uses Apicula's existing ER1 and ER2
-fuse logic to pack the bitstream. Subsequent builds reuse the generated
+placement and routing information, then uses Apicula's existing JTAG fuse
+logic to pack the bitstream. Both example designs use ER1. Subsequent builds
+with the same nextpnr version and Apicula device data reuse the generated
 database and can omit `--nextpnr-source`. Use `--chipdb` to supply a compatible
 database with native GW_JTAG support.
 

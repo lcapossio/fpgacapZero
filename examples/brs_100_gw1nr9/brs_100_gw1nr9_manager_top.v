@@ -109,7 +109,8 @@ localparam int DEPTH                = 64;
         // Register the trigger comparisons and RAM write command at 60 MHz.
         .INPUT_PIPE     (1),
         .EIO_IN_W       (8),
-        .EIO_OUT_W      (8)
+        .EIO_OUT_W      (8),
+        .SYNC_SAMPLE_RST(1)
     ) u_debug (
         .clk            (i_jtagclk),
             // NOTE: oversamples GW_JTAG; must run well above TCK

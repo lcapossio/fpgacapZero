@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.resources import files
 from pathlib import Path
 
 
@@ -22,6 +24,16 @@ TOPS = {
     "default": "brs_100_gw1nr9_top",
     "manager": "brs_100_gw1nr9_manager_top",
 }
+
+
+def cached_chipdb_path() -> Path:
+    nextpnr_version = subprocess.check_output(
+        ["nextpnr-himbaechel", "--version"], stderr=subprocess.STDOUT,
+    )
+    apicula_db = files("apycula").joinpath(f"{FAMILY}.msgpack.xz")
+    fingerprint = hashlib.sha256(nextpnr_version)
+    fingerprint.update(apicula_db.read_bytes())
+    return OUTPUT / f"chipdb-{FAMILY}-{fingerprint.hexdigest()[:16]}.bin"
 
 
 def generate_chipdb(nextpnr_source: Path, output: Path) -> None:
@@ -112,7 +124,7 @@ def build(
 
     output_dir = OUTPUT / variant
     output_dir.mkdir(parents=True, exist_ok=True)
-    chipdb = chipdb.resolve() if chipdb else OUTPUT / f"chipdb-{FAMILY}.bin"
+    chipdb = chipdb.resolve() if chipdb else cached_chipdb_path()
     if nextpnr_source:
         generate_chipdb(nextpnr_source, chipdb)
     if not chipdb.is_file():
@@ -146,7 +158,7 @@ def build(
             "nextpnr-himbaechel", "--device", DEVICE, "--chipdb", str(chipdb),
             "--vopt", f"family={FAMILY}", "--vopt", f"cst={cst}",
             "--sdc", str(EXAMPLE / "brs_100_gw1nr9_oss_timing.sdc"),
-            "--seed", "3",
+            "--seed", "5" if variant == "manager" else "3",
             "--json", str(synth_json), "--write", str(route_json),
             "--report", str(timing_json),
         ], cwd=ROOT, check=True)
