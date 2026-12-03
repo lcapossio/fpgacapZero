@@ -43,14 +43,8 @@ from .transport import (
 _log = logging.getLogger(__name__)
 
 
-class BuildIdMismatch(Exception):
-    """ADDR_BUILD_ID does not match the sidecar written for this bitstream."""
-
-
-def load_build_id(path: str | Path) -> int:
-    """Read the 32-bit id from a gen_fcapz_build_id.py sidecar."""
-    token = Path(path).read_text(encoding="utf-8").strip().split()[0]
-    return int(token, 0) & 0xFFFFFFFF
+class ProbeLayoutMismatch(ValueError):
+    """The connected analyzer does not match the stamped probe map."""
 
 
 class CaptureNotReady(TimeoutError):
@@ -406,6 +400,9 @@ class CaptureConfig:
                                # trigger, if posttrigger entries have not
                                # ended it first (0 = no clock limit)
 
+    probe_layout_id: int | None = None
+    allow_probe_layout_mismatch: bool = False
+
 
 @dataclass
 class CaptureResult:
@@ -716,22 +713,22 @@ class Analyzer:
             core_id = int(self.transport.read_reg(base_addr | _ADDR_VERSION)) & 0xFFFF
         return core_id in (_ELA_CORE_ID, _EIO_CORE_ID)
 
-    def check_build_id(self, sidecar: str | Path) -> int:
-        """Read ADDR_BUILD_ID and fail when it is not this build's sidecar.
-
-        The sidecar is the text file tools/gen_fcapz_build_id.py writes next
-        to the bitfile (and next to fcapz_build_id.vh). A session calls this
-        after connect, before trusting a capture from that image.
-        """
-        expected = load_build_id(sidecar)
+    def check_probe_layout(self, expected: int, *, allow_mismatch: bool = False) -> int:
+        """Check a stamped map against this ELA, including unstamped hardware."""
+        if type(expected) is not int or not 0 < expected <= 0xFFFFFFFF:
+            raise ValueError("probe layout ID must be a nonzero unsigned 32-bit integer")
         with self._selected():
-            got = int(self.transport.read_reg(_ADDR_BUILD_ID)) & 0xFFFFFFFF
-        if got != expected:
-            raise BuildIdMismatch(
-                f"fcapz build id 0x{got:08X} does not match {sidecar} "
-                f"(0x{expected:08X})"
+            actual = int(self.transport.read_reg(_ADDR_BUILD_ID)) & 0xFFFFFFFF
+        if actual != expected:
+            message = (
+                f"probe map expects layout 0x{expected:08X}, "
+                f"but FPGA reports 0x{actual:08X}"
+                + (" (unstamped)" if actual == 0 else "")
             )
-        return got
+            if not allow_mismatch:
+                raise ProbeLayoutMismatch(message)
+            _log.warning("%s; continuing with the override", message)
+        return actual
 
     def bind_manager_slot(self) -> None:
         """Bind a slot-less analyzer to its manager's first ELA slot.
@@ -1018,6 +1015,11 @@ class Analyzer:
             raise ValueError("post_clocks needs run-length capture (rle=True)")
 
         self._validate_probes(config.probes, config.sample_width)
+        if config.probe_layout_id is not None:
+            self.check_probe_layout(
+                config.probe_layout_id,
+                allow_mismatch=config.allow_probe_layout_mismatch,
+            )
 
         # Writes to a slot held in reset are lost; a reset during them loses
         # some, and a hub reset sends the rest to slot 0.  The slot state

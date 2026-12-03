@@ -5,7 +5,7 @@ from ._version import __version__, _version_tuple
 from .analyzer import (
     ADDR_BUILD_ID,
     Analyzer,
-    BuildIdMismatch,
+    ProbeLayoutMismatch,
     CaptureConfig,
     CaptureResult,
     ProbeSpec,
@@ -13,7 +13,6 @@ from .analyzer import (
     TriggerConfig,
     entry_start_clocks,
     expand_run_lengths,
-    load_build_id,
 )
 from .axi_decode import AxiTransaction, decode_axi, looks_like_axi
 from .axi_monitor import AxiGeometry, AxiMonitor, AxiMonitorError
@@ -57,7 +56,7 @@ __all__ = [
     "_version_tuple",
     "ADDR_BUILD_ID",
     "Analyzer",
-    "BuildIdMismatch",
+    "ProbeLayoutMismatch",
     "CaptureConfig",
     "CaptureResult",
     "ProbeSpec",
@@ -65,7 +64,6 @@ __all__ = [
     "TriggerConfig",
     "entry_start_clocks",
     "expand_run_lengths",
-    "load_build_id",
     "Transport",
     "OpenOcdTransport",
     "XilinxHwServerTransport",

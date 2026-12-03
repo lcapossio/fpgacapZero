@@ -4,7 +4,7 @@
 `timescale 1ns/1ps
 
 // Same header fcapz_ela includes, so this wrapper's BUILD_ID default
-// is the bitstream id.
+// is the probe layout ID.
 `include "fcapz_build_id.vh"
 `ifndef FCAPZ_BUILD_ID
   `define FCAPZ_BUILD_ID 32'h0000_0000

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ class ProbeFile:
     sample_width: int | None = None
     sample_clock_hz: int | None = None
     core: str = "ela"
+    layout_id: int | None = None
 
     def probe_arg(self) -> str:
         """Return CLI-compatible ``name:width:lsb,...`` text."""
@@ -71,12 +73,28 @@ def _parse_probe_entry(entry: Any) -> ProbeSpec:
     return ProbeSpec(name=name, width=width, lsb=lsb)
 
 
+def probe_layout_id(
+    probes: Iterable[ProbeSpec],
+    *,
+    sample_width: int | None,
+    sample_clock_hz: int | None,
+    core: str,
+) -> int:
+    """Fingerprint the capture layout using a versioned, canonical encoding."""
+    entries = sorted((p.lsb, p.width, p.name) for p in probes)
+    data = ["fcapz.probe-layout.v1", core, sample_width, sample_clock_hz, entries]
+    canonical = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+    value = int.from_bytes(hashlib.sha256(canonical.encode("ascii")).digest()[:4], "big")
+    return value or 1
+
+
 def probe_file_dict(
     probes: Iterable[ProbeSpec],
     *,
     sample_width: int | None = None,
     sample_clock_hz: int | None = None,
     core: str = "ela",
+    stamp_layout: bool = False,
 ) -> dict[str, Any]:
     """Build a JSON-serializable ``.prob`` document."""
 
@@ -95,6 +113,11 @@ def probe_file_dict(
         data["sample_width"] = int(sample_width)
     if sample_clock_hz is not None:
         data["sample_clock_hz"] = int(sample_clock_hz)
+    if stamp_layout:
+        data["layout_id"] = probe_layout_id(
+            probe_list, sample_width=sample_width,
+            sample_clock_hz=sample_clock_hz, core=core,
+        )
     return data
 
 
@@ -147,11 +170,23 @@ def load_probe_text(text: str, *, source: str | Path = "<probe file>") -> ProbeF
 
     probes = [_parse_probe_entry(entry) for entry in raw_probes]
     _validate_probe_specs(probes, sample_width=sample_width_i)
+    core = str(data.get("core", "ela"))
+    layout_id = data.get("layout_id")
+    if "layout_id" in data:
+        if type(layout_id) is not int or not 0 < layout_id <= 0xFFFFFFFF:
+            raise ValueError(f"{p}: layout_id must be a nonzero unsigned 32-bit integer")
+        computed = probe_layout_id(
+            probes, sample_width=sample_width_i,
+            sample_clock_hz=sample_clock_hz_i, core=core,
+        )
+        if layout_id != computed:
+            raise ValueError(f"{p}: layout_id does not match the probe map")
     return ProbeFile(
         probes=probes,
         sample_width=sample_width_i,
         sample_clock_hz=sample_clock_hz_i,
-        core=str(data.get("core", "ela")),
+        core=core,
+        layout_id=layout_id,
     )
 
 
@@ -179,6 +214,7 @@ __all__ = [
     "ProbeFile",
     "load_probe_file",
     "probe_file_dict",
+    "probe_layout_id",
     "probes_to_arg",
     "write_probe_file",
 ]
