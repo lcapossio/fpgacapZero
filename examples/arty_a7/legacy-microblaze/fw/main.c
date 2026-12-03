@@ -110,8 +110,8 @@ static int wait_for_irq(uint32_t irq_bit)
     return -1;
 }
 
-static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
-                        uint32_t *samples, capture_result *out)
+static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
+                        uint32_t trig_value, uint32_t *samples, capture_result *out)
 {
     out->result = 0u;
     out->status = 0u;
@@ -160,12 +160,13 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t trig_value,
         return;
     }
 
-    // Arm with the completion interrupt unmasked. force_idle has cleared the
-    // capture state, so irq_out is low and the source cannot fire spuriously
-    // before the new capture completes.
+    // force_idle has cleared irq_out. Clear any old pending bit and only
+    // unmask the source when the host is running the normal IRQ test.
     g_irq_flags &= ~irq_bit;
     fcapz_intc_ack(INTC_BASE, irq_bit);
-    fcapz_intc_enable(INTC_BASE, irq_bit);
+    if (!irq_cut) {
+        fcapz_intc_enable(INTC_BASE, irq_bit);
+    }
 
     fcapz_ela_arm(base);
 
@@ -232,6 +233,7 @@ int main(void)
     mb_wr(FCAPZ_MB_READY, 0u);
     mb_wr(FCAPZ_MB_ACK, 0u);
     mb_wr(FCAPZ_MB_IRQ_COUNT, 0u);
+    mb_wr(FCAPZ_MB_IRQ_CUT, 0u);
     for (uint32_t off = FCAPZ_MB_CORE0; off < FCAPZ_MB_CORE1 + 0x10u; off += 4u) {
         mb_wr(off, 0u);
     }
@@ -262,20 +264,21 @@ int main(void)
         }
 
         uint32_t trig = mb_rd(FCAPZ_MB_TRIGVAL);
+        uint32_t cut = mb_rd(FCAPZ_MB_IRQ_CUT);
         capture_result r0, r1;
 
         if (!fcapz_ela_present(ELA_BASE)) {
             r0.caplen = 0u; r0.caplen_raw = 0u; r0.status = 0u;
             r0.result = FCAPZ_MB_ERR_NO_CORE;
         } else {
-            run_capture(ELA_BASE, IRQ_ELA0, trig, samples0, &r0);
+            run_capture(ELA_BASE, IRQ_ELA0, cut, trig, samples0, &r0);
         }
 
         if (!fcapz_ela_present(ELA2_BASE)) {
             r1.caplen = 0u; r1.caplen_raw = 0u; r1.status = 0u;
             r1.result = FCAPZ_MB_ERR_NO_CORE;
         } else {
-            run_capture(ELA2_BASE, IRQ_ELA1, trig, samples1, &r1);
+            run_capture(ELA2_BASE, IRQ_ELA1, cut, trig, samples1, &r1);
         }
 
         publish(FCAPZ_MB_CORE0, FCAPZ_MB_SAMPLES0, &r0, samples0);

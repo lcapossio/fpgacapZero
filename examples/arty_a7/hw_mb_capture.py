@@ -31,13 +31,11 @@ same way: each ELA's irq_out drives a VexRiscv external interrupt line, and the
 firmware's trap handler plays the MicroBlaze ISR.  The default checks apply
 unchanged.
 
---irq-cut is the negative control for that build.  The MicroBlaze host cuts the
-interrupt by clearing the INTC's MER.ME; the VexRiscv's enable is a CPU CSR the
-host cannot reach, so the host sets the mailbox's IRQ_CUT word and the firmware
-leaves its lines masked.  Every capture must then still complete with correct
-samples (STATUS fallback) while reporting ERR_IRQ_TIMEOUT, and IRQ_COUNT must
-NOT advance -- which can only happen if completion really arrives by interrupt.
-The word is cleared again on exit.  (The MicroBlaze firmware ignores IRQ_CUT.)
+--irq-cut is the negative control for either CPU build. The host sets the
+mailbox's IRQ_CUT word and the firmware leaves its completion sources masked.
+Both captures must complete with correct samples through the STATUS fallback
+and report ERR_IRQ_TIMEOUT, with IRQ_COUNT unchanged. The host clears
+IRQ_CUT on exit. Use a MicroBlaze bitstream built with this firmware.
 
 --polled is for firmware with no interrupt path at all, where IRQ_COUNT carries
 polled completions: the check is unchanged, but the claim it supports is
@@ -66,6 +64,7 @@ which would otherwise let a dead length register pass this test.
 Usage (Arty connected, Vivado/xsdb on PATH):
     python examples/arty_a7/hw_mb_capture.py
     python examples/arty_a7/hw_mb_capture.py --iterations 50
+    python examples/arty_a7/hw_mb_capture.py --irq-cut
     python examples/arty_a7/hw_mb_capture.py \
         --bitfile examples/arty_a7/arty_a7_vex_ela_top.bit --irq-cut
 """
@@ -137,7 +136,7 @@ def main() -> int:
                           "completions, so do not report it as evidence of a "
                           "live interrupt path (no current bitstream needs this)")
     how.add_argument("--irq-cut", action="store_true",
-                     help="negative control (VexRiscv build): ask the firmware "
+                     help="negative control: ask the firmware "
                           "to keep its interrupt lines masked, and require every "
                           "capture to complete but report ERR_IRQ_TIMEOUT with "
                           "IRQ_COUNT not advancing")

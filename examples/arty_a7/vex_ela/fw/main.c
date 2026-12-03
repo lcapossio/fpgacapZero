@@ -28,13 +28,10 @@
 //     STATUS and is REPORTED as FCAPZ_MB_ERR_IRQ_TIMEOUT, never hidden -- a
 //     silent fallback would let a broken interrupt path pass for a working one.
 //
-// The NEGATIVE CONTROL is the one thing that differs. The MicroBlaze host cuts
-// the interrupt in hardware by clearing the INTC's MER.ME over JTAG. Here the
-// enable is a CPU CSR the host cannot reach, so the host writes the mailbox's
-// IRQ_CUT word instead and this firmware then never unmasks the lines. The
-// captures must still complete (STATUS says so) while every core reports
-// ERR_IRQ_TIMEOUT -- which can only happen if the wait genuinely depends on the
-// interrupt, since the wait itself never reads STATUS.
+// The negative control uses the same IRQ_CUT mailbox word as MicroBlaze.
+// When it is set, the firmware leaves both completion sources masked.
+// Both captures should complete via the STATUS fallback and report
+// ERR_IRQ_TIMEOUT without advancing IRQ_COUNT.
 //
 // Everything else is the MicroBlaze contract unchanged, including the two
 // properties the example exists to measure:

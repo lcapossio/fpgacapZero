@@ -43,11 +43,9 @@
 // axi_intc provides there is done here by the core's own mask CSR (0xBC0), so
 // the INTC's job needs no bus slave. The lines also drive the status LEDs.
 //
-// The one difference that remains is the NEGATIVE CONTROL. The MicroBlaze host
-// cuts the interrupt by clearing the INTC's MER.ME over JTAG; here the enable
-// lives in a CPU CSR the host cannot reach, so the host asks the firmware, via
-// the mailbox's IRQ_CUT word, to leave the lines masked. The captures then
-// still complete but report ERR_IRQ_TIMEOUT. See vex_ela/fw/main.c.
+// Both firmware examples use the IRQ_CUT mailbox word to leave the
+// interrupt lines masked for the negative control. Captures still
+// complete via the STATUS fallback and report ERR_IRQ_TIMEOUT.
 //
 // Everything the example exists to measure is unchanged. Core 1 is built
 // STARTUP_ARM=1 with DEFAULT_TRIG_EXT=2, so it powers up ARMED and unable to

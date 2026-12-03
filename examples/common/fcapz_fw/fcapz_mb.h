@@ -54,11 +54,8 @@
 // (busy) is the proof that STARTUP_ARM=1 really did leave it armed.
 #define FCAPZ_MB_BOOT_STATUS1 0x1Cu
 
-// Host -> CPU: non-zero asks the firmware to leave its completion interrupt
-// lines MASKED for the next request -- the negative control, for a CPU whose
-// interrupt enable the host cannot reach over the bus. The VexRiscv firmware
-// honours it and clears it at boot; the MicroBlaze firmware ignores it, since
-// its host cuts the interrupt in hardware by clearing the INTC's MER.ME.
+// Host -> CPU: non-zero keeps both completion interrupt sources masked
+// for the next request. Both firmware examples clear this at boot.
 #define FCAPZ_MB_IRQ_CUT   0x40u
 
 // Per-core result blocks (16 bytes each).
