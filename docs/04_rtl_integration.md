@@ -194,6 +194,32 @@ configuration.  Simple USER1 register-readout builds are ~596 LUTs.  See
 sequencer, storage qualification, width/depth scaling, and the
 `arty_a7_top` reference build.
 
+## Using an SPI register bus
+
+[`fcapz_spi_reg_iface.v`](../rtl/fcapz_spi_reg_iface.v) connects an SPI host to
+a fpgacapZero register bus. The wrapper supplies the FPGA I/O buffers and
+uses `spi_miso_oe` to drive the MISO pad during a reply.
+
+Use mode 0, MSB first, and one access per CS assertion. The address and data
+bytes are big-endian. `CMD_READ` and `CMD_WRITE` must differ.
+
+| Operation | SPI request | Register timing |
+| --- | --- | --- |
+| Read (`CMD_READ` defaults to `0x00`) | Opcode, 2 address bytes, 1 dummy byte, then 4 byte times for the reply | `reg_rd_en` is sampled on the first rising edge of the dummy byte. `reg_rdata` must meet setup at its last rising edge, seven SCK periods later. |
+| Write (`CMD_WRITE` defaults to `0x80`) | Opcode, 2 address bytes, 4 data bytes, then 1 padding byte | The first rising edge of the padding byte commits the write. Raising CS before that edge discards the incomplete write. |
+
+The target uses SCK as `reg_clk`. It must tolerate pauses and rising edges
+with CS high. Drive CS high at startup and between frames to reset the SPI
+state, and meet reset recovery timing before the first SCK edge. During a
+reply, MISO and its enable update on falling edges, leaving half an SCK period
+for output, board, and host setup delays. Raising CS releases MISO even when
+SCK is stopped. Deselecting after a register strobe leaves that access in
+effect. Extra clocks beyond the first eight bytes are ignored, as are unknown
+opcodes.
+
+Run the standalone protocol regression with
+`python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
+
 ## LiteX integration
 
 LiteX designs can instantiate the same JTAG-accessible ELA wrapper through

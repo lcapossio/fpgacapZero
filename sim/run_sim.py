@@ -143,6 +143,10 @@ TESTBENCHES = {
             RTL / "fcapz_tap_bridge.v",
         ],
     ),
+    "fcapz_spi_reg_iface": (
+        TB / "fcapz_spi_reg_iface_tb.sv",
+        [RTL / "fcapz_spi_reg_iface.v"],
+    ),
     "fcapz_core_manager": (
         TB / "fcapz_core_manager_tb.sv",
         [
@@ -207,6 +211,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_eio",
     "fcapz_uart_tap",
     "fcapz_uart_tap_timeout",
+    "fcapz_spi_reg_iface",
     "fcapz_ela_wrapper_ports",
     "fcapz_core_manager",
     "fcapz_core_manager_legacy_burst",
@@ -217,6 +222,7 @@ DEFAULT_TESTBENCHES = [
 ]
 
 LINT_TARGETS = [
+    RTL / "fcapz_spi_reg_iface.v",
     RTL / "dpram.v",
     RTL / "reset_sync.v",
     RTL / "dff_reg_sync.v",
