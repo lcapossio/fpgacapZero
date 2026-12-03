@@ -25,6 +25,32 @@ TOPS = {
     "manager": "brs_100_gw1nr9_manager_top",
 }
 
+# The GW1N-9C JtagIns/JtagOuts map ends at the R1C1 switch matrix.
+# The dedicated pads and pause_dr_o have no logic-fabric routing.
+JTAG_SITE = (0, 0)
+JTAG_PORTS = {
+    "inputs": {
+        "tck_pad_i": "DUMMY_JTAG_TCK_PAD",
+        "tms_pad_i": "DUMMY_JTAG_TMS_PAD",
+        "tdi_pad_i": "DUMMY_JTAG_TDI_PAD",
+        "tdo_er1_i": "C1",
+        "tdo_er2_i": "C2",
+    },
+    "outputs": {
+        "tdo_pad_o": "DUMMY_JTAG_TDO_PAD",
+        "tck_o": "Q6",
+        "tdi_o": "Q5",
+        "test_logic_reset_o": "Q3",
+        "run_test_idle_er1_o": "Q4",
+        "run_test_idle_er2_o": "F0",
+        "shift_dr_capture_dr_o": "Q7",
+        "pause_dr_o": "DUMMY_JTAG_PAUSE",
+        "update_dr_o": "Q2",
+        "enable_er1_o": "Q0",
+        "enable_er2_o": "Q1",
+    },
+}
+
 
 def cached_chipdb_path() -> Path:
     nextpnr_version = subprocess.check_output(
@@ -33,6 +59,7 @@ def cached_chipdb_path() -> Path:
     apicula_db = files("apycula").joinpath(f"{FAMILY}.msgpack.xz")
     fingerprint = hashlib.sha256(nextpnr_version)
     fingerprint.update(apicula_db.read_bytes())
+    fingerprint.update(json.dumps((JTAG_SITE, JTAG_PORTS), sort_keys=True).encode("utf-8"))
     return OUTPUT / f"chipdb-{FAMILY}-{fingerprint.hexdigest()[:16]}.bin"
 
 
@@ -50,30 +77,7 @@ def generate_chipdb(nextpnr_source: Path, output: Path) -> None:
 
     def load_with_jtag(path: Path):
         db = load_chipdb(path)
-        # The GW1N-9C JtagIns/JtagOuts map ends at the R1C1 switch matrix.
-        # The dedicated pads and pause_dr_o have no logic-fabric routing.
-        db.extra_func.setdefault((0, 0), {}).setdefault("jtag", {
-            "inputs": {
-                "tck_pad_i": "DUMMY_JTAG_TCK_PAD",
-                "tms_pad_i": "DUMMY_JTAG_TMS_PAD",
-                "tdi_pad_i": "DUMMY_JTAG_TDI_PAD",
-                "tdo_er1_i": "C1",
-                "tdo_er2_i": "C2",
-            },
-            "outputs": {
-                "tdo_pad_o": "DUMMY_JTAG_TDO_PAD",
-                "tck_o": "Q6",
-                "tdi_o": "Q5",
-                "test_logic_reset_o": "Q3",
-                "run_test_idle_er1_o": "Q4",
-                "run_test_idle_er2_o": "F0",
-                "shift_dr_capture_dr_o": "Q7",
-                "pause_dr_o": "DUMMY_JTAG_PAUSE",
-                "update_dr_o": "Q2",
-                "enable_er1_o": "Q0",
-                "enable_er2_o": "Q1",
-            },
-        })
+        db.extra_func.setdefault(JTAG_SITE, {}).setdefault("jtag", JTAG_PORTS)
         return db
 
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
