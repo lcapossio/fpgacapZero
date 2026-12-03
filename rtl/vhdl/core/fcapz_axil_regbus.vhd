@@ -13,7 +13,9 @@
 -- data-window bursts share one FSM. reg_rdata is captured two cycles after
 -- reg_rd_en (control regs valid at N+1, the sample data window at N+2; the later
 -- instant serves both). The single seam is shared, so read and write are
--- serialized (writes first). wstrb is accepted but not honored (word-only regs).
+-- serialized (writes first). The register seam supports full 32-bit writes.
+-- REQUIRE_FULL_STRB=1 returns SLVERR for a partial write without updating the
+-- register. With REQUIRE_FULL_STRB=0, the full word is written regardless of WSTRB.
 -- Burst contract (cooperative, unbounded): beats walk araddr+4 with no window /
 -- segment / 4 KB guard -- the host's read_block enforces the splits; each beat
 -- waits N+2 (not pipelined). See rtl/fcapz_axil_regbus.v and the spec's

@@ -46,9 +46,9 @@
 // Each beat waits the seam's N+2 latency (not pipelined) -- rready-safe; see
 // docs/specs/axi_slave_attach.md "Burst contract & limits".
 //
-// wstrb: the core register file is word-only (no byte enables on the seam), so
-// partial-strobe writes are applied as full 32-bit words. Hosts must issue full
-// word writes to control registers (open question #7 resolved: permissive).
+// The register seam only supports full 32-bit writes. REQUIRE_FULL_STRB=1
+// returns SLVERR for any WSTRB other than 4'b1111 without writing the register.
+// With REQUIRE_FULL_STRB=0, the full word is written regardless of WSTRB.
 
 module fcapz_axil_regbus #(
     parameter ADDR_W = 16,      // core register-offset width (byte address, 1:1)
