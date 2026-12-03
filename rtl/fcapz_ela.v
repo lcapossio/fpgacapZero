@@ -151,9 +151,9 @@ module fcapz_ela #(
     // comparator A's value/mask beyond the low 32 bits: write WIDE_SEL to pick
     // {word index, value-or-mask}, then WIDE_DATA to load that 32-bit word.
     localparam ADDR_WIDE_SEL    = 16'h00E4;  // RW: [0]=mask(1)/value(0), [7:4]=word
-    // RO: 32-bit id drawn once per bitstream (FCAPZ_BUILD_ID). Not VERSION.
-    localparam ADDR_BUILD_ID    = 16'h00E8;
-    localparam ADDR_WIDE_DATA   = 16'h00F0;  // WO: 32-bit word -> selected slot
+    // Reads report the probe layout ID. Writes program the selected wide word.
+    localparam ADDR_BUILD_ID    = 16'h00F0;
+    localparam ADDR_WIDE_DATA   = 16'h00F0;
     // RW (USER1_DATA_EN): word offset added to every DATA / timestamp window
     // read, so a host can page through windows the 16-bit address cannot reach.
     localparam ADDR_DATA_OFFSET = 16'h00F4;

@@ -44,8 +44,7 @@ entity fcapz_ela is
         -- in a small inferred RAM (with the sequencer); 0 = in flops.  Use 0 on families without
         -- async-read LUT RAM (iCE40, Efinix).
         READBACK_RAM     : natural  := 1;
-        -- Readable at ADDR_BUILD_ID. 0 when the bitstream was built without
-        -- fcapz_build_id.vh and the instantiation did not override it.
+        -- Probe layout stamp returned on reads of ADDR_BUILD_ID. Zero is unstamped.
         BUILD_ID         : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
@@ -255,8 +254,8 @@ architecture rtl of fcapz_ela is
     constant ADDR_TRIG_HOLDOFF : natural := 16#00DC#;
     constant ADDR_COMPARE_CAPS : natural := 16#00E0#;
     constant ADDR_WIDE_SEL     : natural := 16#00E4#;
-    -- RO: 32-bit id drawn once per bitstream. Not VERSION.
-    constant ADDR_BUILD_ID     : natural := 16#00E8#;
+    -- Reads return the layout fingerprint. Writes program the selected wide word.
+    constant ADDR_BUILD_ID     : natural := 16#00F0#;
     constant ADDR_WIDE_DATA    : natural := 16#00F0#;
     -- RW (USER1_DATA_EN): word offset added to every DATA / timestamp window
     -- read, so a host can page through windows the 16-bit address cannot reach.

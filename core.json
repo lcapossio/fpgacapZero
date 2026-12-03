@@ -48,6 +48,7 @@
   },
   "files": [
     "rtl/fcapz_version.vh",
+    "rtl/fcapz_build_id.vh",
     "rtl/fcapz_ela.v",
     "rtl/fcapz_core_manager.v",
     "rtl/fcapz_debug_multi_core.v",

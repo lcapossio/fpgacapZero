@@ -356,6 +356,7 @@ async def wide_trigger_high_bit(dut):
     await d.write(ADDR_TRIG_MASK, 0)
     await d.set_wide(AWVALID_BIT, is_mask=False)   # value: awvalid bit = 1
     await d.set_wide(AWVALID_BIT, is_mask=True)    # mask:  compare only that bit
+    assert await d.read(ADDR_WIDE_DATA) == int(os.environ.get("AXIMON_LAYOUT_ID", "0"))
     await d.write(ADDR_PRETRIG, 2)
     await d.write(ADDR_POSTTRIG, 3)
     await d.write(ADDR_TRIG_MODE, 1)               # value match

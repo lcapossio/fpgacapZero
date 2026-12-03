@@ -175,8 +175,8 @@ _ADDR_SQ_MASK = 0x0038
 # Wide-trigger indexed-word window (comparator A value/mask beyond the low 32
 # bits); present when COMPARE_CAPS bit 18 is set (WIDE_TRIG cores).
 _ADDR_WIDE_SEL = 0x00E4
-# RO build id. Not VERSION (0x0000). Written by tools/gen_fcapz_build_id.py.
-_ADDR_BUILD_ID = 0x00E8
+# Reads report the probe layout ID. Writes at this address are WIDE_DATA.
+_ADDR_BUILD_ID = 0x00F0
 ADDR_BUILD_ID = _ADDR_BUILD_ID
 _ADDR_WIDE_DATA = 0x00F0
 _COMPARE_CAPS_WIDE_TRIG = 1 << 18
