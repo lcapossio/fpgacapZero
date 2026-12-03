@@ -71,7 +71,8 @@ module fcapz_debug_multi_core #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
-    parameter READBACK_RAM = 1      // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter READBACK_RAM = 1,  // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_rst,
@@ -294,6 +295,7 @@ module fcapz_debug_multi_core #(
             assign slot_rst[i] = ela_jtag_rst;
 
             fcapz_ela #(
+                .BUILD_ID(ELA_BUILD_IDS[i*32 +: 32]),
                 .SAMPLE_W(ELA_SAMPLE_W),
                 .DEPTH(ELA_DEPTH),
                 .TRIG_STAGES(ELA_TRIG_STAGES_I),

@@ -58,7 +58,8 @@ entity fcapz_debug_multi_ecp5 is
         ELA_DUAL_COMPARES     : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, DUAL_COMPARE);
         ELA_USER1_DATA_ENS    : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, USER1_DATA_EN);
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
-        EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W)
+        EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
+        ELA_BUILD_IDS : std_logic_vector(ELA_PORT_COUNT*32-1 downto 0) := (others => '0')
     );
     port (
         ela_sample_clk  : in  std_logic_vector(ELA_PORT_COUNT - 1 downto 0);
@@ -115,7 +116,7 @@ begin
             EIO_OUT_W => EIO_OUT_W,
             ELA_PORT_COUNT => ELA_PORT_COUNT,
             ELA_SAMPLE_WS => ELA_SAMPLE_WS,
-            ELA_DEPTHS => ELA_DEPTHS,
+            ELA_DEPTHS => ELA_DEPTHS, ELA_BUILD_IDS => ELA_BUILD_IDS,
             ELA_TRIG_STAGES => ELA_TRIG_STAGES,
             ELA_STOR_QUALS => ELA_STOR_QUALS,
             ELA_INPUT_PIPES => ELA_INPUT_PIPES,
