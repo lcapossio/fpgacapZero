@@ -71,7 +71,8 @@ module fcapz_debug_multi_core #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
-    parameter READBACK_RAM = 1      // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter READBACK_RAM = 1,     // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter SYNC_SAMPLE_RST = 0   // synchronize board reset release in this slot
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_rst,
@@ -246,9 +247,9 @@ module fcapz_debug_multi_core #(
             wire [ELA_SAMPLE_W-1:0] ela_burst_rd_data;
             wire [ELA_TS_W_SAFE-1:0] ela_burst_rd_ts_data;
             wire [ELA_PTR_W-1:0] ela_burst_start_ptr;
-            wire ela_soft_rst;
             wire ela_rst;
             wire ela_jtag_rst;
+            wire ela_reset = SYNC_SAMPLE_RST ? ela_rst : (ela_sample_rst[i] | ela_rst);
 
             initial begin
                 if (ELA_PROBE_W > PROBE_W) begin
@@ -276,19 +277,18 @@ module fcapz_debug_multi_core #(
                 end
             end
 
-            // MGR_CTRL's one-TCK request, held on the sample clock until it
-            // runs: a stopped clock leaves the slot in reset.
+            // The slot request always waits for the sample clock to release.
+            // An opt-in board reset shares this synchronizer for the same behavior.
             reset_sync u_soft_rst (
                 .clk(ela_sample_clk[i]),
-                .arst(slot_rst_req[i]),
-                .srst(ela_soft_rst)
+                .arst(slot_rst_req[i] | (SYNC_SAMPLE_RST && ela_sample_rst[i])),
+                .srst(ela_rst)
             );
-            assign ela_rst = ela_sample_rst[i] | ela_soft_rst;
             // The register side follows the sample side, as in a standalone
             // ELA wrapper.
             reset_sync u_jtag_rst (
                 .clk(jtag_clk),
-                .arst(ela_rst),
+                .arst(ela_reset),
                 .srst(ela_jtag_rst)
             );
             assign slot_rst[i] = ela_jtag_rst;
@@ -313,7 +313,7 @@ module fcapz_debug_multi_core #(
                 .READBACK_RAM(READBACK_RAM)
             ) u_ela (
                 .sample_clk(ela_sample_clk[i]),
-                .sample_rst(ela_rst),
+                .sample_rst(ela_reset),
                 .probe_in(ela_probe_in[i*PROBE_W +: ELA_PROBE_W]),
                 .trigger_in(ela_trigger_in[i]),
                 .trigger_out(ela_trigger_out[i]),

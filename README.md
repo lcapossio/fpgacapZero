@@ -260,6 +260,10 @@ pip install -e ".[dev,hdl]"
 pytest tests/ -v
 ```
 
+The [BRS-100-GW1NR9 build guide](https://github.com/lcapossio/fpgacapZero/blob/main/examples/brs_100_gw1nr9/README.md#open-source-tools)
+shows how to build the default and core-manager bitstreams with Yosys,
+nextpnr and Apicula using `build.py --toolchain oss`.
+
 RTL simulation (Icarus / Verilator / cocotb / GHDL), the VHDL parity gates, the
 CI jobs, and the hardware-in-the-loop tests are all documented in
 **[CONTRIBUTING.md](https://github.com/lcapossio/fpgacapZero/blob/main/CONTRIBUTING.md)**. Live CI status is the badge at the top.
