@@ -7,9 +7,18 @@ read-only AXI4 sample ports. For independent access, map each port to its own
 64 KiB region, or connect the sample port directly to a DMA master as the
 Arty examples do.
 
-The control port uses the [ELA register map](register_map.md), including the
-ownership registers when `LOCK_EN=1`. For example, STATUS is at control offset
-`0x0008`. Control writes require all four byte strobes.
+The control port uses the same [ELA register offsets](register_map.md#regmap-ela-user1)
+as the JTAG and UART wrappers, including `STATUS` at `0x0008`. The AXI
+wrapper also exposes the ownership registers when `LOCK_EN=1`. Control
+writes require all four byte strobes.
+
+The bare ELA core defaults to `SPLIT_DATA_PORT=0`, so the JTAG and UART
+wrappers use the shared register bus for DATA window reads. `fcapz_ela_axi`
+always sets `SPLIT_DATA_PORT=1` and serves the DATA window through its
+separate sample port. A CPU or host bridge can read that port directly.
+For control-only use, tie the sample interface inputs to idle values with
+`ARVALID` held low. This leaves control and status accessible. Capture
+readback still requires a master on the sample port.
 
 Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
 resets both sides of the capture logic. The AXI transaction state resets
@@ -56,6 +65,8 @@ Each Arty AXI ELA has a dedicated DMA reader wired to its sample port.
 `irq_out` starts a 16-word AXI4 burst into local on-chip RAM. The CPU and
 JTAG-to-AXI bridge reach the AXI4-Lite control port independently of that
 transfer.
+
+![Arty AXI control, ELA sample DMA, and DATA window readback](../assets/axi-attachment.svg)
 
 The Arty examples keep their existing 64 KiB ELA apertures. Control accesses
 use the AXI4-Lite port and DATA reads use the DMA RAM. A DATA read accepted
@@ -122,9 +133,13 @@ vivado -mode batch -source examples/arty_a7/build_arty_mb_ela.tcl
 python examples/arty_a7/build_arty_vex_ela.py
 ~~~
 
-Use examples/arty_a7/hw_mb_capture.py against either bitstream. The VexRiscv
-whole-SoC simulation runs the real firmware, including a test that masks
-interrupt delivery and checks that each capture reports a timeout.
+Use `examples/arty_a7/hw_mb_capture.py` against either bitstream. Add
+`--irq-cut` to mask the firmware's completion interrupts for each request.
+The test requires correct samples from the STATUS fallback, an
+`ERR_IRQ_TIMEOUT` result, and an unchanged interrupt count. The script
+clears `IRQ_CUT` on exit. The [Arty A7 README](../../examples/arty_a7/README.md#axi-attached-ela-and-eio)
+shows the full hardware test sequence. The VexRiscv whole-SoC simulation
+also exercises the masked-interrupt and recovery paths.
 
 ## Advisory CPU and JTAG ownership
 

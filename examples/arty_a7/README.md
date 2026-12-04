@@ -135,13 +135,41 @@ same hardware suite.
 
 ### AXI-attached ELA and EIO
 
-Build with examples/arty_a7/build_arty_axil.tcl for host control of ELA and
-EIO over the same AXI bus. Each ELA's interrupt starts a dedicated AXI4 DMA
-read into on-chip RAM while AXI4-Lite control remains available. The
-interrupt-driven MicroBlaze and VexRiscv examples read two ELA DMA buffers
-and publish the samples in a host-readable mailbox. Build commands and
-access details are in the
-[AXI attachment guide](../../docs/specs/axi_slave_attach.md).
+These examples expose ELA control through AXI4-Lite. Each ELA's completion
+interrupt starts a dedicated DMA read over its separate AXI4 sample port.
+The DMA copies samples into on-chip RAM while the CPU or JTAG host can
+still access the control registers through the system bus.
+
+Run the build commands from the repository root.
+
+| Design | Build command | Bitstream in `examples/arty_a7/` |
+|---|---|---|
+| Standalone ELA and EIO over EJTAG-AXI | `vivado -mode batch -source examples/arty_a7/build_arty_axil.tcl` | `arty_a7_axil_top.bit` |
+| MicroBlaze with two ELAs | `vivado -mode batch -source examples/arty_a7/build_arty_mb_ela.tcl` | `arty_a7_mb_ela_top.bit` |
+| VexRiscv with two ELAs | `python examples/arty_a7/build_arty_vex_ela.py` | `arty_a7_vex_ela_top.bit` |
+
+With the Arty connected and `hw_server` running, the standalone smoke test
+checks ELA and EIO through JTAG, including simultaneous DMA and control.
+
+```sh
+python examples/arty_a7/hw_axil_smoke.py
+```
+
+Either CPU design uses the same mailbox and test scripts. Set `bitfile` to
+the CPU image you built. The sequence verifies normal interrupts, captures
+with completion interrupts masked, interrupt recovery without reprogramming,
+and contention between the CPU and JTAG for ELA0's advisory lock.
+
+```sh
+bitfile=examples/arty_a7/arty_a7_vex_ela_top.bit
+python examples/arty_a7/hw_mb_capture.py --bitfile "$bitfile"
+python examples/arty_a7/hw_mb_capture.py --no-program --irq-cut
+python examples/arty_a7/hw_mb_capture.py --no-program
+python examples/arty_a7/hw_lock_contention.py
+```
+
+The [AXI attachment guide](../../docs/specs/axi_slave_attach.md) covers the
+sample window, register map, and host and firmware APIs.
 
 ## Connect With hw_server
 

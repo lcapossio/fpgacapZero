@@ -29,7 +29,8 @@ real board.
 
 ## What's in the box
 
-Five small RTL cores, all driven over JTAG:
+Five RTL cores with JTAG access. The ELA also supports a serial TAP bridge,
+and both ELA and EIO have memory-mapped AXI wrappers.
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
   with flexible triggers, and export to **VCD / CSV / JSON**.
@@ -225,6 +226,19 @@ JTAG-chain rules are covered in **[RTL integration](https://github.com/lcapossio
 The canonical register / shift maps live in
 [`docs/specs/register_map.md`](https://github.com/lcapossio/fpgacapZero/blob/main/docs/specs/register_map.md).
 
+### AXI attachment
+
+Use `fcapz_ela_axi` for AXI4-Lite ELA control, a completion interrupt, and a
+separate read-only AXI4 sample port. A CPU, host bridge, or DMA engine can
+read the sample port. Use `fcapz_eio_axil` for AXI4-Lite probe reads and
+output writes. Both wrappers are available in Verilog and VHDL and use the
+same core register offsets as their JTAG counterparts.
+
+The Arty A7 examples show JTAG control over EJTAG-AXI while a dedicated DMA
+reader copies samples into on-chip RAM. The [AXI attachment guide](docs/specs/axi_slave_attach.md)
+covers the interfaces, Python transport, C driver, and optional ownership lock.
+Build and hardware test commands are in the [Arty A7 README](examples/arty_a7/README.md#axi-attached-ela-and-eio).
+
 ## Support status
 
 | Area | Status |
@@ -241,6 +255,7 @@ The canonical register / shift maps live in
 | AMD/Xilinx UltraScale / UltraScale+ wrappers | ✅ Hardware-validated on Kria KV260 (`xck26`) and on a Kintex UltraScale KU035 (proprietary board); standalone UltraScale+ not yet tested |
 | ECP5 wrappers | RTL complete; host / hardware validation still limited |
 | Efinix (Trion / Titanium) | ✅ Hardware-validated on Forgix (Trion T8F49) through the serial TAP bridge. ⏳ The JTAG User TAP wrapper is synthesized, placed and routed in Efinity 2025.1 (Trion T20F256, Titanium Ti60F225); its hardware validation is pending |
+| AXI-attached ELA / EIO | ✅ Hardware-validated on Arty A7-100T, including standalone DMA and interrupt-driven capture with MicroBlaze and VexRiscv |
 | ELA / EIO / EJTAG-AXI / EJTAG-UART | ✅ Validated on Arty A7 and Kria KV260 (details in the manual) |
 
 The full, always-current matrix is in [Overview](https://github.com/lcapossio/fpgacapZero/blob/main/docs/01_overview.md) and
