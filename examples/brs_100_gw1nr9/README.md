@@ -123,7 +123,6 @@ a compatible database with native GW_JTAG support.
 The default build writes `routed.json`, `timing.json` and
 `fcapz_brs_100_gw1nr9.fs` to `build/brs_100_gw1nr9/default/`. The timing report
 checks the sample and JTAG helper clocks at 60 MHz and 18 MHz, respectively.
-The programming commands below take the generated `.fs` path.
 
 Use `--variant manager` to build the core-manager bitstream at
 `build/brs_100_gw1nr9/manager/fcapz_brs_100_gw1nr9_manager.fs`. The manager build
@@ -133,17 +132,25 @@ to that directory.
 ## Program And Connect
 
 fcapz's FTDI backend loads the `.fs` into the FPGA's SRAM directly through
-the board's USB adapter (channel A, "USB Debugger A"), in about 2.5 s.  The
-flash is not touched, so a power cycle boots the flash image again.  This
-needs fcapz from source on `main` (unreleased, not in 0.5.2), and the FPGA
-must be alone on the JTAG chain:
+the board's USB adapter (channel A, "USB Debugger A"), in about 2.5 s. A power
+cycle boots the flash image again. Use fcapz from the repository checkout and
+ensure the FPGA is alone on the JTAG chain.
+
+From the repository root, use this command for the default open-source build.
 
 ```sh
-fcapz --backend ftdi --hardware "USB Debugger A"   --program examples/brs_100_gw1nr9/out/fcapz_brs_100_gw1nr9.fs probe
+fcapz --backend ftdi --hardware "USB Debugger A" --program build/brs_100_gw1nr9/default/fcapz_brs_100_gw1nr9.fs probe
 ```
 
-This needs the adapter on FTDI's D2XX driver (or libusb).  Gowin Programmer
-works as well; to write the flash, use it.
+For the default Gowin EDA build, use this command.
+
+```sh
+fcapz --backend ftdi --hardware "USB Debugger A" --program examples/brs_100_gw1nr9/out/fcapz_brs_100_gw1nr9.fs probe
+```
+
+The BRS hardware tests on Windows used FTDI's D2XX driver. The fcapz FTDI
+backend also supports libusb with a compatible adapter and driver setup.
+Use Gowin Programmer to write the flash.
 
 To use the OpenOCD backend instead, start OpenOCD from the repository root:
 
@@ -279,10 +286,25 @@ pipeline latency preserves alignment between the trigger and the captured
 sample. A board or slot reset asserts asynchronously and releases after two
 sample-clock edges, with the JTAG register side following it.
 
+For the open-source build, follow the [tool setup](#open-source-tools) and
+generate the chip database as shown there. Then build and load the manager.
+
+```sh
+tabbypy3 examples/brs_100_gw1nr9/build.py --toolchain oss --variant manager
+fcapz --backend ftdi --hardware "USB Debugger A" --program build/brs_100_gw1nr9/manager/fcapz_brs_100_gw1nr9_manager.fs probe
+```
+
+To build and load the manager with Gowin EDA, use these commands.
+
 ```sh
 python examples/brs_100_gw1nr9/build.py --variant manager
-fcapz --backend ftdi --hardware "USB Debugger A"   --program examples/brs_100_gw1nr9/out_manager/fcapz_brs_100_gw1nr9_manager.fs probe
-FPGACAP_BACKEND=ftdi FPGACAP_FTDI_DEVICE="USB Debugger A"   python -m pytest examples/brs_100_gw1nr9/test_hw_manager.py -v
+fcapz --backend ftdi --hardware "USB Debugger A" --program examples/brs_100_gw1nr9/out_manager/fcapz_brs_100_gw1nr9_manager.fs probe
+```
+
+After loading either manager bitstream, run the hardware tests over FTDI.
+
+```sh
+FPGACAP_BACKEND=ftdi FPGACAP_FTDI_DEVICE="USB Debugger A" python -m pytest examples/brs_100_gw1nr9/test_hw_manager.py -v
 ```
 
 The same hardware tests can run over OpenOCD through
