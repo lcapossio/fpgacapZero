@@ -19,7 +19,10 @@ register-bus mux at offset `0x8000`.
 | `brs_100_gw1nr9_top.v` | Top-level reference design |
 | `brs_100_gw1nr9_loc.cst` | Gowin pin constraints |
 | `brs_100_gw1nr9_timing.sdc` | Clock and false-path constraints |
-| `build.py` | Preferred Gowin batch-build launcher |
+| `build.py` | Reference design build launcher |
+| `build_oss.py` | Yosys, nextpnr-himbaechel and Apicula build |
+| `sources.txt` | RTL source list shared by the two build flows |
+| `brs_100_gw1nr9_oss_timing.sdc` | Clock constraints for nextpnr |
 | `build_brs_100_gw1nr9.tcl` | Gowin project/script used by `build.py` |
 | `brs_100_gw1nr9.cfg` | OpenOCD config for the board JTAG adapter |
 | `brs_100_gw1nr9_manager_top.v` | Core-manager variant: two ELAs and two EIOs behind one hub |
@@ -62,6 +65,8 @@ domain, and exposed two ways: through **EIO `probe_in[1:0]`** (host-readable via
 
 ## Build
 
+### Gowin EDA
+
 From the repository root:
 
 ```sh
@@ -88,20 +93,64 @@ python examples/brs_100_gw1nr9/build.py --gowin /path/to/Gowin
 python examples/brs_100_gw1nr9/build.py --gowin /path/to/gw_sh
 ```
 
+### Open-source tools
+
+The open-source build targets the same GW1NR-LV9QN88PC7/I6 rev C device and
+routes the ELA and EIO through the built-in JTAG TAP. The verified tool bundle
+is [OSS CAD Suite 2026-12-01](https://github.com/YosysHQ/oss-cad-suite-build/releases/tag/2026-12-01)
+with Yosys 0.71+164, nextpnr `2b232794` and Apicula `b39277375`.
+
+Activate the suite so `yosys` and `nextpnr-himbaechel` are on `PATH`. Use the
+suite's Python with Apicula installed (`tabbypy3` on Linux, `lib/python3.exe`
+in the Windows suite). For the first build, get the
+[matching nextpnr source](https://github.com/YosysHQ/nextpnr/tree/2b232794).
+Build its `bbasm` with CMake, a C++17 compiler and Boost.Program_options, then
+add the directory containing `bbasm` to `PATH`.
+
+```sh
+cmake -S /path/to/nextpnr/bba -B build/brs-bbasm
+cmake --build build/brs-bbasm --config Release
+tabbypy3 examples/brs_100_gw1nr9/build.py --toolchain oss --nextpnr-source /path/to/nextpnr
+```
+
+The launcher extends Apicula's bundled GW1N-9C database with the JTAG
+placement and routing information, then uses Apicula's existing JTAG fuse
+logic to pack the bitstream. Both example designs use ER1. Subsequent builds
+with the same nextpnr version, Apicula device data, and JTAG mapping reuse
+the generated database and can omit `--nextpnr-source`. Use `--chipdb` to supply
+a compatible database with native GW_JTAG support.
+
+The default build writes `routed.json`, `timing.json` and
+`fcapz_brs_100_gw1nr9.fs` to `build/brs_100_gw1nr9/default/`. The timing report
+checks the sample and JTAG helper clocks at 60 MHz and 18 MHz, respectively.
+
+Use `--variant manager` to build the core-manager bitstream at
+`build/brs_100_gw1nr9/manager/fcapz_brs_100_gw1nr9_manager.fs`. The manager build
+also checks both clock targets and writes its routed design and timing report
+to that directory.
+
 ## Program And Connect
 
 fcapz's FTDI backend loads the `.fs` into the FPGA's SRAM directly through
-the board's USB adapter (channel A, "USB Debugger A"), in about 2.5 s.  The
-flash is not touched, so a power cycle boots the flash image again.  This
-needs fcapz from source on `main` (unreleased, not in 0.5.2), and the FPGA
-must be alone on the JTAG chain:
+the board's USB adapter (channel A, "USB Debugger A"), in about 2.5 s. A power
+cycle boots the flash image again. Use fcapz from the repository checkout and
+ensure the FPGA is alone on the JTAG chain.
+
+From the repository root, use this command for the default open-source build.
 
 ```sh
-fcapz --backend ftdi --hardware "USB Debugger A"   --program examples/brs_100_gw1nr9/out/fcapz_brs_100_gw1nr9.fs probe
+fcapz --backend ftdi --hardware "USB Debugger A" --program build/brs_100_gw1nr9/default/fcapz_brs_100_gw1nr9.fs probe
 ```
 
-This needs the adapter on FTDI's D2XX driver (or libusb).  Gowin Programmer
-works as well; to write the flash, use it.
+For the default Gowin EDA build, use this command.
+
+```sh
+fcapz --backend ftdi --hardware "USB Debugger A" --program examples/brs_100_gw1nr9/out/fcapz_brs_100_gw1nr9.fs probe
+```
+
+The BRS hardware tests on Windows used FTDI's D2XX driver. The fcapz FTDI
+backend also supports libusb with a compatible adapter and driver setup.
+Use Gowin Programmer to write the flash.
 
 To use the OpenOCD backend instead, start OpenOCD from the repository root:
 
@@ -231,17 +280,35 @@ one `fcapz_debug_multi_gowin` hub on `GW_JTAG` ER1, carrying four slots:
 
 The Gowin hub is register-only: every slot reports no burst, and the host reads
 captures through the register window. Clocking, pins and the JTAG helper clock
-are those of the reference design.
+are those of the reference design. Both ELAs use `INPUT_PIPE=1` to register the
+probe input, trigger comparisons, and RAM write command at 60 MHz. The extra
+pipeline latency preserves alignment between the trigger and the captured
+sample. A board or slot reset asserts asynchronously and releases after two
+sample-clock edges, with the JTAG register side following it.
+
+For the open-source build, follow the [tool setup](#open-source-tools) and
+generate the chip database as shown there. Then build and load the manager.
+
+```sh
+tabbypy3 examples/brs_100_gw1nr9/build.py --toolchain oss --variant manager
+fcapz --backend ftdi --hardware "USB Debugger A" --program build/brs_100_gw1nr9/manager/fcapz_brs_100_gw1nr9_manager.fs probe
+```
+
+To build and load the manager with Gowin EDA, use these commands.
 
 ```sh
 python examples/brs_100_gw1nr9/build.py --variant manager
-fcapz --backend ftdi --hardware "USB Debugger A"   --program examples/brs_100_gw1nr9/out_manager/fcapz_brs_100_gw1nr9_manager.fs probe
-FPGACAP_BACKEND=ftdi FPGACAP_FTDI_DEVICE="USB Debugger A"   python -m pytest examples/brs_100_gw1nr9/test_hw_manager.py -v
+fcapz --backend ftdi --hardware "USB Debugger A" --program examples/brs_100_gw1nr9/out_manager/fcapz_brs_100_gw1nr9_manager.fs probe
 ```
 
-The variant builds with timing met (about 25 % of the logic) and passes
-`test_hw_manager.py` on the board, over OpenOCD through
-`fcapz openocd-bridge` and over `--backend ftdi`.  The board's
+After loading either manager bitstream, run the hardware tests over FTDI.
+
+```sh
+FPGACAP_BACKEND=ftdi FPGACAP_FTDI_DEVICE="USB Debugger A" python -m pytest examples/brs_100_gw1nr9/test_hw_manager.py -v
+```
+
+The same hardware tests can run over OpenOCD through
+`fcapz openocd-bridge` or over `--backend ftdi`. The board's
 FT2232-compatible adapter has no MPSSE pin I/O; the bridge detects that and
 serves it with clocked commands.
 

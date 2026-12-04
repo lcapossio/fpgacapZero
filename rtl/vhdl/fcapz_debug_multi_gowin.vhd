@@ -62,7 +62,8 @@ entity fcapz_debug_multi_gowin is
         ELA_DUAL_COMPARES     : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, DUAL_COMPARE);
         ELA_USER1_DATA_ENS    : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, USER1_DATA_EN);
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
-        EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W)
+        EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
+        SYNC_SAMPLE_RST  : natural := 0
     );
     port (
         -- Oversampling clock for GW_JTAG; also the register-bus clock.
@@ -184,7 +185,8 @@ begin
             ELA_DEFAULT_TRIG_EXTS => ELA_DEFAULT_TRIG_EXTS,
             ELA_REL_COMPARES => ELA_REL_COMPARES, ELA_DUAL_COMPARES => ELA_DUAL_COMPARES,
             ELA_USER1_DATA_ENS => ELA_USER1_DATA_ENS,
-            EIO_IN_WS => EIO_IN_WS, EIO_OUT_WS => EIO_OUT_WS
+            EIO_IN_WS => EIO_IN_WS, EIO_OUT_WS => EIO_OUT_WS,
+            SYNC_SAMPLE_RST => SYNC_SAMPLE_RST
         )
         port map (
             ela_sample_clk => ela_sample_clk, ela_sample_rst => ela_sample_rst,

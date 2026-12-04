@@ -69,7 +69,8 @@ entity fcapz_debug_multi_core is
         ELA_USER1_DATA_ENS    : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, USER1_DATA_EN);
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
         EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
-        READBACK_RAM     : natural := 1  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+        READBACK_RAM     : natural := 1;  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+        SYNC_SAMPLE_RST  : natural := 0   -- synchronize board reset release in this slot
     );
     port (
         ela_sample_clk  : in  std_logic_vector(ELA_PORT_COUNT - 1 downto 0);
@@ -227,8 +228,9 @@ begin
         signal ela_burst_rd_data_i     : std_logic_vector(ELA_SAMPLE_W_I - 1 downto 0);
         signal ela_burst_rd_ts_data_i  : std_logic_vector(ELA_TS_W_SAFE_I - 1 downto 0);
         signal ela_burst_start_ptr_i   : std_logic_vector(ELA_PTR_W_I - 1 downto 0);
-        signal ela_soft_rst            : std_logic;
         signal ela_rst                 : std_logic;
+        signal ela_reset_req           : std_logic;
+        signal ela_reset               : std_logic;
         signal ela_jtag_rst            : std_logic;
     begin
         assert ELA_PROBE_W_I <= PROBE_W
@@ -250,13 +252,19 @@ begin
                    " has no burst and USER1_DATA_EN=0, so its capture cannot be read"
             severity failure;
 
-        -- MGR_CTRL's request, held on the sample clock until it runs; the
-        -- register side follows the sample side.
+        -- The slot request always waits for the sample clock to release.
+        -- An opt-in board reset shares this synchronizer for the same behavior.
+        ela_reset_req <= (slot_rst_req(i) or ela_sample_rst(i)) when SYNC_SAMPLE_RST /= 0
+                         else slot_rst_req(i);
+        ela_reset <= ela_rst when SYNC_SAMPLE_RST /= 0 else ela_sample_rst(i) or ela_rst;
         u_soft_rst : entity work.reset_sync
-            port map (clk => ela_sample_clk(i), arst => slot_rst_req(i), srst => ela_soft_rst);
-        ela_rst <= ela_sample_rst(i) or ela_soft_rst;
+            port map (
+                clk => ela_sample_clk(i),
+                arst => ela_reset_req,
+                srst => ela_rst
+            );
         u_jtag_rst : entity work.reset_sync
-            port map (clk => jtag_clk, arst => ela_rst, srst => ela_jtag_rst);
+            port map (clk => jtag_clk, arst => ela_reset, srst => ela_jtag_rst);
         slot_rst(i) <= ela_jtag_rst;
 
         u_ela : entity work.fcapz_ela
@@ -273,7 +281,7 @@ begin
             )
             port map (
                 sample_clk => ela_sample_clk(i),
-                sample_rst => ela_rst,
+                sample_rst => ela_reset,
                 probe_in => ela_probe_in(i * PROBE_W + ELA_PROBE_W_I - 1 downto i * PROBE_W),
                 trigger_in => ela_trigger_in(i),
                 trigger_out => ela_trigger_out(i),
