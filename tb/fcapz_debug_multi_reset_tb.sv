@@ -23,7 +23,7 @@ module fcapz_debug_multi_reset_tb;
         .burst_rd_addr(6'b0), .burst_rd_active(1'b0)
     );
 
-    wire [1:0] sample_rst = {dut.g_elas[1].ela_reset, dut.g_elas[0].ela_reset};
+    wire [1:0] sample_rst = {dut.u_hub.g_elas[1].ela_reset, dut.u_hub.g_elas[0].ela_reset};
 
     task automatic tick_sample;
         #5 sample_clk = 1;
@@ -33,17 +33,17 @@ module fcapz_debug_multi_reset_tb;
     task automatic check_reset_release;
         // The request has ended with the sample clock stopped.
         repeat (3) @(negedge jtag_clk);
-        if (sample_rst !== 2'b01 || dut.slot_rst !== 2'b01)
+        if (sample_rst !== 2'b01 || dut.u_hub.slot_rst !== 2'b01)
             $fatal(1, "slot 0 reset must stay asserted while the sample clock is stopped");
 
         tick_sample();
         if (sample_rst !== 2'b01)
             $fatal(1, "slot 0 released before two sample edges");
         tick_sample();
-        if (sample_rst !== 2'b00 || dut.slot_rst !== 2'b01)
+        if (sample_rst !== 2'b00 || dut.u_hub.slot_rst !== 2'b01)
             $fatal(1, "sample reset must release before the JTAG register side");
         repeat (3) @(negedge jtag_clk);
-        if (dut.slot_rst !== 2'b00)
+        if (dut.u_hub.slot_rst !== 2'b00)
             $fatal(1, "JTAG register side did not release");
     endtask
 
@@ -53,12 +53,12 @@ module fcapz_debug_multi_reset_tb;
         tick_sample();
         tick_sample();
         repeat (3) @(negedge jtag_clk);
-        if (sample_rst !== 2'b00 || dut.slot_rst !== 2'b00)
+        if (sample_rst !== 2'b00 || dut.u_hub.slot_rst !== 2'b00)
             $fatal(1, "slots did not leave the power-up reset");
 
         board_rst[0] = 1;
         #1;
-        if (sample_rst !== 2'b01 || dut.slot_rst !== 2'b01)
+        if (sample_rst !== 2'b01 || dut.u_hub.slot_rst !== 2'b01)
             $fatal(1, "board reset did not assert asynchronously for slot 0");
         board_rst[0] = 0;
         check_reset_release();
@@ -67,7 +67,7 @@ module fcapz_debug_multi_reset_tb;
         jtag_wr_en = 1;
         @(posedge jtag_clk);
         #1;
-        if (sample_rst !== 2'b01 || dut.slot_rst !== 2'b01)
+        if (sample_rst !== 2'b01 || dut.u_hub.slot_rst !== 2'b01)
             $fatal(1, "MGR_CTRL did not assert reset asynchronously for slot 0");
         @(negedge jtag_clk);
         jtag_wr_en = 0;

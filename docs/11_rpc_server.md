@@ -261,7 +261,8 @@ session, e.g. to reach an AXI monitor directly.
 
 `"instance"` binds the session to a core-manager slot: the analyzer selects
 it before every access, so an EIO in another slot of the same hub cannot move
-it.  Without it the session is bound to the chain's first ELA slot, never to
+it. Without it the session prefers the first ELA slot and falls back to the
+first AXI monitor slot. It never binds to
 whichever slot the hub has active.  The response's `instance` is the slot the
 session bound, or `null` for a core reached directly (a slot named for a chain
 without a manager is ignored).
@@ -342,7 +343,7 @@ are left untouched.
 
 `"instance"` selects a core-manager slot; `null` binds the chain's first ELA
 slot when it has a manager.  Left out, a rebind to the same chain keeps the
-session's slot and one to another chain binds that chain's first ELA slot when
+session's slot and one to another chain binds that chain's first capture slot when
 it has a manager.  With `instance` and no `chain`, the session switches slots
 on its current chain.  A target that does not probe as an ELA (an EIO slot, an
 empty chain) is refused and the session stays where it was:
@@ -517,13 +518,10 @@ Response:
 
 #### `list_cores`
 
-Enumerate the fcapz cores present on the connected target. Always reports the
-connected ELA, adds the EIO if one is discoverable, and scans the other BSCAN
-USER chains (1, 2 and 5) for further cores — a plain ELA or an AXI monitor — so
-clients can list everything and offer a switch. When the connected chain is a
-core manager, the manager (`type` `manager`) and its other slots are listed
-too, each with its slot in `instance`. A core manager on another chain is
-listed once, by the ELA slot a `rebind` to that chain binds. Each entry has
+Enumerate the connected capture core and any discoverable EIO. The command
+scans the other BSCAN USER chains (1, 2 and 5) for ELA and AXI monitor cores,
+including capture slots behind managers. On the connected chain it also
+lists the manager and all its slots. Each entry has
 `type`, `name`, `core_id`, `chain`, `base_addr`, `instance` (the manager slot,
 `null` for a core reached directly), `version_major`/`version_minor`, and a
 type-specific `info` (the ELA probe dict, `{in_w, out_w}` for the EIO, the
@@ -575,16 +573,18 @@ afterwards and a manager's active slot is left as it was.
 
 #### `axi_mon_probe`
 
-Look for an [AXI monitor](19_axi_monitor.md) on the session's chain, then on
-the other ELA-protocol chains (1, 2 and 5), and return its geometry with the
-bundled probe map, so a client can capture with named AXI fields. The
-session's chain is restored afterwards.
+Look for an [AXI monitor](19_axi_monitor.md) on the session's chain and
+then on the other ELA-protocol chains (1, 2 and 5). The command searches
+manager slots and returns the monitor's geometry and named probe map.
+Pass the returned `chain` and `instance` to `rebind` to select it.
+The session chain and previously active manager slots are restored after
+the probe.
 
 ```json
 {"cmd": "axi_mon_probe"}
 ```
 
-Response: `{"ok": true, "schema_version": "1.2", "present": true, "chain": 2, "proto": "AXI4LITE", "addr_w": 32, "data_w": 32, "decode": true, "sample_width": 160, "probes": [{"name": "aw_hs", "width": 1, "lsb": 0}, {"name": "w_hs", "width": 1, "lsb": 1}, ...]}`
+Response: `{"ok": true, "schema_version": "1.2", "present": true, "chain": 2, "instance": null, "proto": "AXI4LITE", "addr_w": 32, "data_w": 32, "decode": true, "sample_width": 160, "probes": [{"name": "aw_hs", "width": 1, "lsb": 0}, {"name": "w_hs", "width": 1, "lsb": 1}, ...]}`
 (the `probes` list is cut short here),
 or `{"ok": true, "schema_version": "1.2", "present": false}` when no monitor answers.
 
@@ -796,7 +796,7 @@ Find the EIO without knowing its chain.  On the session's board (the
 request's connection fields match, as for `eio_connect`), the server lists the
 cores on the session's own connection and attaches the first EIO there,
 standalone or in a core-manager slot, without opening a second connection; an
-analyzer the connect could not bind is bound to its first ELA slot first, as
+analyzer the connect could not bind is bound to its first capture slot, as
 `eio_connect` does.  The
 response carries the EIO's `instance` (`null` when standalone).  For another
 board the server opens its own connection, taking the fields the request

@@ -243,6 +243,7 @@ LINT_TARGETS = [
     RTL / "fcapz_ela_xilinx7.v",
     RTL / "fcapz_core_manager.v",
     RTL / "fcapz_axi_interconnect.v",
+    RTL / "fcapz_axi_mon.v",
     RTL / "fcapz_debug_multi_core.v",
     RTL / "fcapz_hub_reset.v",
     RTL / "fcapz_debug_multi.v",

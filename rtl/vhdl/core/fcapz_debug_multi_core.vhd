@@ -2,8 +2,8 @@
 -- Copyright (c) 2026 Leonardo Capossio - bard0 design - www.bard0.com - <hello@bard0.com>
 
 -- Vendor-free body of the mixed debug wrapper: the core manager and its
--- ELA/EIO slots behind one register bus plus one burst-read bus.
--- Slot order is ELA[0..NUM_ELAS-1], then EIO[0..NUM_EIOS-1].
+-- ELA, EIO and AXI monitor slots behind one register bus plus one burst-read bus.
+-- Slot order is ELAs, then EIOs, then the optional AXI monitor.
 --
 -- Driven by a JTAG adapter: fcapz_debug_multi (jtag_pipe_iface, register and
 -- burst on one chain) for the vendors whose TAP wrapper has the standard
@@ -19,6 +19,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 library work;
+use work.fcapz_pkg.all;
 use work.fcapz_util_pkg.all;
 
 entity fcapz_debug_multi_core is
@@ -70,7 +71,16 @@ entity fcapz_debug_multi_core is
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
         EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
         READBACK_RAM     : natural := 1;  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
-        SYNC_SAMPLE_RST  : natural := 0   -- synchronize board reset release in this slot
+        SYNC_SAMPLE_RST  : natural := 0;  -- synchronize board reset release in this slot
+        AXI_MON_EN             : natural  := 0;
+        AXI_ADDR_W             : positive := 32;
+        AXI_DATA_W             : positive := 32;
+        AXI_MON_DEPTH          : positive := DEPTH;
+        AXI_MON_TIMESTAMP_W    : natural  := TIMESTAMP_W;
+        AXI_MON_NUM_SEGMENTS   : positive := NUM_SEGMENTS;
+        AXI_MON_TRIG_STAGES    : positive := TRIG_STAGES;
+        AXI_MON_DECODE_EN      : natural  := 0;
+        AXI_MON_USER1_DATA_EN  : natural  := 1
     );
     port (
         ela_sample_clk  : in  std_logic_vector(ELA_PORT_COUNT - 1 downto 0);
@@ -101,7 +111,33 @@ entity fcapz_debug_multi_core is
         burst_start      : out std_logic;
         burst_timestamp  : out std_logic;
         burst_start_ptr  : out std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0);
-        burst_header     : out std_logic_vector(159 downto 0)
+        burst_header     : out std_logic_vector(159 downto 0);
+
+        -- Optional passive AXI4-Lite tap.
+        axi_aclk         : in  std_logic := '0';
+        axi_aresetn      : in  std_logic := '1';
+        axi_awaddr       : in  std_logic_vector(AXI_ADDR_W - 1 downto 0) := (others => '0');
+        axi_awprot       : in  std_logic_vector(2 downto 0) := (others => '0');
+        axi_awvalid      : in  std_logic := '0';
+        axi_awready      : in  std_logic := '0';
+        axi_wdata        : in  std_logic_vector(AXI_DATA_W - 1 downto 0) := (others => '0');
+        axi_wstrb        : in  std_logic_vector(AXI_DATA_W / 8 - 1 downto 0) := (others => '0');
+        axi_wvalid       : in  std_logic := '0';
+        axi_wready       : in  std_logic := '0';
+        axi_bresp        : in  std_logic_vector(1 downto 0) := (others => '0');
+        axi_bvalid       : in  std_logic := '0';
+        axi_bready       : in  std_logic := '0';
+        axi_araddr       : in  std_logic_vector(AXI_ADDR_W - 1 downto 0) := (others => '0');
+        axi_arprot       : in  std_logic_vector(2 downto 0) := (others => '0');
+        axi_arvalid      : in  std_logic := '0';
+        axi_arready      : in  std_logic := '0';
+        axi_rdata        : in  std_logic_vector(AXI_DATA_W - 1 downto 0) := (others => '0');
+        axi_rresp        : in  std_logic_vector(1 downto 0) := (others => '0');
+        axi_rvalid       : in  std_logic := '0';
+        axi_rready       : in  std_logic := '0';
+        axi_trigger_in   : in  std_logic := '0';
+        axi_trigger_out  : out std_logic := '0';
+        axi_armed_out    : out std_logic := '0'
     );
 end entity fcapz_debug_multi_core;
 
@@ -116,21 +152,31 @@ architecture rtl of fcapz_debug_multi_core is
         return to_integer(unsigned(values(idx * 32 + 31 downto idx * 32)));
     end function;
 
+    constant AXI_SLOT        : natural := NUM_ELAS + NUM_EIOS;
+    constant NUM_SLOTS       : positive := AXI_SLOT + boolean'pos(AXI_MON_EN /= 0);
+    constant AXI_SAMPLE_W    : positive := fcapz_axi_mon_sample_w(AXI_ADDR_W, AXI_DATA_W, AXI_MON_DECODE_EN);
+    constant AXI_HAS_BURST   : boolean := BURST_EN /= 0 and AXI_SAMPLE_W = SAMPLE_W and
+        AXI_MON_DEPTH = DEPTH and AXI_MON_TIMESTAMP_W = TIMESTAMP_W and
+        AXI_MON_NUM_SEGMENTS = NUM_SEGMENTS;
+
     function make_core_ids return std_logic_vector is
-        variable result : std_logic_vector((NUM_ELAS + NUM_EIOS) * 16 - 1 downto 0) := (others => '0');
+        variable result : std_logic_vector(NUM_SLOTS * 16 - 1 downto 0) := (others => '0');
     begin
         for i in 0 to NUM_ELAS - 1 loop
-            result(i * 16 + 15 downto i * 16) := x"4C41";
+            result(i * 16 + 15 downto i * 16) := FCAPZ_ELA_CORE_ID;
         end loop;
         for i in 0 to NUM_EIOS - 1 loop
-            result((NUM_ELAS + i) * 16 + 15 downto (NUM_ELAS + i) * 16) := x"494F";
+            result((NUM_ELAS + i) * 16 + 15 downto (NUM_ELAS + i) * 16) := FCAPZ_EIO_CORE_ID;
         end loop;
+        if AXI_MON_EN /= 0 then
+            result(AXI_SLOT * 16 + 15 downto AXI_SLOT * 16) := FCAPZ_AXIMON_CORE_ID;
+        end if;
         return result;
     end function;
 
     -- A slot bursts only when its geometry matches the shared burst engine's.
     function make_has_burst return std_logic_vector is
-        variable result : std_logic_vector(NUM_ELAS + NUM_EIOS - 1 downto 0) := (others => '0');
+        variable result : std_logic_vector(NUM_SLOTS - 1 downto 0) := (others => '0');
     begin
         for i in 0 to NUM_ELAS - 1 loop
             if BURST_EN /= 0 and
@@ -141,12 +187,14 @@ architecture rtl of fcapz_debug_multi_core is
                 result(i) := '1';
             end if;
         end loop;
+        if AXI_MON_EN /= 0 and AXI_HAS_BURST then
+            result(AXI_SLOT) := '1';
+        end if;
         return result;
     end function;
 
     constant EIO_COUNT       : natural := NUM_EIOS;
     constant EIO_PORT_COUNT  : positive := fcapz_nonzero_width(NUM_EIOS);
-    constant NUM_SLOTS       : positive := NUM_ELAS + EIO_COUNT;
     constant PTR_W           : positive := fcapz_clog2(DEPTH);
     constant TS_W_SAFE       : positive := fcapz_nonzero_width(TIMESTAMP_W);
     constant PROBE_W         : positive := fcapz_probe_width(PROBE_MUX_W, NUM_CHANNELS, SAMPLE_W);
@@ -319,6 +367,80 @@ begin
             slot_burst_start_ptr((i + 1) * PTR_W - 1 downto i * PTR_W) <= (others => '0');
             slot_burst_start_ptr(i * PTR_W + ELA_PTR_W_I - 1 downto i * PTR_W) <= ela_burst_start_ptr_i;
         end process;
+    end generate;
+
+    g_axi_mon : if AXI_MON_EN /= 0 generate
+        constant AXI_PTR_W : positive := fcapz_clog2(AXI_MON_DEPTH);
+        constant AXI_TS_W : positive := fcapz_nonzero_width(AXI_MON_TIMESTAMP_W);
+        signal axi_soft_rst, axi_rst, axi_jtag_rst : std_logic;
+        signal mon_rd_addr, mon_start_ptr : std_logic_vector(AXI_PTR_W - 1 downto 0);
+        signal mon_rd_data : std_logic_vector(AXI_SAMPLE_W - 1 downto 0);
+        signal mon_rd_ts_data : std_logic_vector(AXI_TS_W - 1 downto 0);
+        signal mon_start, mon_timestamp : std_logic;
+    begin
+        assert AXI_HAS_BURST or AXI_MON_USER1_DATA_EN /= 0
+            report "fcapz_debug_multi: AXI monitor has no burst and AXI_MON_USER1_DATA_EN=0"
+            severity failure;
+
+        u_soft_rst : entity work.reset_sync
+            port map (clk => axi_aclk, arst => slot_rst_req(AXI_SLOT), srst => axi_soft_rst);
+        axi_rst <= not axi_aresetn or axi_soft_rst;
+        u_jtag_rst : entity work.reset_sync
+            port map (clk => jtag_clk, arst => axi_rst, srst => axi_jtag_rst);
+        slot_rst(AXI_SLOT) <= axi_jtag_rst;
+
+        u_mon : entity work.fcapz_axi_mon
+            generic map (
+                ADDR_W => AXI_ADDR_W, DATA_W => AXI_DATA_W,
+                DEPTH => AXI_MON_DEPTH, TRIG_STAGES => AXI_MON_TRIG_STAGES,
+                NUM_SEGMENTS => AXI_MON_NUM_SEGMENTS, TIMESTAMP_W => AXI_MON_TIMESTAMP_W,
+                EXT_TRIG_EN => EXT_TRIG_EN, DECODE_EN => AXI_MON_DECODE_EN,
+                USER1_DATA_EN => AXI_MON_USER1_DATA_EN, READBACK_RAM => READBACK_RAM
+            )
+            port map (
+                ACLK => axi_aclk, ARESETN => not axi_rst,
+                AWADDR => axi_awaddr, AWPROT => axi_awprot,
+                AWVALID => axi_awvalid, AWREADY => axi_awready,
+                WDATA => axi_wdata, WSTRB => axi_wstrb,
+                WVALID => axi_wvalid, WREADY => axi_wready,
+                BRESP => axi_bresp, BVALID => axi_bvalid, BREADY => axi_bready,
+                ARADDR => axi_araddr, ARPROT => axi_arprot,
+                ARVALID => axi_arvalid, ARREADY => axi_arready,
+                RDATA => axi_rdata, RRESP => axi_rresp, RVALID => axi_rvalid, RREADY => axi_rready,
+                trigger_in => axi_trigger_in, trigger_out => axi_trigger_out, armed_out => axi_armed_out,
+                jtag_clk => jtag_clk, jtag_rst => axi_jtag_rst,
+                jtag_wr_en => slot_wr_en(AXI_SLOT), jtag_rd_en => slot_rd_en(AXI_SLOT),
+                jtag_addr => slot_addr((AXI_SLOT + 1) * 16 - 1 downto AXI_SLOT * 16),
+                jtag_wdata => slot_wdata((AXI_SLOT + 1) * 32 - 1 downto AXI_SLOT * 32),
+                jtag_rdata => slot_rdata((AXI_SLOT + 1) * 32 - 1 downto AXI_SLOT * 32),
+                burst_rd_active => slot_burst_rd_active(AXI_SLOT), burst_rd_addr => mon_rd_addr,
+                burst_rd_data => mon_rd_data, burst_rd_ts_data => mon_rd_ts_data,
+                burst_start => mon_start, burst_timestamp => mon_timestamp,
+                burst_start_ptr => mon_start_ptr
+            );
+
+        g_burst : if AXI_HAS_BURST generate
+            mon_rd_addr <= slot_burst_rd_addr((AXI_SLOT + 1) * PTR_W - 1 downto AXI_SLOT * PTR_W);
+            slot_burst_rd_data((AXI_SLOT + 1) * SAMPLE_W - 1 downto AXI_SLOT * SAMPLE_W) <= mon_rd_data;
+            slot_burst_rd_ts_data((AXI_SLOT + 1) * TS_W_SAFE - 1 downto AXI_SLOT * TS_W_SAFE) <= mon_rd_ts_data;
+            slot_burst_start(AXI_SLOT) <= mon_start;
+            slot_burst_timestamp(AXI_SLOT) <= mon_timestamp;
+            slot_burst_start_ptr((AXI_SLOT + 1) * PTR_W - 1 downto AXI_SLOT * PTR_W) <= mon_start_ptr;
+        end generate;
+
+        g_register_only : if not AXI_HAS_BURST generate
+            mon_rd_addr <= (others => '0');
+            slot_burst_rd_data((AXI_SLOT + 1) * SAMPLE_W - 1 downto AXI_SLOT * SAMPLE_W) <= (others => '0');
+            slot_burst_rd_ts_data((AXI_SLOT + 1) * TS_W_SAFE - 1 downto AXI_SLOT * TS_W_SAFE) <= (others => '0');
+            slot_burst_start(AXI_SLOT) <= '0';
+            slot_burst_timestamp(AXI_SLOT) <= '0';
+            slot_burst_start_ptr((AXI_SLOT + 1) * PTR_W - 1 downto AXI_SLOT * PTR_W) <= (others => '0');
+        end generate;
+    end generate;
+
+    g_no_axi_mon : if AXI_MON_EN = 0 generate
+        axi_trigger_out <= '0';
+        axi_armed_out <= '0';
     end generate;
 
     g_eios : for i in 0 to EIO_PORT_COUNT - 1 generate
