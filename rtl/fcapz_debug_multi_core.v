@@ -298,8 +298,9 @@ module fcapz_debug_multi_axi_core #(
                 make_slot_core_ids[idx*16 +: 16] = `FCAPZ_ELA_CORE_ID;
             for (idx = 0; idx < EIO_COUNT; idx = idx + 1)
                 make_slot_core_ids[(EIO_SLOT_BASE + idx)*16 +: 16] = `FCAPZ_EIO_CORE_ID;
+            // When present, the AXI monitor is the highest allocated slot.
             if (AXI_MON_EN != 0)
-                make_slot_core_ids[AXI_SLOT*16 +: 16] = `FCAPZ_AXIMON_CORE_ID;
+                make_slot_core_ids[NUM_SLOTS*16-1 -: 16] = `FCAPZ_AXIMON_CORE_ID;
         end
     endfunction
 
@@ -336,7 +337,7 @@ module fcapz_debug_multi_axi_core #(
                     (ela_param32(ELA_NUM_SEGMENTS, idx) == NUM_SEGMENTS);
             end
             if (AXI_MON_EN != 0)
-                make_slot_has_burst[AXI_SLOT] = AXI_HAS_BURST;
+                make_slot_has_burst[NUM_SLOTS-1] = AXI_HAS_BURST;
         end
     endfunction
 
