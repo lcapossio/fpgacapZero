@@ -16,7 +16,7 @@ from .axi_decode import AxiTransaction, decode_axi, looks_like_axi
 from .axi_monitor import AxiGeometry, AxiMonitor, AxiMonitorError
 from .discovery import discover_cores
 from .eio import EioController
-from .ejtagaxi import AXIError, EjtagAxiController
+from .ejtagaxi import AXIError, AxiAnalyzerTransport, EjtagAxiController
 from .ejtaguart import EjtagUartController
 from .events import (
     ProbeDefinition,
@@ -82,6 +82,7 @@ __all__ = [
     "discover_cores",
     "EioController",
     "EjtagAxiController",
+    "AxiAnalyzerTransport",
     "AXIError",
     "EjtagUartController",
     "CAPTURE_PROFILE_FORMAT",

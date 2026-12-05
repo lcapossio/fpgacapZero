@@ -19,10 +19,13 @@ DR format (72 bits, LSB first):
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+
+import threading
 import time
 import warnings
 
-from .transport import Transport
+from .transport import REG_ADDR_SPACE_END, Transport, check_data_window
 
 # Command codes
 CMD_NOP          = 0x0
@@ -94,6 +97,10 @@ def _stream_words(raw: int, nslots: int) -> list[int]:
 
 class EjtagAxiController:
     """Controller for the fcapz_ejtagaxi JTAG-to-AXI4 bridge."""
+
+    def transaction_lock(self) -> threading.RLock:
+        """Share the physical transport's lock across adapters on this bridge."""
+        return self._transport.transaction_lock()
 
     # Status bit masks
     _PREV_VALID    = 0x1
@@ -880,3 +887,156 @@ class EjtagAxiController:
                 stacklevel=2,
             )
         self._transport.close()
+
+
+class AxiAnalyzerTransport(Transport):
+    """`Transport` for an ELA attached as an AXI4-Lite slave (P0 attach path).
+
+    Presents the `read_reg`/`write_reg`/`read_block` register interface an
+    unmodified :class:`~fcapz.analyzer.Analyzer` expects, mapping each access
+    onto an AXI transaction through an :class:`EjtagAxiController` at the ELA
+    slave's AXI *base* address. The ELA register map is byte-address 1:1 with
+    the AXI slave, so reading core offset ``addr`` is an AXI read at
+    ``base + addr`` (see docs/specs/axi_slave_attach.md, "Host:
+    AxiAnalyzerTransport"). Same register map, different path underneath — the
+    end-to-end proof point for P0.
+
+    Scope: control plane + sample readback. :meth:`read_block` reads consecutive
+    32-bit words (byte stride 4, matching the JTAG data-window semantics) over
+    the P1 AXI-Full read aperture with AXI4 read bursts (``burst_read``, split
+    at the 4 KB boundary and the bridge FIFO / 256-beat limits). A read longer
+    than one burst uses :meth:`EjtagAxiController.stream_read` instead when the
+    bridge has the streaming read (FEATURES[24], ``STREAM_EN=1``). Without a
+    burst engine it falls back to one AXI read per word.
+
+    For a split-port ELA, set ``sample_base`` to the 64 KiB-aligned start of
+    the sample aperture. Register operations use ``base`` and single-beat
+    accesses. Capture readback uses the same window offsets at ``sample_base``.
+
+    Lifecycle mirrors :class:`~fcapz.analyzer.Analyzer`/:class:`EioController`:
+    ``connect`` opens, ``close`` closes. Pass ``owns_controller=False`` to share
+    an already-open bridge session (JTAG→AXI transport shared with, e.g., an
+    ELA-over-JTAG controller); then :meth:`connect` primes via
+    :meth:`EjtagAxiController.attach` and :meth:`close` leaves the shared
+    transport open.
+    """
+
+    def __init__(
+        self,
+        axi: EjtagAxiController,
+        base: int = 0,
+        *,
+        owns_controller: bool = True,
+        sample_base: int | None = None,
+        write_guard: Callable[[int], None] | None = None,
+    ) -> None:
+        if base < 0:
+            raise ValueError(f"base must be >= 0, got {base}")
+        self.axi = axi
+        self.base = int(base)
+        if sample_base is not None and (sample_base < 0 or sample_base % REG_ADDR_SPACE_END):
+            raise ValueError("sample_base must be a nonnegative 64 KiB-aligned address")
+        self.sample_base = int(sample_base) if sample_base is not None else None
+        self._owns_controller = bool(owns_controller)
+        self._write_guard = write_guard
+
+    def connect(self) -> None:
+        # Owned: open the JTAG transport + probe/prime the bridge. Shared: the
+        # transport is already open; just prime the bridge and restore chain 1.
+        if self._owns_controller:
+            self.axi.connect()
+        else:
+            self.axi.attach()
+
+    def close(self) -> None:
+        # Only tear down the bridge/transport if we opened it (idempotent).
+        if self._owns_controller:
+            self.axi.close()
+
+    # Older duck-typed controllers may not expose the physical transport lock.
+    _fallback_transaction_lock = threading.RLock()
+
+    def transaction_lock(self) -> threading.RLock:
+        bridge_lock = getattr(self.axi, "transaction_lock", None)
+        return bridge_lock() if bridge_lock is not None else self._fallback_transaction_lock
+
+    def select_chain(self, chain: int) -> None:
+        """No-op: a core on the bus has no JTAG user chains to choose between.
+
+        The AXI address selects the core. Accepting any chain lets a
+        controller whose default chain is not 1 (``EioController`` uses 3) run
+        unchanged over AXI.
+        """
+
+    def read_reg(self, addr: int) -> int:
+        self._check_aperture(addr, 1)
+        return self.axi.axi_read(self.base + addr) & 0xFFFFFFFF
+
+    def write_reg(self, addr: int, value: int) -> None:
+        self.check_reg_writes((addr,))
+        self.axi.axi_write(self.base + addr, value & 0xFFFFFFFF)
+
+    def check_reg_writes(self, addresses: Iterable[int]) -> None:
+        """Validate a group of register writes before the first bus write."""
+        for addr in addresses:
+            self._check_aperture(addr, 1)
+            if self._write_guard is not None:
+                self._write_guard(self.base + addr)
+
+    @staticmethod
+    def _check_aperture(addr: int, words: int) -> None:
+        if addr < 0 or addr + words * 4 > REG_ADDR_SPACE_END:
+            raise ValueError("AXI register access exceeds the core's 64 KiB aperture")
+
+    #: AXI4 caps a burst at 256 beats; a burst also may not cross a 4 KB boundary.
+    _AXI_MAX_BURST = 256
+
+    def read_window_block(self, addr: int, words: int) -> list[int]:
+        """Read the memory-mapped sample window within its advertised bounds.
+
+        AXI read bursts still access the same window and obey the same bounds.
+        """
+        check_data_window(addr, words, self.data_window_end)
+        if self.sample_base is None:
+            return self.read_block(addr, words)
+        return self._read_block(self.sample_base, addr, words)
+
+    def read_block(self, addr: int, words: int) -> list[int]:
+        return self._read_block(self.base, addr, words, bursts=self.sample_base is None)
+
+    def _read_block(self, base: int, addr: int, words: int, *, bursts: bool = True) -> list[int]:
+        if words <= 0:
+            return []
+        self._check_aperture(addr, words)
+        start = base + addr
+        if start % 4:
+            raise ValueError("read_block requires a word-aligned address")
+        burst = getattr(self.axi, "burst_read", None) if bursts else None
+        if burst is None:
+            # No burst engine: one AXI read per word (byte stride 4).
+            return [
+                self.axi.axi_read(start + i * 4) & 0xFFFFFFFF
+                for i in range(words)
+            ]
+        max_beats = self._AXI_MAX_BURST
+        fifo = getattr(self.axi, "_fifo_depth", 0) or 0
+        if fifo:
+            max_beats = min(max_beats, fifo)
+        if words > max_beats and getattr(self.axi, "has_stream", False) is True:
+            # More than one burst: the streaming read moves the whole range in
+            # a few long scans. A single burst is one batch, cheaper than the
+            # stream's RESET / RSTART / response round trips.
+            return [v & 0xFFFFFFFF
+                    for v in self.axi.stream_read(start, words)]
+        # Chunk to <= min(FIFO depth, 256 beats) and never cross a 4 KB boundary,
+        # then stitch. The regbus walks base+i*4 for each burst, so the stitched
+        # result is the same ordered sample sequence as the JTAG data window.
+        out: list[int] = []
+        offset = 0
+        while offset < words:
+            byte_addr = start + offset * 4
+            to_boundary = (0x1000 - (byte_addr & 0xFFF)) // 4
+            chunk = min(words - offset, max_beats, to_boundary)
+            out.extend(int(v) & 0xFFFFFFFF for v in burst(byte_addr, chunk))
+            offset += chunk
+        return out

@@ -1,0 +1,165 @@
+# AXI attachment for fpgacapZero
+
+## ELA
+
+Instantiate `fcapz_ela_axi` in Verilog or VHDL. It has AXI4-Lite control and
+read-only AXI4 sample ports. For independent access, map each port to its own
+64 KiB region, or connect the sample port directly to a DMA master as the
+Arty examples do.
+
+The control port uses the same [ELA register offsets](register_map.md#regmap-ela-user1)
+as the JTAG and UART wrappers, including `STATUS` at `0x0008`. The AXI
+wrapper also exposes the ownership registers when `LOCK_EN=1`. Control
+writes require all four byte strobes.
+
+The bare ELA core defaults to `SPLIT_DATA_PORT=0`, so the JTAG and UART
+wrappers use the shared register bus for DATA window reads. `fcapz_ela_axi`
+always sets `SPLIT_DATA_PORT=1` and serves the DATA window through its
+separate sample port. A CPU or host bridge can read that port directly.
+For control-only use, tie the sample interface inputs to idle values with
+`ARVALID` held low. This leaves control and status accessible. Capture
+readback still requires a master on the sample port.
+
+Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
+resets both sides of the capture logic. The AXI transaction state resets
+only with `axi_rst`. A sample-only reset preserves responses already
+presented and completes invalidated requests with `SLVERR`. New requests
+wait until capture reset releases. The active-high
+`irq_out` signal mirrors STATUS done in `axi_clk`. ARM or RESET clears it.
+
+### Sample readback
+
+The sample port is read-only and the DATA window still starts at offset
+`0x0100`. It accepts one aligned 32-bit AXI4 incrementing read burst at a time,
+with up to 256 beats per burst. Each burst must stay within a 4 KiB page. The
+slave echoes `ARID` on `RID`. Set `AXI_ID_W` to match the connecting master's
+ID width. The sample port completes an unsupported request with one
+`SLVERR` response per requested beat. It uses the existing capture RAM read
+port. An interconnect that can reach the two ports independently lets
+control transactions complete while the DMA master stalls a sample response.
+
+Start DMA after the capture-complete interrupt. Keep `DATA_OFFSET`,
+`SEG_SEL`, and the capture unchanged until the transfer completes. Use the
+control port to select a new segment or data page between DMA requests.
+Offsets `0xFFF4` through `0xFFFC` belong to the DATA window on the sample
+port. Set `USER1_DATA_EN=1` to enable sample reads.
+
+Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` for basic
+capture and reset tests. Add `--wide` for timestamps, burst validation,
+backpressure, and simultaneous control access.
+
+### TODO
+
+- [ ] Evaluate an AXI4-Stream sample output for a stream-to-memory DMA engine.
+  Compare its LUT, flip-flop, and BRAM usage with the memory-mapped option.
+
+- [ ] Add an AXI-accessible wrapper for `fcapz_axi_mon` using
+  `fcapz_axil_regbus`. Keep the monitor's tap passive and expose trigger
+  configuration, monitor status, and burst sample readout through the AXI slave
+  port. If the port shares the observed bus, account for the monitor's own
+  register traffic with an address filter or a separate access bus.
+
+## Arty sample DMA
+
+Each Arty AXI ELA has a dedicated DMA reader wired to its sample port.
+`irq_out` starts a 16-word AXI4 burst into local on-chip RAM. The CPU and
+JTAG-to-AXI bridge reach the AXI4-Lite control port independently of that
+transfer.
+
+![Arty AXI control, ELA sample DMA, and DATA window readback](../assets/axi-attachment.svg)
+
+The Arty examples keep their existing 64 KiB ELA apertures. Control accesses
+use the AXI4-Lite port and DATA reads use the DMA RAM. A DATA read accepted
+before capture completion returns zeros. A read accepted after the capture
+interrupt can wait for the copy to finish. `DATA_OFFSET` selects the read
+position in the RAM and can be changed during the copy. ARM or RESET
+invalidates the previous copy. If a read of that capture is pending, an
+already presented beat remains stable and subsequent beats return `SLVERR`.
+Control register bursts are converted to single AXI4-Lite reads. Each burst
+must stay within a control register range or the DATA window.
+When `LOCK_EN=1`, offsets `0xFFF4` through `0xFFFC` select the ownership
+registers.
+
+The standalone EIO uses output bit 1 to pause DMA and input bits 14 and 15 to
+report a stalled sample beat and a completed copy. The hardware smoke test
+pauses a transfer, reads and writes ELA control, and then verifies the
+samples in RAM.
+
+## EIO control
+
+Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
+the [EIO register map](register_map.md). AXI writes drive EIO outputs
+and AXI reads return probe inputs or output state. Writes without all four
+byte strobes return `SLVERR` and leave the outputs unchanged.
+
+The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
+ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI
+bridge. EIO outputs loop back into the EIO, and output bit 0 drives the ELA
+trigger. The EIO can also read the ELA's armed and completion signals.
+
+## Python access
+
+Pass an AxiAnalyzerTransport to Analyzer or EioController. The transport
+uses an EjtagAxiController to reach the core's AXI base address. For
+example, EioController(AxiAnalyzerTransport(axi, 0x0001_0000)) controls
+the EIO in the Arty example. Allocate a transport per AXI address.
+If the caller manages the bridge connection, pass owns_controller=False.
+When the ELA ports have separate addresses, use `AxiAnalyzerTransport(axi, control_base,
+sample_base=sample_base)`, with both bases pointing to the 64 KiB-aligned
+start of their apertures. The host sends capture readback through the sample
+port.
+In the bare-metal C driver, use
+`fcapz_ela_read_samples_from(control_base, sample_base, ...)` for this mapping.
+Use `fcapz_ela_read_samples(base, ...)` for the combined Arty aperture.
+
+Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
+boundaries. With EJTAG streaming enabled, a block larger than one burst
+can use stream_read. A bridge without a burst engine reads one word at
+a time. The hardware smoke test lives in examples/arty_a7/hw_axil_smoke.py.
+
+## MCP access
+
+Use `fcapz_connect(core="ela", axi_base=control_base, sample_base=sample_base)`
+for a separately mapped sample port, or omit `sample_base` for the Arty DMA
+aperture. Use `fcapz_connect(core="eio", axi_base=eio_base)` to read and write
+the AXI EIO with the normal MCP tools. See the
+[MCP connection examples and write permissions](../20_mcp_server.md#axi-attached-ela-and-eio).
+
+## Interrupt-driven CPU capture
+
+The Arty A7 MicroBlaze and VexRiscv designs use the shared bare-metal driver
+in examples/common/fcapz_fw. Each CPU configures and arms two ELAs over AXI,
+waits for each capture-complete interrupt, and copies data from the DMA RAM
+into a shared mailbox read by the host over JTAG. Both tops use the same address map and
+mailbox layout. The second core starts armed so the test exercises the
+driver's force-idle sequence.
+
+Build from the repository root with one of these commands.
+
+~~~sh
+vivado -mode batch -source examples/arty_a7/build_arty_mb_ela.tcl
+python examples/arty_a7/build_arty_vex_ela.py
+~~~
+
+Use `examples/arty_a7/hw_mb_capture.py` against either bitstream. Add
+`--irq-cut` to mask the firmware's completion interrupts for each request.
+The test requires correct samples from the STATUS fallback, an
+`ERR_IRQ_TIMEOUT` result, and an unchanged interrupt count. The script
+clears `IRQ_CUT` on exit. The [Arty A7 README](../../examples/arty_a7/README.md#axi-attached-ela-and-eio)
+shows the full hardware test sequence. The VexRiscv whole-SoC simulation
+also exercises the masked-interrupt and recovery paths.
+
+## Advisory CPU and JTAG ownership
+
+Set LOCK_EN=1 on the ELA wrapper to enable the
+[ownership registers](register_map.md#regmap-seam-lock). The C driver and
+Python Analyzer both support claiming, checking, and releasing owner tokens.
+Choose a token other than 0 or the force-release key `0x464F5243`. Hold
+the claim from configuration through sample readout.
+The lock coordinates clients that check ownership before configuring or
+arming, so all masters sharing this ELA must follow that protocol.
+
+Both CPU examples enable the lock on ELA0. The contention check in
+examples/arty_a7/hw_lock_contention.py exercises cooperative access from
+the CPU and JTAG. The equivalent simulation uses
+sim/run_cocotb_axil.py with --lock in either HDL.

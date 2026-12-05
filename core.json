@@ -1,7 +1,7 @@
 {
   "name": "fpgacapZero",
   "version": "0.1.0",
-  "manifest_note": "Source manifest for FuseSoC-style and external build tooling; keep in sync when adding or removing RTL files.",
+  "manifest_note": "Source manifest for FuseSoC-style and external build tooling. The files list contains Verilog sources. The files_vhdl list contains the VHDL sources for the AXI ELA and EIO in analysis order.",
   "description": "Open-source, vendor-agnostic FPGA debug cores: Embedded Logic Analyzer (ELA) for waveform capture and Embedded I/O (EIO) for runtime read/write of fabric signals, all over JTAG. Includes single-instantiation wrappers for Xilinx 7-series/UltraScale, Lattice ECP5, Intel/Altera, and Gowin.",
   "author": "Leonardo Capossio - bard0 design - <hello@bard0.com>",
   "license": "MIT",
@@ -49,6 +49,9 @@
   "files": [
     "rtl/fcapz_version.vh",
     "rtl/fcapz_ela.v",
+    "rtl/fcapz_axil_regbus.v",
+    "rtl/fcapz_seam_lock.v",
+    "rtl/fcapz_ela_axi.v",
     "rtl/fcapz_core_manager.v",
     "rtl/fcapz_debug_multi_core.v",
     "rtl/fcapz_hub_reset.v",
@@ -61,6 +64,7 @@
     "rtl/fcapz_debug_multi_efinix.v",
     "rtl/fcapz_debug_multi_gowin.v",
     "rtl/fcapz_eio.v",
+    "rtl/fcapz_eio_axil.v",
     "rtl/jtag_burst_read.v",
     "rtl/jtag_reg_iface.v",
     "rtl/jtag_pipe_iface.v",
@@ -90,6 +94,18 @@
     "rtl/fcapz_ejtagaxi.v",
     "rtl/fcapz_ejtagaxi_xilinx7.v",
     "rtl/fcapz_ejtagaxi_intel.v"
+  ],
+  "files_vhdl": [
+    "rtl/vhdl/pkg/fcapz_pkg.vhd",
+    "rtl/vhdl/pkg/fcapz_util_pkg.vhd",
+    "rtl/vhdl/core/fcapz_dpram.vhd",
+    "rtl/vhdl/core/fcapz_ela.vhd",
+    "rtl/vhdl/core/fcapz_eio.vhd",
+    "rtl/vhdl/core/reset_sync.vhd",
+    "rtl/vhdl/core/fcapz_axil_regbus.vhd",
+    "rtl/vhdl/core/fcapz_seam_lock.vhd",
+    "rtl/vhdl/fcapz_ela_axi.vhd",
+    "rtl/vhdl/fcapz_eio_axil.vhd"
   ],
   "cores": {
     "ejtagaxi": {

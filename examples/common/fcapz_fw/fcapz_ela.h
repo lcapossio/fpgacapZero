@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+//
+// Bare-metal fpgacapZero ELA driver -- a freestanding C port of the register
+// operations in host/fcapz/analyzer.py. Memory-mapped: the CPU reaches the ELA
+// over its AXI data bus, so this needs none of the JTAG transport's stale-first
+// read / idle-cycle handling -- reads and writes are direct 32-bit accesses.
+//
+// Canonical capture order (analyzer.py:365-372):
+//   configure() -> force_idle() -> arm() -> wait_done() -> read samples.
+// configure() before force_idle() is mandatory: it clears STARTUP_ARM (0xD8) so a
+// soft reset actually settles to idle rather than re-arming (the CDC race that
+// force_idle() exists to defeat).
+
+#ifndef FCAPZ_ELA_H
+#define FCAPZ_ELA_H
+
+#include <stdint.h>
+
+// Capture configuration (the subset this reference firmware drives; wide
+// comparators / storage-qual / trigger sequencer are out of scope here and left
+// at their reset values -- extend as needed, mirroring analyzer.py:464-588).
+typedef struct {
+    uint32_t pretrigger;
+    uint32_t posttrigger;
+    uint32_t trig_mode;        // FCAPZ_TRIG_* bits (must be nonzero)
+    uint32_t trig_value;
+    uint32_t trig_mask;
+    uint32_t channel;          // CHAN_SEL
+    uint32_t decimation;       // DECIM (0 = none)
+    uint32_t ext_trigger_mode; // 0=off, 1=OR, 2=AND
+    uint32_t probe_sel;
+    uint32_t trigger_holdoff;
+    uint32_t trigger_delay;
+} fcapz_ela_config;
+
+// Identity.
+uint32_t fcapz_ela_version(uintptr_t base);
+int      fcapz_ela_present(uintptr_t base); // 1 if VERSION core-id == ELA_CORE_ID
+
+// Status snapshot (raw STATUS register).
+uint32_t fcapz_ela_status(uintptr_t base);
+
+// Program a capture. Writes the configuration registers in analyzer.py order,
+// and clears STARTUP_ARM so the following force_idle settles.
+void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg);
+
+// Soft-reset until idle (STATUS_BUSY and STATUS_CMD_BUSY clear). A RESET is
+// sent only while no command is crossing (CMD_BUSY clear), at most `attempts`
+// times, with `spins` polls after each. Returns 0 on success, -1 if still busy.
+int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins);
+
+// Start a capture (CTRL = ARM).
+void fcapz_ela_arm(uintptr_t base);
+
+// Poll STATUS until DONE. Returns 0 on done, -1 on spin exhaustion.
+int fcapz_ela_wait_done(uintptr_t base, uint32_t spins);
+
+// Number of captured samples. Reads CAPTURE_LEN; if it is 0 or > depth, returns
+// `fallback` (typically pretrigger + posttrigger + 1), matching analyzer.py.
+// The fallback keeps a readout bounded when the register is implausible, but it
+// also hides the register's real value -- callers that are *testing* the core
+// must read fcapz_ela_raw_capture_len() and judge it themselves.
+uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback);
+
+// CAPTURE_LEN exactly as the hardware reports it, with no plausibility fallback.
+uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
+
+// Read `n` samples from the data window into dst, masking each to sample_mask
+// ((1<<SAMPLE_W)-1). Assumes SAMPLE_W <= 32 (one word per sample); wide samples
+// would need little-endian chunk reassembly (analyzer.py:724-734).
+// Returns 0 on success or -1 if the window cannot serve the requested capture.
+// The caller must hold the advisory lock when the core implements it.
+int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
+                           uint32_t sample_mask);
+
+// Read samples with independently mapped control and DATA apertures.
+// Both bases are the starts of their respective 64 KiB apertures.
+int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
+                               uint32_t *dst, uint32_t n, uint32_t sample_mask);
+
+// ---- P4 advisory ownership lock -------------------------------------------
+// Present only in bitstreams built with LOCK_EN=1. ADVISORY: it serializes
+// cooperating clients (this CPU and the JTAG host), and excludes nobody else --
+// the seam carries no master identity. See rtl/fcapz_seam_lock.v.
+//
+// The unit of exclusion is the whole capture operation. Claim before
+// configure(), release after the samples are read; releasing earlier lets the
+// other client arm on top of our configuration.
+
+// 1 when COMPARE_CAPS advertises the lock and LOCK_CAPS has the expected magic.
+int fcapz_lock_supported(uintptr_t base);
+
+// Current owner token, 0 = free.
+uint32_t fcapz_lock_owner(uintptr_t base);
+
+// Test-and-set claim with readback. Returns 0 if we own it, -1 if the lock is
+// absent, the token is reserved (0 or FCAPZ_LOCK_FORCE_KEY), another client
+// holds it, or the claim never landed
+// within `spins` attempts. A readback of 0 means "not landed yet", not "lost",
+// so it retries -- treating it as a loss would leak the lock.
+int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins);
+
+// Release a lock we hold. Reserved force keys and non-owner tokens are ignored.
+void fcapz_lock_release(uintptr_t base, uint32_t token);
+
+// Break the lock regardless of owner. REVOCATION, not safe takeover: the
+// evicted owner may still have writes in flight and is never told.
+void fcapz_lock_force_release(uintptr_t base);
+
+#endif // FCAPZ_ELA_H

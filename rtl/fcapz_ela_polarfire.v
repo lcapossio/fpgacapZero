@@ -218,6 +218,7 @@ module fcapz_ela_polarfire #(
                 .sample_clk(sample_clk), .sample_rst(sample_rst),
                 .probe_in(probe_in),
                 .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
+                .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
                 .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
                 .jtag_wr_en(ela_wr_en), .jtag_rd_en(ela_rd_en),
                 .jtag_addr(ela_addr), .jtag_wdata(ela_wdata),
@@ -226,7 +227,8 @@ module fcapz_ela_polarfire #(
                 .burst_rd_addr(burst_rd_addr), .burst_rd_data(burst_rd_data),
                 .burst_rd_ts_data(burst_rd_ts_data),
                 .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-                .burst_start_ptr(burst_start_ptr)
+                .burst_start_ptr(burst_start_ptr),
+                .done_out()
             );
 
             fcapz_eio #(.IN_W(EIO_IN_W), .OUT_W(EIO_OUT_W)) u_eio (
@@ -251,6 +253,7 @@ module fcapz_ela_polarfire #(
                 .sample_clk(sample_clk), .sample_rst(sample_rst),
                 .probe_in(probe_in),
                 .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
+                .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
                 .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
                 .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
                 .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
@@ -259,7 +262,8 @@ module fcapz_ela_polarfire #(
                 .burst_rd_addr(burst_rd_addr), .burst_rd_data(burst_rd_data),
                 .burst_rd_ts_data(burst_rd_ts_data),
                 .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-                .burst_start_ptr(burst_start_ptr)
+                .burst_start_ptr(burst_start_ptr),
+                .done_out()
             );
 
             assign eio_probe_out = {EIO_OUT_W{1'b0}};

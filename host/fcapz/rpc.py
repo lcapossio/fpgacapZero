@@ -9,7 +9,7 @@ import json
 import logging
 import queue
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .analyzer import (
     Analyzer,
@@ -18,14 +18,15 @@ from .analyzer import (
     ProbeSpec,
     SequencerStage,
     TriggerConfig,
+    _ADDR_CTRL,
     _infer_ir_table_name,
     discover_boards,
 )
 from .axi_decode import decode_axi, looks_like_axi
 from .axi_monitor import AXI_MON_MAGIC, AxiMonitor
 from .discovery import discover_cores
-from .eio import EioController, default_eio_chains, discover_eio
-from .ejtagaxi import EjtagAxiController
+from .eio import _ADDR_OUT_BASE, EioController, default_eio_chains, discover_eio
+from .ejtagaxi import AxiAnalyzerTransport, EjtagAxiController
 from .ejtaguart import EjtagUartController
 from .events import ProbeDefinition, summarize
 from .openocd_launcher import OpenOcdLauncher
@@ -190,6 +191,10 @@ class RpcServer:
         self._eio_shared = False
         self._axi: EjtagAxiController | None = None
         self._axi_transport: Transport | None = None
+        self._axi_info: Dict[str, Any] = {}
+        self._axi_target: Dict[str, Any] = {}
+        self._axi_shared = False
+        self.axi_core_write_guard: Callable[[int], None] | None = None
         self._uart: EjtagUartController | None = None
         self._uart_transport: Transport | None = None
         # Transports a running command built but has not yet installed in a
@@ -333,6 +338,8 @@ class RpcServer:
                     if candidate is not None:
                         transport = candidate
                         break
+            if isinstance(transport, AxiAnalyzerTransport):
+                transport = transport.axi._transport  # noqa: SLF001 - cancel the underlying link
             if transport is None or id(transport) in seen:
                 continue
             seen.add(id(transport))
@@ -391,14 +398,199 @@ class RpcServer:
             self._eio_shared = False
         _shut(self._eio)
         _shut(self._analyzer)
-        _shut(self._axi if self._axi is not None else self._axi_transport)
+        self._drop_axi()
         _shut(self._uart if self._uart is not None else self._uart_transport)
         self._analyzer = None
         self._eio = None
-        self._axi = None
-        self._axi_transport = None
         self._uart = None
         self._uart_transport = None
+
+    @staticmethod
+    def _axi_core_base(value: int | str) -> int:
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError("AXI base must be an integer or a hex address string")
+        addr = RpcServer._parse_int(value)
+        if not 0 <= addr <= 0xFFFF0000 or addr % 0x10000:
+            raise ValueError("AXI base must be a 64 KiB-aligned 32-bit address")
+        return addr
+
+    def _open_axi_bridge(
+        self, req: Dict[str, Any], *, share_analyzer: bool = False
+    ) -> tuple[EjtagAxiController, Transport, Dict[str, Any], bool]:
+        self._refuse_serial_side(req)
+        shared = (
+            share_analyzer
+            and self._analyzer is not None
+            and self._same_target(req)
+            and not any(k in req for k in self._AXI_LINK_OPTIONS)
+        )
+        transport = (
+            self._analyzer.transport if shared
+            else self._new_transport(req, side=req.get("cmd") != "connect")
+        )
+        chain = int(req.get("chain", 4))
+        ctrl = EjtagAxiController(transport, chain=chain)
+        try:
+            info = ctrl.attach() if shared else ctrl.connect()
+        except BaseException:
+            if not shared:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+            raise
+        return ctrl, transport, {**info, "chain": chain}, shared
+
+    _AXI_LINK_OPTIONS = ("ir_table", "tck_mhz", "quartus_stp")
+
+    def _install_axi_bridge(
+        self,
+        bridge: tuple[EjtagAxiController, Transport, Dict[str, Any], bool],
+        req: Dict[str, Any],
+    ) -> None:
+        self._axi, self._axi_transport, self._axi_info, self._axi_shared = bridge
+        self._axi_target = {
+            **self._target_fields(req),
+            **{k: req[k] for k in self._AXI_LINK_OPTIONS if k in req},
+        }
+
+    def _drop_axi(self) -> None:
+        ctrl, transport, shared = self._axi, self._axi_transport, self._axi_shared
+        self._axi = self._axi_transport = None
+        self._axi_info = self._axi_target = {}
+        self._axi_shared = False
+        if not shared:
+            try:
+                if ctrl is not None:
+                    ctrl.close()
+                elif transport is not None:
+                    transport.close()
+            except Exception:
+                pass
+
+    def _addressed_ela(self) -> bool:
+        return isinstance(getattr(self._analyzer, "transport", None), AxiAnalyzerTransport)
+
+    def _addressed_eio(self) -> bool:
+        return isinstance(getattr(self._eio, "_t", None), AxiAnalyzerTransport)
+
+    def _connect_axi_core(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        ela = req["cmd"] == "connect"
+        base = self._axi_core_base(req["axi_base"])
+        raw_sample = req.get("sample_base")
+        if not ela and raw_sample is not None:
+            raise ValueError("sample_base applies only to an AXI ELA")
+        sample = None if raw_sample is None else self._axi_core_base(raw_sample)
+        if sample == base:
+            raise ValueError("omit sample_base for a combined AXI ELA aperture")
+        if req.get("instance") is not None or req.get("base_addr"):
+            raise ValueError("AXI cores are selected by address, without a JTAG slot or mux offset")
+        self._refuse_serial_side(req)
+
+        if ela:
+            # An ELA connect starts a new board session, just as it does for JTAG.
+            self._close_all()
+        target = req
+        opened = None
+        if self._axi is None:
+            if not ela and self._analyzer is not None:
+                target = self._with_session_target(req)
+            opened = self._open_axi_bridge(target, share_analyzer=not ela)
+            ctrl, _, info, _ = opened
+        else:
+            requested = {**self._axi_target, **self._target_fields(req)}
+            if (
+                self._resolved_target(requested) != self._resolved_target(self._axi_target)
+                or int(req.get("chain", self._axi_info["chain"])) != self._axi_info["chain"]
+                or any(
+                    k in req and req[k] != self._axi_target.get(k)
+                    for k in self._AXI_LINK_OPTIONS
+                )
+            ):
+                raise ValueError("AXI EIO must use the open bridge's target and chain")
+            ctrl, info = self._axi, self._axi_info
+
+        try:
+            addr_w = min(32, int(info["addr_w"]))
+            if any(b + 0x10000 > 1 << addr_w for b in (base, sample) if b is not None):
+                raise ValueError(
+                    f"AXI core aperture exceeds the bridge's {addr_w}-bit address space"
+                )
+            chain = info["chain"]
+            adapter = AxiAnalyzerTransport(
+                ctrl, base, sample_base=sample, owns_controller=False,
+                write_guard=self.axi_core_write_guard,
+            )
+            if ela:
+                analyzer = Analyzer(adapter, chain=chain, manager=False)
+                analyzer.attach()
+                analyzer.probe()
+            else:
+                eio = EioController(adapter, chain=chain, manager=False)
+                eio.attach()
+        except BaseException:
+            if opened is not None and not opened[3]:
+                try:
+                    ctrl.close()
+                except Exception:
+                    pass
+            raise
+
+        if opened is not None:
+            self._install_axi_bridge(opened, target)
+        if ela:
+            self._analyzer = analyzer
+            self._analyzer_target = self._target_fields(req)
+            return self._ok(
+                chain=chain, instance=None, transport_kind="axi",
+                axi_base=base, sample_base=sample, axi_bridge=info,
+            )
+
+        self._drop_eio()
+        self._eio, self._eio_shared = eio, True
+        return self._ok(chain=chain, axi_base=base, instance=None,
+                        in_w=eio.in_w, out_w=eio.out_w, axi_bridge=info)
+
+    @staticmethod
+    def _eio_core_entry(eio: EioController) -> Dict[str, Any]:
+        adapter = eio._t  # noqa: SLF001 - RPC owns the binding
+        entry = {
+            "type": "eio",
+            "name": _CORE_NAMES.get(eio.core_id, "Embedded I/O"),
+            "core_id": eio.core_id,
+            "chain": eio.bscan_chain,
+            "base_addr": eio._base_addr,  # noqa: SLF001 - report discovered offset
+            "instance": eio.instance,
+            "version_major": eio.version_major,
+            "version_minor": eio.version_minor,
+            "info": {"in_w": eio.in_w, "out_w": eio.out_w},
+        }
+        if isinstance(adapter, AxiAnalyzerTransport):
+            entry["axi_base"] = adapter.base
+        return entry
+
+    def _list_addressed_cores(self) -> list[Dict[str, Any]]:
+        cores = []
+        if self._addressed_ela():
+            analyzer = self._analyzer
+            adapter = analyzer.transport
+            info = analyzer.probe()
+            cores.append({
+                "type": "ela",
+                "name": _CORE_NAMES.get(info["core_id"], "Logic Analyzer"),
+                "core_id": info["core_id"],
+                "chain": analyzer.bscan_chain,
+                "base_addr": 0,
+                "instance": None,
+                "version_major": info["version_major"],
+                "version_minor": info["version_minor"],
+                "info": info,
+                "axi_base": adapter.base,
+                "sample_base": adapter.sample_base,
+            })
+        if self._addressed_eio():
+            cores.append(self._eio_core_entry(self._eio))
+        return cores
 
     def _list_cores(self, analyzer: Analyzer) -> list[Dict[str, Any]]:
         """Enumerate the fcapz cores reachable on the connected session.
@@ -469,17 +661,7 @@ class RpcServer:
             except Exception:
                 pass
         if eio:
-            cores.append({
-                "type": "eio",
-                "name": _CORE_NAMES.get(eio.core_id, "Embedded I/O"),
-                "core_id": eio.core_id,
-                "chain": eio.bscan_chain,
-                "base_addr": eio._base_addr,  # noqa: SLF001 - report discovered offset
-                "instance": eio.instance,
-                "version_major": eio.version_major,
-                "version_minor": eio.version_minor,
-                "info": {"in_w": eio.in_w, "out_w": eio.out_w},
-            })
+            cores.append(self._eio_core_entry(eio))
 
         # The AXI monitor is an ELA plus an identity/geometry pair — report it
         # so clients can label the session as a bus monitor.
@@ -1364,6 +1546,11 @@ class RpcServer:
             if callable(invalidate):
                 invalidate()
 
+        if cmd in ("connect", "eio_connect") and req.get("axi_base") is not None:
+            return self._connect_axi_core(req)
+        if cmd in ("connect", "eio_connect") and req.get("sample_base") is not None:
+            raise ValueError("sample_base requires an AXI ELA address")
+
         if cmd == "connect":
             # Reconnecting must start from a clean slate: release any prior
             # session (ELA + EIO/AXI/UART transports), not just the analyzer, so
@@ -1435,6 +1622,8 @@ class RpcServer:
             )
 
         if cmd == "rebind":
+            if self._addressed_ela():
+                raise ValueError("an AXI ELA is selected by address; reconnect to change it")
             # Re-bind the session to a core on another BSCAN chain WITHOUT
             # reconnecting. Both cores share one JTAG transport; hopping taps is
             # just a chain select + re-probe (probe() selects its own chain), so
@@ -1581,7 +1770,24 @@ class RpcServer:
                 **self._openocd_launcher.stop(port=int(req.get("port", 6666)))
             )
 
-        analyzer = self._ensure_analyzer()
+        if self._addressed_ela():
+            if cmd in ("discover", "list_cores"):
+                return self._ok(cores=self._list_addressed_cores())
+            if cmd == "axi_mon_probe":
+                return self._ok(present=False)
+            if cmd == "ejtag_axi_probe":
+                return self._ok(present=True, **self._axi_info)
+            if cmd in ("eio_discover", "eio_connect"):
+                raise ValueError("specify axi_base to select an AXI EIO")
+
+        if cmd == "list_cores" and self._analyzer is None and self._addressed_eio():
+            return self._ok(cores=self._list_addressed_cores())
+
+        if cmd not in (
+            "eio_read", "eio_write", "eio_close",
+            "axi_read", "axi_write", "axi_write_block", "axi_dump", "axi_close",
+        ):
+            analyzer = self._ensure_analyzer()
 
         if cmd == "probe":
             return self._ok(probe=analyzer.probe())
@@ -1661,6 +1867,8 @@ class RpcServer:
             return self._ok()
 
         if cmd == "capture":
+            if self._addressed_ela():
+                analyzer.transport.check_reg_writes((_ADDR_CTRL,))
             cfg = self._config_for(analyzer, req)
             # "Trigger Immediate": rewrite the config to an always-true trigger
             # so the capture fires now instead of waiting (matches the GUI).
@@ -1709,7 +1917,9 @@ class RpcServer:
                 target_req = self._with_session_target(req)
             if not shared:
                 self._refuse_serial_side(target_req)
-            self._drop_eio()
+            keep_addressed = self._addressed_eio()
+            if not keep_addressed:
+                self._drop_eio()
             if shared and chain == self._analyzer.bscan_chain:
                 # The EIO's selects move MGR_ACTIVE: an analyzer that connect
                 # could not bind (its chain's active slot did not answer then)
@@ -1734,6 +1944,8 @@ class RpcServer:
                     except Exception:
                         pass
                 raise
+            if keep_addressed:
+                self._drop_eio()
             self._eio, self._eio_shared = eio, shared
             return self._ok(
                 in_w=eio.in_w,
@@ -1815,48 +2027,27 @@ class RpcServer:
             if self._eio is None:
                 raise NotConnectedError("eio not connected")
             # Accept a base-prefixed string so wide output words don't round.
-            self._eio.write_outputs(self._parse_int(req["value"]))
+            value = self._parse_int(req["value"])
+            if self._addressed_eio():
+                adapter = self._eio._t  # noqa: SLF001 - RPC owns the binding
+                words = (self._eio.out_w + 31) // 32
+                adapter.check_reg_writes(range(_ADDR_OUT_BASE, _ADDR_OUT_BASE + 4 * words, 4))
+            self._eio.write_outputs(value)
             return self._ok()
 
         if cmd == "axi_connect":
             self._refuse_serial_side(req)
-            if self._axi is not None:
-                try:
-                    self._axi.close()
-                except Exception:
-                    pass
-                self._axi = None
-                self._axi_transport = None
-            elif self._axi_transport is not None:
-                try:
-                    self._axi_transport.close()
-                except Exception:
-                    pass
-                self._axi_transport = None
-            chain = int(req.get("chain", 4))
-            transport = self._new_transport(req, side=True)
-            ctrl = EjtagAxiController(transport, chain=chain)
-            try:
-                info = ctrl.connect()  # opens transport + probes bridge
-            except Exception:
-                # Clean up on failure — don't leak the session
-                try:
-                    transport.close()
-                except Exception:
-                    pass
-                raise
-            self._axi = ctrl
-            self._axi_transport = transport
-            return self._ok(**info)
+            if self._addressed_ela() or self._addressed_eio():
+                raise ValueError("the AXI bridge is already open for an addressed core")
+            self._drop_axi()
+            bridge = self._open_axi_bridge(req)
+            self._install_axi_bridge(bridge, req)
+            return self._ok(**self._axi_info)
 
         if cmd == "axi_close":
-            if self._axi is not None:
-                try:
-                    self._axi.close()  # sends RESET + closes transport
-                except Exception:
-                    pass
-                self._axi = None
-                self._axi_transport = None
+            if self._addressed_ela() or self._addressed_eio():
+                raise ValueError("close the AXI-attached cores before closing their bridge")
+            self._drop_axi()
             return self._ok()
 
         if cmd == "axi_read":

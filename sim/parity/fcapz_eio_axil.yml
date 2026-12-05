@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "fcapz_eio_axil_parity",
+  "description": "Formal Verilog/VHDL parity for the EIO AXI4-Lite wrapper (P3a). Single-clock, unlike fcapz_ela_axi: the EIO has no config/arm toggle CDC, so SEC is expected to close cleanly here.",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_eio_axil",
+    "sources": [
+      "../../rtl/reset_sync.v",
+      "../../rtl/fcapz_axil_regbus.v",
+      "../../rtl/fcapz_eio.v",
+      "../../rtl/fcapz_eio_axil.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_eio_axil",
+    "sources": [
+      "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
+      "../../rtl/vhdl/core/reset_sync.vhd",
+      "../../rtl/vhdl/core/fcapz_axil_regbus.vhd",
+      "../../rtl/vhdl/core/fcapz_eio.vhd",
+      "../../rtl/vhdl/fcapz_eio_axil.vhd"
+    ]
+  },
+  "formal": {
+    "induct_depth": 16,
+    "bounded_depth": 32,
+    "reset_inputs": [
+      "axi_rst"
+    ],
+    "clock_inputs": [
+      "axi_clk"
+    ],
+    "reset_cycles": 2,
+    "modules": [
+      {
+        "name": "fcapz_eio_axil",
+        "param_sets": [
+          {},
+          {
+            "IN_W": 5,
+            "OUT_W": 7
+          },
+          {
+            "IN_W": 65,
+            "OUT_W": 33
+          }
+        ]
+      }
+    ]
+  }
+}

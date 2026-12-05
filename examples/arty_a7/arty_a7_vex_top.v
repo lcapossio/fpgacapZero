@@ -387,6 +387,7 @@ module arty_a7_vex_top (
     wire        mbus_arvalid, mbus_arready, mbus_rvalid, mbus_rready, mbus_rlast;
 
     vex_sys u_vex_sys (
+        .irq   (32'h0000_0000),   // the pattern generator polls nothing
         .Clk   (clk_100),
         .reset (rst_100),
         // EJTAG bridge master -> M_EJTAG slave port of the crossbar.

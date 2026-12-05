@@ -17,9 +17,16 @@ _STACK_SIZE = 0x800;
 
 SECTIONS
 {
+    /* MicroBlaze fixed vectors. The interrupt vector MUST land at 0x10 -- the
+     * CPU jumps there unconditionally, so a misplaced entry is an immediate
+     * runaway rather than a degraded mode. The explicit '. = 0x10' is what
+     * guarantees it regardless of how long the reset branch assembles to. */
     .vectors 0x00000000 :
     {
         KEEP(*(.vectors.reset))
+        . = 0x10;
+        KEEP(*(.vectors.interrupt))
+        . = 0x30;
         KEEP(*(.vectors*))
     } > LMB
 
@@ -46,12 +53,14 @@ SECTIONS
 
     .bss (NOLOAD) :
     {
+        . = ALIGN(4);
         _bss_start = .;
         *(.bss)
         *(.bss.*)
         *(.sbss)
         *(.sbss.*)
         *(COMMON)
+        . = ALIGN(4);
         _bss_end = .;
     } > LMB
 

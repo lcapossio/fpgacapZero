@@ -55,7 +55,8 @@ designed to fit on any FPGA with minimal resource usage.
 | `DEFAULT_TRIG_EXT` | 0 | Reset value of the external trigger mode (0-3) |
 | `REL_COMPARE` | 0 | Relational compare modes (`<`, `>`, `<=`, `>=`) |
 | `DUAL_COMPARE` | 1 | Comparator B and the combine modes (`0` = comparator A only) |
-| `USER1_DATA_EN` | 1 | USER1 DATA window readback and `DATA_OFFSET` (`0` = no window readback; samples then need a burst path) |
+| `USER1_DATA_EN` | 1 | DATA window readback and `DATA_OFFSET` (`0` = no window readback; samples then need a burst path) |
+| `SPLIT_DATA_PORT` | 0 | Route enabled DATA window reads to a separate core port when `1`. The [AXI wrapper](axi_slave_attach.md#ela) sets it to `1`. |
 | `RLE_W` | 0 | Run-length capture count width (`0` = off, 1-16) |
 | `WIDE_TRIG` | 0 | Comparator A programmable across the full `SAMPLE_W` through `WIDE_SEL`/`WIDE_DATA` (only above 32 bits) |
 | `READBACK_RAM` | 1 | Keep the readback-only upper bits of value/mask registers (`SAMPLE_W < 32`, `TRIG_STAGES > 1`) in a small inferred RAM; `0` = flops, for families without async-read LUT RAM (iCE40, Efinix) |

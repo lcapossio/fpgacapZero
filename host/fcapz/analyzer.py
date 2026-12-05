@@ -201,6 +201,19 @@ _STREAM_STATUS_CURRENT = 1 << 6  # the state shown is from after the latest arm 
 _STREAM_SEQ_MASK = 0xFF_FFFF
 _ADDR_DATA_BASE = 0x0100
 
+# P4 advisory seam lock (rtl/fcapz_seam_lock.v). Present only when the
+# bitstream was built with LOCK_EN=1, which sets COMPARE_CAPS bit 31: that is
+# how a driver tells "not implemented" from "free". Its registers are the last
+# three words of the 16-bit aperture (every address below the DATA window is
+# taken), so a lock build ends the DATA window at _ADDR_LOCK_CAPS; without the
+# lock those words are ordinary window words and CAPS can read anything.
+_COMPARE_CAPS_SEAM_LOCK = 1 << 31
+_ADDR_LOCK_CAPS = 0xFFF4
+_ADDR_LOCK = 0xFFF8
+_ADDR_LOCK_REL = 0xFFFC
+_LOCK_CAPS_MAGIC = 0x4C4B0001
+_LOCK_FORCE_KEY = 0x464F5243
+
 _STATUS_ARMED = 1 << 0
 _STATUS_TRIGGERED = 1 << 1
 _STATUS_DONE = 1 << 2
@@ -934,6 +947,155 @@ class Analyzer:
             f"still set -- call configure() (startup_arm=False) before force_idle()."
         )
 
+    # ---- P4: advisory ownership lock (rtl/fcapz_seam_lock.v) ----------------
+    #
+    # The lock is ADVISORY. It serializes *cooperating* clients -- a host and an
+    # on-chip CPU that both call these methods -- and nothing else. The seam
+    # carries no master identity and AMD PG247 states SmartConnect IDs cannot
+    # supply one, so an uncooperative driver is not excluded. See
+    # rtl/fcapz_seam_lock.v for the full contract.
+
+    def _lock_read(self, addr: int) -> int:
+        """Read a lock register with the stale-tolerant accessor.
+
+        JTAG reads are stale-first, and the claim readback is the one read where
+        a stale value is actively dangerous: if we held this token earlier, a
+        stale read after a *lost* re-claim shows our own token and we conclude we
+        won -- then write configuration over another owner’s capture. That is
+        precisely the race the lock exists to prevent, so use the transport's
+        stable accessor here, as in force_idle().
+        """
+        return self.transport.read_reg_stable(addr) & 0xFFFFFFFF
+
+    def lock_supported(self) -> bool:
+        """True if this bitstream was built with ``LOCK_EN=1``.
+
+        COMPARE_CAPS bit 31 exists precisely so "lock not implemented" is
+        distinguishable from "lock free": without it a claimant could read a
+        free lock as a win. CAPS must read the lock's magic too; on a
+        ``LOCK_EN=0`` build that address is a DATA-window word, so it is never
+        trusted alone.
+        """
+        with self._selected():
+            if not self._lock_read(_ADDR_COMPARE_CAPS) & _COMPARE_CAPS_SEAM_LOCK:
+                return False
+            return self._lock_read(_ADDR_LOCK_CAPS) == _LOCK_CAPS_MAGIC
+
+    def lock_owner(self) -> int:
+        """Current owner token, or 0 if free. Meaningless unless :meth:`lock_supported`."""
+        with self._selected():
+            return self._lock_read(_ADDR_LOCK)
+
+    def claim(
+        self,
+        token: int,
+        *,
+        timeout: float = 1.0,
+        poll_interval: float = 0.01,
+    ) -> None:
+        """Take the advisory lock, or raise.
+
+        The claim is a test-and-set write followed by a readback, and the
+        readback is where the subtlety lives:
+
+        * an exact match on ``token`` means we own it;
+        * a **different non-zero** token means we lost -- another client holds it;
+        * **zero** does NOT mean we lost. It means the claim has not landed yet
+          (the read overtook the write, or the write is still in the adapter).
+          Treating 0 as a loss leaks the lock, so this retries until the timeout.
+
+        Raises:
+            ValueError: if ``token`` is reserved for "free" or force release.
+            RuntimeError: if the lock is absent (``LOCK_EN=0``) or held by
+                another client when the timeout expires.
+        """
+        token &= 0xFFFFFFFF
+        if token == 0:
+            raise ValueError("claim: token 0 is reserved for 'lock free'")
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("claim: token 0x464f5243 is reserved for force release")
+        if not self.lock_supported():
+            raise RuntimeError(
+                "claim: this bitstream has no seam lock. Build with LOCK_EN=1 to enable it."
+            )
+        deadline = time.monotonic() + timeout
+        owner = 0
+        while True:
+            with self._selected():
+                self.transport.write_reg(_ADDR_LOCK, token)
+                owner = self._lock_read(_ADDR_LOCK)
+            if owner == token:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(poll_interval)
+        if owner == 0:
+            raise RuntimeError(
+                f"claim: token 0x{token:08x} never landed within {timeout}s "
+                f"(LOCK still reads 0). The write path may be stalled."
+            )
+        raise RuntimeError(
+            f"claim: lock is held by 0x{owner:08x}, not 0x{token:08x}. "
+            f"Another client owns this core; do not touch its registers."
+        )
+
+    def release(self, token: int) -> None:
+        """Release a lock we hold. A non-owner token is ignored by the RTL."""
+        token &= 0xFFFFFFFF
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("release: token 0x464f5243 is reserved for force release")
+        with self._selected():
+            self.transport.write_reg(_ADDR_LOCK_REL, token)
+
+    def force_release(self) -> None:
+        """Break the lock regardless of owner.
+
+        This is REVOCATION, not safe takeover: the evicted owner may still have
+        writes in flight and is never told. Any client can do it, so it is not a
+        privilege. Quiesce the previous owner before calling this.
+        """
+        with self._selected():
+            self.transport.write_reg(_ADDR_LOCK_REL, _LOCK_FORCE_KEY)
+
+    @contextmanager
+    def owned(self, token: int, **claim_kwargs):
+        """Hold the lock for a whole capture operation.
+
+        The unit of exclusion is the *operation*, not the register access:
+        configure, force_idle, arm, wait and sample readback must all happen
+        under one claim, or another client can arm between our configure and our
+        arm and we read back its window::
+
+            with a.owned(0x4A544147):
+                a.configure(cfg)
+                a.force_idle()
+                a.arm()
+                result = a.capture()
+        """
+        self.claim(token, **claim_kwargs)
+        try:
+            yield self
+        finally:
+            self.release(token)
+
+    def claim_and_idle(self, token: int, config: CaptureConfig, **claim_kwargs) -> None:
+        """Claim the lock, apply ``config``, and bring the core to verified idle.
+
+        Use a configuration with ``startup_arm=False`` so the core can settle
+        in idle. Configuration or idle failures release the claim. On success
+        the caller holds the lock until :meth:`release`. Use :meth:`owned` to
+        manage ownership for a whole capture with a context manager.
+        """
+        if config.startup_arm:
+            raise ValueError("claim_and_idle requires startup_arm=False")
+        self.claim(token, **claim_kwargs)
+        try:
+            self.configure(config)
+            self.force_idle()
+        except BaseException:
+            self.release(token)
+            raise
+
     @staticmethod
     def _validate_probes(probes: List[ProbeSpec], sample_width: int) -> None:
         occupied: set[int] = set()
@@ -1095,11 +1257,12 @@ class Analyzer:
                 "comparator A are programmable"
             )
 
-        self.transport.write_reg(_ADDR_PRETRIG, config.pretrigger)
-        self.transport.write_reg(_ADDR_POSTTRIG, config.posttrigger)
-        self.transport.write_reg(_ADDR_TRIG_MODE, mode_bits)
-        self.transport.write_reg(_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF)
+        writes: list[tuple[int, int]] = []
+        writes.append((_ADDR_PRETRIG, config.pretrigger))
+        writes.append((_ADDR_POSTTRIG, config.posttrigger))
+        writes.append((_ADDR_TRIG_MODE, mode_bits))
+        writes.append((_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF))
+        writes.append((_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF))
         # Comparator A above the low 32 bits.  On a WIDE_TRIG core the comparator
         # is full SAMPLE_W-wide in silicon and takes its value/mask from the wide
         # window (word 0 mirrors TRIG_VALUE/MASK, written above).  We must program
@@ -1111,55 +1274,61 @@ class Analyzer:
         if wide:
             words = (config.sample_width + 31) // 32
             for k in range(1, words):
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 0)  # value word k
-                self.transport.write_reg(
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 0))  # value word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.value >> (32 * k)) & 0xFFFF_FFFF
-                )
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 1)  # mask word k
-                self.transport.write_reg(
+                ))
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 1))  # mask word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.mask >> (32 * k)) & 0xFFFF_FFFF
-                )
-        self.transport.write_reg(_ADDR_CHAN_SEL, config.channel)
-        self.transport.write_reg(_ADDR_DECIM, config.decimation)
-        self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
-        self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
-        self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
-        self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
-        self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
+                ))
+        writes.append((_ADDR_CHAN_SEL, config.channel))
+        writes.append((_ADDR_DECIM, config.decimation))
+        writes.append((_ADDR_TRIG_EXT, config.ext_trigger_mode))
+        writes.append((_ADDR_PROBE_SEL, config.probe_sel))
+        writes.append((_ADDR_STARTUP_ARM, int(bool(config.startup_arm))))
+        writes.append((_ADDR_TRIG_HOLDOFF, config.trigger_holdoff))
+        writes.append((_ADDR_TRIG_DELAY, config.trigger_delay))
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
-            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
+            writes.append((_ADDR_DATA_OFFSET, 0))
         if raw_compare_caps & _COMPARE_CAPS_STREAM:
             # Taken on arm: a ring left on by an earlier stream would turn
             # the next segmented capture into one that never ends.
-            self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+            writes.append((_ADDR_STREAM_CTRL, 0))
         # Always written, so mode 0 turns off a qualifier left by an earlier
         # capture.
-        self.transport.write_reg(_ADDR_SQ_MODE, sq_mode)
-        self.transport.write_reg(_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF)
+        writes.append((_ADDR_SQ_MODE, sq_mode))
+        writes.append((_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF))
+        writes.append((_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF))
         if self._hw_rle_w:
             # Always written on RLE cores, so rle=False turns off a run-length
             # capture left by an earlier configure().
-            self.transport.write_reg(
+            writes.append((
                 _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE if config.rle else 0
-            )
+            ))
             # Clamped to the register: a larger limit would never be reached
             # (a window of DEPTH entries spans fewer clocks).
             post_clk_max = (1 << min(32, hw_depth.bit_length() + self._hw_rle_w)) - 1
-            self.transport.write_reg(
+            writes.append((
                 _ADDR_RLE_POST_CLKS,
                 min(config.post_clocks, post_clk_max) if config.rle else 0,
-            )
+            ))
 
         if sequence is not None:
             for idx, stage in enumerate(sequence):
                 base = _ADDR_SEQ_BASE + idx * _SEQ_STRIDE
-                self.transport.write_reg(base + 0, stage.pack_cfg())
-                self.transport.write_reg(base + 4, stage.value_a)
-                self.transport.write_reg(base + 8, stage.mask_a)
-                self.transport.write_reg(base + 12, stage.value_b)
-                self.transport.write_reg(base + 16, stage.mask_b)
+                writes.append((base + 0, stage.pack_cfg()))
+                writes.append((base + 4, stage.value_a))
+                writes.append((base + 8, stage.mask_a))
+                writes.append((base + 12, stage.value_b))
+                writes.append((base + 16, stage.mask_b))
+
+        preflight = getattr(self.transport, "check_reg_writes", None)
+        if preflight is not None:
+            preflight(addr for addr, _ in writes)
+        for addr, value in writes:
+            self.transport.write_reg(addr, value)
 
         state_after = self._slot_state()
         if state_after != state_before:
@@ -1315,6 +1484,9 @@ class Analyzer:
             self.transport.data_window_end = _ADDR_DATA_BASE
             return
         end = _ADDR_MGR_VERSION if self._behind_manager() else REG_ADDR_SPACE_END
+        if self._hw_compare_caps & _COMPARE_CAPS_SEAM_LOCK:
+            # The seam lock shadows the last three aperture words.
+            end = min(end, _ADDR_LOCK_CAPS)
         if (
             self._hw_timestamp_w
             and self._config is not None
@@ -1339,6 +1511,7 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
+        window_read = self.transport.read_window_block
 
         # Wide, single-chain cores (the 160-bit AXI monitor) keep their timestamp
         # window on the same BSCAN instance as their samples, so the two-chain
@@ -1367,10 +1540,7 @@ class Analyzer:
                     return [v & mask for v in raw]
             # The two-chain burst can't reach a single-chain core, so skip it and
             # read the timestamp words directly (deterministic, just slower).
-            raw = self._read_window(
-                ts_base, ts_word_count, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
             return _join_timestamp_words(raw, ts_words_per, mask)
 
         # read_timestamp_block returns whole timestamps.  The JTAG transports
@@ -1389,10 +1559,7 @@ class Analyzer:
         ):
             raw = timestamp_burst(ts_base, total, self._hw_timestamp_w)
             return [v & mask for v in raw]
-        raw = self._read_window(
-            ts_base, ts_word_count, self.transport.read_block,
-            self.transport.read_window_block,
-        )
+        raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
         return _join_timestamp_words(raw, ts_words_per, mask)
 
     def _read_window(self, addr: int, words: int, read, page_read) -> list[int]:
@@ -1479,11 +1646,9 @@ class Analyzer:
         self.transport.write_reg(
             _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
         )
+        window_read = self.transport.read_window_block
         try:
-            raw = self._read_window(
-                base, total * words_per, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(base, total * words_per, window_read, window_read)
         finally:
             self.transport.write_reg(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE)
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]

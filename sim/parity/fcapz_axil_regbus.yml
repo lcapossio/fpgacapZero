@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "fcapz_axil_regbus_parity",
+  "description": "Formal Verilog/VHDL parity for the AXI4 slave -> register-bus seam, incl. the AR read-burst FSM (ARLEN latch, beat sequencer, RLAST)",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_axil_regbus",
+    "sources": [
+      "../../rtl/fcapz_axil_regbus.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_axil_regbus",
+    "sources": [
+      "../../rtl/vhdl/core/fcapz_axil_regbus.vhd"
+    ]
+  },
+  "formal": {
+    "induct_depth": 16,
+    "bounded_depth": 32,
+    "reset_inputs": [
+      "axi_rst"
+    ],
+    "clock_inputs": [
+      "axi_clk"
+    ],
+    "reset_cycles": 2,
+    "modules": [
+      {
+        "name": "fcapz_axil_regbus",
+        "param_sets": [
+          {
+            "ADDR_W": 12
+          },
+          {
+            "ADDR_W": 16
+          },
+          {
+            "ADDR_W": 32
+          },
+          {
+            "ADDR_W": 16,
+            "EXTRA_RD_WAIT": 1
+          },
+          {
+            "ADDR_W": 16,
+            "REQUIRE_FULL_STRB": 1,
+            "REG_RESET_EN": 1
+          }
+        ]
+      }
+    ]
+  }
+}

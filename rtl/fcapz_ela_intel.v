@@ -133,6 +133,7 @@ module fcapz_ela_intel #(
         .trigger_in(trigger_in),
         .trigger_out(trigger_out),
         .armed_out(armed_out),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
         .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
@@ -141,7 +142,8 @@ module fcapz_ela_intel #(
         .burst_rd_addr(burst_rd_addr), .burst_rd_data(burst_rd_data),
         .burst_rd_ts_data(burst_rd_ts_data),
         .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-        .burst_start_ptr(burst_start_ptr)
+        .burst_start_ptr(burst_start_ptr),
+        .done_out()
     );
 
     // ---- Burst read engine ----
