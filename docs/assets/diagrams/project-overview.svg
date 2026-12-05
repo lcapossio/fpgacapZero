@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="593" viewBox="0 0 1240 593"
+     role="img" aria-labelledby="project-overview-title" aria-describedby="project-overview-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="project-overview-title">fpgacapZero system overview</title>
+  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.</desc>
+  <defs>
+    <linearGradient id="project-overview-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="project-overview-axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="project-overview-jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="project-overview-signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="592" rx="20" fill="url(#project-overview-background)" stroke="#33465d"/>
+  <rect x="38" y="106" width="330" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="389" y="106" width="240" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="650" y="106" width="552" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M1092 45 L1119 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M962 45 L989 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M774 45 L801 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M126 231 L126 250 L202 250 L202 271" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-jtag-arrow)"/>
+  <path d="M279 231 L279 250 L202 250" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="202" cy="250" r="3" fill="#bdabff"/>
+  <path d="M202 364 L202 447" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#project-overview-axi-arrow)"/>
+  <path d="M348 317 L378 317 L378 194 L407 194" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M378 317 L378 368 L407 368" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="378" cy="317" r="3" fill="#bdabff"/>
+  <path d="M610 194 L639 194 L639 186 L667 186" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M610 368 L667 368" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M799 186 L842 186" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M799 368 L821 368 L821 211" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M821 368 L821 502" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="368" r="3" fill="#bdabff"/>
+  <path d="M821 211 L842 211" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M1030 186 L996 186" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M821 265 L842 265" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="265" r="2.5" fill="#bdabff"/>
+  <path d="M996 260 L1030 260" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M1030 271 L996 271" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M821 344 L842 344" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="344" r="2.5" fill="#bdabff"/>
+  <path d="M1030 344 L996 344" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M821 423 L842 423" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="423" r="2.5" fill="#bdabff"/>
+  <path d="M996 423 L1030 423" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M821 502 L842 502" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M996 497 L1030 497" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <path d="M1030 508 L996 508" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">fpgacapZero system overview</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Python host tools and portable Verilog / VHDL debug cores</text>
+  <text x="1127" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Capture output</text>
+  <text x="997" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Design signals</text>
+  <text x="809" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Commands and readback</text>
+  <text x="665" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="630.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="54" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Host software</text>
+  <text x="405" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Board connection</text>
+  <text x="666" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">FPGA fabric</text>
+  <rect x="57" y="155" width="138" height="76" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="71" y="181" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">CLI and Python</text>
+  <text x="71" y="203" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">fcapz and scripts</text>
+  <rect x="210" y="155" width="138" height="76" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="224" y="181" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Web and MCP</text>
+  <text x="224" y="203" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Browser and agents</text>
+  <rect x="57" y="271" width="291" height="93" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="71" y="297" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Python host stack</text>
+  <text x="71" y="319" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Analyzer, EIO and bridge clients</text>
+  <text x="71" y="337" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Trigger, capture and decode</text>
+  <rect x="57" y="447" width="291" height="84" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="71" y="473" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Capture output</text>
+  <text x="71" y="495" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Surfer waveform viewer</text>
+  <text x="71" y="513" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">VCD, CSV and JSON exports</text>
+  <text x="215" y="405" fill="#6ee5d5" font-size="13" font-weight="400" text-anchor="start">Captured samples</text>
+  <rect x="407" y="153" width="203" height="82" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="421" y="179" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Serial TAP transport</text>
+  <text x="421" y="201" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">UART byte stream</text>
+  <text x="421" y="219" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Forgix is one example</text>
+  <rect x="407" y="324" width="203" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="421" y="350" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">JTAG backends</text>
+  <text x="421" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">hw_server, OpenOCD, FTDI</text>
+  <text x="421" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">USB-Blaster via Quartus</text>
+  <rect x="667" y="153" width="132" height="70" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="681" y="179" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">UART virtual TAP</text>
+  <text x="681" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Serial access to ELA</text>
+  <rect x="667" y="324" width="132" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="681" y="350" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Vendor user TAP</text>
+  <text x="681" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Direct JTAG</text>
+  <text x="681" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">ELA/EIO hub</text>
+  <rect x="842" y="153" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="179" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA</text>
+  <text x="856" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Triggered capture</text>
+  <rect x="1030" y="153" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="1044" y="179" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">RTL signals</text>
+  <text x="1044" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Internal probes</text>
+  <rect x="842" y="232" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="258" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EIO</text>
+  <text x="856" y="280" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Runtime probe I/O</text>
+  <rect x="1030" y="232" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="1044" y="258" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Fabric I/O</text>
+  <text x="1044" y="280" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Inputs and outputs</text>
+  <rect x="842" y="311" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="337" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI monitor</text>
+  <text x="856" y="359" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Passive AXI4-Lite tap</text>
+  <rect x="1030" y="311" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="1044" y="337" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">AXI4-Lite bus</text>
+  <text x="1044" y="359" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Channel activity</text>
+  <rect x="842" y="390" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="416" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-AXI</text>
+  <text x="856" y="438" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4 master access</text>
+  <rect x="1030" y="390" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="1044" y="416" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Memory map</text>
+  <text x="1044" y="438" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Registers and memory</text>
+  <rect x="842" y="469" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="495" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-UART</text>
+  <text x="856" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">UART byte stream</text>
+  <rect x="1030" y="469" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="1044" y="495" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Design UART</text>
+  <text x="1044" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">TX and RX</text>
+</svg>

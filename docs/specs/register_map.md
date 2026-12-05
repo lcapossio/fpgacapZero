@@ -216,6 +216,8 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
 <a id="regmap-ela-manager"></a>
 ## Managers (multi-ELA and mixed active-slot)
 
+![The analyzer selects an ELA with MGR_ACTIVE and uses its native registers. A BURST_PTR write latches the active ELA as the burst owner. After reading capture data on the same USER chain, the host sends a command scan and idles before selecting another slot.](../assets/diagrams/core-manager-transactions.svg)
+
 When multiple debug cores share one USER chain, the manager owns
 `0xF000..0xF0FF`. All other addresses retain the active core's native
 register map at `0x0000` and are routed to the selected slot. A hub reset
