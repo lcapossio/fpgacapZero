@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 RTL = [
     "reset_sync.v", "dpram.v", "trig_compare.v", "fcapz_ela.v", "fcapz_eio.v",
-    "fcapz_core_manager.v", "fcapz_debug_multi_core.v", "fcapz_hub_reset.v",
+    "fcapz_core_manager.v", "fcapz_axi_mon.v", "fcapz_debug_multi_core.v", "fcapz_hub_reset.v",
     "fcapz_debug_multi.v", "fcapz_debug_multi_xilinx7.v",
     "fcapz_debug_multi_xilinxus.v", "jtag_reg_iface.v", "jtag_pipe_iface.v",
     "jtag_burst_read.v", "jtag_tap/jtag_tap_xilinx7.v",

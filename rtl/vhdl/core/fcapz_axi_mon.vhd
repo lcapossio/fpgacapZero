@@ -49,7 +49,8 @@ entity fcapz_axi_mon is
         -- Full-SAMPLE_W comparator A (trigger on any AXI field, not just low 32).
         WIDE_TRIG     : natural  := 1;
         -- Decode layer (P2): prepend an 8-bit transaction-events word at the LSB.
-        DECODE_EN     : natural  := 0
+        DECODE_EN     : natural  := 0;
+        READBACK_RAM  : natural  := 1
     );
     port (
         -- ---- Passive AXI4-Lite monitor tap (inputs only) ----
@@ -221,7 +222,8 @@ begin
             REL_COMPARE   => REL_COMPARE,
             DUAL_COMPARE  => DUAL_COMPARE,
             USER1_DATA_EN => USER1_DATA_EN,
-            WIDE_TRIG     => WIDE_TRIG
+            WIDE_TRIG     => WIDE_TRIG,
+            READBACK_RAM  => READBACK_RAM
         )
         port map (
             sample_clk       => ACLK,

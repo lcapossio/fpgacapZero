@@ -162,8 +162,8 @@ connected. The panels:
 - **Cores** — stacked with Connection; the dock **jumps to it once a connect
   lands**. Lists the cores the RPC `list_cores` command finds, with their
   parameters: the connected ELA (plus the other slots of a core manager on
-  its chain), the session's EIO (else the first found on USER1/2), and plain
-  ELAs or AXI monitors on chains 1, 2 and 5. Bridges are not listed (the RPC
+  its chain), the session's EIO (else the first found on USER1/2), and ELA
+  or AXI monitor capture cores on chains 1, 2 and 5, including manager slots. Bridges are not listed (the RPC
   `discover` command sweeps the backend's discovery chains, bridges included). The
   core the session is bound to is marked **in use**, and any other capture
   core gets a **Use this core** button that switches to it in one click. EIO

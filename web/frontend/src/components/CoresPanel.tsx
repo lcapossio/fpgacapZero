@@ -1,4 +1,5 @@
-import type { Core, Identity } from "../api";
+import { coreKey } from "../api";
+import type { Core, CoreAddress, Identity } from "../api";
 import { useSession } from "../session";
 
 // Friendly names for core identities, so the user sees "Logic Analyzer",
@@ -28,12 +29,13 @@ function elaFeatures(id: Identity): string[] {
 
 /** Synthesize the ELA core entry from the probe identity, for the brief window
  *  before list_cores returns (or if it fails). */
-function elaCoreFromIdentity(id: Identity, chain: number): Core {
+function elaCoreFromIdentity(id: Identity, address: CoreAddress): Core {
   return {
     type: "ela",
     name: coreName(id.core_id),
     core_id: id.core_id,
-    chain,
+    chain: address.chain,
+    instance: address.instance,
     base_addr: 0,
     version_major: id.version_major,
     version_minor: id.version_minor,
@@ -144,24 +146,24 @@ export function CoresPanel() {
       </section>
     );
   }
-  const activeChain = conn.chain;
-  const shown = cores.length ? cores : [elaCoreFromIdentity(identity, activeChain)];
+  const activeKey = coreKey(conn);
+  const shown = cores.length ? cores : [elaCoreFromIdentity(identity, conn)];
   return (
     <section className="panel">
       {shown.map((core, i) => {
-        const switchable =
-          (core.type === "ela" || core.type === "axi_mon") && core.chain !== activeChain;
+        const capture = core.type === "ela" || core.type === "axi_mon";
+        const active = capture && coreKey(core) === activeKey;
         return (
           <CoreCard
             key={`${core.type}-${core.chain}-${core.base_addr}-${i}`}
             core={core}
-            active={core.chain === activeChain && core.type !== "eio"}
+            active={active}
             busy={switching}
             onUse={
-              switchable
+              capture && !active
                 ? () => {
                     // errors surface in the Connection panel via the switch
-                    chainSwitch.current?.(core.chain).catch(() => {});
+                    chainSwitch.current?.(core).catch(() => {});
                   }
                 : undefined
             }

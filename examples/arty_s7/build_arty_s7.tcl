@@ -9,7 +9,7 @@ cd [file dirname [info script]]
 set rtl ../../rtl
 read_verilog -sv [list \
     $rtl/fcapz_version.vh $rtl/reset_sync.v $rtl/dpram.v $rtl/trig_compare.v \
-    $rtl/fcapz_ela.v $rtl/fcapz_core_manager.v $rtl/fcapz_debug_multi_core.v \
+    $rtl/fcapz_ela.v $rtl/fcapz_core_manager.v $rtl/fcapz_axi_mon.v $rtl/fcapz_debug_multi_core.v \
     $rtl/fcapz_hub_reset.v $rtl/fcapz_debug_multi.v $rtl/fcapz_debug_multi_xilinx7.v \
     $rtl/fcapz_ela_xilinx7.v $rtl/jtag_reg_iface.v $rtl/jtag_pipe_iface.v \
     $rtl/jtag_burst_read.v $rtl/jtag_tap/jtag_tap_xilinx7.v $rtl/fcapz_eio.v \

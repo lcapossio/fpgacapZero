@@ -15,6 +15,7 @@ rtl/fcapz_eio_gowin.v
 rtl/dff_sync.v
 rtl/dff_reg_sync.v
 rtl/fcapz_core_manager.v
+rtl/fcapz_axi_mon.v
 rtl/fcapz_debug_multi_core.v
 rtl/fcapz_hub_reset.v
 rtl/fcapz_debug_multi_gowin.v

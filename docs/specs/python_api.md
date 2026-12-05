@@ -54,7 +54,7 @@ pin_active_slot() -> None
 Deprecated: use `bind_manager_slot`, which this calls.
 
 It used to bind the slot the manager had active, which another session
-or tool may have moved to an EIO; it now binds the first ELA slot.
+or tool may have moved to an EIO. It now binds the first capture slot.
 
 #### `Analyzer.select_instance`
 
@@ -90,12 +90,12 @@ manager address 0 reaches the active slot, an ELA or an EIO.
 bind_manager_slot() -> None
 ```
 
-Bind a slot-less analyzer to its manager's first ELA slot.
+Bind to the first ELA slot, or the first AXI monitor if there is no ELA.
 
 Without a slot every access reaches whichever slot the manager has
 active, which another session or tool may have moved to an EIO.  An
 analyzer that already has a slot, or a chain without a manager, is
-left as it is.  Slot 0 is used if no slot reads as an ELA.
+left as it is.  Slot 0 is used if there is no capture slot.
 
 #### `Analyzer.connect`
 
@@ -106,7 +106,7 @@ connect() -> None
 Connect the transport and select this analyzer's chain and slot.
 
 An analyzer with no slot on a chain with a core manager is bound to
-the manager's first ELA slot (see `bind_manager_slot`), never
+the manager's first capture slot (see `bind_manager_slot`), never
 left on whichever slot the manager has active.  A slot bound that way
 is looked up again: the new connection may hold another image.  The
 configuration is kept only when the slot is the same.
@@ -457,7 +457,7 @@ not present the `'LA'` core id.  JTAG/transport errors still propagate.
 Unlike `probe`, this can switch a core manager's slot.  When the
 analyzer has no slot of its own (`instance` is `None`) and the chain
 is a manager whose active slot is not an ELA, for instance an EIO left
-selected, it selects the manager's first ELA slot and keeps it, so
+selected, it selects the manager's first capture slot and keeps it, so
 `instance` is set afterwards.
 
 #### `Analyzer.probe`
@@ -765,6 +765,14 @@ manager is remembered as standalone and not written; a chain with
 neither is left alone and checked again next time.  The write and its
 readback are one backend operation (`read_regs_after_write`),
 and *chain* is selected for them and the chain active before restored.
+
+#### `Transport.manager_chain_known`
+
+```python
+manager_chain_known(chain: int) -> bool
+```
+
+Whether this transport has identified a manager on the chain.
 
 #### `Transport.manager_chain_caps`
 

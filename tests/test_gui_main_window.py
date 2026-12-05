@@ -649,10 +649,14 @@ def test_connect_selects_the_first_ela_slot(qtbot: Any, tmp_path: Path) -> None:
 
 
 @pytest.mark.gui
-def test_ela_core_selector_selects_managed_instance(qtbot: Any, tmp_path: Path) -> None:
+@pytest.mark.parametrize("second_core_id", [0x4C41, 0x414D])
+def test_ela_core_selector_selects_managed_instance(
+    qtbot: Any, tmp_path: Path, second_core_id: int
+) -> None:
     gui_path = tmp_path / "gui.toml"
     with ExitStack() as ex:
         mock_an = _enter_successful_connect_mocks(ex, gui_path)
+        mock_an.instance = 0
         ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.critical"))
 
         class FakeManager:
@@ -673,7 +677,7 @@ def test_ela_core_selector_selects_managed_instance(qtbot: Any, tmp_path: Path) 
             def slot_info(self, instance: int) -> dict[str, int]:
                 return {
                     "instance": instance,
-                    "core_id": 0x4C41,
+                    "core_id": second_core_id if instance == 1 else 0x4C41,
                     "capabilities": 1,
                 }
 
