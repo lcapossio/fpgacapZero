@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="826" viewBox="0 0 1120 826"
      role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
   <title id="title">PolarFire SoC Discovery Kit system</title>
-  <desc id="description">PolarFire SoC Discovery Kit host access through FlashPro5 and UJTAG USER1. The shared register mux connects the ELA and EIO. The EIO reads two switches and drives LED1 through LED6. Blue cards identify fpgacapZero RTL cores.</desc>
+  <desc id="description">FlashPro5 reaches the PolarFire SoC Discovery Kit through UJTAG USER1 (IR 0x20). USER1 carries ELA control, ELA burst readback and EIO registers at 0x8000. USER2 is unused in this build. The EIO reads two switches and drives LED1 through LED6. Blue cards identify fpgacapZero RTL cores.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -73,7 +73,7 @@
   <text x="410.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
   <rect x="440.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
   <text x="454" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">PolarFire UJTAG</text>
-  <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Fabric user TAP · IR 0x20</text>
+  <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">USER1 0x20 · USER2 unused</text>
   <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
   <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
   <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USER1</text>

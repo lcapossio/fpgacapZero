@@ -27,7 +27,7 @@ real board.
 > **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
 > the quick tour.
 
-![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.](docs/assets/diagrams/project-overview.svg)
+![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
 
 ## What's in the box
 

@@ -107,7 +107,7 @@
   <text x="525" y="263" fill="#bdabff" font-size="12" font-weight="400" text-anchor="start">ARM takes effect</text>
   <rect x="55" y="460" width="347" height="88" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="69" y="486" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA rolling history</text>
-  <text x="69" y="508" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">First arm after configuration</text>
+  <text x="69" y="508" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">First arm after FPGA configuration</text>
   <text x="69" y="526" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Two returned samples predate the arm.</text>
   <rect x="447" y="460" width="347" height="88" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="461" y="486" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Trigger index</text>

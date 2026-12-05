@@ -84,7 +84,7 @@
   <text x="421" y="350" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">JTAG backends</text>
   <text x="421" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">hw_server, OpenOCD, FTDI</text>
   <text x="421" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">USB-Blaster via Quartus</text>
-  <rect x="667" y="153" width="132" height="70" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <rect x="667" y="153" width="132" height="70" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="681" y="179" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">UART virtual TAP</text>
   <text x="681" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Serial access to ELA</text>
   <rect x="667" y="324" width="132" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
@@ -117,7 +117,7 @@
   <text x="1044" y="438" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Registers and memory</text>
   <rect x="842" y="469" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="856" y="495" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-UART</text>
-  <text x="856" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">UART byte stream</text>
+  <text x="856" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG-to-UART console</text>
   <rect x="1030" y="469" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="1044" y="495" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Design UART</text>
   <text x="1044" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">TX and RX</text>

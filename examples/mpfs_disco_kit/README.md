@@ -17,7 +17,7 @@ resets the sample domain.
 Built with Libero SoC 2025.2: about 1,700 4LUTs + 1,400 DFFs (under 2 %) and one
 LSRAM, with timing met at 50 MHz.
 
-![PolarFire SoC Discovery Kit host access through FlashPro5 and UJTAG USER1. The shared register mux connects the ELA and EIO. The EIO reads two switches and drives LED1 through LED6.](architecture.svg)
+![FlashPro5 reaches the PolarFire SoC Discovery Kit through UJTAG USER1 (IR 0x20). USER1 carries ELA control, ELA burst readback and EIO registers at 0x8000. USER2 is unused in this build. The EIO reads two switches and drives LED1 through LED6.](architecture.svg)
 
 ## Quick start
 

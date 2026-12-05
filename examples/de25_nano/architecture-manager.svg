@@ -111,7 +111,7 @@
   <text x="524" y="531" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Slot 3</text>
   <rect x="510" y="599" width="134" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="524" y="625" fill="#f3f7ff" font-size="12" font-weight="600" text-anchor="start">Keys + counter bits</text>
-  <text x="524" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Output readback</text>
+  <text x="524" y="647" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">~KEY, ctr B[3:0]</text>
   <rect x="754" y="374" width="242" height="82" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="768" y="400" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">EJTAG-AXI bridge</text>
   <text x="768" y="422" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Direct host AXI master</text>

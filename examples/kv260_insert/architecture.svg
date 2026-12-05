@@ -69,7 +69,7 @@
   <text x="149" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Vivado hw_server</text>
   <rect x="440.0" y="86" width="240" height="61" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
   <text x="454" y="112" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">USB–JTAG adapter</text>
-  <text x="454" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Onboard Digilent JTAG transport</text>
+  <text x="454" y="134" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Onboard KV260 carrier FTDI</text>
   <text x="410.5" y="103" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">USB</text>
   <rect x="440.0" y="184" width="240" height="62" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
   <text x="454" y="210" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">MPSoC JTAG chain</text>

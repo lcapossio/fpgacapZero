@@ -76,7 +76,7 @@
   <text x="454" y="232" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Gowin user JTAG</text>
   <text x="574" y="163" fill="#bdabff" font-size="12" font-weight="600" text-anchor="start">TCK / TMS / TDI / TDO</text>
   <rect x="528.0" y="281" width="64" height="24" rx="12" fill="#292d49" stroke="#8f80bc" stroke-width="1.2"/>
-  <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">Chain 1</text>
+  <text x="560" y="297" fill="#bdabff" font-size="12" font-weight="700" text-anchor="middle">ER1</text>
   <rect x="153" y="450" width="286" height="86" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="167" y="476" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Embedded logic analyzer</text>
   <text x="167" y="498" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">6 × 8-bit probes · 64 samples</text>
