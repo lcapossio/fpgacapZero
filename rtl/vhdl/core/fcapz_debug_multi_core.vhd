@@ -372,7 +372,7 @@ begin
     g_axi_mon : if AXI_MON_EN /= 0 generate
         constant AXI_PTR_W : positive := fcapz_clog2(AXI_MON_DEPTH);
         constant AXI_TS_W : positive := fcapz_nonzero_width(AXI_MON_TIMESTAMP_W);
-        signal axi_soft_rst, axi_rst, axi_jtag_rst : std_logic;
+        signal axi_reset_req, axi_soft_rst, axi_rst, axi_jtag_rst : std_logic;
         signal mon_rd_addr, mon_start_ptr : std_logic_vector(AXI_PTR_W - 1 downto 0);
         signal mon_rd_data : std_logic_vector(AXI_SAMPLE_W - 1 downto 0);
         signal mon_rd_ts_data : std_logic_vector(AXI_TS_W - 1 downto 0);
@@ -382,9 +382,11 @@ begin
             report "fcapz_debug_multi: AXI monitor has no burst and AXI_MON_USER1_DATA_EN=0"
             severity failure;
 
+        axi_reset_req <= slot_rst_req(AXI_SLOT) or not axi_aresetn when SYNC_SAMPLE_RST /= 0
+                         else slot_rst_req(AXI_SLOT);
         u_soft_rst : entity work.reset_sync
-            port map (clk => axi_aclk, arst => slot_rst_req(AXI_SLOT), srst => axi_soft_rst);
-        axi_rst <= not axi_aresetn or axi_soft_rst;
+            port map (clk => axi_aclk, arst => axi_reset_req, srst => axi_soft_rst);
+        axi_rst <= axi_soft_rst when SYNC_SAMPLE_RST /= 0 else not axi_aresetn or axi_soft_rst;
         u_jtag_rst : entity work.reset_sync
             port map (clk => jtag_clk, arst => axi_rst, srst => axi_jtag_rst);
         slot_rst(AXI_SLOT) <= axi_jtag_rst;

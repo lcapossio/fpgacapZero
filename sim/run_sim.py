@@ -158,6 +158,7 @@ TESTBENCHES = {
             RTL / "fcapz_ela.v",
             RTL / "fcapz_eio.v",
             RTL / "fcapz_core_manager.v",
+            RTL / "fcapz_axi_mon.v",
             RTL / "fcapz_debug_multi_core.v",
         ],
     ),

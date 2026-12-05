@@ -550,9 +550,11 @@ module fcapz_debug_multi_axi_core #(
             end
 
             reset_sync u_soft_rst (
-                .clk(axi_aclk), .arst(slot_rst_req[AXI_SLOT]), .srst(axi_soft_rst)
+                .clk(axi_aclk),
+                .arst(slot_rst_req[AXI_SLOT] | (SYNC_SAMPLE_RST && ~axi_aresetn)),
+                .srst(axi_soft_rst)
             );
-            assign axi_rst = ~axi_aresetn | axi_soft_rst;
+            assign axi_rst = SYNC_SAMPLE_RST ? axi_soft_rst : (~axi_aresetn | axi_soft_rst);
             reset_sync u_jtag_rst (
                 .clk(jtag_clk), .arst(axi_rst), .srst(axi_jtag_rst)
             );

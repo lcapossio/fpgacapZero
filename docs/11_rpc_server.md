@@ -341,12 +341,13 @@ are left untouched.
 {"cmd": "rebind", "chain": 2}
 ```
 
-`"instance"` selects a core-manager slot; `null` binds the chain's first ELA
-slot when it has a manager.  Left out, a rebind to the same chain keeps the
-session's slot and one to another chain binds that chain's first capture slot when
-it has a manager.  With `instance` and no `chain`, the session switches slots
-on its current chain.  A target that does not probe as an ELA (an EIO slot, an
-empty chain) is refused and the session stays where it was:
+`"instance"` selects a core-manager slot. On a managed chain, `null` binds the
+first ELA slot or, if there is no ELA, the first AXI monitor slot. Left out, a
+rebind to the same chain keeps the session's slot. A rebind to another managed
+chain binds its first capture slot. With `instance` and no `chain`, the
+session switches slots on its current chain. Rebinding requires an ELA or AXI
+monitor target. Requests for EIO slots or empty chains leave the session
+where it was:
 
 ```json
 {"cmd": "rebind", "instance": 1}

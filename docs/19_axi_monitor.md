@@ -72,6 +72,8 @@ Set `AXI_MON_EN=1` on `fcapz_debug_multi_axi_<vendor>` in Verilog or
 `fcapz_debug_multi_<vendor>` in VHDL to add one passive AXI4-Lite monitor.
 Each Verilog source file provides both hub modules. The original module
 keeps its ELA/EIO port list, including support for positional connections.
+Hierarchical constraints on internals of the original Verilog hub must
+account for the new `u_hub` level.
 The hub appends the monitor at slot
 `NUM_ELAS + NUM_EIOS`. This lets ECP5, PolarFire, and Gowin share their one
 TAP primitive between ELA, EIO, and AXI capture. Set `NUM_ELAS=0` and
@@ -100,8 +102,10 @@ fcapz_debug_multi_axi_xilinx7 #(
 `AXI_MON_TRIG_STAGES` to override the corresponding hub default. The
 monitor uses the hub's `EXT_TRIG_EN` setting for its optional external
 trigger ports. For a manual source list, include `rtl/fcapz_axi_mon.v`,
-or analyze `rtl/vhdl/core/fcapz_axi_mon.vhd` after the ELA and before
-`fcapz_debug_multi_core.vhd`.
+or analyze `rtl/vhdl/core/fcapz_axi_mon.vhd` after `fcapz_pkg.vhd` and
+`fcapz_ela.vhd` and before `fcapz_debug_multi_core.vhd`.
+On Gowin, `SYNC_SAMPLE_RST=1` synchronizes the release of the monitor's
+reset to `axi_aclk`.
 
 The monitor advertises `AM` in `MGR_DESC_CORE` and exposes its usual
 `VERSION`, `AXI_MON_ID`, and `AXI_GEOM` registers in its slot. Readback

@@ -1027,10 +1027,11 @@ def test_axi_mon_probe_reports_geometry_and_probes(monkeypatch):
         RpcServer, "_build_transport", lambda self, req, **_: FakeAxiMonTransport(decode=True)
     )
     c = TestClient(create_app())
-    _rpc(c, "connect", **_GOWIN)
+    _rpc(c, "connect", instance=2, **_GOWIN)
     r = _rpc(c, "axi_mon_probe").json()
     assert r["ok"] is True and r["present"] is True
     assert r["chain"] == 1  # the monitor is the connected core
+    assert r["instance"] is None  # a direct monitor has no manager slot
     assert r["proto"] == "AXI4LITE"
     assert r["decode"] is True
     assert (r["addr_w"], r["data_w"]) == (32, 32)
