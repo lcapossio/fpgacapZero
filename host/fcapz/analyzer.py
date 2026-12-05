@@ -43,6 +43,16 @@ from .transport import (
 _log = logging.getLogger(__name__)
 
 
+class BuildIdMismatch(Exception):
+    """ADDR_BUILD_ID does not match the sidecar written for this bitstream."""
+
+
+def load_build_id(path: str | Path) -> int:
+    """Read the 32-bit id from a gen_fcapz_build_id.py sidecar."""
+    token = Path(path).read_text(encoding="utf-8").strip().split()[0]
+    return int(token, 0) & 0xFFFFFFFF
+
+
 class CaptureNotReady(TimeoutError):
     """The armed capture has not completed yet.
 
@@ -165,6 +175,9 @@ _ADDR_SQ_MASK = 0x0038
 # Wide-trigger indexed-word window (comparator A value/mask beyond the low 32
 # bits); present when COMPARE_CAPS bit 18 is set (WIDE_TRIG cores).
 _ADDR_WIDE_SEL = 0x00E4
+# RO build id. Not VERSION (0x0000). Written by tools/gen_fcapz_build_id.py.
+_ADDR_BUILD_ID = 0x00E8
+ADDR_BUILD_ID = _ADDR_BUILD_ID
 _ADDR_WIDE_DATA = 0x00F0
 _COMPARE_CAPS_WIDE_TRIG = 1 << 18
 # COMPARE_CAPS bit 19: the timestamp window base is decoded at full width.
@@ -702,6 +715,23 @@ class Analyzer:
         with self._selected():
             core_id = int(self.transport.read_reg(base_addr | _ADDR_VERSION)) & 0xFFFF
         return core_id in (_ELA_CORE_ID, _EIO_CORE_ID)
+
+    def check_build_id(self, sidecar: str | Path) -> int:
+        """Read ADDR_BUILD_ID and fail when it is not this build's sidecar.
+
+        The sidecar is the text file tools/gen_fcapz_build_id.py writes next
+        to the bitfile (and next to fcapz_build_id.vh). A session calls this
+        after connect, before trusting a capture from that image.
+        """
+        expected = load_build_id(sidecar)
+        with self._selected():
+            got = int(self.transport.read_reg(_ADDR_BUILD_ID)) & 0xFFFFFFFF
+        if got != expected:
+            raise BuildIdMismatch(
+                f"fcapz build id 0x{got:08X} does not match {sidecar} "
+                f"(0x{expected:08X})"
+            )
+        return got
 
     def bind_manager_slot(self) -> None:
         """Bind a slot-less analyzer to its manager's first ELA slot.

@@ -43,7 +43,10 @@ entity fcapz_ela is
         -- 1 = readback-only upper bits of the value/mask registers (SAMPLE_W < 32)
         -- in a small inferred RAM (with the sequencer); 0 = in flops.  Use 0 on families without
         -- async-read LUT RAM (iCE40, Efinix).
-        READBACK_RAM     : natural  := 1
+        READBACK_RAM     : natural  := 1;
+        -- Readable at ADDR_BUILD_ID. 0 when the bitstream was built without
+        -- fcapz_build_id.vh and the instantiation did not override it.
+        BUILD_ID         : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
         sample_clk       : in  std_logic;
@@ -252,6 +255,8 @@ architecture rtl of fcapz_ela is
     constant ADDR_TRIG_HOLDOFF : natural := 16#00DC#;
     constant ADDR_COMPARE_CAPS : natural := 16#00E0#;
     constant ADDR_WIDE_SEL     : natural := 16#00E4#;
+    -- RO: 32-bit id drawn once per bitstream. Not VERSION.
+    constant ADDR_BUILD_ID     : natural := 16#00E8#;
     constant ADDR_WIDE_DATA    : natural := 16#00F0#;
     -- RW (USER1_DATA_EN): word offset added to every DATA / timestamp window
     -- read, so a host can page through windows the 16-bit address cannot reach.
@@ -2839,6 +2844,8 @@ begin
                 if HAS_WIDE_TRIG then
                     r(7 downto 0) := jtag_wide_sel;
                 end if;
+            when ADDR_BUILD_ID =>
+                r := BUILD_ID;
             when ADDR_DATA_OFFSET =>
                 r := jtag_data_offset;
             when ADDR_CAPTURE_GEN =>
