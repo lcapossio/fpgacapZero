@@ -335,7 +335,7 @@ same still-running worker guard applies.
 | Tool | Requires | Purpose |
 | --- | --- | --- |
 | `fcapz_status` | always available | Return session state, safety capabilities, MCP server version, and RPC schema version. |
-| `fcapz_connect` | none for plain connect; `--allow-program` if `program=` or a caller-supplied `quartus_stp=` is set | Connect to a debug core: `core` is `"ela"` (default), `"eio"`, `"axi"` or `"uart"`. `chain` selects the JTAG USER chain (ELA: omit to autodetect; EIO: 3, or 0 on `usb_blaster`; AXI/UART: 4). The EIO/AXI/UART sessions need the ELA session open, and reconnecting the ELA closes them, so connect it first. |
+| `fcapz_connect` | none for plain connect; `--allow-program` if `program=` or a caller-supplied `quartus_stp=` is set | Connect to a debug core: `core` is `"ela"` (default), `"eio"`, `"axi"` or `"uart"`. `chain` selects the JTAG USER chain (ELA: omit to autodetect; EIO: 3, or 0 on `usb_blaster`; AXI/UART: 4). JTAG side sessions need the ELA session open. Pass `axi_base` and optionally `sample_base` for [AXI-attached cores](#axi-attached-ela-and-eio). |
 | `fcapz_close` | always available | `core="all"` (default) closes the **whole board session** — the ELA plus any EIO/AXI/UART controller; `"eio"`, `"axi"` or `"uart"` closes just that core. Idempotent. |
 | `fcapz_probe` | connected ELA | Read ELA identity, dimensions, and feature registers. |
 | `fcapz_list_cores` | connected ELA | List debug cores on the board (type, JTAG `chain`, identity) so an agent can pick the right chain for side connects. |
@@ -466,6 +466,43 @@ single-word write only. Reads and block writes are capped at **4096 words per
 call** — both to bound the JTAG round-trip against the
 watchdog and to keep a dump from flooding model context; transfer larger regions
 in chunks at successive addresses.
+
+### AXI-attached ELA and EIO
+
+Pass `axi_base` to `fcapz_connect` to use the normal capture or EIO tools
+with a memory-mapped core. The address is the start of its 64 KiB control
+aperture. `chain` selects the EJTAG-AXI bridge and defaults to USER4. Either
+core can open the bridge first. Connect the ELA first when using both.
+Omit link options on the EIO connect to reuse the open bridge.
+
+For the standalone Arty AXI bitstream, use these addresses.
+
+```python
+fcapz_connect(core="ela", axi_base="0x00000000", chain=4)
+fcapz_capture(config={"pretrigger": 2, "posttrigger": 3}, immediate=True)
+fcapz_connect(core="eio", axi_base="0x00010000")
+fcapz_eio_read()
+```
+
+For a design that maps a separate sample port onto the host-visible AXI bus,
+pass both aperture bases. Use the addresses assigned by your interconnect.
+
+```python
+fcapz_connect(core="ela", axi_base="0x40000000", sample_base="0x50000000", chain=4)
+```
+
+`sample_base` is 64 KiB-aligned. Sample data begins at offset `0x0100` in
+that aperture. Omit `sample_base` on the Arty builds, where readback uses
+the DMA RAM window in the control aperture.
+
+Probe, status, and EIO input reads work without enabling writes. Capture
+writes require the capture capability and AXI write permission. EIO output
+writes require both `--allow-eio-write` and AXI write permission.
+`--axi-write-range` applies to the actual bus addresses, including control
+registers touched by capture paging. Raw AXI tools can use the same open
+bridge. Close the EIO binding with `fcapz_close(core="eio")` or close the
+whole board session with `fcapz_close(core="all")`.
+
 
 ### eJTAG-UART
 

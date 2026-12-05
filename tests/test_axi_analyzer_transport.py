@@ -22,11 +22,12 @@ EjtagAxiController without the 72-bit DR protocol.
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.eio import EioController
 from fcapz.ejtagaxi import AxiAnalyzerTransport, EjtagAxiController
+from fcapz.mcp_server import FcapzMcpSession, McpCapabilities
 from fcapz.transport import DataWindowError, Transport
 
 
@@ -567,6 +568,179 @@ class EioOverAxiTest(unittest.TestCase):
         for op in eio_bus.ops:
             self.assertTrue(self.BASE <= op[1] < self.BASE + 0x1_0000, hex(op[1]))
 
+
+class FakeMcpAxiBridge(BurstFakeAxiEla):
+    ELA = 0x4000_0000
+    EIO = 0x4001_0000
+    SAMPLES = 0x4100_0000
+    CAPTURE = [0x21, 0x22, 0x23]
+
+    def __init__(self, transport, *, split: bool = True, addr_w: int = 32):
+        super().__init__(self.ELA)
+        self._transport = transport
+        self.split = split
+        self.addr_w = addr_w
+        self.eio = FakeAxiEio(self.EIO)
+        self.ops = []
+
+    def connect(self) -> dict:
+        super().connect()
+        return {"addr_w": self.addr_w}
+
+    def attach(self) -> dict:
+        super().attach()
+        return {"addr_w": self.addr_w}
+
+    def axi_read(self, addr: int) -> int:
+        self.ops.append(("read", addr))
+        if self.EIO <= addr < self.EIO + 0x10000:
+            return self.eio.axi_read(addr)
+        if self.split and self.SAMPLES <= addr < self.SAMPLES + 0x10000:
+            return super().axi_read(self.ELA + addr - self.SAMPLES)
+        if self.split and self.ELA + self.DATA_BASE <= addr < self.ELA + 0x10000:
+            return 0
+        return super().axi_read(addr)
+
+    def axi_write(self, addr: int, value: int, wstrb: int = 0xF) -> int:
+        self.ops.append(("write", addr, value))
+        if self.EIO <= addr < self.EIO + 0x10000:
+            return self.eio.axi_write(addr, value, wstrb)
+        result = super().axi_write(addr, value, wstrb)
+        if addr == self.ELA + self.CTRL and value & self.C_ARM:
+            self.complete_capture(self.CAPTURE)
+        return result
+
+
+class McpOverAxiTest(unittest.TestCase):
+    def _session(self, *, split=True, addr_w=32, **permissions):
+        transport = Mock(spec=Transport)
+        bridge = FakeMcpAxiBridge(transport, split=split, addr_w=addr_w)
+        session = FcapzMcpSession(capabilities=McpCapabilities(**permissions))
+        factory = patch.object(session.rpc, "_build_transport", return_value=transport)
+        builder = patch("fcapz.rpc.EjtagAxiController", return_value=bridge)
+        self.addCleanup(factory.stop)
+        self.addCleanup(builder.stop)
+        self.addCleanup(session.shutdown)
+        return session, bridge, factory.start(), builder.start()
+
+    def test_capture_routes_control_and_samples_and_shares_eio_bridge(self):
+        session, bridge, build, controller = self._session(
+            allow_axi_write=True, allow_eio_write=True,
+            axi_write_ranges=(
+                (0x4000_0000, 0x4000_00FF),
+                (0x4001_0100, 0x4001_0103),
+            ),
+        )
+        connected = session.connect_core("ela", axi_base="0x40000000", sample_base=bridge.SAMPLES)
+        self.assertEqual((connected["chain"], connected["sample_base"]), (4, bridge.SAMPLES))
+        self.assertTrue(session.axi_connected)
+        self.assertEqual(session.probe()["probe"]["depth"], 16)
+        session.connect_core("eio", axi_base=bridge.EIO)
+        session.eio_write(0xA5)
+        self.assertEqual(session.eio_read()["value"], 0xA5)
+        session.capture(config={"pretrigger": 1, "posttrigger": 1}, immediate=True)
+        samples = session.last_capture["result"]["samples"]
+        self.assertEqual([sample["value"] for sample in samples], bridge.CAPTURE)
+        self.assertIn(("read", bridge.SAMPLES + bridge.DATA_BASE), bridge.ops)
+        self.assertNotIn(("read", bridge.ELA + bridge.DATA_BASE), bridge.ops)
+        self.assertIn(("write", bridge.ELA + bridge.CTRL, 1), bridge.ops)
+        self.assertEqual(
+            [core["axi_base"] for core in session.list_cores()["cores"]],
+            [bridge.ELA, bridge.EIO],
+        )
+        build.assert_called_once()
+        controller.assert_called_once()
+        self.assertEqual((bridge.connected, bridge.attached), (1, 0))
+        with self.assertRaisesRegex(ValueError, "close the AXI-attached cores"):
+            session.axi_close()
+        session.eio_close()
+        self.assertEqual(bridge.closed, 0)
+        session.close()
+        self.assertEqual(bridge.closed, 1)
+
+    def test_combined_ela_uses_the_control_aperture_for_data(self):
+        session, bridge, _, _ = self._session(split=False, allow_axi_write=True)
+        session.connect_core("ela", axi_base=bridge.ELA)
+        session.capture(config={"pretrigger": 1, "posttrigger": 1}, immediate=True)
+        samples = session.last_capture["result"]["samples"]
+        self.assertEqual([sample["value"] for sample in samples], bridge.CAPTURE)
+        self.assertIn(("read", bridge.ELA + bridge.DATA_BASE), bridge.ops)
+
+    def test_first_eio_can_read_but_writes_require_axi_opt_in(self):
+        session, bridge, _, _ = self._session(allow_eio_write=True)
+        session.connect_core("eio", axi_base=bridge.EIO, chain=2)
+        self.assertEqual(session.eio_read()["value"], 0)
+        self.assertEqual(session.list_cores()["cores"][0]["axi_base"], bridge.EIO)
+        self.assertEqual(session.axi_read(bridge.EIO)["value"], "0x0001494F")
+        with self.assertRaisesRegex(PermissionError, "AXI writes are disabled"):
+            session.eio_write(0x33)
+        with self.assertRaisesRegex(ValueError, "target and chain"):
+            session.connect_core("eio", axi_base=bridge.EIO, chain=4)
+        self.assertEqual(session.eio_read()["value"], 0)
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+        session.eio_close()
+        session.axi_close()
+        self.assertEqual(bridge.closed, 1)
+
+    def test_eio_range_refusal_precedes_any_multiword_output_write(self):
+        session, bridge, _, _ = self._session(
+            allow_axi_write=True, allow_eio_write=True,
+            axi_write_ranges=((0x4001_0100, 0x4001_0103),),
+        )
+        bridge.eio.mem[bridge.EIO + 8] = 64
+        session.connect_core("eio", axi_base=bridge.EIO)
+        with self.assertRaisesRegex(PermissionError, "outside the allowed range"):
+            session.eio_write("0xFFFFFFFFFFFFFFFF")
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+
+    def test_ela_probe_works_without_write_permission(self):
+        session, bridge, _, _ = self._session()
+        session.connect_core("ela", axi_base=bridge.ELA, sample_base=bridge.SAMPLES)
+        self.assertEqual(session.probe()["probe"]["sample_width"], 8)
+        self.assertTrue(session.capture_status()["ok"])
+        with self.assertRaisesRegex(PermissionError, "AXI writes are disabled"):
+            session.arm()
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+
+    def test_capture_range_denial_does_not_change_hardware_state(self):
+        session, bridge, _, _ = self._session(
+            allow_axi_write=True,
+            axi_write_ranges=((0x4000_0004, 0x4000_0007), (0x4000_0014, 0x4000_0017)),
+        )
+        session.connect_core("ela", axi_base=bridge.ELA, sample_base=bridge.SAMPLES)
+        with self.assertRaisesRegex(PermissionError, "outside the allowed range"):
+            session.capture(config={"pretrigger": 1, "posttrigger": 1}, immediate=True)
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+
+    def test_rejected_jtag_eio_reconnect_preserves_the_axi_binding(self):
+        session, bridge, _, _ = self._session()
+        session.connect_core("ela", axi_base=bridge.ELA)
+        session.connect_core("eio", axi_base=bridge.EIO)
+        with self.assertRaisesRegex(ValueError, "specify axi_base"):
+            session.connect_core("eio")
+        self.assertEqual(session.eio_read()["value"], 0)
+        self.assertEqual(bridge.closed, 0)
+
+    def test_address_validation_precedes_open(self):
+        session, bridge, _, controller = self._session()
+        with self.assertRaisesRegex(ValueError, "64 KiB-aligned"):
+            session.connect_core("ela", axi_base=bridge.ELA, sample_base=bridge.SAMPLES + 4)
+        with self.assertRaisesRegex(ValueError, "only to an AXI ELA"):
+            session.connect_core("eio", axi_base=bridge.EIO, sample_base=bridge.SAMPLES)
+        with self.assertRaisesRegex(ValueError, "combined"):
+            session.connect_core("ela", axi_base=bridge.ELA, sample_base=bridge.ELA)
+        controller.assert_not_called()
+
+    def test_wrong_id_and_bridge_address_width_are_rejected(self):
+        session, bridge, _, _ = self._session(addr_w=31)
+        with self.assertRaisesRegex(ValueError, "31-bit address space"):
+            session.connect_core("ela", axi_base=bridge.ELA, sample_base=0x8000_0000)
+        self.assertEqual(bridge.ops, [])
+        self.assertEqual(bridge.closed, 1)
+        with self.assertRaisesRegex(RuntimeError, "identity check failed"):
+            session.connect_core("eio", axi_base=bridge.ELA)
+        self.assertFalse(session.eio_connected)
+        self.assertEqual(bridge.closed, 2)
 
 if __name__ == "__main__":
     unittest.main()

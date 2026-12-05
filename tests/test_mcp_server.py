@@ -3174,6 +3174,22 @@ class ConsolidatedToolTests(unittest.TestCase):
     def _session(self, **caps):
         return FcapzMcpSession(rpc=FakeRpc(), capabilities=McpCapabilities(**caps))
 
+    def test_jtag_ela_connect_clears_an_existing_axi_eio_only_session(self):
+        rpc = FakeRpc()
+        session = FcapzMcpSession(rpc=rpc)
+        self.addCleanup(session.shutdown)
+        session.eio_connected = True
+        session.axi_connected = True
+        session.eio_read()
+
+        session.connect_core("ela", chain=1)
+
+        self.assertEqual([req["cmd"] for req in rpc.requests], ["eio_read", "close", "connect"])
+        self.assertTrue(session.connected)
+        self.assertFalse(session.eio_connected)
+        self.assertFalse(session.axi_connected)
+        self.assertIsNone(session.last_eio_read)
+
     def test_connect_core_dispatches_with_each_cores_chain_default(self):
         session = self._session()
         session.connect_core()  # the ELA first, as RPC requires

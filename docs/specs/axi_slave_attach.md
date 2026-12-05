@@ -117,6 +117,14 @@ boundaries. With EJTAG streaming enabled, a block larger than one burst
 can use stream_read. A bridge without a burst engine reads one word at
 a time. The hardware smoke test lives in examples/arty_a7/hw_axil_smoke.py.
 
+## MCP access
+
+Use `fcapz_connect(core="ela", axi_base=control_base, sample_base=sample_base)`
+for a separately mapped sample port, or omit `sample_base` for the Arty DMA
+aperture. Use `fcapz_connect(core="eio", axi_base=eio_base)` to read and write
+the AXI EIO with the normal MCP tools. See the
+[MCP connection examples and write permissions](../20_mcp_server.md#axi-attached-ela-and-eio).
+
 ## Interrupt-driven CPU capture
 
 The Arty A7 MicroBlaze and VexRiscv designs use the shared bare-metal driver

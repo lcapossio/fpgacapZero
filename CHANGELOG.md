@@ -12,7 +12,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **AXI-attached ELA and EIO.** The Verilog and VHDL ELA has AXI4-Lite
   control, a read-only AXI4 burst sample port, and a completion interrupt.
   The EIO exposes its registers over AXI4-Lite. Python can reach either core through
-  AxiAnalyzerTransport. The Arty A7 examples include interrupt-driven
+  AxiAnalyzerTransport. MCP connects to either core by AXI address and supports
+  separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
   MicroBlaze and VexRiscv capture and an optional advisory lock for
   cooperating CPU and JTAG clients. Capture completion starts a DMA burst
   into on-chip RAM through the ELA's dedicated sample port.

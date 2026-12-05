@@ -1257,11 +1257,12 @@ class Analyzer:
                 "comparator A are programmable"
             )
 
-        self.transport.write_reg(_ADDR_PRETRIG, config.pretrigger)
-        self.transport.write_reg(_ADDR_POSTTRIG, config.posttrigger)
-        self.transport.write_reg(_ADDR_TRIG_MODE, mode_bits)
-        self.transport.write_reg(_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF)
+        writes: list[tuple[int, int]] = []
+        writes.append((_ADDR_PRETRIG, config.pretrigger))
+        writes.append((_ADDR_POSTTRIG, config.posttrigger))
+        writes.append((_ADDR_TRIG_MODE, mode_bits))
+        writes.append((_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF))
+        writes.append((_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF))
         # Comparator A above the low 32 bits.  On a WIDE_TRIG core the comparator
         # is full SAMPLE_W-wide in silicon and takes its value/mask from the wide
         # window (word 0 mirrors TRIG_VALUE/MASK, written above).  We must program
@@ -1273,55 +1274,61 @@ class Analyzer:
         if wide:
             words = (config.sample_width + 31) // 32
             for k in range(1, words):
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 0)  # value word k
-                self.transport.write_reg(
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 0))  # value word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.value >> (32 * k)) & 0xFFFF_FFFF
-                )
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 1)  # mask word k
-                self.transport.write_reg(
+                ))
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 1))  # mask word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.mask >> (32 * k)) & 0xFFFF_FFFF
-                )
-        self.transport.write_reg(_ADDR_CHAN_SEL, config.channel)
-        self.transport.write_reg(_ADDR_DECIM, config.decimation)
-        self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
-        self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
-        self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
-        self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
-        self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
+                ))
+        writes.append((_ADDR_CHAN_SEL, config.channel))
+        writes.append((_ADDR_DECIM, config.decimation))
+        writes.append((_ADDR_TRIG_EXT, config.ext_trigger_mode))
+        writes.append((_ADDR_PROBE_SEL, config.probe_sel))
+        writes.append((_ADDR_STARTUP_ARM, int(bool(config.startup_arm))))
+        writes.append((_ADDR_TRIG_HOLDOFF, config.trigger_holdoff))
+        writes.append((_ADDR_TRIG_DELAY, config.trigger_delay))
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
-            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
+            writes.append((_ADDR_DATA_OFFSET, 0))
         if raw_compare_caps & _COMPARE_CAPS_STREAM:
             # Taken on arm: a ring left on by an earlier stream would turn
             # the next segmented capture into one that never ends.
-            self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+            writes.append((_ADDR_STREAM_CTRL, 0))
         # Always written, so mode 0 turns off a qualifier left by an earlier
         # capture.
-        self.transport.write_reg(_ADDR_SQ_MODE, sq_mode)
-        self.transport.write_reg(_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF)
+        writes.append((_ADDR_SQ_MODE, sq_mode))
+        writes.append((_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF))
+        writes.append((_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF))
         if self._hw_rle_w:
             # Always written on RLE cores, so rle=False turns off a run-length
             # capture left by an earlier configure().
-            self.transport.write_reg(
+            writes.append((
                 _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE if config.rle else 0
-            )
+            ))
             # Clamped to the register: a larger limit would never be reached
             # (a window of DEPTH entries spans fewer clocks).
             post_clk_max = (1 << min(32, hw_depth.bit_length() + self._hw_rle_w)) - 1
-            self.transport.write_reg(
+            writes.append((
                 _ADDR_RLE_POST_CLKS,
                 min(config.post_clocks, post_clk_max) if config.rle else 0,
-            )
+            ))
 
         if sequence is not None:
             for idx, stage in enumerate(sequence):
                 base = _ADDR_SEQ_BASE + idx * _SEQ_STRIDE
-                self.transport.write_reg(base + 0, stage.pack_cfg())
-                self.transport.write_reg(base + 4, stage.value_a)
-                self.transport.write_reg(base + 8, stage.mask_a)
-                self.transport.write_reg(base + 12, stage.value_b)
-                self.transport.write_reg(base + 16, stage.mask_b)
+                writes.append((base + 0, stage.pack_cfg()))
+                writes.append((base + 4, stage.value_a))
+                writes.append((base + 8, stage.mask_a))
+                writes.append((base + 12, stage.value_b))
+                writes.append((base + 16, stage.mask_b))
+
+        preflight = getattr(self.transport, "check_reg_writes", None)
+        if preflight is not None:
+            preflight(addr for addr, _ in writes)
+        for addr, value in writes:
+            self.transport.write_reg(addr, value)
 
         state_after = self._slot_state()
         if state_after != state_before:

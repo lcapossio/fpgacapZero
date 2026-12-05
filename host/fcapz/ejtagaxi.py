@@ -19,6 +19,8 @@ DR format (72 bits, LSB first):
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+
 import threading
 import time
 import warnings
@@ -926,6 +928,7 @@ class AxiAnalyzerTransport(Transport):
         *,
         owns_controller: bool = True,
         sample_base: int | None = None,
+        write_guard: Callable[[int], None] | None = None,
     ) -> None:
         if base < 0:
             raise ValueError(f"base must be >= 0, got {base}")
@@ -935,6 +938,7 @@ class AxiAnalyzerTransport(Transport):
             raise ValueError("sample_base must be a nonnegative 64 KiB-aligned address")
         self.sample_base = int(sample_base) if sample_base is not None else None
         self._owns_controller = bool(owns_controller)
+        self._write_guard = write_guard
 
     def connect(self) -> None:
         # Owned: open the JTAG transport + probe/prime the bridge. Shared: the
@@ -969,8 +973,15 @@ class AxiAnalyzerTransport(Transport):
         return self.axi.axi_read(self.base + addr) & 0xFFFFFFFF
 
     def write_reg(self, addr: int, value: int) -> None:
-        self._check_aperture(addr, 1)
+        self.check_reg_writes((addr,))
         self.axi.axi_write(self.base + addr, value & 0xFFFFFFFF)
+
+    def check_reg_writes(self, addresses: Iterable[int]) -> None:
+        """Validate a group of register writes before the first bus write."""
+        for addr in addresses:
+            self._check_aperture(addr, 1)
+            if self._write_guard is not None:
+                self._write_guard(self.base + addr)
 
     @staticmethod
     def _check_aperture(addr: int, words: int) -> None:

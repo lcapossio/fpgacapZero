@@ -2848,6 +2848,8 @@ EioController(
     chain: int | None = None,
     base_addr: int = 0,
     instance: int | None = None,
+    *,
+    manager: bool | None = None,
 ) -> None
 ```
 
@@ -3232,6 +3234,7 @@ AxiAnalyzerTransport(
     *,
     owns_controller: bool = True,
     sample_base: int | None = None,
+    write_guard: Callable[[int], None] | None = None,
 ) -> None
 ```
 
@@ -3344,6 +3347,14 @@ Write *value* (32-bit) to the register at *addr*.
 
 Raises `RuntimeError` if not connected or if the underlying I/O
 fails.
+
+#### `AxiAnalyzerTransport.check_reg_writes`
+
+```python
+check_reg_writes(addresses: Iterable[int]) -> None
+```
+
+Validate a group of register writes before the first bus write.
 
 #### `AxiAnalyzerTransport.read_window_block`
 
