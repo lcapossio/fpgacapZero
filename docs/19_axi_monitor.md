@@ -188,6 +188,8 @@ events (each one combinational, one sample wide) are:
 | 6 | `r_err` | `RVALID & RRESP[1]` |
 | 7 | `any_err` | <code>b_err &#124; r_err</code> |
 
+![AWVALID stays high during address backpressure. The monitor reports aw_hs and w_hs on address and data handshakes. A valid SLVERR response asserts b_err and any_err. The b_hs event also requires BREADY, which is held high in this example.](assets/diagrams/axi-monitor-write-timing.svg)
+
 With `DECODE_EN=1` the capture width grows to **160 bits** (events + the 152-bit
 channel block shifted up by 8), `CAP_FLAGS` bit0 reads back `1`, and the host's
 probe map includes the events word automatically. Trigger on an error response:

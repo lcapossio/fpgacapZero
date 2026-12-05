@@ -12,6 +12,8 @@ adds the debug cores to the netlist; the RTL does not change. The flow and
 its options are described in
 [RTL integration: insertion after synthesis](../../docs/04_rtl_integration.md#without-rtl-changes-insertion-after-synthesis-vivado).
 
+![Arty A7 post-synthesis debug example. USB-JTAG and BSCANE2 USER1 reach the inserted core manager and its two ELAs and one EIO. Tick starts ELA1, ELA1 cross-triggers ELA0, and ELA0 armed and EIO control signals are available for readback.](architecture.svg)
+
 ## The demo
 
 `insert_demo_top.v` runs two clock domains, the board's 100 MHz and

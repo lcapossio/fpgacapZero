@@ -260,6 +260,8 @@ fcapz::insert -in post_synth.dcp -out instrumented.dcp -rtl rtl \
 # the instrumented design is left open: opt_design, place_design, ...
 ```
 
+![Mark ELA probe nets in RTL, synthesize to a checkpoint, and run fcapz::insert before implementation. The hub connects one JTAG USER chain to a core manager, ELA slots grouped by inferred clock, and optional EIO. The host uses the bitstream and probe map to capture over JTAG.](assets/diagrams/post-synthesis-insertion.svg)
+
 The script opens checkpoints and synthesizes the debug block in an
 in-memory project of its own, closing whatever design or project is open.
 Run it in a Vivado Tcl session of its own, or between the steps of a

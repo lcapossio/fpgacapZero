@@ -7,6 +7,8 @@ USER chain carries a core, and the host reaches them through `hw_server`
 in xsdb's `-register userN` mode, the MPSoC chain shape (PL TAP plus the
 ARM DAP).
 
+![KV260 USB-JTAG access through the MPSoC PL TAP. USER1 reaches the four-slot core manager, USER2 the AXI monitor, USER3 the UART loopback, and USER4 the AXI bridge and test slave. The PS supplies pl_clk0 for the fabric.](architecture.svg)
+
 ## Files
 
 | File | Purpose |

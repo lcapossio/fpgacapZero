@@ -4,6 +4,8 @@ This example targets the Digilent Arty S7-25 (Spartan-7 **XC7S25-1CSGA324**)
 through its onboard USB-JTAG. It instantiates the fpgacapZero Xilinx 7-series
 ELA and EIO wrappers (`BSCANE2`).
 
+![Arty S7-25 host USB-JTAG and BSCANE2 USER chains. USER1 accesses the ELA and USER3 accesses EIO. The diagram also shows button and switch probes, LED outputs, and the 12 MHz clock.](architecture.svg)
+
 ## Files
 
 | File | Purpose |

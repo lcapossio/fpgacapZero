@@ -92,6 +92,11 @@ The trigger sample sits at index `pretrigger` in the captured array
 25 samples total, and `samples[8]` is the one that caused the
 trigger decision to fire.
 
+The diagram uses a shorter window with pre-trigger length 4 and
+post-trigger length 3, on the first arm after FPGA configuration.
+
+![On the first arm of this single-segment example, the ELA returns four pre-trigger samples, the trigger at index 4, and three post-trigger samples. Two returned samples predate the arm. After a completed capture, the next arm needs four fresh pre-trigger samples.](assets/diagrams/ela-capture-timing.svg)
+
 ## Simple trigger: value match, edge detect, both
 
 The simplest trigger you can configure is a value match on the probe
