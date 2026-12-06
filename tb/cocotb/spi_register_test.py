@@ -10,10 +10,11 @@ from cocotb.triggers import Timer
 READ_VALUE = 0xA569_C73D
 
 
-def check_deselected(dut):
+def check_cleared(dut):
     for name in ("spi_miso", "spi_miso_oe", "reg_rd_en", "reg_wr_en",
                  "reg_addr", "reg_wdata"):
-        assert int(getattr(dut, name).value) == 0, f"{name} survived CS reset"
+        value = getattr(dut, name).value
+        assert value.is_resolvable and int(value) == 0, f"{name} expected zero, got {value}"
 
 
 async def frame(dut, payload, *, read=False, write=False, selected=True,
@@ -62,7 +63,7 @@ async def frame(dut, payload, *, read=False, write=False, selected=True,
 
     dut.spi_cs_n.value = 1
     await Timer(2, unit="ns")
-    check_deselected(dut)
+    check_cleared(dut)
     assert int(dut.reg_clk.value) == stop_high
     dut.spi_sck.value = 0
     await Timer(5, unit="ns")
@@ -70,11 +71,13 @@ async def frame(dut, payload, *, read=False, write=False, selected=True,
 
 async def exercise_spi(dut, read_opcode, write_opcode):
     dut.spi_sck.value = 0
-    dut.spi_cs_n.value = 1
+    dut.spi_cs_n.value = 0
     dut.spi_mosi.value = 0
     dut.reg_rdata.value = 0
     await Timer(5, unit="ns")
-    check_deselected(dut)
+    check_cleared(dut)  # Check power-up before any CS reset or rising SCK edge.
+    dut.spi_cs_n.value = 1
+    await Timer(5, unit="ns")
 
     read_request = bytes([read_opcode, 0xFE, 0xDC, 0xE7, 0x55, 0xAA, 0, 0])
     write_request = bytes([write_opcode, 0x81, 0x23, 0x94, 0xE1, 0x5A, 0xB7, 0x80])
