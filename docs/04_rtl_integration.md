@@ -13,7 +13,7 @@ Every fcapz core ships in two flavors:
 | Flavor | Files | Use when |
 |---|---|---|
 | **Vendor wrapper** | `rtl/fcapz_*_xilinx7.v`, `_xilinxus.v`, `_ecp5.v`, `_intel.v`, `_gowin.v`, `_polarfire.v`, `_efinix.v` (not every core exists for every vendor; Efinix has the ELA, the core-manager hub and the AXI monitor) | **Almost always.** Single instantiation, bundles the TAP primitive + register interface + core internally.  No JTAG knowledge required. |
-| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | Only if you already have your own JTAG TAP plumbing.  Advanced use.  `fcapz_ejtagaxi` and `fcapz_ejtaguart` take the TAP signals (`tck`/`tdi`/`tdo`/`capture`/`shift`/`update`/`sel`) directly.  `fcapz_ela` and `fcapz_eio` take a decoded register bus (`jtag_clk`, `jtag_wr_en`, `jtag_addr`, `jtag_wdata`, `jtag_rdata`, ...); put [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) (49-bit register DR) or [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) (register DR plus single-chain 256-bit burst) between your TAP and the core, as the wrappers do. |
+| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. |
 
 **99% of users want the wrappers.**  This chapter is about wrappers.
 The agnostic cores are documented in chapters 05-08 alongside the
@@ -274,6 +274,8 @@ fcapz::insert -in post_synth.dcp -out instrumented.dcp -rtl rtl \
     -prob design.prob
 # the instrumented design is left open: opt_design, place_design, ...
 ```
+
+![Mark ELA probe nets in RTL, synthesize to a checkpoint, and run fcapz::insert before implementation. The hub connects one JTAG USER chain to a core manager, ELA slots grouped by inferred clock, and optional EIO. The host uses the bitstream and probe map to capture over JTAG.](assets/diagrams/post-synthesis-insertion.svg)
 
 The script opens checkpoints and synthesizes the debug block in an
 in-memory project of its own, closing whatever design or project is open.

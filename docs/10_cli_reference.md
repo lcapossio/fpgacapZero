@@ -45,7 +45,7 @@ subcommand follows:
 | `--burst` | off | openocd/ftdi: read captures by burst where the default is the register window (openocd bursts by default only for PolarFire; ftdi only for families whose wrapper builds a burst path) |
 | `--no-burst` | off | hw_server/usb_blaster/openocd/ftdi: the bitstream has no burst readout path (e.g. SINGLE_CHAIN_BURST=0 with BURST_EN=0); read every capture through the register window. A failed burst is otherwise an error. |
 | `--chain N` | `1` | ELA control BSCAN USER chain for probe, ela-list, arm, configure and capture |
-| `--ela-instance N` | — | Core-manager ELA slot on the selected chain (default: the first ELA slot behind a core manager) |
+| `--ela-instance N` | — | Core-manager capture slot on the selected chain (defaults to the first ELA, or the first AXI monitor if there are no ELAs) |
 | `--program BITFILE` | — | hw_server: run fpga -file on this .bit before the command (slow); ftdi: configure an AMD/Xilinx 7-series FPGA with this .bit or .bin, or a Gowin GW1NR-9C's SRAM with this .fs, over JTAG. Omit to attach to the FPGA without reprogramming (already-loaded bitstream). |
 | `--broker / --no-broker` | off | Run probe, capture, eio-* and axi-* through the per-user broker, which shares the cable and queues work per core so several programs can use one core safely (started on first use). Default: the FCAPZ_BROKER environment variable, else off |
 | `--broker-wait SEC` | `30.0` | With --broker: how long to wait for another program's job on the same core before giving up (default 30) |
@@ -126,7 +126,7 @@ EIO/AXI/UART panels are refused — one CLI run builds exactly one transport, so
 | `list-ports` | List this machine's serial ports (for --backend serial) |
 | `openocd-bridge` | Serve an FTDI JTAG adapter to OpenOCD (remote_bitbang), e.g. a FlashPro5 or Digilent cable on Windows; --hardware picks the adapter |
 | `probe` | Read core identity registers |
-| `ela-list` | Read core manager and probe all ELA slots |
+| `ela-list` | Read the manager and probe all ELA and AXI monitor slots |
 | `discover` | List every fcapz core on the JTAG session, chain by chain |
 | `arm` | Arm capture without configuring (advanced) |
 | `axi-mon` | Detect an AXI monitor; print its identity and probe map |
@@ -268,7 +268,7 @@ host raises `RuntimeError: ELA core identity check failed` — see
 
 ## `ela-list`
 
-Read the core manager on the selected `--chain` and probe every ELA slot behind
+Read the core manager on the selected `--chain` and probe every capture slot behind
 it (example under [`probe`](#probe) above).
 
 <!-- BEGIN GENERATED cli:ela-list (tools/gen_docs.py from fcapz/cli.py; do not edit) -->

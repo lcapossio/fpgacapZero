@@ -62,6 +62,7 @@ set hdl_files [list \
 if {$manager} {
     lappend hdl_files \
         "${rtl}/fcapz_core_manager.v" \
+        "${rtl}/fcapz_axi_mon.v" \
         "${rtl}/fcapz_debug_multi_core.v" \
         "${rtl}/fcapz_hub_reset.v" \
         "${rtl}/fcapz_debug_multi.v" \

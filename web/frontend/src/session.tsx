@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef, useState } from "react";
 import type { MutableRefObject, ReactNode } from "react";
-import type { ConnectionParams, Core, Identity } from "./api";
+import { coreKey } from "./api";
+import type { ConnectionParams, Core, CoreAddress, Identity } from "./api";
 import type { AxiMonInfo } from "./axiMon";
 import type { AxiDecode } from "./axiTxn";
 
@@ -94,9 +95,9 @@ interface Session {
   conn: ConnectionParams | null;
   /** Cores discovered on the connected target (list_cores). */
   cores: Core[];
-  /** Last capture per core, keyed by the core's BSCAN chain — every capture
+  /** Last capture per core, keyed by its chain and slot — every capture
    *  core gets its own Viewer tab showing its own waveform. */
-  captures: Record<number, CaptureState>;
+  captures: Record<string, CaptureState>;
   ela: ElaConfig;
   /** AXI monitor found anywhere on the target (axi_mon_probe), or null.
    *  Its `chain` may differ from the session's — switching is transparent. */
@@ -104,8 +105,8 @@ interface Session {
   /** EJTAG-AXI bridge auto-detected on the target (ejtag_axi_probe), or null. */
   ejtagAxi: EjtagAxiInfo | null;
   /** Registered by the Connection panel: re-bind the session to another core
-   *  (its BSCAN chain) so other panels can switch seamlessly. */
-  chainSwitch: MutableRefObject<((chain: number) => Promise<void>) | null>;
+   *  by chain and slot. */
+  chainSwitch: MutableRefObject<((target: CoreAddress) => Promise<void>) | null>;
   /** True while a core switch is in flight — capture controls must hold off
    *  (an arm built for one core would hit the other's geometry). */
   switching: boolean;
@@ -134,12 +135,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [conn, setConn] = useState<ConnectionParams | null>(null);
   const [cores, setCores] = useState<Core[]>([]);
-  const [captures, setCaptures] = useState<Record<number, CaptureState>>({});
+  const [captures, setCaptures] = useState<Record<string, CaptureState>>({});
   const [ela, setElaState] = useState<ElaConfig>(DEFAULT_ELA);
   const [axiMon, setAxiMonState] = useState<AxiMonInfo | null>(null);
   const [ejtagAxi, setEjtagAxiState] = useState<EjtagAxiInfo | null>(null);
   const [switching, setSwitching] = useState(false);
-  const chainSwitch = useRef<((chain: number) => Promise<void>) | null>(null);
+  const chainSwitch = useRef<((target: CoreAddress) => Promise<void>) | null>(null);
 
   const value = useMemo<Session>(
     () => ({
@@ -175,11 +176,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setElaState(DEFAULT_ELA);
       },
       pushCapture: (next) => {
-        const chain = conn?.chain;
-        if (chain == null) return;
+        if (!conn) return;
+        const key = coreKey(conn);
         setCaptures((prev) => ({
           ...prev,
-          [chain]: { ...next, seq: (prev[chain]?.seq ?? 0) + 1 },
+          [key]: { ...next, seq: (prev[key]?.seq ?? 0) + 1 },
         }));
       },
     }),

@@ -149,6 +149,19 @@ TESTBENCHES = {
             RTL / "fcapz_core_manager.v",
         ],
     ),
+    "fcapz_debug_multi_reset": (
+        TB / "fcapz_debug_multi_reset_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_ela.v",
+            RTL / "fcapz_eio.v",
+            RTL / "fcapz_core_manager.v",
+            RTL / "fcapz_axi_mon.v",
+            RTL / "fcapz_debug_multi_core.v",
+        ],
+    ),
     "fcapz_core_manager_legacy_burst": (
         TB / "fcapz_core_manager_legacy_burst_tb.sv",
         [
@@ -209,6 +222,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_uart_tap_timeout",
     "fcapz_ela_wrapper_ports",
     "fcapz_core_manager",
+    "fcapz_debug_multi_reset",
     "fcapz_core_manager_legacy_burst",
     "fcapz_core_manager_select_after_burst",
     "chan_mux",
@@ -230,6 +244,7 @@ LINT_TARGETS = [
     RTL / "fcapz_ela_xilinx7.v",
     RTL / "fcapz_core_manager.v",
     RTL / "fcapz_axi_interconnect.v",
+    RTL / "fcapz_axi_mon.v",
     RTL / "fcapz_debug_multi_core.v",
     RTL / "fcapz_hub_reset.v",
     RTL / "fcapz_debug_multi.v",

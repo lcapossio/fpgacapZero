@@ -145,10 +145,11 @@ By default, each core uses a **separate JTAG USER chain** (USER1 through
 USER4 on AMD/Xilinx 7-series / UltraScale, equivalent on other vendors), so
 multiple cores can coexist in the same bitstream and the host stack can
 talk to all of them in one xsdb / OpenOCD session.  The AXI monitor is the
-exception: it also defaults to USER1, so next to an ELA it needs another
-chain (`CTRL_CHAIN`).  Designs can also put
-multiple ELA and EIO slots behind one core manager on a single chain when you
-want more debug endpoints than free USER chains: the
+exception: a standalone monitor also defaults to USER1, so choose another
+chain (`CTRL_CHAIN`) when sharing a device with a standalone ELA. A core
+manager can share a single chain among multiple ELA and EIO slots and an
+[optional AXI monitor slot](19_axi_monitor.md#share-a-chain-with-ela-and-eio).
+The
 `fcapz_debug_multi_<vendor>` hubs (`xilinx7`, `xilinxus`, `intel`, `ecp5`,
 `polarfire`, `efinix`, `gowin`) share one vendor-free core and differ only in
 the TAP adapter.

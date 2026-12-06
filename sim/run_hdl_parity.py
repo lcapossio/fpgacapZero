@@ -35,6 +35,11 @@ class CoreParity:
 
 # Scalar parameters shared by the core-manager wrapper layers and shells
 _DEBUG_MULTI_PARAMETERS = (
+    "AXI_MON_EN",
+    "AXI_ADDR_W",
+    "AXI_DATA_W",
+    "AXI_MON_DECODE_EN",
+    "AXI_MON_USER1_DATA_EN",
     "NUM_ELAS", "EIO_EN", "SAMPLE_W", "DEPTH", "TRIG_STAGES", "STOR_QUAL",
     "INPUT_PIPE", "NUM_CHANNELS", "DECIM_EN", "EXT_TRIG_EN", "TIMESTAMP_W",
     "NUM_SEGMENTS", "PROBE_MUX_W", "STARTUP_ARM", "DEFAULT_TRIG_EXT",
@@ -139,6 +144,7 @@ CORES = (
             "USER1_DATA_EN",
             "WIDE_TRIG",
             "DECODE_EN",
+            "READBACK_RAM",
         ),
         constants=(
             "ADDR_AXI_MON_ID",
@@ -228,7 +234,7 @@ def parse_verilog_parameters(text: str) -> dict[str, int]:
 
 def parse_vhdl_generics(text: str) -> dict[str, int]:
     body = strip_comments(text)
-    generic_block = re.search(r"\bgeneric\s*\((.*?)\)\s*;", body, flags=re.I | re.S)
+    generic_block = re.search(r"\bgeneric\s*\((.*?)\)\s*;\s*port\s*\(", body, flags=re.I | re.S)
     if generic_block is None:
         return {}
     body = generic_block.group(1)

@@ -26,6 +26,7 @@ _COMMON_ELA_SOURCES = (
     "fcapz_build_id.vh",
     "fcapz_ela.v",
     "fcapz_core_manager.v",
+    "fcapz_axi_mon.v",
     "fcapz_debug_multi_core.v",
     "fcapz_hub_reset.v",
     "fcapz_debug_multi.v",

@@ -113,6 +113,7 @@ def _debug_multi_target(vendor: str, *, tlr_reset: bool = False, powerup: str = 
         RTL / "vhdl" / "core" / "fcapz_eio.vhd",
         RTL / "vhdl" / "core" / "jtag_pipe_iface.vhd",
         RTL / "vhdl" / "core" / "fcapz_core_manager.vhd",
+        RTL / "vhdl" / "core" / "fcapz_axi_mon.vhd",
         RTL / "vhdl" / "core" / "fcapz_debug_multi_core.vhd",
         RTL / "vhdl" / "core" / "fcapz_hub_reset.vhd",
         RTL / "vhdl" / "core" / "fcapz_debug_multi.vhd",
@@ -128,6 +129,7 @@ def _debug_multi_target(vendor: str, *, tlr_reset: bool = False, powerup: str = 
          RTL / "fcapz_eio.v",
          RTL / "jtag_pipe_iface.v",
          RTL / "fcapz_core_manager.v",
+         RTL / "fcapz_axi_mon.v",
          RTL / "fcapz_debug_multi_core.v",
          RTL / "fcapz_hub_reset.v",
          RTL / "fcapz_debug_multi.v",
@@ -379,6 +381,20 @@ TARGETS: tuple[Target, ...] = (
     _debug_multi_target("ecp5"),
     _debug_multi_target("polarfire"),
     _debug_multi_target("efinix"),
+    *(
+        replace(
+            _debug_multi_target("efinix"),
+            name=f"fcapz_debug_multi_efinix_axi_{mode}",
+            top="fcapz_debug_multi_axi_efinix",
+            vhdl_top="fcapz_debug_multi_efinix",
+            testcase="fcapz_debug_multi_axi_monitor",
+            parameters={"AXI_MON_EN": 1, "AXI_MON_DECODE_EN": 1, **shape},
+        )
+        for mode, shape in (
+            ("register", {}),
+            ("burst", {"NUM_ELAS": 0, "NUM_EIOS": 0, "SAMPLE_W": 160}),
+        )
+    ),
     Target(
         "fcapz_debug_multi_gowin",
         "fcapz_debug_multi_gowin",
@@ -393,6 +409,7 @@ TARGETS: tuple[Target, ...] = (
          RTL / "fcapz_eio.v",
          RTL / "jtag_reg_iface_gowin.v",
          RTL / "fcapz_core_manager.v",
+         RTL / "fcapz_axi_mon.v",
          RTL / "fcapz_debug_multi_core.v",
          RTL / "fcapz_hub_reset.v",
          RTL / "fcapz_debug_multi_gowin.v"),
@@ -410,6 +427,7 @@ TARGETS: tuple[Target, ...] = (
          RTL / "vhdl" / "core" / "fcapz_eio.vhd",
          RTL / "vhdl" / "core" / "jtag_reg_iface_gowin.vhd",
          RTL / "vhdl" / "core" / "fcapz_core_manager.vhd",
+         RTL / "vhdl" / "core" / "fcapz_axi_mon.vhd",
          RTL / "vhdl" / "core" / "fcapz_debug_multi_core.vhd",
          RTL / "vhdl" / "core" / "fcapz_hub_reset.vhd",
          RTL / "vhdl" / "fcapz_debug_multi_gowin.vhd"),
