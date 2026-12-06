@@ -50,6 +50,7 @@ DEFAULT_MANIFESTS = (
     ROOT / "sim" / "parity" / "trig_compare.yml",
     ROOT / "sim" / "parity" / "fcapz_regbus_mux.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface.yml",
+    ROOT / "sim" / "parity" / "fcapz_spi_reg_iface.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface_gowin.yml",
     ROOT / "sim" / "parity" / "jtag_burst_read.yml",
     ROOT / "sim" / "parity" / "jtag_pipe_iface.yml",

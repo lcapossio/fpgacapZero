@@ -35,6 +35,7 @@ class Target:
     vhdl_sources: tuple[Path, ...] = ()
     vhdl_top: str | None = None
     vhdl_parameters: dict[str, int] | None = None
+    test_module: str = "core_test"
 
 
 ELA_TARGET = "ela"
@@ -199,6 +200,23 @@ def _axi_mon_target(vendor: str) -> Target:
 
 
 TARGETS: tuple[Target, ...] = (
+    Target(
+        "fcapz_spi_reg_iface",
+        "fcapz_spi_reg_iface",
+        (RTL / "fcapz_spi_reg_iface.v",),
+        "spi_register_default_opcodes",
+        vhdl_sources=(RTL / "vhdl" / "core" / "fcapz_spi_reg_iface.vhd",),
+        test_module="spi_register_test",
+    ),
+    Target(
+        "fcapz_spi_reg_iface_custom",
+        "fcapz_spi_reg_iface",
+        (RTL / "fcapz_spi_reg_iface.v",),
+        "spi_register_custom_opcodes",
+        {"CMD_READ": 0x37, "CMD_WRITE": 0xF2},
+        (RTL / "vhdl" / "core" / "fcapz_spi_reg_iface.vhd",),
+        test_module="spi_register_test",
+    ),
     Target("trig_compare_light", "trig_compare", _TRIG_COMPARE_SRC,
            "trig_compare_light", {"W": 8, "REL_COMPARE": 0},
            (RTL / "vhdl" / "core" / "trig_compare.vhd",)),
@@ -781,7 +799,7 @@ def run_target(target: Target, args: argparse.Namespace, hdl: str) -> tuple[str,
         })
 
     runner.test(
-        test_module="core_test",
+        test_module=target.test_module,
         hdl_toplevel=target.top if hdl == "verilog" else (target.vhdl_top or target.top),
         hdl_toplevel_lang=hdl,
         test_filter=cocotb_test_filter(target.testcase),

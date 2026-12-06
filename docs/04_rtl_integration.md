@@ -196,12 +196,15 @@ sequencer, storage qualification, width/depth scaling, and the
 
 ## Using an SPI register bus
 
-[`fcapz_spi_reg_iface.v`](../rtl/fcapz_spi_reg_iface.v) connects an SPI host to
-a fpgacapZero register bus. The wrapper supplies the FPGA I/O buffers and
-uses `spi_miso_oe` to drive the MISO pad during a reply.
+The SPI register adapter connects an SPI host to a fpgacapZero register bus.
+Use [Verilog](../rtl/fcapz_spi_reg_iface.v) or
+[VHDL-2008](../rtl/vhdl/core/fcapz_spi_reg_iface.vhd). Your FPGA
+top level drives the MISO pad through a tri-state output buffer, with
+`spi_miso` as data and `spi_miso_oe` as active-high output enable.
 
 Use mode 0, MSB first, and one access per CS assertion. The address and data
-bytes are big-endian. `CMD_READ` and `CMD_WRITE` must differ.
+bytes are big-endian. `CMD_READ` and `CMD_WRITE` must differ. In VHDL, set
+them as integer byte values from 0 to 255.
 
 | Operation | SPI request | Register timing |
 | --- | --- | --- |
@@ -223,6 +226,8 @@ are unknown opcodes.
 
 Run the standalone protocol regression with
 `python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
+Run the shared cocotb protocol test against both languages with
+`python sim/run_cocotb.py --hdl both fcapz_spi_reg_iface fcapz_spi_reg_iface_custom`.
 
 ## LiteX integration
 
