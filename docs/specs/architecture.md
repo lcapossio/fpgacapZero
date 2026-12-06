@@ -24,8 +24,10 @@ designed to fit on any FPGA with minimal resource usage.
 - **Sample Buffer**: Dual-port BRAM (`dpram.v`) for pre-trigger history plus
   post-trigger capture. Port A on sample_clk, port B on jtag_clk.
 - **Capture Controller**: Arm, trigger detect, post-trigger countdown, done.
-- **JTAG Register Map** (`jtag_reg_iface.v`): 49-bit DR on USER1 for
-  control/status + per-word data readback.
+- **Register Interface** ([register ABI](register_map.md)): the decoded
+  interface for control, status and per-word data readback.
+  `jtag_reg_iface.v` converts 49-bit control scans into register accesses
+  for JTAG and the UART TAP bridge.
 - **Single-Chain Pipe** (`jtag_pipe_iface.v`): default AMD/Xilinx path that
   carries both 49-bit register packets and 256-bit burst packets on USER1.
 - **Burst Readback** (`jtag_burst_read.v`): legacy separate-chain 256-bit DR

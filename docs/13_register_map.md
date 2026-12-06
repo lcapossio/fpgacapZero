@@ -1,33 +1,20 @@
-# 13 — Register map
+# 13 — Host–FPGA register ABI
 
 > [!NOTE]
-> This chapter is a **stub**.  The canonical register map for every
-> fcapz core lives at [`specs/register_map.md`](specs/register_map.md)
-> and is the **ground truth** — when this chapter and the spec
-> disagree, the spec wins.
->
-> If you are reading the manual top-to-bottom, jump to that file
-> now and come back here when you're done.
+> The canonical [Host–FPGA Register ABI](specs/register_map.md)
+> defines the core register tables and bridge command formats.
 
 ## What this document calls a “register map” (and “address map”)
 
-In fcapz docs, the **register map** is the contract for **how you talk to
-each on-chip debug core through JTAG**: which scan chain / `USERx`
-instruction, which **32-bit register offsets** you read and write, and
-how the fields are encoded. It is **not** your FPGA SoC’s general
-memory map (DDR, peripherals, AXI crossbar) unless you are in the
-**EJTAG-AXI** part of the spec, where the bridge’s shift format carries a
-**separate** AXI `addr` field for bus transactions.
+The **register map** defines the byte offsets, 32-bit values and field
+encodings that each core exposes on its decoded register interface.
+Offsets such as `0x0004` are relative to the selected core.
 
-Inside [`specs/register_map.md`](specs/register_map.md), a heading
-**Address map** (or **Address Map**) is always **scoped to the section
-you are in**. The first big table is **ELA only** (logic analyzer
-control via USER1; burst sample data rides USER1 too on wrappers built
-with `SINGLE_CHAIN_BURST=1`, the AMD/Xilinx and PolarFire default, or a
-separate chain such as USER2). Later sections give **EIO** (USER3) and the
-**EJTAG** bridges (USER4 by default) their own layouts.
-Offsets like `0x0004` start over **per core** — they are not one global
-address space across the chip.
+The [transport](14_transports.md) defines how requests reach that interface.
+JTAG and the UART TAP bridge use the same ELA register map. A direct SPI
+adapter or AXI slave could use it too by driving the decoded register
+interface. The EJTAG-AXI and EJTAG-UART bridges have their own scan
+commands. An EJTAG-AXI command's address targets the downstream AXI bus.
 
 ## Why this chapter is a stub
 
@@ -43,9 +30,9 @@ after each major section for quick return to the title.
 
 ## What's in `specs/register_map.md`
 
-The canonical spec covers all four cores in one document:
+The canonical spec covers the core register maps and bridge commands.
 
-- **ELA core** (USER1 control + default burst data; optional DATA_CHAIN burst data)
+- **ELA core**
   - Identity / version registers (`VERSION` at `0x0000` with the
     `LA` core_id magic)
   - Control / status / trigger / pre-post-trigger registers
@@ -60,11 +47,13 @@ The canonical spec covers all four cores in one document:
   - Wide trigger, `DATA_OFFSET`, `CAPTURE_GEN` and continuous-capture
     (`STREAM_*`) registers
   - `FEATURES` and `COMPARE_CAPS` capability words
-  - Sample data window (USER1) and burst readout (256-bit DR)
-- **EIO core** (USER3)
+  - Sample data window and optional burst readout
+- **EIO core**
   - `VERSION` at `0x0000` with the `IO` core_id magic
   - `IN_W` / `OUT_W` parameter registers
   - Input / output register banks
+- **Core manager and AXI monitor** with slot selection, reset and
+  identification registers
 - **EJTAG-AXI bridge** (USER4 by default)
   - 72-bit DR shift format with all command codes; commands are queued
     and responses drained asynchronously
@@ -100,15 +89,14 @@ You need the spec when you are:
 
 1. **Writing a non-Python host driver** (Tcl, Rust, C, ...) that
    bypasses `Analyzer` / `EioController` / `EjtagAxiController`
-   / `EjtagUartController` and talks to the cores directly via
-   `irscan` / `drscan`.  In this case the spec is your only
-   reference for the bit-level encodings.
+   / `EjtagUartController` and uses the core registers or bridge commands
+   directly.
 2. **Adding a new feature to a core** and need to find a free
    register address that doesn't collide.
 3. **Debugging a wire trace** captured with a JTAG analyzer and
    trying to figure out what each scan was doing.
-4. **Implementing a new transport** ([chapter 14](14_transports.md))
-   that needs to issue raw `irscan` / `drscan` commands.
+4. **Implementing a new transport** that maps host operations to the core
+   interface. [Chapter 14](14_transports.md) describes the existing bindings.
 
 For everything else — using fcapz from Python, the CLI, the RPC
 server, the GUI — the host stack already speaks the protocol for
@@ -128,7 +116,6 @@ the spec** — the spec is the contract.
 
 - [`specs/register_map.md`](specs/register_map.md) — go read it
 - [Chapter 14 — Transports](14_transports.md): the
-  `Transport` ABC + implementing a new backend (the spec is the
-  bit-level reference for what your transport needs to scan)
+  `Transport` ABC and implementing a new backend
 - [`specs/transport_api.md`](specs/transport_api.md): the
   Transport ABC contract
