@@ -370,8 +370,9 @@ since a Test-Logic-Reset there cancels a burst after its header was checked.
 Scan-based wrappers use a wide data register (DR) for burst readout. The
 standard JTAG burst width is 256 bits. A separate burst chain is
 typically USER2 on JTAG (IR `0x03` on AMD/Xilinx 7-series and single-die
-UltraScale), while `SINGLE_CHAIN_BURST=1` keeps it on the
-active control chain. The UART ELA wrapper uses logical chains 1 (control)
+UltraScale). `SINGLE_CHAIN_BURST=1` keeps it on the active control chain
+and is the default on AMD/Xilinx and PolarFire ELA wrappers. The UART ELA
+wrapper uses logical chains 1 (control)
 and 2 (burst) and a configurable `BURST_W` that defaults to 64 bits. See
 the [UART transport binding](../14_transports.md#tapbridgetransport-and-serialtaptransport).
 The Python TAP-bridge transport reads managed slots through the DATA window.
@@ -545,7 +546,7 @@ sequences.
 | 0x6 | BURST_SETUP | No response. addr = burst start address; payload `[7:0]` = AxLEN (beats − 1), `[10:8]` = AxSIZE, `[13:12]` = AxBURST |
 | 0x7 | BURST_WDATA | Queue one beat (payload, wstrb) of the burst write set up by `BURST_SETUP`. The bridge collects all AxLEN+1 beats before raising AW; each beat gets a response (OKAY when stored, the last one the write's B) |
 | 0x8 | BURST_RDATA | Request burst-read data: the next scan's Capture-DR shows the next burst FIFO word, or, when the FIFO is empty, the oldest queued response or no result. The word a scan shows is popped at that scan's Update-DR whatever command it shifts in (`RESET` flushes the FIFO instead), so the first `BURST_RDATA` after `BURST_RSTART` is a priming scan |
-| 0x9 | BURST_RSTART | Queue the burst read set up by `BURST_SETUP` (its own addr field is not used). AR goes out only when all beats fit in the burst FIFO. The burst reports its first non-OKAY `RRESP`, or OKAY if every beat succeeds, and the response can arrive after the last data word. |
+| 0x9 | BURST_RSTART | Queue the burst read set up by `BURST_SETUP` (its own addr field is not used). AR goes out only when all beats fit in the burst FIFO. A completed burst reports its first non-OKAY `RRESP`, or OKAY if every beat succeeds. The response can arrive after the last data word. A timeout reports SLVERR. |
 | 0xA | STREAM_RSTART | Start a streaming read: addr = start (word aligned), payload = word count. Only with `STREAM_EN=1` (`FEATURES[24]`); otherwise a NOP (nothing is queued, no response). |
 | 0xE | CONFIG | Latch config register `addr[15:0]` at Update-DR; the next scan shows it with `prev_valid=1`, and a queued AXI response stays queued for a later scan |
 | 0xF | RESET | Reset the bridge: clears `error`, flushes the queues and the burst FIFO, and abandons AXI work safely (`CFG_AXI_STATUS`). Until the AXI side acknowledges it, scans show `busy` and no result, and new AXI commands are refused (setting `error`); poll with NOPs until `busy` clears |

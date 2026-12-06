@@ -593,9 +593,10 @@ a time instead; the result is identical either way.
 
 The burst width defaults to the bridge's `MAX_DR_BITS`, since `fcapz_ela_uart`
 ties the two together (`MAX_DR_BITS(BURST_W)`); pass `burst_dr_bits` if a
-wrapper sizes them apart.  Per-word reads through the register window are used
-only when the burst is unavailable from the start: the bridge advertises fewer
-chains than `burst_data_chain`, or `burst=False` was passed to the constructor.
+wrapper sizes them apart. For samples and timestamps, the host uses the
+register window when a burst is unavailable before readout. For example,
+the bridge may advertise fewer chains than `burst_data_chain`, or the
+transport may have been constructed with `burst=False`.
 A burst that runs and fails (a rejected wide scan, a short reply) raises, the
 same as on the JTAG transports, and is never read around through the window.
 The window is not a safe second try: a core built with `USER1_DATA_EN=0`
@@ -1332,10 +1333,10 @@ something new.
 
 ### Common transport pitfalls
 
-1. **Forgetting to drain idle TCKs between read scans.**  The
-   ELA's `jtag_reg_iface` has a CDC pipeline that needs ~20 idle
-   TCKs to settle between back-to-back reads.  See the
-   `READ_IDLE_CYCLES = 20` constant in the existing transports.
+1. **Forgetting idle TCKs between read scans.** The ELA register logic
+   needs clock edges between the scan that requests a read and the scan
+   that captures the reply. See the backend's `READ_IDLE_CYCLES` for
+   the delay used between scans.
 2. **Not handling the 49-bit DR frame properly.**  The frame is
    `{rnw_bit, addr[15:0], data[31:0]}` (49 bits total, LSB first).
    Don't confuse the order; don't drop the rnw bit.

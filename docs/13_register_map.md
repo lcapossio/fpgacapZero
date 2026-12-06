@@ -4,7 +4,7 @@
 > The canonical [Host–FPGA Register ABI](specs/register_map.md)
 > defines the core register tables and bridge command formats.
 
-## What this document calls a “register map” (and “address map”)
+## What the register map defines
 
 The **register map** defines the byte offsets, 32-bit values and field
 encodings that each core exposes on its decoded register interface.
