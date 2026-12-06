@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { coreKey } from "../api";
 import { axiEventProbes, axiEventTrigger, axiWriteAddrTrigger, probesToText } from "../axiMon";
 import { useSession } from "../session";
 
@@ -34,7 +35,7 @@ export function AxiMonPanel() {
     );
   }
 
-  const bound = axiMon.chain === conn.chain;
+  const bound = coreKey(axiMon) === coreKey(conn);
   const events = axiEventProbes(axiMon);
   const probeText = probesToText(axiMon.probes);
   const probesApplied = bound && ela.probesText.trim() === probeText;
@@ -46,7 +47,7 @@ export function AxiMonPanel() {
     if (!sw || !axiMon) return false;
     setSwitching(true);
     try {
-      await sw(axiMon.chain);
+      await sw(axiMon);
       return true;
     } catch {
       setError("could not switch to the AXI monitor — see the Connection panel");

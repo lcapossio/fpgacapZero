@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="661" viewBox="0 0 1240 661"
+     role="img" aria-labelledby="axi-monitor-write-timing-title" aria-describedby="axi-monitor-write-timing-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="axi-monitor-write-timing-title">AXI monitor write timing</title>
+  <desc id="axi-monitor-write-timing-description">AWVALID stays high during address backpressure. The monitor reports aw_hs and w_hs on address and data handshakes. A valid SLVERR response asserts b_err and any_err. The b_hs event also requires BREADY, which is held high in this example.</desc>
+  <defs>
+    <linearGradient id="axi-monitor-write-timing-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="660" rx="20" fill="url(#axi-monitor-write-timing-background)" stroke="#33465d"/>
+  <rect x="37" y="103" width="1166" height="440" rx="13" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="333" y="192" width="208" height="78" rx="5" fill="#24304b" stroke="#6174a5" stroke-width="1.2"/>
+  <path d="M1097 45 L1124 45" fill="none" stroke="#f5c286" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M922 45 L949 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M281.0 139L281.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M385.0 139L385.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M489.0 139L489.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M593.0 139L593.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M697.0 139L697.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M801.0 139L801.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M905.0 139L905.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M1009.0 139L1009.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M1113.0 139L1113.0 506" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M229 174 L281 174 L281 150 L333 150 L333 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M333 174 L385 174 L385 150 L437 150 L437 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M437 174 L489 174 L489 150 L541 150 L541 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M541 174 L593 174 L593 150 L645 150 L645 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M645 174 L697 174 L697 150 L749 150 L749 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M749 174 L801 174 L801 150 L853 150 L853 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M853 174 L905 174 L905 150 L957 150 L957 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M957 174 L1009 174 L1009 150 L1061 150 L1061 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M1061 174 L1113 174 L1113 150 L1165 150 L1165 174" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M229 222 L333 222 L333 202 L437 202 L541 202 L645 202 L645 222 L749 222 L853 222 L957 222 L1061 222 L1165 222" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M229 258 L333 258 L437 258 L541 258 L541 238 L645 238 L749 238 L853 238 L957 238 L1061 238 L1165 238" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M229 309 L333 309 L437 309 L541 309 L645 309 L749 309 L749 289 L853 289 L853 309 L957 309 L1061 309 L1165 309" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M229 325 L333 325 L437 325 L541 325 L645 325 L749 325 L853 325 L957 325 L1061 325 L1165 325" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M229 395 L333 395 L437 395 L541 395 L645 395 L749 395 L853 395 L957 395 L957 375 L1061 375 L1061 395 L1165 395" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M229 411 L333 411 L437 411 L541 411 L645 411 L749 411 L853 411 L957 411 L1061 411 L1165 411" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
+  <path d="M56 277L1164 277" fill="none" stroke="#425974" stroke-width="1"/>
+  <path d="M56 357L1164 357" fill="none" stroke="#425974" stroke-width="1"/>
+  <path d="M56 479L1164 479" fill="none" stroke="#425974" stroke-width="1"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">AXI monitor write timing</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">One write with address backpressure and a slave error response</text>
+  <text x="1132" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Error response</text>
+  <text x="957" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI signal / handshake</text>
+  <text x="813" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="778.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="437" y="187" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">Address waits for AWREADY</text>
+  <text x="56" y="132" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">Bus sample</text>
+  <text x="281" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">0</text>
+  <text x="385" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">1</text>
+  <text x="489" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">2</text>
+  <text x="593" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">3</text>
+  <text x="697" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">4</text>
+  <text x="801" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">5</text>
+  <text x="905" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">6</text>
+  <text x="1009" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">7</text>
+  <text x="1113" y="132" fill="#b9c9dc" font-size="13" font-weight="600" text-anchor="middle">8</text>
+  <text x="56" y="166" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">ACLK</text>
+  <text x="56" y="217" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">AWVALID</text>
+  <text x="56" y="253" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">AWREADY</text>
+  <text x="56" y="304" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">WVALID</text>
+  <text x="56" y="340" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">WREADY</text>
+  <text x="1178" y="329" fill="#6ee5d5" font-size="12" font-weight="400" text-anchor="start">1</text>
+  <text x="56" y="390" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">BVALID</text>
+  <text x="56" y="426" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">BREADY</text>
+  <text x="1178" y="415" fill="#6ee5d5" font-size="12" font-weight="400" text-anchor="start">1</text>
+  <text x="56" y="458" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">BRESP</text>
+  <rect x="962" y="437" width="94" height="30" rx="6" fill="#3b2e2a" stroke="#8a684b" stroke-width="1.2"/>
+  <text x="1009" y="457" fill="#f5c286" font-size="14" font-weight="700" text-anchor="middle">SLVERR</text>
+  <text x="56" y="512" fill="#b9c9dc" font-size="14" font-weight="600" text-anchor="start">Decoded events</text>
+  <rect x="549.0" y="489" width="88" height="33" rx="6" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="593" y="510" fill="#6ee5d5" font-size="13" font-weight="700" text-anchor="middle">aw_hs</text>
+  <rect x="757.0" y="489" width="88" height="33" rx="6" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="801" y="510" fill="#6ee5d5" font-size="13" font-weight="700" text-anchor="middle">w_hs</text>
+  <rect x="973.0" y="483" width="72" height="24" rx="6" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="1009" y="500" fill="#6ee5d5" font-size="13" font-weight="700" text-anchor="middle">b_hs</text>
+  <rect x="945.0" y="511" width="128" height="24" rx="6" fill="#3b2e2a" stroke="#8a684b" stroke-width="1.2"/>
+  <text x="1009" y="528" fill="#f5c286" font-size="13" font-weight="700" text-anchor="middle">b_err · any_err</text>
+  <rect x="55" y="566" width="347" height="73" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="69" y="592" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Address handshake</text>
+  <text x="69" y="614" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">aw_hs = AWVALID &amp; AWREADY</text>
+  <rect x="447" y="566" width="347" height="73" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="461" y="592" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">AXI monitor decode</text>
+  <text x="461" y="614" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">b_err = BVALID &amp; BRESP[1]</text>
+  <rect x="839" y="566" width="347" height="73" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="853" y="592" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Error trigger</text>
+  <text x="853" y="614" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">any_err is bit 7 of the events byte.</text>
+</svg>

@@ -59,7 +59,7 @@ namespace eval fcapz {}
 # The RTL the wrapper elaborates (relative to rtl/), and the wrapper itself.
 set fcapz::rtl_sources {
     reset_sync.v dpram.v trig_compare.v fcapz_ela.v fcapz_eio.v
-    fcapz_core_manager.v fcapz_debug_multi_core.v fcapz_hub_reset.v
+    fcapz_core_manager.v fcapz_axi_mon.v fcapz_debug_multi_core.v fcapz_hub_reset.v
     fcapz_debug_multi.v fcapz_debug_multi_xilinx7.v fcapz_debug_multi_xilinxus.v
     jtag_reg_iface.v jtag_pipe_iface.v jtag_burst_read.v
     jtag_tap/jtag_tap_xilinx7.v jtag_tap/jtag_tap_xilinxus.v

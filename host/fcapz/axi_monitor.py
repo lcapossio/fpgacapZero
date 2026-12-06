@@ -28,11 +28,11 @@ from dataclasses import dataclass
 from . import axi_layout
 from .analyzer import Analyzer, CaptureConfig, ProbeSpec, TriggerConfig
 from .probes import ProbeFile
+from .registers import AXI_MON_MAGIC as AXI_MON_MAGIC
 
 # AXI-monitor registers (in the free config gap, clear of the ELA data window).
 ADDR_AXI_MON_ID = 0x00E8
 ADDR_AXI_GEOM = 0x00EC
-AXI_MON_MAGIC = 0x414D  # "AM"
 
 _PROTO_NAMES = {1: "AXI4LITE"}
 

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { RpcCancelled, getToken, rpc, setToken } from "../api";
+import { RpcCancelled, coreKey, getToken, rpc, setToken } from "../api";
 import type {
   Board,
   ConnectionParams,
   Core,
+  CoreAddress,
   Identity,
   LinkInfo,
   ProbeSpec,
@@ -112,8 +113,8 @@ export function ConnectionPanel({
   const { ela, setEla, setAxiMon, setEjtagAxi, setCores, conn, chainSwitch, setSwitching } =
     useSession();
   // Per-core ELA config, so switching cores doesn't clobber trigger/probe
-  // setups — keyed by BSCAN chain, reset with the connection.
-  const elaByChain = useRef<Record<number, ElaConfig>>({});
+  // setups. Clear them when the connection changes.
+  const elaByCore = useRef<Record<string, ElaConfig>>({});
   // Cancels the in-flight connect flow (scan/discover/connect/probe).
   const abortRef = useRef<AbortController | null>(null);
 
@@ -137,7 +138,7 @@ export function ConnectionPanel({
     setCores([]);
     setStatus("");
     setError("");
-    elaByChain.current = {};
+    elaByCore.current = {};
   }
 
   /** Populate the "Cores" section (ELA + EIO + any others) after connect. */
@@ -155,12 +156,13 @@ export function ConnectionPanel({
    *  monitor lives). When the monitor is the core the session is bound to,
    *  apply its probe map so captures already show named AXI fields —
    *  `force` overrides existing probe text (used right after switching). */
-  async function detectAxiMon(sessionChain: number, force = false) {
+  async function detectAxiMon(target: CoreAddress, force = false) {
     try {
       const r = await rpc("axi_mon_probe", {}, CONNECT_TIMEOUT);
       if (r.present) {
         const info: AxiMonInfo = {
-          chain: typeof r.chain === "number" ? r.chain : sessionChain,
+          chain: typeof r.chain === "number" ? r.chain : target.chain,
+          instance: typeof r.instance === "number" ? r.instance : null,
           proto: String(r.proto),
           addr_w: Number(r.addr_w),
           data_w: Number(r.data_w),
@@ -169,7 +171,7 @@ export function ConnectionPanel({
           probes: (r.probes as ProbeSpec[]) ?? [],
         };
         setAxiMon(info);
-        const bound = info.chain === sessionChain;
+        const bound = coreKey(info) === coreKey(target);
         if (bound && (force || !ela.probesText.trim()) && info.probes.length) {
           setEla({ probesText: probesToText(info.probes) });
         }
@@ -265,6 +267,7 @@ export function ConnectionPanel({
       tap,
       ir_table: typeof c.ir_table === "string" ? c.ir_table : "",
       chain: typeof c.chain === "number" ? c.chain : 1,
+      instance: typeof c.instance === "number" ? c.instance : null,
     };
     const r = await rpc("probe", {}, t, sig(), SERVER_CANCEL);
     setConnTarget({
@@ -281,7 +284,7 @@ export function ConnectionPanel({
     // Fill the whole capture buffer by default (8 pre-trigger, the rest post).
     setEla(defaultElaForDepth(id.depth, id.num_segments));
     loadCores();
-    detectAxiMon(params.chain);
+    detectAxiMon(params);
     detectEjtagAxi();
   }
 
@@ -299,6 +302,7 @@ export function ConnectionPanel({
     const params: ConnectionParams = {
       ...reqParams,
       chain: typeof c.chain === "number" ? c.chain : 1,
+      instance: typeof c.instance === "number" ? c.instance : null,
     };
     const r = await rpc("probe", {}, CONNECT_TIMEOUT, sig(), SERVER_CANCEL);
     setConnTarget({
@@ -313,37 +317,40 @@ export function ConnectionPanel({
     onConnected(params, id);
     setEla(defaultElaForDepth(id.depth, id.num_segments));
     loadCores();
-    detectAxiMon(params.chain);
+    detectAxiMon(params);
     detectEjtagAxi();
   }
 
-  /** Re-bind the connected session to a core on another BSCAN chain (e.g.
-   *  the AXI monitor) — same target, different core, no user-visible chains.
+  /** Re-bind the connected session to another core on the same target.
    *  Each core keeps its own ELA config: the current one is stashed before
    *  the switch and restored when the user comes back; a first visit gets
    *  defaults (plus the monitor's probe map, force-applied). */
-  async function switchToChain(newChain: number) {
+  async function switchCore(target: CoreAddress) {
     if (!connTarget) return;
-    if (conn && newChain === conn.chain) return; // already on that core
+    if (conn && coreKey(target) === coreKey(conn)) return;
     setBusy(true);
     // Freeze Run controls for the duration — an arm built for the old core
     // would hit the new core's geometry mid-switch.
     setSwitching(true);
     setError("");
     try {
-      if (conn) elaByChain.current[conn.chain] = ela;
-      const params: ConnectionParams = { ...connTarget, chain: newChain };
+      if (conn) elaByCore.current[coreKey(conn)] = ela;
       const t = connTarget.backend === "hw_server" ? HW_CONNECT_TIMEOUT : CONNECT_TIMEOUT;
       // Rebind keeps the live transport and just hops the tap — no reconnect,
       // so ELA <-> AXI monitor switching is one short round-trip, not two
       // connect-weight ones plus a teardown.
-      const r = await rpc("rebind", { chain: newChain }, t);
+      const r = await rpc("rebind", { chain: target.chain, instance: target.instance }, t);
+      const params: ConnectionParams = {
+        ...connTarget,
+        chain: typeof r.chain === "number" ? r.chain : target.chain,
+        instance: typeof r.instance === "number" ? r.instance : null,
+      };
       const id = r.probe as Identity;
       onConnected(params, id);
-      const saved = elaByChain.current[newChain];
+      const saved = elaByCore.current[coreKey(params)];
       setEla(saved ?? defaultElaForDepth(id.depth, id.num_segments));
       loadCores();
-      await detectAxiMon(newChain, !saved);
+      await detectAxiMon(params, !saved);
     } catch (e) {
       handleError(e);
       throw e; // let callers (AXI Mon tab) know the switch failed
@@ -355,7 +362,7 @@ export function ConnectionPanel({
 
   // Expose the switch to other panels (the AXI Mon tab offers it one-click).
   useEffect(() => {
-    chainSwitch.current = switchToChain;
+    chainSwitch.current = switchCore;
     return () => {
       chainSwitch.current = null;
     };

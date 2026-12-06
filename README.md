@@ -27,6 +27,8 @@ real board.
 > **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
 > the quick tour.
 
+![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
+
 ## What's in the box
 
 Five small RTL cores, all driven over JTAG:
@@ -259,6 +261,10 @@ python examples/kv260/build.py
 pip install -e ".[dev,hdl]"
 pytest tests/ -v
 ```
+
+The [BRS-100-GW1NR9 build guide](https://github.com/lcapossio/fpgacapZero/blob/main/examples/brs_100_gw1nr9/README.md#open-source-tools)
+shows how to build the default and core-manager bitstreams with Yosys,
+nextpnr and Apicula using `build.py --toolchain oss`.
 
 RTL simulation (Icarus / Verilator / cocotb / GHDL), the VHDL parity gates, the
 CI jobs, and the hardware-in-the-loop tests are all documented in

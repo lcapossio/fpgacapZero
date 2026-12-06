@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="583" viewBox="0 0 1240 583"
+     role="img" aria-labelledby="post-synthesis-insertion-title" aria-describedby="post-synthesis-insertion-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="post-synthesis-insertion-title">Post-synthesis debug insertion</title>
+  <desc id="post-synthesis-insertion-description">Mark ELA probe nets in RTL, synthesize to a checkpoint, and run fcapz::insert before implementation. The hub connects one JTAG USER chain to a core manager, ELA slots grouped by inferred clock, and optional EIO. The host uses the bitstream and probe map to capture over JTAG.</desc>
+  <defs>
+    <linearGradient id="post-synthesis-insertion-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="post-synthesis-insertion-jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="post-synthesis-insertion-signal-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="582" rx="20" fill="url(#post-synthesis-insertion-background)" stroke="#33465d"/>
+  <rect x="37" y="102" width="1166" height="451" rx="13" fill="#101a2b" stroke="#3b5069" stroke-width="1.2"/>
+  <rect x="59" y="293" width="651" height="244" rx="11" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M1043 45 L1070 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M893 45 L920 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M281 168 L331 168" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M555 168 L609 168" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M837 168 L893 168" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M663 212 L663 257 L167 257 L167 364" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M248 401 L273 401 L273 345 L609 345 L609 364" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-jtag-arrow)"/>
+  <path d="M396 345 L396 364" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-jtag-arrow)"/>
+  <circle cx="396" cy="345" r="3" fill="#bdabff"/>
+  <path d="M396 480 L396 438" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M590 480 L590 438" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M627 438 L627 480" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M784 212 L784 273 L835 273 L835 294" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M1035 212 L1035 294" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M835 375 L835 473" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <path d="M1071 375 L1071 473" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#post-synthesis-insertion-signal-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Post-synthesis debug insertion</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Vivado non-project flow for AMD 7-series and UltraScale(+)</text>
+  <text x="1078" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Managed debug routing</text>
+  <text x="928" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Build and artifacts</text>
+  <text x="784" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="749.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <rect x="61" y="124" width="220" height="88" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="75" y="150" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Mark probe nets</text>
+  <text x="75" y="172" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">RTL with mark_debug attributes</text>
+  <text x="75" y="190" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Select signals for ELA capture</text>
+  <rect x="331" y="124" width="224" height="88" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="345" y="150" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Synthesize design</text>
+  <text x="345" y="172" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Vivado synth_design</text>
+  <text x="345" y="190" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">post_synth.dcp</text>
+  <rect x="609" y="124" width="228" height="88" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="623" y="150" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Insert debug cores</text>
+  <text x="623" y="172" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">fcapz::insert before opt_design</text>
+  <text x="623" y="190" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">instrumented.dcp</text>
+  <rect x="893" y="124" width="284" height="88" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="907" y="150" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Implement design</text>
+  <text x="907" y="172" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">opt_design, place_design, route_design</text>
+  <text x="907" y="190" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Write the FPGA bitstream</text>
+  <text x="190" y="321" fill="#f3f7ff" font-size="16" font-weight="700" text-anchor="start">Inserted debug hub on one BSCANE2 USER chain</text>
+  <text x="305" y="247" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Generate debug hub</text>
+  <rect x="78" y="364" width="170" height="74" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="92" y="390" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
+  <text x="92" y="412" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Slot access</text>
+  <rect x="312" y="364" width="168" height="74" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="326" y="390" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA slots</text>
+  <text x="326" y="412" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">One per inferred clock</text>
+  <rect x="530" y="364" width="158" height="74" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="544" y="390" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Optional EIO</text>
+  <text x="544" y="412" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Read or drive nets</text>
+  <rect x="312" y="480" width="168" height="40" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="326" y="506" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Marked probe nets</text>
+  <rect x="530" y="480" width="158" height="40" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="544" y="506" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Selected EIO nets</text>
+  <rect x="734" y="294" width="208" height="81" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="748" y="320" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Probe maps + manifest</text>
+  <text x="748" y="342" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">.prob and .insert.json</text>
+  <text x="748" y="360" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Generated with -prob</text>
+  <rect x="965" y="294" width="212" height="81" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="979" y="320" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">FPGA bitstream</text>
+  <text x="979" y="342" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">.bit from write_bitstream</text>
+  <text x="850" y="416" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Load probe names</text>
+  <text x="1083" y="416" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Program FPGA</text>
+  <rect x="811" y="473" width="366" height="67" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="825" y="499" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Host capture</text>
+  <text x="825" y="521" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Select an ELA slot and capture over JTAG</text>
+</svg>

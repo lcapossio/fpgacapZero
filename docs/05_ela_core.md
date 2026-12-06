@@ -92,6 +92,11 @@ The trigger sample sits at index `pretrigger` in the captured array
 25 samples total, and `samples[8]` is the one that caused the
 trigger decision to fire.
 
+The diagram uses a shorter window with pre-trigger length 4 and
+post-trigger length 3, on the first arm after FPGA configuration.
+
+![On the first arm of this single-segment example, the ELA returns four pre-trigger samples, the trigger at index 4, and three post-trigger samples. Two returned samples predate the arm. After a completed capture, the next arm needs four fresh pre-trigger samples.](assets/diagrams/ela-capture-timing.svg)
+
 ## Simple trigger: value match, edge detect, both
 
 The simplest trigger you can configure is a value match on the probe
@@ -599,9 +604,14 @@ vendor-specific:
 
 | Layer | What it holds |
 |---|---|
-| `fcapz_debug_multi_core` | The manager plus the ELA/EIO slots, on the 49-bit register bus and the burst bus. No JTAG at all. |
+| `fcapz_debug_multi_core` | The manager and its ELA and EIO slots on the 49-bit register bus and burst bus. |
 | `fcapz_debug_multi` | TAP-level signals in (`tck`, `tdi`, `capture`, `shift`, `update`, `sel`, `tlr`, `tdo` out): hub resets (`fcapz_hub_reset`), `jtag_pipe_iface`, then the core. |
 | `fcapz_debug_multi_<vendor>` | One `jtag_tap_<vendor>` on `CTRL_CHAIN` feeding `fcapz_debug_multi`. |
+
+For the AXI monitor slot, Verilog provides `fcapz_debug_multi_axi_core`,
+`fcapz_debug_multi_axi`, and `fcapz_debug_multi_axi_<vendor>` in the same
+source files. The VHDL entities use the names in the table and expose defaulted
+AXI ports. See the [AXI monitor integration](19_axi_monitor.md#share-a-chain-with-ela-and-eio).
 
 Packaged vendor shells (all share the parameter and port list shown above,
 plus the extra ports noted):
@@ -727,7 +737,7 @@ Manager registers:
 | `0xF00C` | MGR_STRIDE | RO | `0` for active-slot mode. |
 | `0xF010` | MGR_CAPS | RO | Bit 0 set when active-slot selection is supported; bit 1 set when descriptor registers are present; bit 2 set when the burst start is raised on every `BURST_PTR` write; bit 3 epochs and `MGR_OWNER`; bit 4 burst header; bit 5 `MGR_CTRL` and per-slot resets; bit 6 Test-Logic-Reset resets the burst protocol; bit 7 `MGR_SELECT_COUNT` (see the register map). |
 | `0xF014` | MGR_DESC_INDEX | RW | Slot index for descriptor and `MGR_SLOT_EPOCH` reads, and for `MGR_CTRL` bit 1. |
-| `0xF018` | MGR_DESC_CORE | RO | Selected slot core ID, `"LA"` for ELA slots and `"IO"` for EIO slots. |
+| `0xF018` | MGR_DESC_CORE | RO | Selected slot core ID (`"LA"` for ELA, `"IO"` for EIO, or `"AM"` for AXI monitor). |
 | `0xF01C` | MGR_DESC_CAPS | RO | Bit 0 set when the slot supports burst readback. |
 | `0xF020` | MGR_EPOCH | RO | Both edges of the hub reset (odd while held); never reset. |
 | `0xF024` | MGR_OWNER | RW | Advisory owner token of the host session. |
@@ -818,9 +828,10 @@ follows.  The hub-reset checks (slot and hub epochs, `CAPTURE_GEN`, the burst
 header) apply to every analyzer.
 
 Set `NUM_EIOS>0` when the same USER chain should host EIO slots as well.
-Slot order is ELA `0..NUM_ELAS-1`, then EIO `0..NUM_EIOS-1`. Each selected
-slot exposes its native register map at `0x0000`, so ELA host code still
-talks to ELA registers and EIO host code still talks to EIO registers.
+ELA slots come first, followed by the EIO slots. With `AXI_MON_EN=1`,
+the [AXI monitor](19_axi_monitor.md#share-a-chain-with-ela-and-eio) occupies
+slot `NUM_ELAS + NUM_EIOS`. Each slot exposes its native register map at
+`0x0000` when selected.
 
 ```verilog
 fcapz_debug_multi_xilinx7 #(

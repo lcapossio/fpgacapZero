@@ -4,6 +4,8 @@ This example targets the Terasic DE0-Nano (Cyclone IV E **EP4CE22F17C6**) throug
 its onboard USB-Blaster. It instantiates the fpgacapZero Intel ELA and EIO
 wrappers (`sld_virtual_jtag`).
 
+![DE0-Nano host access over the onboard USB-Blaster. Virtual JTAG instances 1 and 2 access ELA registers and burst readback, and instance 3 accesses EIO. The 50 MHz domain captures keys and counter data and EIO drives the LEDs.](architecture.svg)
+
 ## Files
 
 | File | Purpose |

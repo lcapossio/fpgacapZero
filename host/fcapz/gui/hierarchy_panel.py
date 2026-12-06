@@ -8,7 +8,8 @@ from typing import Any
 
 from PySide6.QtWidgets import QGroupBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from ..analyzer import CORE_MANAGER_CORE_ID, ELA_CORE_ID
+from ..analyzer import CAPTURE_CORE_IDS, CORE_MANAGER_CORE_ID, ELA_CORE_ID
+from ..axi_monitor import AXI_MON_MAGIC
 from ..eio import EIO_CORE_ID
 
 
@@ -19,6 +20,8 @@ def _core_name(core_id: int) -> str:
         return "ELA"
     if core_id == EIO_CORE_ID:
         return "EIO"
+    if core_id == AXI_MON_MAGIC:
+        return "AXI Monitor"
     if 0x2020 <= core_id <= 0x7E7E:
         hi = chr((core_id >> 8) & 0xFF)
         lo = chr(core_id & 0xFF)
@@ -76,7 +79,7 @@ class HierarchyPanel(QGroupBox):
                 idx = int(slot.get("instance", 0))
                 core_id = int(slot.get("core_id", 0)) & 0xFFFF
                 caps = int(slot.get("capabilities", 0))
-                role = "Selectable ELA capture" if core_id == ELA_CORE_ID else ""
+                role = "Selectable ELA capture" if core_id in CAPTURE_CORE_IDS else ""
                 if core_id == EIO_CORE_ID:
                     role = "Attach from EIO dock"
                 detail = f"{_core_name(core_id)}, caps=0x{caps:X}"
