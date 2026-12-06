@@ -484,10 +484,13 @@ does not mean a new protocol:
 | UART PHY | `fcapz_uart_tap.v` | `SerialTapTransport` |
 | ELA wrapper | `fcapz_ela_uart.v` | — |
 
-To add an SPI, USB-FIFO or TCP link, write the PHY on each side — an RTL module
-that produces the byte interface, and a `TapBridgeTransport` subclass
-implementing `_open`, `_close`, `_write_bytes` and `_read_bytes`.  The wire
+To carry the virtual TAP protocol over SPI, USB-FIFO or TCP, write the PHY
+on each side. The RTL module produces the byte interface. The
+`TapBridgeTransport` subclass implements `_open`, `_close`, `_write_bytes`
+and `_read_bytes`. The wire
 format, identity probe and register semantics come for free.
+For direct access to a decoded register bus over SPI, see
+[Direct SPI register access](#direct-spi-register-access).
 
 ```python
 from fcapz.transport import SerialTapTransport
@@ -632,6 +635,22 @@ companion MCU they are often the **configuration pins themselves**, which go
 idle once configuration finishes;
 [`examples/forgix/`](../examples/forgix/README.md) is a worked example that
 reuses an Efinix Trion's CCK/CDI pins and needs no extra wiring at all.
+
+### Direct SPI register access
+
+[`fcapz_spi_reg_iface`](../rtl/fcapz_spi_reg_iface.v) uses chip-select-framed
+transactions to reach the decoded register bus directly. This link uses the
+[SPI register frame format](04_rtl_integration.md#using-an-spi-register-bus).
+The built-in CLI and GUI have no backend for these frames. For Python use,
+provide a [custom `Transport`](#adding-a-new-transport) with `connect()`,
+`close()`, `read_reg()`, `write_reg()`, and `read_block()`. Implement
+`read_block()` as consecutive register reads, each in its own CS frame.
+For EIO, use `EioController(transport, chain=1)` on a direct bus, or
+`EioController(transport, instance=slot)` behind a core manager. If an
+address mux places a direct EIO at an offset, pass that offset as `base_addr`.
+Capture readout uses the ELA's DATA register window. Use
+`TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
+TAP commands over SPI.
 
 ### `QuartusStpTransport`
 
@@ -1239,12 +1258,11 @@ real Windows paths.
 
 ## Adding a new transport
 
-To support a new JTAG cable / protocol / vendor, you implement the
-`Transport` ABC.  The contract is in
+To support a new host link, implement the `Transport` ABC. The contract is in
 [`specs/transport_api.md`](specs/transport_api.md) — required
 methods, expected error types, what `select_chain` should do.
 
-Skeleton:
+The following skeleton shows a JTAG implementation.
 
 ```python
 from fcapz.transport import Transport

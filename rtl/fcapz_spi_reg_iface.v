@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
 `timescale 1ns/1ps
 
 // SPI mode 0, MSB first. Each CS assertion carries one register access.
@@ -13,11 +15,12 @@
 //
 // The target runs on reg_clk (SCK), which can stop between clock edges and
 // may run with CS high. Keep CS high at startup and between frames to reset
-// the parser and release MISO asynchronously. Meet the reset minimum pulse
-// width and recovery timing, and hold CS low past the final sampled SCK
-// edge for the required hold time. During a reply MISO changes on falling
-// edges, leaving a half-cycle to the master's rising-edge sample.
-// The wrapper supplies the pad and any shared-bus isolation using spi_miso_oe.
+// the parser and release MISO asynchronously. Supply a separate target reset.
+// Meet the reset minimum pulse width and recovery timing, and hold CS low
+// past the final sampled SCK edge for the required hold time.
+// During a reply MISO changes on falling edges, leaving the SCK low pulse
+// before the master's rising-edge sample.
+// The top level controls the MISO pad using spi_miso_oe.
 module fcapz_spi_reg_iface #(
     parameter [7:0] CMD_READ = 8'h00,
     parameter [7:0] CMD_WRITE = 8'h80
