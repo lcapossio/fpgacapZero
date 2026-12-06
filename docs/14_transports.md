@@ -605,8 +605,8 @@ answers, so a core-manager slot behind the bridge is read through the register
 window; build such a slot with `USER1_DATA_EN=1` (on one built without it,
 the host raises `DataWindowError`).
 
-Unlike the hard-TAP burst, this one takes a core of **any width** up to the
-burst DR.  `jtag_burst_read` packs `BURST_W // SAMPLE_W` whole samples per
+The UART burst supports any sample width up to the burst DR width.
+`jtag_burst_read` packs `BURST_W // SAMPLE_W` whole samples per
 scan, sample *i* at bit `i * SAMPLE_W`, so the host unpacks at a stride of
 `SAMPLE_W` itself — a 24-bit core on a 64-bit DR has two samples per scan, at
 bits 0 and 24, not 0 and 32.  `SAMPLE_W` is read from the selected core before
@@ -617,6 +617,9 @@ low word first, the same layout `read_sample_block()` returns and
 `read_timestamp_block()`, one whole value per timestamp at any width up to the
 DR; `timestamp_burst_max_width` tells `Analyzer` how wide that is, so a
 48-bit timestamp is burst rather than read word by word through the window.
+The Python UART backend reads RLE run counts through the auxiliary register
+window using `RLE_CTRL[1]`. Keep `USER1_DATA_EN=1` for UART run-count
+readout.
 `burst_start_sync` is honoured too: behind an older multi-slot core manager
 the burst writes `BURST_PTR`, runs one discarded burst scan, and writes it
 again before the prime.  Those are separate bridge commands rather than one

@@ -11,22 +11,10 @@ encodings that each core exposes on its decoded register interface.
 Offsets such as `0x0004` are relative to the selected core.
 
 The [transport](14_transports.md) defines how requests reach that interface.
-JTAG and the UART TAP bridge use the same ELA register map. A direct SPI
-adapter or AXI slave could use it too by driving the decoded register
-interface. The EJTAG-AXI and EJTAG-UART bridges have their own scan
-commands. An EJTAG-AXI command's address targets the downstream AXI bus.
-
-## Why this chapter is a stub
-
-Maintaining a register map in two places (a chapter and a spec) is
-how documentation rots.  The spec at
-[`specs/register_map.md`](specs/register_map.md) is the **single
-source of truth** and is updated whenever the RTL changes; this
-chapter is a navigation aid that points you at it.
-
-That file begins with an **Index** of sections and subsections (HTML
-fragment IDs so links work reliably on GitHub) and places **↑ Top**
-after each major section for quick return to the title.
+The supplied JTAG and UART TAP-bridge wrappers use the same ELA register map.
+Direct SPI or AXI access requires a custom adapter. The EJTAG-AXI and
+EJTAG-UART bridges have their own scan commands. An EJTAG-AXI command's
+address targets the downstream AXI bus.
 
 ## What's in `specs/register_map.md`
 

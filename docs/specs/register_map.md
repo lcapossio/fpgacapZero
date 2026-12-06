@@ -5,6 +5,8 @@
 ## Index
 
 - **[Overview](#regmap-overview)** — register addressing and transport bindings.
+  - [Decoded register ports](#regmap-decoded-ports)
+  - [Register control scans](#regmap-control-scans)
 - **ELA** (logic analyzer)
   - [Address map](#regmap-ela-user1)
   - [Managers (multi-ELA and mixed active-slot)](#regmap-ela-manager)
@@ -31,19 +33,49 @@ interface. Registers hold 32-bit values and consecutive words are four bytes
 apart. Core selection (for example, a TAP chain or a manager slot) determines
 which map an offset addresses.
 
-The transport supplies access to that interface. JTAG builds use TAP scans
-to reach the register bus, typically with a 49-bit control scan. The UART
-ELA wrapper uses a byte-stream TAP bridge to deliver the same control scans
-to the same ELA registers. The [transport chapter](../14_transports.md)
-describes the scan framing, chain selection and UART link. An SPI adapter or
-AXI slave can expose the same offsets and fields by driving the core's
-register interface. Each adapter handles its own framing, the core's
-register timing, and any optional burst path. The supplied ELA wrappers
-cover JTAG and UART.
+The supplied ELA wrappers use JTAG or the UART TAP bridge. Both reach the
+same ELA registers using control scans. Direct SPI or AXI access requires
+a custom adapter that drives the core's register ports and handles their
+timing. See the [transport chapter](../14_transports.md) for chain
+selection and UART framing.
 
 The EJTAG-AXI and EJTAG-UART sections below describe the bridges' own scan
 commands and configuration fields. The AXI address in an EJTAG-AXI command
 targets the downstream SoC bus.
+
+<a id="regmap-decoded-ports"></a>
+### Decoded register ports
+
+The RTL uses `jtag_clk` for the register clock, `jtag_addr[15:0]` for the
+byte address, and 32-bit `jtag_wdata` and `jtag_rdata` signals. Assert
+`jtag_wr_en` for one register clock edge with the write address and data
+stable.
+
+- **ELA.** Assert `jtag_rd_en` with the read address stable at the
+  register clock edge. Scalar read data updates just after that edge.
+  The DATA and auxiliary windows update on the following edge and
+  return zero if a burst owns the RAM read port.
+  [ELA RTL](../../rtl/fcapz_ela.v)
+- **EIO.** Read data follows the address combinationally. The core
+  has a write enable and no read enable.
+  [EIO RTL](../../rtl/fcapz_eio.v)
+- **AXI monitor.** The capture registers follow ELA timing. The two
+  monitor identification registers are sampled on a register clock edge
+  with their address stable.
+  [AXI monitor RTL](../../rtl/fcapz_axi_mon.v)
+
+<a id="regmap-control-scans"></a>
+### Register control scans
+
+On JTAG and the UART TAP bridge, the 49-bit control command shifts
+LSB-first. Bits `[47:32]` contain the byte address and `[31:0]` carry
+write data or return read data. Bit `[48]` is 1 for a write and 0 for a
+read. Update-DR issues the request. After the register logic has had time
+to respond, Capture-DR on the next scan loads the read data. Discard the
+first scan's output when starting a pipelined read sequence, and use a
+final scan to collect the last result. The
+[transport chapter](../14_transports.md#common-transport-pitfalls)
+describes the idle clocks between scans.
 
 [↑ Top](#regmap-top)
 
@@ -99,7 +131,7 @@ targets the downstream SoC bus.
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
 | `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset: each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the first follows a counted reset, and the second fill the segments of one capture. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
 | `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. Bit 6 follows `CTRL` writes only: after a reset with `STARTUP_ARM` set it can show the reset's state before the automatic re-arm's. |
-| `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). |
+| `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). Cores without bit 21 cannot report a disabled window. |
 
 <a id="regmap-seq-cfg"></a>
 ### SEQ_STAGE_N_CFG encoding
@@ -217,7 +249,8 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
   is `TIMESTAMP_W` when timestamps are enabled and `RLE_W` otherwise. A
   nonzero lane width allocates `DEPTH * ceil(lane_width / 32)` words. Set
   `RLE_CTRL[1]` on an RLE-capable core to read run counts through this
-  window.
+  window. With that bit clear, the window returns timestamps, or zero
+  on a core without timestamps.
 - **Paging (`DATA_OFFSET`, `COMPARE_CAPS` bit 20).** Window address `A` reads
   word `(A - 0x0100) / 4 + DATA_OFFSET` of those DATA and auxiliary words, or
   0 past them.  A host that needs words the 16-bit address cannot reach (past
@@ -251,10 +284,10 @@ share a control interface.
 | `0xF010` | MGR_CAPS | RO | Capability bits. Bit 0 = active-slot select supported; bit 1 = slot descriptor registers supported; bit 2 = the manager raises the burst start on every `BURST_PTR` write. A manager with two or more slots and bit 2 clear predates that fix: it passes on the owner slot's own start toggle, which after a slot switch can equal the burst reader's last-seen copy, so the start is missed and the burst reads the new slot from the previous burst's pointer. On such a manager the host syncs the start first: after the `BURST_PTR` write it runs one burst scan, whose capture copies the new owner's toggle, then writes `BURST_PTR` again, a start the reader cannot miss. Bit 3 = `MGR_EPOCH`, `MGR_OWNER` and `MGR_SLOT_EPOCH` present; bit 4 = the priming scan of a burst carries the burst header (see [Burst header](#regmap-burst-header)); bit 5 = `MGR_CTRL` and `MGR_TLR_COUNT` present, and each slot resets alone; bit 6 = the TAP's Test-Logic-Reset also resets the burst protocol (`TLR_RESET_EN`); bit 7 = `MGR_SELECT_COUNT` present. |
 | `0xF014` | MGR_DESC_INDEX | RW | Descriptor slot index for `MGR_DESC_*` and `MGR_SLOT_EPOCH` reads, and the slot `MGR_CTRL` bit 1 resets. Present when `MGR_CAPS[1]=1`. |
 | `0xF018` | MGR_DESC_CORE | RO | Core ID for `MGR_DESC_INDEX`. ELA reports `"LA"` (`0x4C41`), EIO reports `"IO"` (`0x494F`), and the AXI monitor reports `"AM"` (`0x414D`). |
-| `0xF01C` | MGR_DESC_CAPS | RO | Bit 0 indicates that the slot supports the shared 256-bit burst readout. EIO reports zero. ELA and AXI monitor slots use the register DATA window when their sample width, depth, timestamp width or segment count prevents them from using the shared burst engine. |
+| `0xF01C` | MGR_DESC_CAPS | RO | Bit 0 is set when the slot supports the shared 256-bit burst readout. EIO, hubs without a burst engine, and ELA or AXI monitor slots whose sample width, depth, timestamp width or segment count does not match the engine report zero. ELA and AXI monitor slots with bit 0 clear use the register DATA window. |
 | `0xF020` | MGR_EPOCH | RO | `[15:0]` is `{releases, held}` for the hub reset (`MGR_CTRL` bit 0, or the power-up reset): bit 0 is the reset's level, so the epoch is odd while it is held and even once it is released, and each reset adds 2. `[31:16]` read 0. Never reset. The release count powers up 0 where the flow keeps initial values, so a hub that came up normally reads 2; where it does not (PolarFire), it powers up at an arbitrary value, so a host compares epochs and tests their parity, never their value. Present when `MGR_CAPS[3]=1`. |
 | `0xF024` | MGR_OWNER | RW | Owner token of the host session using the hub. Advisory: the hub never acts on it. The host writes a random nonzero token when it first selects a slot on the chain, warns if another nonzero token was there, and writes 0 when it closes. Cleared by the hub reset. Present when `MGR_CAPS[3]=1`. |
-| `0xF028` | MGR_CTRL | WO | Reads 0. Write 1s to: bit 0 reset the hub (`MGR_ACTIVE`, `MGR_DESC_INDEX`, `MGR_OWNER` and the burst owner, but no slot); bit 1 reset the `MGR_DESC_INDEX` slot; bit 2 reset every slot. A slot reset is the slot's own reset: an ELA's sample and register sides together, an EIO's outputs. Present when `MGR_CAPS[5]=1`. |
+| `0xF028` | MGR_CTRL | WO | Reads 0. Bit 0 resets the hub (`MGR_ACTIVE`, `MGR_DESC_INDEX`, `MGR_OWNER` and the burst owner). Bit 1 resets the slot selected by `MGR_DESC_INDEX`. Bit 2 resets every slot. A slot reset resets the capture and register sides of an ELA or AXI monitor, or the output registers of an EIO. Present when `MGR_CAPS[5]=1`. |
 | `0xF02C` | MGR_SLOT_EPOCH | RO | `[15:0]` is `{releases, held}` for the `MGR_DESC_INDEX` slot's reset (its sample reset, or `MGR_CTRL` bits 1/2), like `MGR_EPOCH`: odd while the slot is held in reset, and each reset adds 2. Never reset. Present when `MGR_CAPS[3]=1`. |
 | `0xF030` | MGR_TLR_COUNT | RO | `[15:0]` counts entries of the TAP into Test-Logic-Reset. Never reset. Present when `MGR_CAPS[5]=1`. |
 | `0xF034` | MGR_SELECT_COUNT | RO | `[15:0]` counts every `MGR_ACTIVE` write, from any controller, including writes the manager refuses. Never reset, wraps at 16 bits. Present when `MGR_CAPS[7]=1`. A host that counts its own `MGR_ACTIVE` writes learns from the difference that another controller selected a slot, even one that selected the host's slot back. |
@@ -336,10 +369,14 @@ since a Test-Logic-Reset there cancels a burst after its header was checked.
 
 Scan-based wrappers use a wide data register (DR) for burst readout. The
 standard JTAG burst width is 256 bits. A separate burst chain is
-typically USER2 on JTAG, while `SINGLE_CHAIN_BURST=1` keeps it on the
+typically USER2 on JTAG (IR `0x03` on AMD/Xilinx 7-series and single-die
+UltraScale), while `SINGLE_CHAIN_BURST=1` keeps it on the
 active control chain. The UART ELA wrapper uses logical chains 1 (control)
 and 2 (burst) and a configurable `BURST_W` that defaults to 64 bits. See
 the [UART transport binding](../14_transports.md#tapbridgetransport-and-serialtaptransport).
+The Python TAP-bridge transport reads managed slots through the DATA window.
+Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
+`ELA_USER1_DATA_EN` or `AXI_MON_USER1_DATA_EN` setting in manager wrappers).
 
 - Write to `BURST_PTR` (`0x002C`) through the active ELA control interface to start a burst.
   - `data[29:0]` — ignored (start pointer is latched from the capture state machine).
@@ -374,9 +411,7 @@ the [UART transport binding](../14_transports.md#tapbridgetransport-and-serialta
   capabilities and chain routing.
 - **Run-count mode** (`bit[31:30]=2'b11`, `RLE_W` cores): same packing as timestamp
   mode. The lane is `TIMESTAMP_W` bits wide, or `RLE_W` bits on a core without
-  timestamps. Each count sits in the low `RLE_W` bits. The host uses
-  `read_run_length_block()` when the transport provides it. The Python UART
-  backend reads counts through the auxiliary register window.
+  timestamps. Each count sits in the low `RLE_W` bits.
 - Read pointer auto-increments; staging buffer is pre-filled during the SHIFT phase.
 
 <a id="regmap-burst-header"></a>

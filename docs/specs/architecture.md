@@ -27,7 +27,7 @@ designed to fit on any FPGA with minimal resource usage.
 - **Register Interface** ([register ABI](register_map.md)): the decoded
   interface for control, status and per-word data readback.
   `jtag_reg_iface.v` converts 49-bit control scans into register accesses
-  for JTAG and the UART TAP bridge.
+  on a dedicated control chain, including on the UART TAP bridge.
 - **Single-Chain Pipe** (`jtag_pipe_iface.v`): default AMD/Xilinx path that
   carries both 49-bit register packets and 256-bit burst packets on USER1.
 - **Burst Readback** (`jtag_burst_read.v`): legacy separate-chain 256-bit DR
