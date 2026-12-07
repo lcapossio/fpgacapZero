@@ -50,6 +50,7 @@ DEFAULT_MANIFESTS = (
     ROOT / "sim" / "parity" / "trig_compare.yml",
     ROOT / "sim" / "parity" / "fcapz_regbus_mux.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface.yml",
+    ROOT / "sim" / "parity" / "fcapz_spi_reg_iface.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface_gowin.yml",
     ROOT / "sim" / "parity" / "jtag_burst_read.yml",
     ROOT / "sim" / "parity" / "jtag_pipe_iface.yml",
@@ -537,12 +538,14 @@ _FF_TYPES = {
 _INIT_ATTR = "fcapz_init"
 
 
-def ff_init_bits(json_path: Path, top: str) -> dict[tuple[str, int], str]:
+def ff_init_bits(
+    json_path: Path, top: str, *, require_explicit: bool = False
+) -> dict[tuple[str, int], str]:
     """``(register, bit) -> init value`` for one design: ``"0"``, ``"1"`` or
     ``"x"``.
 
     A flip-flop without an init powers up at 0 on the FPGAs fcapz targets, so
-    a missing init reads as ``"0"``.
+    a missing init reads as ``"0"`` unless the manifest requires explicit init.
     """
     module = json.loads(json_path.read_text(encoding="utf-8"))["modules"][top]
     q_bits: set[int] = set()
@@ -558,6 +561,10 @@ def ff_init_bits(json_path: Path, top: str) -> dict[tuple[str, int], str]:
             for bit, value in zip(net["bits"], reversed(init)):
                 if isinstance(bit, int) and value in ("0", "1", "x"):
                     bit_init.setdefault(bit, value)
+    if require_explicit:
+        undefined_count = sum(bit_init.get(bit, "x") == "x" for bit in q_bits)
+        if undefined_count:
+            raise ValueError(f"{undefined_count} register bit(s) lack a defined power-up value")
     bits: dict[tuple[str, int], str] = {}
     for name, net in module["netnames"].items():
         if net.get("hide_name"):
@@ -597,6 +604,8 @@ def check_init_parity(
     held at 0 (an edge detector's last-seen copy) is flushed to 0 on both
     sides.  ``"raw_init_check": true`` in a manifest runs the check a second
     time with *after_reset* False, on the raw power-up values.
+    ``"require_explicit_init": true`` requires a defined init on every flip-flop
+    bit during that raw check.
     """
     formal = manifest.get("formal", {})
     reset_inputs = formal.get("reset_inputs", [])
@@ -669,7 +678,13 @@ def check_init_parity(
             return "init check could not write the netlist: " + next(
                 (line for line in output.splitlines() if "ERROR:" in line), "yosys failed"
             )
-        sides[name] = ff_init_bits(out, side["top"])
+        try:
+            sides[name] = ff_init_bits(
+                out, side["top"],
+                require_explicit=not after_reset and formal.get("require_explicit_init", False),
+            )
+        except ValueError as exc:
+            return f"{name} init check failed: {exc}"
 
     gold, gate = sides["gold"], sides["gate"]
     undefined = sorted(

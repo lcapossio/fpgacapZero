@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "fcapz_spi_reg_iface_parity",
+  "description": "Sequential equivalence of the SPI register adapter on both SCK edges, including power-up and active-high CS reset",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_spi_reg_iface",
+    "sources": ["../../rtl/fcapz_spi_reg_iface.v"]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_spi_reg_iface",
+    "sources": ["../../rtl/vhdl/core/fcapz_spi_reg_iface.vhd"]
+  },
+  "formal": {
+    "induct_depth": 8,
+    "reset_inputs": ["spi_cs_n"],
+    "clock_inputs": ["spi_sck"],
+    "reset_cycles": 2,
+    "raw_init_check": true,
+    "require_explicit_init": true,
+    "modules": [
+      {
+        "name": "fcapz_spi_reg_iface",
+        "param_sets": [
+          {},
+          {"CMD_READ": 55, "CMD_WRITE": 242}
+        ]
+      }
+    ]
+  },
+  "synth": {
+    "enabled": true,
+    "tolerance_pct": 20,
+    "param_sets": [
+      {},
+      {"CMD_READ": 55, "CMD_WRITE": 242}
+    ]
+  }
+}

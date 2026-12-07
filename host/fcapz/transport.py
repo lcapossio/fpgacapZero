@@ -538,7 +538,7 @@ class SlotSelection:
 
 
 class Transport(ABC):
-    """Abstract base class for all fpgacapZero JTAG transports.
+    """Abstract base class for fpgacapZero register transports.
 
     Implementations must override the five abstract methods below.
     Two optional extension points (``select_chain`` and ``raw_dr_scan``)
@@ -2116,6 +2116,8 @@ class TapBridgeTransport(Transport):
     format, identity probe and register semantics are shared.  See
     :class:`SerialTapTransport` for a UART channel.  An SPI, USB-FIFO or TCP
     channel subclasses this the same way and pairs with the matching RTL PHY.
+    The direct SPI frames in ``rtl/fcapz_spi_reg_iface.v`` use a separate
+    protocol and require their own ``Transport`` implementation.
 
     Use it for any board whose fabric has no usable JTAG -- nothing here is
     board- or vendor-specific.

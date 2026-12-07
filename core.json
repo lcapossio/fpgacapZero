@@ -64,6 +64,7 @@
     "rtl/fcapz_eio.v",
     "rtl/jtag_burst_read.v",
     "rtl/jtag_reg_iface.v",
+    "rtl/fcapz_spi_reg_iface.v",
     "rtl/jtag_pipe_iface.v",
     "rtl/jtag_reg_iface_gowin.v",
     "rtl/dff_reg_sync.v",

@@ -629,7 +629,7 @@ Transport
 
 Subclass of `ABC`.
 
-Abstract base class for all fpgacapZero JTAG transports.
+Abstract base class for fpgacapZero register transports.
 
 Implementations must override the five abstract methods below.
 Two optional extension points (`select_chain` and `raw_dr_scan`)
