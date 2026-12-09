@@ -13,6 +13,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   now attach an EIO that shares another core's chain behind a register mux
   (`core="eio", chain=1, base_addr="0x8000"` for an ELA wrapper built with
   `EIO_EN=1`), as the RPC server and the CLI already could.
+- **Olimex GateMateA1-EVB example** (`examples/gatemate_evb/`, #89).  The
+  UART ELA (`fcapz_ela_uart`, 16 bits x 1024) on a Cologne Chip GateMate
+  `CCGM1A1`, built with Yosys, nextpnr-himbaechel and gmpack.  The host link
+  is the board's RP2040 (pico-dirtyJtag), which bridges the FPGA's debug UART
+  to USB, so the cable that programs the board also carries the capture.
+  `build.py` sets `ADDR_BUILD_ID` from the stamped probe map.  The hardware
+  tests run over `SerialTapTransport`; they pass in simulation, not yet on a
+  board.
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.
