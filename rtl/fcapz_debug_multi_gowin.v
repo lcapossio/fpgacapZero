@@ -68,6 +68,7 @@ module fcapz_debug_multi_gowin #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter SYNC_SAMPLE_RST = 0
 ) (
     // Oversampling clock for GW_JTAG; also the register-bus clock.
@@ -106,7 +107,7 @@ module fcapz_debug_multi_gowin #(
         .ELA_STARTUP_ARMS(ELA_STARTUP_ARMS), .ELA_DEFAULT_TRIG_EXTS(ELA_DEFAULT_TRIG_EXTS),
         .ELA_REL_COMPARES(ELA_REL_COMPARES), .ELA_DUAL_COMPARES(ELA_DUAL_COMPARES),
         .ELA_USER1_DATA_ENS(ELA_USER1_DATA_ENS), .EIO_IN_WS(EIO_IN_WS), .EIO_OUT_WS(EIO_OUT_WS),
-
+        .ELA_BUILD_IDS(ELA_BUILD_IDS),
         .SYNC_SAMPLE_RST(SYNC_SAMPLE_RST), .AXI_MON_EN(0)
     ) u_hub (
         .clk(clk), .jtag_activity(jtag_activity), .ela_sample_clk(ela_sample_clk),
@@ -169,7 +170,7 @@ module fcapz_debug_multi_axi_gowin #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
-
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter SYNC_SAMPLE_RST = 0,
     parameter AXI_MON_EN = 0,
     parameter AXI_ADDR_W = 32,
@@ -317,7 +318,7 @@ module fcapz_debug_multi_axi_gowin #(
         .HEADER_EN(0), .TLR_RESET_EN(0),
         .EIO_IN_W(EIO_IN_W), .EIO_OUT_W(EIO_OUT_W),
         .ELA_PORT_COUNT(ELA_PORT_COUNT),
-        .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS),
+        .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS), .ELA_BUILD_IDS(ELA_BUILD_IDS),
         .ELA_TRIG_STAGES(ELA_TRIG_STAGES), .ELA_STOR_QUALS(ELA_STOR_QUALS),
         .ELA_INPUT_PIPES(ELA_INPUT_PIPES), .ELA_NUM_CHANNELS(ELA_NUM_CHANNELS),
         .ELA_DECIM_ENS(ELA_DECIM_ENS), .ELA_EXT_TRIG_ENS(ELA_EXT_TRIG_ENS),

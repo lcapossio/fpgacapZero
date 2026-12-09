@@ -62,6 +62,7 @@ entity fcapz_debug_multi is
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
         EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
         READBACK_RAM     : natural := 1;  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+        ELA_BUILD_IDS : std_logic_vector(ELA_PORT_COUNT*32-1 downto 0) := (others => '0');
         AXI_MON_EN             : natural  := 0;
         AXI_ADDR_W             : positive := 32;
         AXI_DATA_W             : positive := 32;
@@ -206,7 +207,7 @@ begin
             HEADER_EN => 1, TLR_RESET_EN => TLR_RESET_EN,
             EIO_IN_W => EIO_IN_W, EIO_OUT_W => EIO_OUT_W,
             ELA_PORT_COUNT => ELA_PORT_COUNT,
-            ELA_SAMPLE_WS => ELA_SAMPLE_WS, ELA_DEPTHS => ELA_DEPTHS,
+            ELA_SAMPLE_WS => ELA_SAMPLE_WS, ELA_DEPTHS => ELA_DEPTHS, ELA_BUILD_IDS => ELA_BUILD_IDS,
             ELA_TRIG_STAGES => ELA_TRIG_STAGES, ELA_STOR_QUALS => ELA_STOR_QUALS,
             ELA_INPUT_PIPES => ELA_INPUT_PIPES, ELA_NUM_CHANNELS => ELA_NUM_CHANNELS,
             ELA_DECIM_ENS => ELA_DECIM_ENS, ELA_EXT_TRIG_ENS => ELA_EXT_TRIG_ENS,

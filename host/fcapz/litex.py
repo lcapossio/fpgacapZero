@@ -23,6 +23,7 @@ _RTL_DIR = _ROOT / "rtl"
 
 _COMMON_ELA_SOURCES = (
     "fcapz_version.vh",
+    "fcapz_build_id.vh",
     "fcapz_ela.v",
     "fcapz_core_manager.v",
     "fcapz_axi_mon.v",

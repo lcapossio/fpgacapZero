@@ -71,6 +71,7 @@ entity fcapz_debug_multi_core is
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
         EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
         READBACK_RAM     : natural := 1;  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+        ELA_BUILD_IDS : std_logic_vector(ELA_PORT_COUNT*32-1 downto 0) := (others => '0');
         SYNC_SAMPLE_RST  : natural := 0;  -- synchronize board reset release in this slot
         AXI_MON_EN             : natural  := 0;
         AXI_ADDR_W             : positive := 32;
@@ -317,6 +318,7 @@ begin
 
         u_ela : entity work.fcapz_ela
             generic map (
+                BUILD_ID => ELA_BUILD_IDS((i+1)*32-1 downto i*32),
                 SAMPLE_W => ELA_SAMPLE_W_I, DEPTH => ELA_DEPTH_I,
                 TRIG_STAGES => ELA_TRIG_STAGES_I, STOR_QUAL => ELA_STOR_QUAL_I,
                 INPUT_PIPE => ELA_INPUT_PIPE_I, NUM_CHANNELS => ELA_NUM_CHANNELS_I,

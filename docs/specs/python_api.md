@@ -7,6 +7,14 @@ generated from the code by `tools/gen_docs.py` (CI fails if this page is
 out of date).  For a guided tour with worked examples, read
 [chapter 09](../09_python_api.md) first.
 
+## `fcapz`
+
+### `ADDR_BUILD_ID`
+
+```python
+ADDR_BUILD_ID = 240
+```
+
 ## `fcapz.analyzer`
 
 ### `Analyzer`
@@ -83,6 +91,14 @@ manager-address frame into whatever DR the chain has, and on an
 EJTAG-AXI chain that frame decodes as burst write data; a VERSION read
 is the frame every identity check already sends first.  Behind a
 manager address 0 reaches the active slot, an ELA or an EIO.
+
+#### `Analyzer.check_probe_layout`
+
+```python
+check_probe_layout(expected: int, *, allow_mismatch: bool = False) -> int
+```
+
+Check a stamped map against this ELA, including unstamped hardware.
 
 #### `Analyzer.bind_manager_slot`
 
@@ -485,6 +501,16 @@ Returns a dict with `version_major`, `version_minor`, `core_id`
 trigger sequencer depth, 0 if absent), `has_storage_qualification`
 (FEATURES[4]), and the rest of the feature flags.
 
+### `ProbeLayoutMismatch`
+
+```python
+ProbeLayoutMismatch
+```
+
+Subclass of `ValueError`.
+
+The connected analyzer does not match the stamped probe map.
+
 ### `CaptureConfig`
 
 ```python
@@ -516,6 +542,8 @@ Everything `Analyzer.configure` writes to the ELA before a capture.
 | `trigger_delay` | `int` | `0` | post-trigger delay in sample-clock cycles (0..65535) — shifts the committed trigger sample N cycles after the trigger event, compensating for upstream pipeline latency |
 | `rle` | `bool` | `False` | run-length capture (cores built with RLE_W): each stored entry is a sample plus how many sample clocks it held. Pre/post-trigger lengths then count entries, not clocks. |
 | `post_clocks` | `int` | `0` | run-length only: also end the post-trigger window this many sample clocks after the trigger, if posttrigger entries have not ended it first (0 = no clock limit) |
+| `probe_layout_id` | <code>int &#124; None</code> | `None` |  |
+| `allow_probe_layout_mismatch` | `bool` | `False` |  |
 
 ### `CaptureResult`
 
@@ -3331,6 +3359,7 @@ Decoded contents of a `.prob` sidecar.
 | `sample_width` | <code>int &#124; None</code> | `None` |  |
 | `sample_clock_hz` | <code>int &#124; None</code> | `None` |  |
 | `core` | `str` | `'ela'` |  |
+| `layout_id` | <code>int &#124; None</code> | `None` |  |
 
 #### `ProbeFile.probe_arg`
 
@@ -3357,6 +3386,7 @@ probe_file_dict(
     sample_width: int | None = None,
     sample_clock_hz: int | None = None,
     core: str = 'ela',
+    stamp_layout: bool = False,
 ) -> dict[str, Any]
 ```
 

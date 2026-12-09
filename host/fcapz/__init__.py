@@ -3,7 +3,9 @@
 
 from ._version import __version__, _version_tuple
 from .analyzer import (
+    ADDR_BUILD_ID,
     Analyzer,
+    ProbeLayoutMismatch,
     CaptureConfig,
     CaptureResult,
     ProbeSpec,
@@ -52,7 +54,9 @@ from .transport import (
 __all__ = [
     "__version__",
     "_version_tuple",
+    "ADDR_BUILD_ID",
     "Analyzer",
+    "ProbeLayoutMismatch",
     "CaptureConfig",
     "CaptureResult",
     "ProbeSpec",

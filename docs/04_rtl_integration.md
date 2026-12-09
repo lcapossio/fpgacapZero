@@ -77,6 +77,21 @@ no board result there is RTL-implemented and lint-clean only.
 > UltraScale path.  Your `set_property top` and Vivado source-file
 > list still get a clean per-vendor entry point.
 
+## Probe-layout verification
+
+The Vivado post-synthesis insertion flow stamps each analyzer and its `.prob` file
+from the same packed probe mapping. The CLI and RPC host check stamped maps before
+configuring a capture. A zero or mismatched hardware stamp stops capture unless
+explicitly allowed (`--allow-probe-layout-mismatch` on the CLI). Legacy maps
+continue to work without a layout check.
+
+A custom build can run `tools/gen_fcapz_build_id.py --probe-file MAP --output-probes MAP`
+on the map it uses to wire the analyzer. The tool prints the ID as a decimal number.
+Pass it through the `BUILD_ID` generic or parameter (or `ELA_BUILD_IDS` for a managed
+hub, with slot 0 in bits 31:0). A Verilog build can also request `--header` and put
+the generated include directory before `rtl/`. Use the parameter per analyzer when
+an image has multiple probe layouts.
+
 ## The version header (`fcapz_version.vh`)
 
 Every version-bearing Verilog core (`fcapz_ela.v`, `fcapz_eio.v`,

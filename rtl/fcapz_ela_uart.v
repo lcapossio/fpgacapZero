@@ -3,6 +3,13 @@
 
 `timescale 1ns/1ps
 
+// Same header fcapz_ela includes, so this wrapper's BUILD_ID default
+// is the probe layout ID.
+`include "fcapz_build_id.vh"
+`ifndef FCAPZ_BUILD_ID
+  `define FCAPZ_BUILD_ID 32'h0000_0000
+`endif
+
 // ELA wrapper driven over a UART instead of JTAG (vendor-agnostic).
 //
 // Structurally identical to the vendor wrappers (fcapz_ela_xilinx7,
@@ -56,7 +63,9 @@ module fcapz_ela_uart #(
     parameter REL_COMPARE = 0,
     parameter DUAL_COMPARE = 1,
     parameter USER1_DATA_EN = 1,
-    parameter RLE_W = 0  // 0=no run-length capture, 1..16=run-count width
+    parameter RLE_W = 0, // 0=no run-length capture, 1..16=run-count width
+    // ADDR_BUILD_ID, from the included fcapz_build_id.vh.
+    parameter BUILD_ID = `FCAPZ_BUILD_ID
 ) (
     input  wire                          sample_clk,
     input  wire                          sample_rst,
@@ -172,7 +181,7 @@ module fcapz_ela_uart #(
         .PROBE_MUX_W(PROBE_MUX_W), .STARTUP_ARM(STARTUP_ARM),
         .DEFAULT_TRIG_EXT(DEFAULT_TRIG_EXT), .REL_COMPARE(REL_COMPARE),
         .DUAL_COMPARE(DUAL_COMPARE), .USER1_DATA_EN(USER1_DATA_EN),
-        .RLE_W(RLE_W)
+        .RLE_W(RLE_W), .BUILD_ID(BUILD_ID)
     ) u_ela (
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_in),

@@ -8,6 +8,14 @@
 // CI verifies this header is in sync (`python tools/sync_version.py --check`).
 `include "fcapz_version.vh"
 
+// Per-bitstream id. The included header defines FCAPZ_BUILD_ID.
+// rtl/fcapz_build_id.vh is 0. tools/gen_fcapz_build_id.py writes a
+// per-bitstream copy; put that directory ahead of rtl/ on the include path.
+`include "fcapz_build_id.vh"
+`ifndef FCAPZ_BUILD_ID
+  `define FCAPZ_BUILD_ID 32'h0000_0000
+`endif
+
 // ELA-style capture core with optional advanced features.
 //
 // Parameters:
@@ -51,11 +59,14 @@ module fcapz_ela #(
                                     // (upper bits masked to 0); 1=make comparator A
                                     // programmable across the full SAMPLE_W via the
                                     // WIDE_SEL/WIDE_DATA indexed-word window.
-    parameter READBACK_RAM = 1      // 1=keep the readback-only upper bits of the
+    parameter READBACK_RAM = 1,     // 1=keep the readback-only upper bits of the
                                     // value/mask registers (SAMPLE_W < 32) in a small
                                     // inferred RAM (with the sequencer); 0=in flops.
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
+    // Readable at ADDR_BUILD_ID. Comes from the included fcapz_build_id.vh
+    // unless the instantiation overrides it.
+    parameter BUILD_ID = `FCAPZ_BUILD_ID
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -140,7 +151,9 @@ module fcapz_ela #(
     // comparator A's value/mask beyond the low 32 bits: write WIDE_SEL to pick
     // {word index, value-or-mask}, then WIDE_DATA to load that 32-bit word.
     localparam ADDR_WIDE_SEL    = 16'h00E4;  // RW: [0]=mask(1)/value(0), [7:4]=word
-    localparam ADDR_WIDE_DATA   = 16'h00F0;  // WO: 32-bit word -> selected slot
+    // Reads report the probe layout ID. Writes program the selected wide word.
+    localparam ADDR_BUILD_ID    = 16'h00F0;
+    localparam ADDR_WIDE_DATA   = 16'h00F0;
     // RW (USER1_DATA_EN): word offset added to every DATA / timestamp window
     // read, so a host can page through windows the 16-bit address cannot reach.
     localparam ADDR_DATA_OFFSET = 16'h00F4;
@@ -2491,6 +2504,7 @@ module fcapz_ela #(
             ADDR_TIMESTAMP_W: jtag_rdata_mux = TIMESTAMP_W;
             ADDR_COMPARE_CAPS: jtag_rdata_mux = COMPARE_CAPS;
             ADDR_WIDE_SEL:    jtag_rdata_mux = HAS_WIDE_TRIG ? {24'h0, jtag_wide_sel} : 32'h0;
+            ADDR_BUILD_ID:    jtag_rdata_mux = BUILD_ID;
             ADDR_DATA_OFFSET: jtag_rdata_mux = jtag_data_offset;
             ADDR_CAPTURE_GEN: jtag_rdata_mux = {16'h0, capture_gen};
             ADDR_RLE_CTRL:    jtag_rdata_mux = HAS_RLE ? {30'h0, jtag_rle_ctrl} : 32'h0;

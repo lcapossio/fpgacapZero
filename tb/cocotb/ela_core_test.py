@@ -1435,6 +1435,7 @@ async def wide_trigger_upper_bit(dut):
     await ela.write(ADDR_WIDE_SEL, (word << 4) | 1)  # word 1, mask slot
     await ela.write(ADDR_WIDE_DATA, 1 << off)
     assert await ela.read(ADDR_WIDE_SEL) == ((word << 4) | 1)
+    assert await ela.read(ADDR_WIDE_DATA) == env_int("ELA_PARAM_BUILD_ID", 0)
 
     # Control: every low bit set but the trigger bit clear -> must not fire.
     await ela.arm()

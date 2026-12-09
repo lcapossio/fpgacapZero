@@ -1045,6 +1045,13 @@ class RpcServer:
             ),
             sample_clock_hz=int(req.get("sample_clock_hz", file_sample_clock_hz)),
             probes=probes,
+            probe_layout_id=(
+                probe_file.layout_id if probe_file is not None else req.get("probe_layout_id")
+            ),
+            allow_probe_layout_mismatch=cls._validated_bool(
+                req.get("allow_probe_layout_mismatch", False),
+                field="allow_probe_layout_mismatch",
+            ),
             channel=int(req.get("channel", 0)),
             probe_sel=cls._validated_probe_sel(int(req.get("probe_sel", 0))),
             decimation=int(req.get("decimation", 0)),

@@ -364,6 +364,7 @@ Usage: `fcapz [global options] configure [options]`
 | `--ext-trigger-mode {disabled,or,and}` | `disabled` | Combine the external trigger input with the comparators; needs EXT_TRIG_EN=1 |
 | `--probes SPEC` | — | Signal definitions: name:width:lsb,... (e.g. bus0:4:0,bus1:4:4) |
 | `--probe-file FILE` | — | Load probe definitions, and the sample width and clock if given, from a .prob sidecar |
+| `--allow-probe-layout-mismatch` | off | Allow capture with a stamped probe map that does not match the FPGA |
 | `--trigger-sequence JSON` | — | JSON file path or inline JSON array of sequencer stages |
 | `--probe-sel N` | `0` | Runtime probe mux slice index |
 | `--stor-qual-mode N` | `0` | Storage qualification mode: 0=disabled, 1=store-when-match, 2=store-when-no-match |

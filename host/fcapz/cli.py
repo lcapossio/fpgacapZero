@@ -195,6 +195,8 @@ def _build_config(args: argparse.Namespace) -> CaptureConfig:
             )
         ),
         probes=probes,
+        probe_layout_id=probe_file.layout_id if probe_file is not None else None,
+        allow_probe_layout_mismatch=getattr(args, "allow_probe_layout_mismatch", False),
         channel=args.channel,
         decimation=getattr(args, "decimation", 0),
         ext_trigger_mode={"disabled": 0, "or": 1, "and": 2}.get(
@@ -650,6 +652,11 @@ def build_parser() -> argparse.ArgumentParser:
                 "Load probe definitions, and the sample width and clock if given, "
                 "from a .prob sidecar"
             ),
+        )
+        parser.add_argument(
+            "--allow-probe-layout-mismatch",
+            action="store_true",
+            help="Allow capture with a stamped probe map that does not match the FPGA",
         )
         parser.add_argument(
             "--trigger-sequence",

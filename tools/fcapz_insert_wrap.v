@@ -28,7 +28,8 @@ module fcapz_insert_wrap #(
     parameter EIO_OUT_W = 1,
     parameter CTRL_CHAIN = 1,
     // 1: UltraScale / UltraScale+ TAP wrapper, 0: 7-series.
-    parameter ULTRASCALE = 0
+    parameter ULTRASCALE = 0,
+    parameter [NUM_ELAS*32-1:0] ELA_BUILD_IDS = 0
 ) (
     input  wire [NUM_ELAS-1:0]          ela_sample_clk,
     input  wire [NUM_ELAS*SAMPLE_W-1:0] ela_probe_in,
@@ -76,7 +77,7 @@ module fcapz_insert_wrap #(
                 .NUM_ELAS(NUM_ELAS), .EIO_EN(EIO_EN), .NUM_EIOS(EIO_EN),
                 .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH), .CTRL_CHAIN(CTRL_CHAIN),
                 .EIO_IN_W(EIO_IN_W), .EIO_OUT_W(EIO_OUT_W),
-                .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS),
+                .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS), .ELA_BUILD_IDS(ELA_BUILD_IDS),
                 .ELA_EXT_TRIG_ENS(ELA_EXT_TRIG_ENS)
             ) u_multi (
                 .ela_sample_clk(ela_sample_clk),
@@ -93,7 +94,7 @@ module fcapz_insert_wrap #(
                 .NUM_ELAS(NUM_ELAS), .EIO_EN(EIO_EN), .NUM_EIOS(EIO_EN),
                 .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH), .CTRL_CHAIN(CTRL_CHAIN),
                 .EIO_IN_W(EIO_IN_W), .EIO_OUT_W(EIO_OUT_W),
-                .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS),
+                .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS), .ELA_BUILD_IDS(ELA_BUILD_IDS),
                 .ELA_EXT_TRIG_ENS(ELA_EXT_TRIG_ENS)
             ) u_multi (
                 .ela_sample_clk(ela_sample_clk),

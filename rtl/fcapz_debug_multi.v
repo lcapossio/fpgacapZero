@@ -72,7 +72,8 @@ module fcapz_debug_multi #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_IN_W + 32'd0)}},
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
-    parameter READBACK_RAM = 1      // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter READBACK_RAM = 1,  // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0
 ) (
     // TAP signals (from the vendor's jtag_tap_<vendor>)
     input  wire tck,
@@ -105,7 +106,7 @@ module fcapz_debug_multi #(
         .STARTUP_ARM(STARTUP_ARM), .DEFAULT_TRIG_EXT(DEFAULT_TRIG_EXT), .BURST_W(BURST_W),
         .REL_COMPARE(REL_COMPARE), .DUAL_COMPARE(DUAL_COMPARE), .USER1_DATA_EN(USER1_DATA_EN),
         .TLR_RESET_EN(TLR_RESET_EN), .EIO_IN_W(EIO_IN_W), .EIO_OUT_W(EIO_OUT_W),
-        .ELA_PORT_COUNT(ELA_PORT_COUNT), .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS),
+        .ELA_PORT_COUNT(ELA_PORT_COUNT), .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS), .ELA_BUILD_IDS(ELA_BUILD_IDS),
         .ELA_TRIG_STAGES(ELA_TRIG_STAGES), .ELA_STOR_QUALS(ELA_STOR_QUALS),
         .ELA_INPUT_PIPES(ELA_INPUT_PIPES), .ELA_NUM_CHANNELS(ELA_NUM_CHANNELS),
         .ELA_DECIM_ENS(ELA_DECIM_ENS), .ELA_EXT_TRIG_ENS(ELA_EXT_TRIG_ENS),
@@ -160,6 +161,7 @@ module fcapz_debug_multi_axi #(
     // shape so existing instantiations can keep using one shared setting.
     parameter [ELA_PORT_COUNT*32-1:0] ELA_SAMPLE_WS = {ELA_PORT_COUNT{(SAMPLE_W + 32'd0)}},
     parameter [ELA_PORT_COUNT*32-1:0] ELA_DEPTHS = {ELA_PORT_COUNT{(DEPTH + 32'd0)}},
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter [ELA_PORT_COUNT*32-1:0] ELA_TRIG_STAGES = {ELA_PORT_COUNT{(TRIG_STAGES + 32'd0)}},
     parameter [ELA_PORT_COUNT*32-1:0] ELA_STOR_QUALS = {ELA_PORT_COUNT{(STOR_QUAL + 32'd0)}},
     parameter [ELA_PORT_COUNT*32-1:0] ELA_INPUT_PIPES = {ELA_PORT_COUNT{(INPUT_PIPE + 32'd0)}},
@@ -324,7 +326,7 @@ module fcapz_debug_multi_axi #(
         .HEADER_EN(1), .TLR_RESET_EN(TLR_RESET_EN),
         .EIO_IN_W(EIO_IN_W), .EIO_OUT_W(EIO_OUT_W),
         .ELA_PORT_COUNT(ELA_PORT_COUNT),
-        .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS),
+        .ELA_SAMPLE_WS(ELA_SAMPLE_WS), .ELA_DEPTHS(ELA_DEPTHS), .ELA_BUILD_IDS(ELA_BUILD_IDS),
         .ELA_TRIG_STAGES(ELA_TRIG_STAGES), .ELA_STOR_QUALS(ELA_STOR_QUALS),
         .ELA_INPUT_PIPES(ELA_INPUT_PIPES), .ELA_NUM_CHANNELS(ELA_NUM_CHANNELS),
         .ELA_DECIM_ENS(ELA_DECIM_ENS), .ELA_EXT_TRIG_ENS(ELA_EXT_TRIG_ENS),

@@ -44,6 +44,10 @@ from .transport import (
 _log = logging.getLogger(__name__)
 
 
+class ProbeLayoutMismatch(ValueError):
+    """The connected analyzer does not match the stamped probe map."""
+
+
 class CaptureNotReady(TimeoutError):
     """The armed capture has not completed yet.
 
@@ -167,6 +171,9 @@ _ADDR_SQ_MASK = 0x0038
 # Wide-trigger indexed-word window (comparator A value/mask beyond the low 32
 # bits); present when COMPARE_CAPS bit 18 is set (WIDE_TRIG cores).
 _ADDR_WIDE_SEL = 0x00E4
+# Reads report the probe layout ID. Writes at this address are WIDE_DATA.
+_ADDR_BUILD_ID = 0x00F0
+ADDR_BUILD_ID = _ADDR_BUILD_ID
 _ADDR_WIDE_DATA = 0x00F0
 _COMPARE_CAPS_WIDE_TRIG = 1 << 18
 # COMPARE_CAPS bit 19: the timestamp window base is decoded at full width.
@@ -394,6 +401,9 @@ class CaptureConfig:
                                # window this many sample clocks after the
                                # trigger, if posttrigger entries have not
                                # ended it first (0 = no clock limit)
+
+    probe_layout_id: int | None = None
+    allow_probe_layout_mismatch: bool = False
 
 
 @dataclass
@@ -705,6 +715,23 @@ class Analyzer:
             core_id = int(self.transport.read_reg(base_addr | _ADDR_VERSION)) & 0xFFFF
         return core_id in (_ELA_CORE_ID, _EIO_CORE_ID)
 
+    def check_probe_layout(self, expected: int, *, allow_mismatch: bool = False) -> int:
+        """Check a stamped map against this ELA, including unstamped hardware."""
+        if type(expected) is not int or not 0 < expected <= 0xFFFFFFFF:
+            raise ValueError("probe layout ID must be a nonzero unsigned 32-bit integer")
+        with self._selected():
+            actual = int(self.transport.read_reg(_ADDR_BUILD_ID)) & 0xFFFFFFFF
+        if actual != expected:
+            message = (
+                f"probe map expects layout 0x{expected:08X}, "
+                f"but FPGA reports 0x{actual:08X}"
+                + (" (unstamped)" if actual == 0 else "")
+            )
+            if not allow_mismatch:
+                raise ProbeLayoutMismatch(message)
+            _log.warning("%s; continuing with the override", message)
+        return actual
+
     def bind_manager_slot(self) -> None:
         """Bind to the first ELA slot, or the first AXI monitor if there is no ELA.
 
@@ -990,6 +1017,11 @@ class Analyzer:
             raise ValueError("post_clocks needs run-length capture (rle=True)")
 
         self._validate_probes(config.probes, config.sample_width)
+        if config.probe_layout_id is not None:
+            self.check_probe_layout(
+                config.probe_layout_id,
+                allow_mismatch=config.allow_probe_layout_mismatch,
+            )
 
         # Writes to a slot held in reset are lost; a reset during them loses
         # some, and a hub reset sends the rest to slot 0.  The slot state

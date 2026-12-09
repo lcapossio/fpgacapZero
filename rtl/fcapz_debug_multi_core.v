@@ -79,6 +79,7 @@ module fcapz_debug_multi_core #(
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
     parameter READBACK_RAM = 1,     // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter SYNC_SAMPLE_RST = 0   // synchronize board reset release in this slot
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
@@ -130,7 +131,7 @@ module fcapz_debug_multi_core #(
         .ELA_STARTUP_ARMS(ELA_STARTUP_ARMS), .ELA_DEFAULT_TRIG_EXTS(ELA_DEFAULT_TRIG_EXTS),
         .ELA_REL_COMPARES(ELA_REL_COMPARES), .ELA_DUAL_COMPARES(ELA_DUAL_COMPARES),
         .ELA_USER1_DATA_ENS(ELA_USER1_DATA_ENS), .EIO_IN_WS(EIO_IN_WS), .EIO_OUT_WS(EIO_OUT_WS),
-        .READBACK_RAM(READBACK_RAM),
+        .READBACK_RAM(READBACK_RAM), .ELA_BUILD_IDS(ELA_BUILD_IDS),
         .SYNC_SAMPLE_RST(SYNC_SAMPLE_RST), .AXI_MON_EN(0)
     ) u_hub (
         .ela_sample_clk(ela_sample_clk), .ela_sample_rst(ela_sample_rst),
@@ -205,7 +206,7 @@ module fcapz_debug_multi_axi_core #(
     parameter [((NUM_EIOS > 0) ? NUM_EIOS : 1)*32-1:0] EIO_OUT_WS =
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
     parameter READBACK_RAM = 1,  // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
-
+    parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter SYNC_SAMPLE_RST = 0,
     parameter AXI_MON_EN = 0,
     parameter AXI_ADDR_W = 32,
@@ -474,6 +475,7 @@ module fcapz_debug_multi_axi_core #(
             assign slot_rst[i] = ela_jtag_rst;
 
             fcapz_ela #(
+                .BUILD_ID(ELA_BUILD_IDS[i*32 +: 32]),
                 .SAMPLE_W(ELA_SAMPLE_W),
                 .DEPTH(ELA_DEPTH),
                 .TRIG_STAGES(ELA_TRIG_STAGES_I),

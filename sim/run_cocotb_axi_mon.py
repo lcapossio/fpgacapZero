@@ -104,6 +104,7 @@ def main() -> None:
     sim = args.sim or ("icarus" if args.hdl == "verilog" else "ghdl")
     sources = VERILOG_SOURCES if args.hdl == "verilog" else VHDL_SOURCES
     runner = get_runner(sim)
+    layout_id = 0x414D1234 if args.hdl == "verilog" else 0
     for target in TARGETS:
         if args.target and target.name != args.target:
             continue
@@ -112,6 +113,7 @@ def main() -> None:
         runner.build(
             sources=sources,
             includes=[RTL],
+            defines={"FCAPZ_BUILD_ID": layout_id} if layout_id else {},
             parameters={**BASE_PARAMETERS, "DECODE_EN": target.decode},
             hdl_toplevel="fcapz_axi_mon",
             build_dir=build_dir,
@@ -133,7 +135,11 @@ def main() -> None:
             test_args=["--std=08"] if args.hdl == "vhdl" else [],
             waves=args.waves,
             verbose=args.verbose,
-            extra_env={"COCOTB_RESOLVE_X": "ZEROS", "AXIMON_DECODE": str(target.decode)},
+            extra_env={
+                "COCOTB_RESOLVE_X": "ZEROS",
+                "AXIMON_DECODE": str(target.decode),
+                "AXIMON_LAYOUT_ID": str(layout_id),
+            },
         )
         check_results(results_xml)
         print(f"cocotb AXI monitor [{args.hdl}][{target.name}] OK: {build_dir.relative_to(ROOT)}")
