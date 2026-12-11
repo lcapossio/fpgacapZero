@@ -241,10 +241,11 @@ Validate `config` and write it to the core; does not arm.
 
 Raises `ValueError` if the window does not fit `depth` or a field is
 out of range for the core (a nonzero `trigger_delay` or
-`trigger_holdoff` on a core without them, such as
+`trigger_holdoff` that does not read back, as on
 `fcapz_ela_tiny`), and `ManagerResetError` if the
 core's core-manager slot is held in reset, or was reset (or, with no
-`instance`, the hub's active slot moved) while it was written.  A
+`instance`, the hub's active slot moved) while it was written,
+including a reset that cleared one of those two settings.  A
 configure that raises leaves the analyzer unconfigured: the core may
 hold part of the new configuration.
 

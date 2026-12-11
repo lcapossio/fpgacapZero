@@ -2989,6 +2989,31 @@ class SequencerTests(unittest.TestCase):
                 # Zero is what the core does: still accepted.
                 analyzer.configure(replace(cfg, **{field: 0}))
 
+    def test_delay_cleared_by_a_slot_reset_raises_manager_reset(self):
+        """A slot reset between the TRIG_DELAY write and its readback also
+        reads 0: that is the reset, not a core without the register."""
+        from fcapz.analyzer import _SlotState
+        from fcapz.transport import ManagerResetError
+
+        class ClearedTransport(FakeTransport):
+            def write_reg(self, addr: int, value: int) -> None:
+                super().write_reg(addr, 0 if addr == 0x00D4 else value)
+
+        analyzer = Analyzer(ClearedTransport())
+        analyzer.connect()
+        cfg = CaptureConfig(
+            pretrigger=1,
+            posttrigger=2,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+            sample_width=8,
+            depth=1024,
+            trigger_delay=5,
+        )
+        states = [_SlotState(0, 2, 7, None), _SlotState(0, 4, 7, None)]
+        with mock.patch.object(analyzer, "_slot_state", side_effect=states):
+            with self.assertRaises(ManagerResetError):
+                analyzer.configure(cfg)
+
     def test_trigger_holdoff_and_startup_arm_written(self):
         transport = FakeTransport()
         analyzer = Analyzer(transport)

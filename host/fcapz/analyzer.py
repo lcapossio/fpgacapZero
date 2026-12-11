@@ -989,10 +989,11 @@ class Analyzer:
 
         Raises `ValueError` if the window does not fit ``depth`` or a field is
         out of range for the core (a nonzero ``trigger_delay`` or
-        ``trigger_holdoff`` on a core without them, such as
+        ``trigger_holdoff`` that does not read back, as on
         ``fcapz_ela_tiny``), and :class:`ManagerResetError` if the
         core's core-manager slot is held in reset, or was reset (or, with no
-        ``instance``, the hub's active slot moved) while it was written.  A
+        ``instance``, the hub's active slot moved) while it was written,
+        including a reset that cleared one of those two settings.  A
         configure that raises leaves the analyzer unconfigured: the core may
         hold part of the new configuration.
         """
@@ -1170,6 +1171,8 @@ class Analyzer:
             ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
         ):
             if value and (self.transport.read_reg(addr) & 0xFFFF) != value:
+                # A slot reset between the write and the read clears it too.
+                self._raise_if_slot_moved(state_before)
                 raise ValueError(f"{name}={value} not supported: this core has no {name}")
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
@@ -1206,6 +1209,11 @@ class Analyzer:
                 self.transport.write_reg(base + 12, stage.value_b)
                 self.transport.write_reg(base + 16, stage.mask_b)
 
+        self._config_state = self._raise_if_slot_moved(state_before)
+        self._config = config
+
+    def _raise_if_slot_moved(self, state_before):
+        """Return the slot state; raise if it differs from ``state_before``."""
         state_after = self._slot_state()
         if state_after != state_before:
             raise ManagerResetError(
@@ -1215,8 +1223,7 @@ class Analyzer:
                 "reset, or another controller's slot select, sent some writes "
                 "elsewhere"
             )
-        self._config_state = state_after
-        self._config = config
+        return state_after
 
     @_selected_transaction
     def immediate_variant(self, base: CaptureConfig) -> CaptureConfig:
