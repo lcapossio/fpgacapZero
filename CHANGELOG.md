@@ -38,10 +38,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   iCE40UP5K at 8 bits x 1024 samples, against about 2,080 for `fcapz_ela`
   with every option off behind the same bridge (2,348 for `fcapz_ela_uart`
   at its defaults).
-  The core has a VHDL mirror. A differential cocotb test checks it
-  cycle for cycle against the equivalent `fcapz_ela` build
-  (`sim/run_cocotb_ela.py --core tiny`), and another runs the unchanged
-  host over simulated UART bytes into the wrapper.
+  The core has a VHDL mirror. A differential cocotb test checks its
+  capture state and register reads cycle for cycle against the equivalent
+  `fcapz_ela` build, masking the readback bits tiny drops by design
+  (`sim/run_cocotb_ela.py --core tiny`), and another runs the host's
+  `Analyzer` and `SerialTapTransport` over simulated UART bytes into the
+  wrapper.
   The Forgix example (Trion T8F49) gains a tiny build alongside the full
   one: 1,260 logic elements against 2,142, hardware-tested on the board
   (`examples/forgix/test_hw_tiny.py`).
@@ -61,8 +63,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`Analyzer.configure` refuses a trigger delay or holdoff the core does
   not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
   after it is written, and a core that drops it (`fcapz_ela_tiny`) raises
-  `ValueError` instead of capturing at the undelayed trigger. No change on
-  `fcapz_ela`; zero settings cost no extra read.
+  `ValueError` instead of capturing at the undelayed trigger, or
+  `ManagerResetError` when a slot reset cleared it. `fcapz_ela` captures as
+  before, with one more read per nonzero setting; zero settings cost none.
 
 ### Fixed
 

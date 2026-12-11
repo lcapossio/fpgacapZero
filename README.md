@@ -34,7 +34,10 @@ real board.
 Five small RTL cores, all driven over JTAG:
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
-  with flexible triggers, and export to **VCD / CSV / JSON**.
+  with flexible triggers, and export to **VCD / CSV / JSON**. For small parts,
+  the cut-down **[tiny ELA](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)**
+  keeps one comparator and the same register map (1–32-bit probes, 4–8192
+  samples).
 - **AXI monitor** — a passive tap on an AXI4-Lite bus that captures, triggers
   on, and decodes its transactions, error responses included.
 - **EIO — Embedded I/O** — read and drive fabric signals live at runtime.
@@ -244,6 +247,7 @@ The canonical register / shift maps live in
 | ECP5 wrappers | RTL complete; host / hardware validation still limited |
 | Efinix (Trion / Titanium) | ✅ Hardware-validated on Forgix (Trion T8F49) through the serial TAP bridge. ⏳ The JTAG User TAP wrapper is synthesized, placed and routed in Efinity 2025.1 (Trion T20F256, Titanium Ti60F225); its hardware validation is pending |
 | ELA / EIO / EJTAG-AXI / EJTAG-UART | ✅ Validated on Arty A7 and Kria KV260 (details in the manual) |
+| Tiny ELA (`fcapz_ela_tiny`) | ✅ Hardware-validated on Arty A7 (`fcapz_ela_tiny_xilinx7`) and Forgix (`fcapz_ela_tiny_uart`); the other tiny vendor wrappers are lint- and simulation-checked only |
 
 The full, always-current matrix is in [Overview](https://github.com/lcapossio/fpgacapZero/blob/main/docs/01_overview.md) and
 [RTL integration](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md).

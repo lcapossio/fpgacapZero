@@ -93,7 +93,7 @@
   <text x="681" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">ELA/EIO hub</text>
   <rect x="842" y="153" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="856" y="179" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA</text>
-  <text x="856" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Triggered capture</text>
+  <text x="856" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Capture, full or tiny</text>
   <rect x="1030" y="153" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="1044" y="179" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">RTL signals</text>
   <text x="1044" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Internal probes</text>

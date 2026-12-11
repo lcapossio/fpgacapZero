@@ -1,6 +1,6 @@
 # Arty A7 tiny ELA example
 
-The smallest fcapz analyzer on an Arty A7-100T:
+The tiny ELA on an Arty A7-100T, with burst readout:
 [`fcapz_ela_tiny_xilinx7`](../../../rtl/fcapz_ela_tiny_xilinx7.v) with its
 default parameters, watching a free-running 8-bit counter.  One BSCANE2
 USER1 chain carries both the registers and the burst readout, so the host
@@ -38,7 +38,8 @@ python examples/arty_a7/tiny/build_tiny.py --hdl vhdl
 
 The bitstreams land in `build/arty_a7_tiny/` (`arty_a7_tiny_top.bit`,
 `arty_a7_tiny_top_vhdl.bit`), with the utilization and timing reports.  The
-build fails if timing is not met.
+build stops before writing a bitstream if the worst setup slack is negative;
+check hold and pulse width in the timing report.
 
 Size on the XC7A100T (Vivado 2025.2, 8 bits x 1024 samples, Verilog top):
 

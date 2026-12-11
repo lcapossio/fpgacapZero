@@ -1098,7 +1098,10 @@ code 2):
 - features the bitstream lacks: more stages than `TRIG_STAGES`, a
   relational compare without `REL_COMPARE=1`, a nonzero `combine` without
   `DUAL_COMPARE=1`, storage qualification or run-length capture the core
-  was built without, a trigger above 32 bits without `WIDE_TRIG`.
+  was built without, a trigger above 32 bits without `WIDE_TRIG`, a
+  nonzero `--trigger-delay` or `--trigger-holdoff` on a core without them
+  (`fcapz_ela_tiny`; read back after the write, since no capability bit
+  covers them).
   Decimation and the external-trigger mode are not checked; a core built
   without them ignores the writes
 

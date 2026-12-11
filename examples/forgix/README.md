@@ -15,6 +15,10 @@ the general mechanism.
 
 ![Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED.](architecture.svg)
 
+*The full `forgix_top` is shown. The [tiny build](#tiny-ela-build)
+(`forgix_tiny_top`) uses the same pins and counter, with one control chain
+and readback through the register window.*
+
 ## Quick start
 
 You need Efinity (2025.1 here), the Pico SDK with `picotool`, Python 3 and a
@@ -193,8 +197,9 @@ Efinity also rewrites the `last_change` timestamp in `forgix.xml`, so run
 
 [`forgix.sdc`](forgix.sdc) is not optional: `tap_tck` is generated inside the
 fabric, and Efinity does not infer a clock for it — without the
-`create_generated_clock` in there, that domain (roughly 940 flops plus both
-sample-RAM ports) is placed and routed but never timed, and the report looks
+`create_generated_clock` in there, that domain (the register interface and
+the sample RAM's read port: 645 flops, 211 on the tiny build) is placed and
+routed but never timed, and the report looks
 clean because it only covers `clk_in`.
 
 > **`CLK_HZ` is 32 MHz**, matching the `clk_32m` signal in the vendor's own
@@ -314,8 +319,8 @@ moved.
 The fourth round was not a structure at all but a parameter. `BURST_W` was 256,
 copied from the hard-TAP wrappers, and it sets both this module's scan buffer
 and `jtag_burst_read`'s `sr`/`staging` pair. Once `CMD_BREAD` existed a wide DR
-stopped buying throughput (see below), so it went to 64 — the floor set by the
-49-bit control frame. That alone was **2,744 -> 2,174 LE and 1,726 -> 1,140
+stopped buying throughput (see below), so it went to 64: room for the 49-bit
+control frame (the wrapper's lower bound) and eight 8-bit samples per scan. That alone was **2,744 -> 2,174 LE and 1,726 -> 1,140
 registers**, most of it out of the burst engine.
 
 Turning `DUAL_COMPARE` back on, or widening `SAMPLE_W`, adds to the `fcapz_ela`
@@ -353,9 +358,11 @@ efx_run.bat forgix_tiny.xml --flow pnr
 efx_run.bat forgix_tiny.xml --flow pgm   # -> efinity/outflow/forgix_tiny.hex
 ```
 
-Program and connect exactly as above; the host needs no option, because the
-bridge reports a single chain and the host reads samples through the register
-window on its own. Measured with the same tool, seed and settings as the
+Program it with the loader command from [Quick start](#quick-start), passing
+`--file <fpgacapZero>/examples/forgix/efinity/outflow/forgix_tiny.hex`, then
+connect as for the full build.  The host needs no option, because the bridge
+reports a single chain and the host reads samples through the register window
+on its own. Measured with the same tool, seed and settings as the
 table above:
 
 | | `fcapz_ela_uart` | `fcapz_ela_tiny_uart` |
@@ -366,7 +373,7 @@ table above:
 | Memory blocks | 2 | 2 |
 | `clk_in` Fmax (needs 32 MHz) | 45.8 MHz | 47.3 MHz |
 | `tap_tck` Fmax (needs 16 MHz) | 29.8 MHz | 33.5 MHz |
-| 1024-sample capture, arm to samples | ~16 ms | ~1.07 s |
+| 1024-sample capture | ~16 ms burst readback | ~1.07 s arm to samples |
 
 The core itself halves (327 LUTs/adders and 290 registers against 628 and
 655), and `jtag_burst_read` goes. What is left is mostly the UART bridge, which
@@ -376,12 +383,14 @@ What it costs:
 
 - **Readback.** Without a burst chain every sample is one register-window
   read, ~48 bytes on the wire (see [Throughput](#throughput)), so a full
-  capture takes about a second instead of a few milliseconds.
+  capture takes about a second, nearly all of it readback, against about
+  16 ms of burst readback on the full build.
 - **Trigger features.** One comparator (value match, any change under a mask,
-  or either), pre/post-trigger windows and startup arm. No trigger delay or
-  holdoff (`Analyzer.configure` refuses a nonzero one), no decimation,
-  storage qualification, timestamps, segments or external trigger. The full
-  build here already leaves comparator B out.
+  or either), pre/post-trigger windows and startup arm. Against the full build
+  as shipped, which already leaves comparator B, decimation, storage
+  qualification, timestamps, segments and the external trigger out, tiny loses
+  trigger delay and holdoff (`Analyzer.configure` refuses a nonzero one).
+  The full core can turn those other options on in a rebuild; tiny cannot.
 
 [`test_hw_tiny.py`](test_hw_tiny.py) checks a programmed board: identity,
 value, full-depth and edge captures with the transport's default and with

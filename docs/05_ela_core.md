@@ -10,6 +10,11 @@
 > **Pre-reads**: [01_overview](01_overview.md),
 > [03_first_capture](03_first_capture.md),
 > [04_rtl_integration](04_rtl_integration.md).
+>
+> This chapter covers `fcapz_ela`.  The cut-down `fcapz_ela_tiny` keeps one
+> comparator (value match, any change, or either), the pre/post-trigger
+> windows and startup arm, and none of the other options below; see
+> [the tiny ELA](04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny).
 
 ## The capture flow in one diagram
 

@@ -144,8 +144,9 @@ for the error you get otherwise.
 
 ## Minimal instantiation: ELA only
 
-The smallest useful design — capture an 8-bit bus into a 1024-sample
-buffer, no advanced features:
+The smallest useful `fcapz_ela` design — capture an 8-bit bus into a
+1024-sample buffer, no advanced features.  For a smaller, cut-down core, see
+[the tiny ELA](#the-tiny-ela-fcapz_ela_tiny):
 
 ```verilog
 fcapz_ela_xilinx7 #(
@@ -758,10 +759,19 @@ delay/holdoff and `DATA_OFFSET` paging.  The register map is the same, and
 the core reports what it has in `FEATURES` / `COMPARE_CAPS`, so the host
 needs no option or flag (one host check was added, below): `fcapz probe` shows one trigger stage and no
 optional features.  Registers of features that are not built ignore writes
-and read 0.  Configuration registers read back only the bits the core uses.
+and read 0, as does `CTRL`; `NUM_CHAN` and `NUM_SEGMENTS` read 1,
+`SEG_STATUS` `0x80000000` and `SEG_START` the capture's start pointer, as on
+a one-channel, one-segment `fcapz_ela`.  Configuration registers read back
+only the bits the core uses.  The [register map](specs/register_map.md#regmap-tiny)
+lists the differences.
 No capability bit covers trigger delay and holdoff, so `Analyzer.configure`
 reads them back when they are nonzero and raises `ValueError` on this core
 instead of capturing at the undelayed trigger.
+
+The tiny core takes no `BUILD_ID`, so `PROBE_LAYOUT_ID` (`0x00F0`) reads 0.
+Use a probe map without a layout stamp, or allow the mismatch
+(`--allow-probe-layout-mismatch`), with a stamped one; see
+[probe-layout verification](#probe-layout-verification) above.
 
 Limits: `SAMPLE_W` 1..32 and `DEPTH` a power of two from 4 to 8192.  The
 ports match `fcapz_ela` (`trigger_in` is ignored, `trigger_out` and
@@ -781,8 +791,11 @@ EIO (`EIO_EN`): the tiny core has no `DATA_OFFSET` paging, so EIO at
 `0x8000` would overlap the sample window of an 8192-deep capture.  It keeps
 `SAMPLE_W`, `DEPTH`, `STARTUP_ARM` and the vendor's chain and readout
 parameters (`BURST_W`, `BURST_EN`, `SINGLE_CHAIN_BURST`, `CTRL_CHAIN`,
-`DATA_CHAIN`, `IR_USER1` / `IR_USER2`, `CHAIN`), and its ports are the
-full wrapper's less `trigger_in`, `trigger_out` and the EIO ports:
+`DATA_CHAIN`, `IR_USER1` / `IR_USER2`, `CHAIN`), and its ports are
+`sample_clk`, `sample_rst`, `probe_in` and `armed_out`: the full wrapper's
+less `trigger_in`, `trigger_out` and the EIO ports.  On ECP5 and Gowin, whose
+full wrappers have neither, the tiny wrapper adds `armed_out` and the
+`STARTUP_ARM` parameter:
 
 ```verilog
 fcapz_ela_tiny_xilinx7 #(
@@ -800,7 +813,7 @@ The saving is the core's: the readout engine (`jtag_pipe_iface` or
 `jtag_burst_read`) is the full wrapper's.  For the smallest JTAG build, set
 `SINGLE_CHAIN_BURST=0, BURST_EN=0` on `_xilinx7` / `_xilinxus` /
 `_polarfire` and connect with `--no-burst`: samples then come back through
-the register window, one scan per sample.  The Gowin wrapper always reads
+the register window, one 32-bit word per sample.  The Gowin wrapper always reads
 that way, as `fcapz_ela_gowin` does.  The wrappers are lint- and
 simulation-checked (`_xilinx7` end to end through its BSCANE2 model, in
 both readout modes, Verilog and VHDL).  `_xilinx7` has also run on hardware:
@@ -836,17 +849,20 @@ single-chain bridge takes about 2,080 cells, and `fcapz_ela_uart` with its
 default parameters (comparator B, burst chain) 2,348, closing at about 27 MHz.
 
 The cost is readback speed.  With no burst chain, samples come back through
-the register window, one link round trip per sample (about 48 bytes on the
-wire against about one for the burst), so a 1024-sample capture should take
-on the order of seconds rather than a fraction of one (not yet measured on
-hardware).  The host picks the window by itself, because the bridge reports
-a single chain.
+the register window.  The serial transport reads each one with two 49-bit
+scans and an IDLE command between them, about 48 bytes on the wire against
+about one for the burst.  On the Forgix board at 1 Mbaud a 1024-sample
+capture takes about 1.07 s from arm to samples, against about 16 ms of
+burst readback for `fcapz_ela_uart`
+([measurements](../examples/forgix/README.md#tiny-ela-build)).  The host
+picks the window by itself, because the bridge reports a single chain.
 
 The tiny core runs the applicable part of the `fcapz_ela` cocotb suite and
 tests of its own.  A differential test runs it next to the equivalent
-`fcapz_ela` build on random stimulus and checks that they match cycle for
-cycle, and another drives the unchanged host through `fcapz_ela_tiny_uart`
-over simulated UART bytes (`python sim/run_cocotb_ela.py --core tiny`).  The VHDL mirror is
+`fcapz_ela` build on random stimulus and checks that their capture state and
+register reads match cycle for cycle, masking the readback bits tiny drops by
+design.  Another drives the host's `Analyzer` and `SerialTapTransport`
+through `fcapz_ela_tiny_uart` over simulated UART bytes (`python sim/run_cocotb_ela.py --core tiny`).  The VHDL mirror is
 `rtl/vhdl/core/fcapz_ela_tiny.vhd`; the UART wrapper is Verilog only, like
 the rest of the UART path.
 
@@ -1018,8 +1034,8 @@ across vendors:
   instance (`DATA_CHAIN`).  For EIO on Intel, instantiate the separate
   [`fcapz_eio_intel`](../rtl/fcapz_eio_intel.v) wrapper (or use the
   `fcapz_debug_multi_intel` hub).
-- `_ecp5` has no external-trigger ports (`trigger_in` / `trigger_out` /
-  `armed_out`).
+- `fcapz_ela_ecp5` has no external-trigger ports (`trigger_in` /
+  `trigger_out` / `armed_out`); `fcapz_ela_tiny_ecp5` has `armed_out`.
 - `_gowin` and `_polarfire` need top-level JTAG pad connections
   (`*_pad_i` / `tdo_pad_o`); Gowin also takes a `clk` input and drives a
   `jtag_activity` output.

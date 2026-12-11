@@ -634,7 +634,9 @@ JTAG sequence; the link has a single host, so nothing can come between them.
 
 > **Bandwidth.** A capture readback is bounded by the sample buffer, not the
 > link: a 15 kB buffer at 1 Mbaud drains in well under a second with burst
-> readback, and in roughly ten times that without it.  Small parts — the usual
+> readback.  Without it (`fcapz_ela_tiny_uart`) every sample costs a
+> register-window read, about 1 ms each: a 1024-sample capture took about
+> 1.07 s on the Forgix board.  Small parts — the usual
 > reason a board has no spare JTAG — are exactly where this matters least.
 
 The two pins need not be a dedicated UART header.  On boards configured by a
