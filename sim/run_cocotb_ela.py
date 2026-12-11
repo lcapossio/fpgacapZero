@@ -201,6 +201,9 @@ TARGETS: tuple[CocotbTarget, ...] = (
     CocotbTarget("full_depth", {"DEPTH": 8}, ("full_depth_capture",)),
     CocotbTarget("startup_arm_boot", {"STARTUP_ARM": 1},
                  ("boot_startup_arm_holds_status4",)),
+    # Alone in its simulation: it needs time 0 without a reset.
+    CocotbTarget("startup_arm_no_reset", {"STARTUP_ARM": 1},
+                 ("boot_capture_without_reset_reads_back",)),
     CocotbTarget("decim_anchor", {"DECIM_EN": 1},
                  ("decimated_trigger_anchor", "early_pretrigger_waits_for_fill")),
     *(
@@ -349,6 +352,8 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_prefill", {"DEPTH": 128}, ("soft_reset_drops_idle_prefill_credit",),
                  top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_no_reset", {"STARTUP_ARM": 1},
+                 ("boot_capture_without_reset_reads_back",), top="fcapz_ela_tiny"),
     CocotbTarget("tiny_full_depth", {"DEPTH": 8}, ("full_depth_capture",),
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_startup_arm_boot", {"STARTUP_ARM": 1},

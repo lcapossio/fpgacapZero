@@ -110,22 +110,22 @@ architecture rtl of fcapz_ela_tiny is
     constant S_ONES   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
 
     -- ---- JTAG-domain registers ---------------------------------------------
-    signal jtag_pretrig_len  : unsigned(LEN_W - 1 downto 0);
-    signal jtag_posttrig_len : unsigned(LEN_W - 1 downto 0);
-    signal jtag_trig_mode    : std_logic_vector(1 downto 0);  -- [0] value_match, [1] edge_detect
-    signal jtag_trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal jtag_pretrig_len  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal jtag_posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal jtag_trig_mode    : std_logic_vector(1 downto 0) := "01";  -- [0] value_match, [1] edge_detect
+    signal jtag_trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
     signal jtag_startup_arm  : std_logic := STARTUP_ARM_SL;
-    signal arm_toggle_jtag   : std_logic;
-    signal reset_toggle_jtag : std_logic;
+    signal arm_toggle_jtag   : std_logic := '0';
+    signal reset_toggle_jtag : std_logic := '0';
 
     -- Snapshot taken by every CTRL write that arms or resets.
-    signal pretrig_len_hold  : unsigned(LEN_W - 1 downto 0);
-    signal posttrig_len_hold : unsigned(LEN_W - 1 downto 0);
-    signal trig_mode_hold    : std_logic_vector(1 downto 0);
-    signal trig_value_hold   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal trig_mask_hold    : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal startup_arm_hold  : std_logic;
+    signal pretrig_len_hold  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal posttrig_len_hold : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal trig_mode_hold    : std_logic_vector(1 downto 0) := "00";
+    signal trig_value_hold   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask_hold    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal startup_arm_hold  : std_logic := STARTUP_ARM_SL;
 
     signal ctrl_cmd_write : std_logic;
 
@@ -137,10 +137,10 @@ architecture rtl of fcapz_ela_tiny is
     signal hs_rst_sample   : std_logic := '0';
 
     -- ---- CDC: ARM / RESET toggles into sample_clk ---------------------------
-    signal arm_toggle_sync1, arm_toggle_sync2   : std_logic;
-    signal arm_toggle_sync3, arm_toggle_sync4   : std_logic;
-    signal reset_toggle_sync1, reset_toggle_sync2 : std_logic;
-    signal reset_toggle_sync3, reset_toggle_sync4, reset_toggle_sync5 : std_logic;
+    signal arm_toggle_sync1, arm_toggle_sync2   : std_logic := '0';
+    signal arm_toggle_sync3, arm_toggle_sync4   : std_logic := '0';
+    signal reset_toggle_sync1, reset_toggle_sync2 : std_logic := '0';
+    signal reset_toggle_sync3, reset_toggle_sync4, reset_toggle_sync5 : std_logic := '0';
     signal startup_arm_pending : std_logic := STARTUP_ARM_SL;
 
     signal arm_pulse         : std_logic;
@@ -150,28 +150,28 @@ architecture rtl of fcapz_ela_tiny is
     signal capture_restart   : std_logic;
 
     -- ---- CDC: ARM / RESET in flight (STATUS[4]) ---------------------------
-    signal arm_ack_sync1, arm_ack_sync2     : std_logic;
-    signal reset_ack_sync1, reset_ack_sync2 : std_logic;
+    signal arm_ack_sync1, arm_ack_sync2     : std_logic := '0';
+    signal reset_ack_sync1, reset_ack_sync2 : std_logic := '0';
     signal startup_pend_sync1 : std_logic := STARTUP_ARM_SL;
     signal startup_pend_sync2 : std_logic := STARTUP_ARM_SL;
     signal ctrl_cmd_busy : std_logic;
 
     -- ---- Settings taken by an arm (see fcapz_ela_tiny.v) --------------------
     signal cfg_stage_en     : std_logic;
-    signal cfg_staged       : std_logic;
+    signal cfg_staged       : std_logic := '0';
     signal arm_pretrig_len  : unsigned(LEN_W - 1 downto 0);
     signal arm_posttrig_len : unsigned(LEN_W - 1 downto 0);
     signal arm_trig_mode    : std_logic_vector(1 downto 0);
 
     -- ---- Settings latched on arm (sample_clk) -------------------------------
-    signal pretrig_len  : unsigned(LEN_W - 1 downto 0);
-    signal posttrig_len : unsigned(LEN_W - 1 downto 0);
-    signal trig_mode    : std_logic_vector(1 downto 0);
-    signal trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal pretrig_len  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal trig_mode    : std_logic_vector(1 downto 0) := "00";
+    signal trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
 
     -- ---- Trigger compare -----------------------------------------------------
-    signal probe_prev  : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal probe_prev  : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal cmp_eq      : std_logic;
     signal cmp_changed : std_logic;
     signal trigger_hit : std_logic;
@@ -181,15 +181,15 @@ architecture rtl of fcapz_ela_tiny is
     signal armed          : std_logic := '0';
     signal triggered      : std_logic := '0';
     signal done           : std_logic := '0';
-    signal overflow       : std_logic;
-    signal wr_ptr         : unsigned(PTR_W - 1 downto 0);
-    signal trig_ptr       : unsigned(PTR_W - 1 downto 0);
-    signal start_ptr      : unsigned(PTR_W - 1 downto 0);
-    signal post_left      : unsigned(LEN_W - 1 downto 0);
-    signal post_left_zero : std_logic;
-    signal post_left_one  : std_logic;
-    signal pre_count      : unsigned(LEN_W - 1 downto 0);
-    signal capture_len    : unsigned(LEN_W - 1 downto 0);
+    signal overflow       : std_logic := '0';
+    signal wr_ptr         : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal trig_ptr       : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal start_ptr      : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal post_left      : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal post_left_zero : std_logic := '1';
+    signal post_left_one  : std_logic := '0';
+    signal pre_count      : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal capture_len    : unsigned(LEN_W - 1 downto 0) := (others => '0');
 
     signal pretrigger_ready   : std_logic;
     signal config_capture_len : unsigned(LEN_W downto 0);
@@ -205,37 +205,37 @@ architecture rtl of fcapz_ela_tiny is
     signal mem_dout_b : std_logic_vector(SAMPLE_W - 1 downto 0);
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
-    signal rb_done_d             : std_logic;
-    signal rb_meta_pending       : std_logic;
-    signal rb_meta_toggle_sample : std_logic;
-    signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic;
-    signal rb_done_sample        : std_logic;
-    signal rb_gen_sample         : std_logic_vector(1 downto 0);
-    signal rb_capture_len_sample : unsigned(LEN_W - 1 downto 0);
-    signal rb_start_ptr_sample   : unsigned(PTR_W - 1 downto 0);
+    signal rb_done_d             : std_logic := '0';
+    signal rb_meta_pending       : std_logic := '0';
+    signal rb_meta_toggle_sample : std_logic := '0';
+    signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
+    signal rb_done_sample        : std_logic := '0';
+    signal rb_gen_sample         : std_logic_vector(1 downto 0) := "00";
+    signal rb_capture_len_sample : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal rb_start_ptr_sample   : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
-    signal rb_meta_toggle_sync1, rb_meta_toggle_sync2 : std_logic;
-    signal rb_meta_toggle_sync3    : std_logic;
-    signal rb_meta_ack_toggle_jtag : std_logic;
-    signal rb_done_jtag            : std_logic;
-    signal rb_capture_len_jtag     : unsigned(LEN_W - 1 downto 0);
-    signal rb_start_ptr_jtag       : unsigned(PTR_W - 1 downto 0);
+    signal rb_meta_toggle_sync1, rb_meta_toggle_sync2 : std_logic := '0';
+    signal rb_meta_toggle_sync3    : std_logic := '0';
+    signal rb_meta_ack_toggle_jtag : std_logic := '0';
+    signal rb_done_jtag            : std_logic := '0';
+    signal rb_capture_len_jtag     : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal rb_start_ptr_jtag       : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
     signal rb_meta_busy  : std_logic;
     signal rb_meta_event : std_logic;
     signal rb_meta_send  : std_logic;
 
-    signal burst_start_r     : std_logic;
-    signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0);
+    signal burst_start_r     : std_logic := '0';
+    signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
     -- ---- DATA window readout (jtag_clk) -------------------------------------
     signal datawin_hit     : std_logic;
     signal datawin_index   : unsigned(13 downto 0);
     signal datawin_oob     : std_logic;
-    signal datawin_reply_q : std_logic;
-    signal datawin_zero_q  : std_logic;
+    signal datawin_reply_q : std_logic := '0';
+    signal datawin_zero_q  : std_logic := '0';
     signal jtag_rdata_mux  : std_logic_vector(31 downto 0);
-    signal jtag_rdata_r    : std_logic_vector(31 downto 0);
+    signal jtag_rdata_r    : std_logic_vector(31 downto 0) := (others => '0');
 
 begin
 

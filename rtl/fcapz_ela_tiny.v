@@ -691,5 +691,76 @@ module fcapz_ela_tiny #(
         end
     end
 
+    // ---- Power-up values ---------------------------------------------------
+    // The reset values, so a build that is never reset (STARTUP_ARM=1, armed
+    // from configuration) starts from them in simulation, as the VHDL core's
+    // signal defaults give.  Synthesis keeps the zero ones, and those set
+    // by parameters (STARTUP_ARM, DEFAULT_TRIG_EXT), which cost nothing.  The
+    // constant ones (masks, trigger mode, post_left_zero) are for
+    // simulation only: an iCE40 flop powers up 0, so a 1 costs an inverter
+    // per bit, and in hardware they only shape settings an ARM or RESET
+    // write replaces.  A flow that drops initial values (Libero) needs a
+    // reset.
+    initial begin
+        arm_toggle_jtag   = 1'b0;
+        reset_toggle_jtag = 1'b0;
+        jtag_pretrig_len  = {LEN_W{1'b0}};
+        jtag_posttrig_len = {LEN_W{1'b0}};
+        jtag_trig_value   = {SAMPLE_W{1'b0}};
+        pretrig_len_hold  = {LEN_W{1'b0}};
+        posttrig_len_hold = {LEN_W{1'b0}};
+        trig_mode_hold    = 2'b00;
+        trig_value_hold   = {SAMPLE_W{1'b0}};
+        trig_mask_hold    = {SAMPLE_W{1'b0}};
+        startup_arm_hold  = (STARTUP_ARM != 0);
+        arm_toggle_sync1   = 1'b0; arm_toggle_sync2   = 1'b0;
+        arm_toggle_sync3   = 1'b0; arm_toggle_sync4   = 1'b0;
+        reset_toggle_sync1 = 1'b0; reset_toggle_sync2 = 1'b0;
+        reset_toggle_sync3 = 1'b0; reset_toggle_sync4 = 1'b0;
+        reset_toggle_sync5 = 1'b0;
+        arm_ack_sync1      = 1'b0; arm_ack_sync2   = 1'b0;
+        reset_ack_sync1    = 1'b0; reset_ack_sync2 = 1'b0;
+    cfg_staged = 1'b0;
+        pretrig_len  = {LEN_W{1'b0}};
+        posttrig_len = {LEN_W{1'b0}};
+        trig_mode    = 2'b00;
+        trig_value   = {SAMPLE_W{1'b0}};
+    probe_prev = {SAMPLE_W{1'b0}};
+        overflow       = 1'b0;
+        wr_ptr         = {PTR_W{1'b0}};
+        trig_ptr       = {PTR_W{1'b0}};
+        start_ptr      = {PTR_W{1'b0}};
+        post_left      = {LEN_W{1'b0}};
+        post_left_one  = 1'b0;
+        pre_count      = {LEN_W{1'b0}};
+        capture_len    = {LEN_W{1'b0}};
+        rb_meta_pending       = 1'b0;
+        rb_meta_toggle_sample = 1'b0;
+        rb_meta_ack_sync1     = 1'b0;
+        rb_meta_ack_sync2     = 1'b0;
+        rb_done_d             = 1'b0;
+        rb_done_sample        = 1'b0;
+        rb_gen_sample         = 2'b00;
+        rb_capture_len_sample = {LEN_W{1'b0}};
+        rb_start_ptr_sample   = {PTR_W{1'b0}};
+        rb_meta_toggle_sync1    = 1'b0;
+        rb_meta_toggle_sync2    = 1'b0;
+        rb_meta_toggle_sync3    = 1'b0;
+        rb_meta_ack_toggle_jtag = 1'b0;
+        rb_done_jtag            = 1'b0;
+        rb_capture_len_jtag     = {LEN_W{1'b0}};
+        rb_start_ptr_jtag       = {PTR_W{1'b0}};
+        burst_start     = 1'b0;
+        burst_start_ptr = {PTR_W{1'b0}};
+        jtag_rdata      = 32'h0;
+        datawin_reply_q = 1'b0;
+        datawin_zero_q  = 1'b0;
+`ifndef SYNTHESIS
+        jtag_trig_mode = 2'b01;
+        jtag_trig_mask = {SAMPLE_W{1'b1}};
+        trig_mask      = {SAMPLE_W{1'b1}};
+        post_left_zero = 1'b1;
+`endif
+    end
 
 endmodule

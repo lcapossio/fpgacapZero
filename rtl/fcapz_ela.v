@@ -535,6 +535,10 @@ module fcapz_ela #(
         end else begin : g_pipe
             reg [SAMPLE_W-1:0] pipe [0:PROBE_PIPE-1];
             genvar pi;
+            integer pipe_init_i;
+            initial
+                for (pipe_init_i = 0; pipe_init_i < PROBE_PIPE; pipe_init_i = pipe_init_i + 1)
+                    pipe[pipe_init_i] = {SAMPLE_W{1'b0}};
             for (pi = 0; pi < PROBE_PIPE; pi = pi + 1) begin : g_stage
                 always @(posedge sample_clk or posedge sample_rst) begin
                     if (sample_rst)
@@ -742,6 +746,7 @@ module fcapz_ela #(
     generate
         if (TIMESTAMP_W > 0) begin : g_ts
             reg [TS_DATA_W-1:0] ts_counter;
+            initial ts_counter = {TS_DATA_W{1'b0}};
 
             assign ts_counter_cur = ts_counter;
 
@@ -1745,6 +1750,7 @@ module fcapz_ela #(
 
         if (HAS_EXT_TRIG && EXT_ALIGN > 0) begin : g_ext_trig_align
             reg  [EXT_ALIGN-1:0] trig_in_dly;
+            initial trig_in_dly = {EXT_ALIGN{1'b0}};
             wire [EXT_ALIGN:0]   trig_in_chain = {trig_in_dly, trig_in_sync2};
             always @(posedge sample_clk or posedge sample_rst) begin
                 if (sample_rst)
@@ -2449,6 +2455,7 @@ module fcapz_ela #(
         if (HAS_CFG_HI) begin : g_cfg_hi
             reg [CFG_HI_W-1:0] cfg_hi_mem [0:CFG_HI_N-1];
             reg [CFG_HI_N-1:0] cfg_hi_set;
+            initial cfg_hi_set = {CFG_HI_N{1'b0}};
             always @(posedge jtag_clk)
                 if (jtag_wr_en && cfg_hi_hit)
                     cfg_hi_mem[cfg_hi_idx] <= jtag_wdata[31:SAMPLE_W];
@@ -2621,5 +2628,252 @@ module fcapz_ela #(
         endcase
     end
 
+    // ---- Power-up values ---------------------------------------------------
+    // The reset values, so a build that is never reset (STARTUP_ARM=1, armed
+    // from configuration) starts from them in simulation, as the VHDL core's
+    // signal defaults give.  Synthesis keeps the zero ones, and those set
+    // by parameters (STARTUP_ARM, DEFAULT_TRIG_EXT), which cost nothing.  The
+    // constant ones (masks, trigger mode, post_left_zero) are for
+    // simulation only: an iCE40 flop powers up 0, so a 1 costs an inverter
+    // per bit, and in hardware they only shape settings an ARM or RESET
+    // write replaces.  A flow that drops initial values (Libero) needs a
+    // reset.
+    integer init_i;
+    initial begin
+        trig_in_sync1 = 1'b0;
+        trig_in_sync2 = 1'b0;
+        sel_flush_active = 1'b0;
+        sel_flush_count  = {SEL_FLUSH_W{1'b0}};
+        simple_hit_a_q = 1'b0;
+        simple_hit_b_q = 1'b0;
+        seq_hit_a_q    = {TRIG_STAGES{1'b0}};
+        seq_hit_b_q    = {TRIG_STAGES{1'b0}};
+        sq_hit_q       = 1'b0;
+        arm_toggle_jtag   = 1'b0;
+        reset_toggle_jtag = 1'b0;
+        jtag_ctrl          = 32'h0;
+        jtag_pretrig_len   = 32'h0;
+        jtag_posttrig_len  = 32'h0;
+        jtag_trig_value    = 32'h0;
+        jtag_sq_mode       = 32'h0;
+        jtag_sq_value      = 32'h0;
+        jtag_sq_mask       = 32'h0;
+        jtag_chan_sel      = 8'h0;
+        jtag_decim         = 24'h0;
+        jtag_seg_sel       = {SEG_IDX_W{1'b0}};
+        jtag_probe_sel     = 8'h0;
+        jtag_rle_ctrl      = 2'b00;
+        jtag_rle_post_clks = {POST_CLK_W{1'b0}};
+        burst_rle          = 1'b0;
+        jtag_trig_holdoff  = 16'h0;
+        jtag_trig_delay    = 16'h0;
+        burst_start        = 1'b0;
+        burst_timestamp    = 1'b0;
+        burst_start_ptr    = {PTR_W{1'b0}};
+        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
+            jtag_seq_cfg[init_i]     = 32'h0;
+            jtag_seq_value_a[init_i] = 32'h0;
+            jtag_seq_value_b[init_i] = 32'h0;
+        end
+        jtag_wide_sel = 8'h0;
+        jtag_data_offset = 32'h0;
+        for (init_i = 0; init_i < WORDS_PER_SAMPLE; init_i = init_i + 1) begin
+            wide_va[init_i] = 32'h0;
+            wide_ma[init_i] = (init_i == 0) ? 32'hFFFF_FFFF : 32'h0;
+        end
+        rb_meta_toggle_sample  = 1'b0;
+        rb_meta_ack_sync1      = 1'b0;
+        rb_meta_ack_sync2      = 1'b0;
+        rb_meta_pending_sample = 1'b0;
+        rb_done_d = 1'b0;
+        rb_seg_count_d = {SEG_IDX_W{1'b0}};
+        rb_done_sample = 1'b0;
+        rb_gen_sample = 2'b00;
+        rb_capture_len_sample = {LEN_W{1'b0}};
+        rb_start_ptr_sample = {PTR_W{1'b0}};
+        stream_flags_d   = 4'd0;
+        rb_stream_w_sample       = 24'd0;
+        rb_stream_r_sample       = 24'd0;
+        rb_stream_session_sample = 8'd0;
+        rb_stream_lost_sample    = 32'd0;
+        rb_stream_flags_sample   = 4'd0;
+        rb_stream_gap_sample     = {NUM_SEGMENTS{1'b0}};
+        for (init_i = 0; init_i < NUM_SEGMENTS; init_i = init_i + 1) begin
+            rb_seg_start_ptr_sample[init_i] = {PTR_W{1'b0}};
+            rb_seg_len_sample[init_i]       = {LEN_W{1'b0}};
+        end
+        rb_meta_toggle_sync1 = 1'b0;
+        rb_meta_toggle_sync2 = 1'b0;
+        rb_meta_toggle_sync3 = 1'b0;
+        rb_meta_ack_toggle_jtag = 1'b0;
+        rb_capture_len_jtag = {LEN_W{1'b0}};
+        rb_start_ptr_jtag = {PTR_W{1'b0}};
+        rb_done_jtag = 1'b0;
+        rb_stream_w_jtag       = 24'd0;
+        rb_stream_r_jtag       = 24'd0;
+        rb_stream_session_jtag = 8'd0;
+        rb_stream_lost_jtag    = 32'd0;
+        rb_stream_flags_jtag   = 4'd0;
+        rb_stream_gap_jtag     = {NUM_SEGMENTS{1'b0}};
+        rb_stream_cur_jtag     = 1'b0;
+        for (init_i = 0; init_i < NUM_SEGMENTS; init_i = init_i + 1) begin
+            rb_seg_start_ptr_jtag[init_i] = {PTR_W{1'b0}};
+            rb_seg_len_jtag[init_i]       = {LEN_W{1'b0}};
+        end
+        arm_toggle_sync1   = 1'b0; arm_toggle_sync2   = 1'b0;
+        arm_toggle_sync3   = 1'b0; arm_toggle_sync4   = 1'b0;
+        reset_toggle_sync1 = 1'b0; reset_toggle_sync2 = 1'b0;
+        reset_toggle_sync3 = 1'b0; reset_toggle_sync4 = 1'b0;
+        reset_toggle_sync5 = 1'b0;
+        arm_ack_sync1   = 1'b0; arm_ack_sync2   = 1'b0;
+        reset_ack_sync1 = 1'b0; reset_ack_sync2 = 1'b0;
+        pretrig_len_hold  = 0;
+        posttrig_len_hold = 0;
+        trig_mode_hold    = 0;
+        trig_value_hold   = 0;
+        trig_mask_hold    = 0;
+        chan_sel_hold     = 0;
+        probe_sel_hold   = 0;
+        decim_hold       = 0;
+        trig_ext_hold    = DEFAULT_TRIG_EXT_MODE;
+        startup_arm_hold = (STARTUP_ARM != 0);
+        trig_holdoff_hold = 0;
+        trig_delay_hold  = 0;
+        rle_en_hold      = 0;
+        rle_post_clks_hold = 0;
+        sq_mode_hold     = 0;
+        sq_value_hold    = 0;
+        sq_mask_hold     = 0;
+        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
+            seq_cfg_hold[init_i]     = 32'h0;
+            seq_value_a_hold[init_i] = {SAMPLE_W{1'b0}};
+            seq_mask_a_hold[init_i]  = {SAMPLE_W{1'b0}};
+            seq_value_b_hold[init_i] = {SAMPLE_W{1'b0}};
+            seq_mask_b_hold[init_i]  = {SAMPLE_W{1'b0}};
+        end
+        pretrig_len_stage  = 0;
+        posttrig_len_stage = 0;
+        trig_mode_stage    = 0;
+        chan_sel_stage     = 0;
+        probe_sel_stage   = 0;
+        decim_stage       = 0;
+        trig_ext_stage = DEFAULT_TRIG_EXT_MODE;
+        startup_arm_stage = (STARTUP_ARM != 0);
+        trig_holdoff_stage = 0;
+        trig_delay_stage  = 0;
+        rle_en_stage      = 0;
+        rle_post_clks_stage = 0;
+        sq_mode_stage     = 0;
+        jtag_rel_req       = 1'b0;
+        jtag_rel_ack_sync1 = 1'b0;
+        jtag_rel_ack_sync2 = 1'b0;
+        jtag_stream_ctrl   = 6'h0;
+        stream_cfg_hold    = 2'b00;
+        jtag_rel_payload   = 32'h0;
+        rel_req_sync1  = 1'b0;
+        rel_req_sync2  = 1'b0;
+        rel_req_sync3  = 1'b0;
+        rel_ack_sample = 1'b0;
+        stream_cfg_stage = 2'b00;
+        stream_r         = 24'd0;
+        stream_w_d1      = 24'd0;
+        stream_w_pub     = 24'd0;
+        stream_session   = 8'd0;
+        stream_lost      = 32'd0;
+        stream_rel_err   = 1'b0;
+        stream_ev_q      = 1'b0;
+        pretrig_len      = 0;
+        posttrig_len     = 0;
+        trig_cmp_mode_a  = 4'd0;  // EQ
+        trig_cmp_mode_b  = 4'd0;
+        trig_combine     = 2'd0;  // A only
+        trig_value       = {SAMPLE_W{1'b0}};
+        trig_value_b     = {SAMPLE_W{1'b0}};
+        sq_enable        = 1'b0;
+        sq_cmp_mode      = 4'd0;
+        sq_value         = {SAMPLE_W{1'b0}};
+        sq_mask          = {SAMPLE_W{1'b0}};
+        rle_active       = 1'b0;
+        rle_post_clks    = {POST_CLK_W{1'b0}};
+        post_clk_en      = 1'b0;
+        post_clk_one     = 1'b0;
+        chan_sel         = 8'h0;
+        probe_sel        = 8'h0;
+        decim_ratio      = 24'h0;
+        ext_trig_mode    = DEFAULT_TRIG_EXT_MODE;
+        trig_delay       = 16'h0;
+        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
+            seq_mode_a[init_i]       = 4'd0;
+            seq_mode_b[init_i]       = 4'd0;
+            seq_combine[init_i]      = 2'd0;
+            seq_value_a[init_i]      = {SAMPLE_W{1'b0}};
+            seq_value_b[init_i]      = {SAMPLE_W{1'b0}};
+            seq_count_target[init_i] = 16'h0;
+            seq_next_state[init_i]   = {SEQ_STATE_W{1'b0}};
+            seq_is_final[init_i]     = 1'b0;
+        end
+    probe_prev = {SAMPLE_W{1'b0}};
+        decim_count = 24'h0;
+        mem_we_a_q     = 1'b0;
+        mem_wr_addr_q  = {PTR_W{1'b0}};
+        mem_wr_data_q  = {SAMPLE_W{1'b0}};
+        mem_wr_ts_q    = {TS_DATA_W{1'b0}};
+        rle_open       = 1'b0;
+        rle_value      = {SAMPLE_W{1'b0}};
+        rle_count      = {RLE_DATA_W{1'b0}};
+        rle_addr       = {PTR_W{1'b0}};
+        rle_we_q       = 1'b0;
+        rle_wr_addr_q  = {PTR_W{1'b0}};
+        rle_wr_count_q = {RLE_DATA_W{1'b0}};
+        overflow    = 1'b0;
+        wr_ptr      = {PTR_W{1'b0}};
+        trig_ptr    = {PTR_W{1'b0}};
+        start_ptr   = {PTR_W{1'b0}};
+        post_left   = {LEN_W{1'b0}};
+        post_left_one  = 1'b0;
+        pre_count   = {LEN_W{1'b0}};
+        capture_len = {LEN_W{1'b0}};
+        seq_state   = {SEQ_STATE_W{1'b0}};
+        seq_counter = 16'h0;
+        trig_holdoff       = 16'h0;
+        trig_holdoff_active = 1'b0;
+        trig_holdoff_count  = 16'h0;
+        trig_delay_pending = 1'b0;
+        trig_delay_count   = 16'h0;
+        cur_segment = {SEG_IDX_W{1'b0}};
+        seg_count   = {SEG_IDX_W{1'b0}};
+        all_seg_done = 1'b0;
+        segment_wrapped = 1'b0;
+        stream_on       = 1'b0;
+        stream_raw      = 1'b0;
+        stream_w        = 24'd0;
+        stream_bank_gap = 1'b0;
+        stream_seg_gap  = {NUM_SEGMENTS{1'b0}};
+        post_clk_left = {POST_CLK_W{1'b0}};
+        post_clk_last = 1'b0;
+        for (init_i = 0; init_i < NUM_SEGMENTS; init_i = init_i + 1) begin
+            seg_start_ptr[init_i] = {PTR_W{1'b0}};
+            seg_len[init_i]       = {LEN_W{1'b0}};
+        end
+        jtag_rdata       = 32'h0;
+        datawin_reply_q  = 1'b0;
+        datawin_oob_q    = 1'b0;
+        datawin_is_ts_q  = 1'b0;
+        datawin_chunk_q  = 32'h0;
+`ifndef SYNTHESIS
+        jtag_trig_mode  = 32'h1;
+        jtag_trig_mask  = 32'hFFFF_FFFF;
+        jtag_seq_cfg[0] = 32'h0000_1000;
+        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
+            jtag_seq_mask_a[init_i] = 32'hFFFF_FFFF;
+            jtag_seq_mask_b[init_i] = 32'hFFFF_FFFF;
+            seq_mask_a[init_i]      = NARROW_MASK_ONES;
+            seq_mask_b[init_i]      = NARROW_MASK_ONES;
+        end
+        trig_mask      = TRIG_MASK_ONES;
+        trig_mask_b    = NARROW_MASK_ONES;
+        post_left_zero = 1'b1;
+`endif
+    end
 
 endmodule

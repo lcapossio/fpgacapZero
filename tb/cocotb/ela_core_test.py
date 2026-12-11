@@ -3148,6 +3148,32 @@ async def ctrl_arm_and_reset_together_resets_then_arms(dut):
         assert not status & 0x6, f"CTRL=3: 0x{status:x}"
 
 
+@cocotb.test()
+async def boot_capture_without_reset_reads_back(dut):
+    """STARTUP_ARM=1 with no reset pulse at all: the boot capture runs from
+    the configuration-time values and reads back without X (BUG-338)."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    dut.probe_in.value = 0x5A
+    dut.trigger_in.value = 0
+    dut.jtag_wr_en.value = 0
+    dut.jtag_rd_en.value = 0
+    dut.jtag_addr.value = 0
+    dut.jtag_wdata.value = 0
+    if hasattr(dut, "burst_rd_active"):
+        dut.burst_rd_active.value = 0
+    dut.burst_rd_addr.value = 0
+    cocotb.start_soon(Clock(dut.sample_clk, 10, unit="ns").start())
+    cocotb.start_soon(Clock(dut.jtag_clk, 14, unit="ns").start())
+    ela = ElaDriver(dut)
+    status = await ela.wait_done()
+    assert not status & 0x10, f"boot capture: 0x{status:x}"
+    assert await ela.read(ADDR_CAPTURE_LEN) == 1
+    assert await ela.read(ADDR_DATA_BASE) & 0xFF == 0x5A
+
+
 # -- fcapz_ela_tiny -----------------------------------------------------------
 # Run by `run_cocotb_ela.py --core tiny`, which also runs the shared tests
 # above that the tiny core must pass unchanged.  The tiny core's own contract:
