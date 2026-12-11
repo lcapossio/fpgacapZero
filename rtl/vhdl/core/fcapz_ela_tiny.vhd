@@ -129,6 +129,13 @@ architecture rtl of fcapz_ela_tiny is
 
     signal ctrl_cmd_write : std_logic;
 
+    -- Handshake reset (see fcapz_ela_tiny.v).
+    signal hs_arst         : std_logic;
+    signal hs_rst_jtag_q   : std_logic := '0';
+    signal hs_rst_jtag     : std_logic := '0';
+    signal hs_rst_sample_q : std_logic := '0';
+    signal hs_rst_sample   : std_logic := '0';
+
     -- ---- CDC: ARM / RESET toggles into sample_clk ---------------------------
     signal arm_toggle_sync1, arm_toggle_sync2   : std_logic;
     signal arm_toggle_sync3, arm_toggle_sync4   : std_logic;
@@ -216,6 +223,7 @@ architecture rtl of fcapz_ela_tiny is
 
     signal rb_meta_busy  : std_logic;
     signal rb_meta_event : std_logic;
+    signal rb_meta_send  : std_logic;
 
     signal burst_start_r     : std_logic;
     signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0);
@@ -243,6 +251,54 @@ begin
                                and (jtag_wdata(0) = '1' or jtag_wdata(1) = '1')
                       else '0';
 
+    -- ---- Handshake reset ---------------------------------------------------
+    -- As in fcapz_ela: a reset of either domain resets the handshake state of
+    -- both (the ARM / RESET toggles and acknowledgements, the readback
+    -- snapshot), so neither side's toggle level survives as a phantom edge.
+    hs_arst <= jtag_rst or sample_rst;
+
+    p_hs_rst_jtag : process (jtag_clk, hs_arst)
+    begin
+        if hs_arst = '1' then
+            hs_rst_jtag_q <= '1';
+            hs_rst_jtag   <= '1';
+        elsif rising_edge(jtag_clk) then
+            hs_rst_jtag_q <= '0';
+            hs_rst_jtag   <= hs_rst_jtag_q;
+        end if;
+    end process;
+
+    p_hs_rst_sample : process (sample_clk, hs_arst)
+    begin
+        if hs_arst = '1' then
+            hs_rst_sample_q <= '1';
+            hs_rst_sample   <= '1';
+        elsif rising_edge(sample_clk) then
+            hs_rst_sample_q <= '0';
+            hs_rst_sample   <= hs_rst_sample_q;
+        end if;
+    end process;
+
+    -- CTRL=3 is RESET then ARM, sent as one RESET whose startup arm the
+    -- snapshot forces (startup_arm_hold): two toggles would cross in either
+    -- order.
+    p_ctrl_toggle : process (jtag_clk, hs_rst_jtag)
+    begin
+        if hs_rst_jtag = '1' then
+            arm_toggle_jtag   <= '0';
+            reset_toggle_jtag <= '0';
+        elsif rising_edge(jtag_clk) then
+            if jtag_wr_en = '1' and to_integer(unsigned(jtag_addr)) = ADDR_CTRL then
+                if jtag_wdata(0) = '1' and jtag_wdata(1) = '0' then
+                    arm_toggle_jtag <= not arm_toggle_jtag;
+                end if;
+                if jtag_wdata(1) = '1' then
+                    reset_toggle_jtag <= not reset_toggle_jtag;
+                end if;
+            end if;
+        end if;
+    end process;
+
     p_jtag_regs : process (jtag_clk, jtag_rst)
     begin
         if jtag_rst = '1' then
@@ -252,18 +308,9 @@ begin
             jtag_trig_value   <= (others => '0');
             jtag_trig_mask    <= (others => '1');
             jtag_startup_arm  <= STARTUP_ARM_SL;
-            arm_toggle_jtag   <= '0';
-            reset_toggle_jtag <= '0';
         elsif rising_edge(jtag_clk) then
             if jtag_wr_en = '1' then
                 case to_integer(unsigned(jtag_addr)) is
-                    when ADDR_CTRL =>
-                        if jtag_wdata(0) = '1' then
-                            arm_toggle_jtag <= not arm_toggle_jtag;
-                        end if;
-                        if jtag_wdata(1) = '1' then
-                            reset_toggle_jtag <= not reset_toggle_jtag;
-                        end if;
                     when ADDR_PRETRIG =>
                         jtag_pretrig_len  <= unsigned(jtag_wdata(LEN_W - 1 downto 0));
                     when ADDR_POSTTRIG =>
@@ -301,7 +348,7 @@ begin
                 trig_mode_hold    <= jtag_trig_mode;
                 trig_value_hold   <= jtag_trig_value;
                 trig_mask_hold    <= jtag_trig_mask;
-                startup_arm_hold  <= jtag_startup_arm;
+                startup_arm_hold  <= jtag_startup_arm or (jtag_wdata(0) and jtag_wdata(1));
             end if;
         end if;
     end process;
@@ -313,9 +360,9 @@ begin
     reset_pulse       <= reset_toggle_sync3 xor reset_toggle_sync4;
     capture_restart   <= any_arm_pulse or reset_pulse;
 
-    p_cmd_sync : process (sample_clk, sample_rst)
+    p_cmd_sync : process (sample_clk, hs_rst_sample)
     begin
-        if sample_rst = '1' then
+        if hs_rst_sample = '1' then
             arm_toggle_sync1    <= '0';
             arm_toggle_sync2    <= '0';
             arm_toggle_sync3    <= '0';
@@ -325,7 +372,6 @@ begin
             reset_toggle_sync3  <= '0';
             reset_toggle_sync4  <= '0';
             reset_toggle_sync5  <= '0';
-            startup_arm_pending <= STARTUP_ARM_SL;
         elsif rising_edge(sample_clk) then
             arm_toggle_sync1   <= arm_toggle_jtag;
             arm_toggle_sync2   <= arm_toggle_sync1;
@@ -336,6 +382,14 @@ begin
             reset_toggle_sync3 <= reset_toggle_sync2;
             reset_toggle_sync4 <= reset_toggle_sync3;
             reset_toggle_sync5 <= reset_toggle_sync4;
+        end if;
+    end process;
+
+    p_startup_pending : process (sample_clk, sample_rst)
+    begin
+        if sample_rst = '1' then
+            startup_arm_pending <= STARTUP_ARM_SL;
+        elsif rising_edge(sample_clk) then
             -- A soft reset re-arms on the next clock if STARTUP_ARM is set.
             if reset_pulse = '1' then
                 startup_arm_pending <= startup_arm_hold;
@@ -346,9 +400,9 @@ begin
     end process;
 
     -- ---- CDC: ARM / RESET in flight (STATUS[4]) ---------------------------
-    p_ack_sync : process (jtag_clk, jtag_rst)
+    p_ack_sync : process (jtag_clk, hs_rst_jtag)
     begin
-        if jtag_rst = '1' then
+        if hs_rst_jtag = '1' then
             arm_ack_sync1      <= '0';
             arm_ack_sync2      <= '0';
             reset_ack_sync1    <= '0';
@@ -502,7 +556,9 @@ begin
                 if mem_we_a = '1' then
                     wr_ptr <= wr_ptr + 1;
                 end if;
-                if pretrigger_ready = '0' then
+                -- pre_count counts the whole ring, so the next arm finds
+                -- the history whatever its pre-trigger length.
+                if pre_count /= to_unsigned(DEPTH, LEN_W) then
                     pre_count <= pre_count + 1;
                 end if;
             end if;
@@ -566,39 +622,51 @@ begin
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
     rb_meta_event <= done and not rb_done_d;
 
-    p_rb_sample : process (sample_clk, sample_rst)
+    rb_meta_send  <= '1' when rb_meta_busy = '0' and (rb_meta_pending = '1' or rb_meta_event = '1')
+                     else '0';
+
+    p_rb_hs : process (sample_clk, hs_rst_sample)
     begin
-        if sample_rst = '1' then
-            rb_done_d             <= '0';
+        if hs_rst_sample = '1' then
             rb_meta_pending       <= '0';
             rb_meta_toggle_sample <= '0';
             rb_meta_ack_sync1     <= '0';
             rb_meta_ack_sync2     <= '0';
-            rb_done_sample        <= '0';
-            rb_gen_sample         <= "00";
-            rb_capture_len_sample <= (others => '0');
-            rb_start_ptr_sample   <= (others => '0');
         elsif rising_edge(sample_clk) then
-            rb_done_d         <= done;
             rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
             rb_meta_ack_sync2 <= rb_meta_ack_sync1;
             if rb_meta_event = '1' then
                 rb_meta_pending <= '1';
             end if;
-            if rb_meta_busy = '0' and (rb_meta_pending = '1' or rb_meta_event = '1') then
-                rb_done_sample        <= done;
-                rb_gen_sample         <= arm_toggle_sync4 & reset_toggle_sync4;
-                rb_capture_len_sample <= capture_len;
-                rb_start_ptr_sample   <= start_ptr;
+            if rb_meta_send = '1' then
                 rb_meta_toggle_sample <= not rb_meta_toggle_sample;
                 rb_meta_pending       <= '0';
             end if;
         end if;
     end process;
 
-    p_rb_jtag : process (jtag_clk, jtag_rst)
+    p_rb_sample : process (sample_clk, sample_rst)
     begin
-        if jtag_rst = '1' then
+        if sample_rst = '1' then
+            rb_done_d             <= '0';
+            rb_done_sample        <= '0';
+            rb_gen_sample         <= "00";
+            rb_capture_len_sample <= (others => '0');
+            rb_start_ptr_sample   <= (others => '0');
+        elsif rising_edge(sample_clk) then
+            rb_done_d <= done;
+            if rb_meta_send = '1' then
+                rb_done_sample        <= done;
+                rb_gen_sample         <= arm_toggle_sync4 & reset_toggle_sync4;
+                rb_capture_len_sample <= capture_len;
+                rb_start_ptr_sample   <= start_ptr;
+            end if;
+        end if;
+    end process;
+
+    p_rb_jtag : process (jtag_clk, hs_rst_jtag)
+    begin
+        if hs_rst_jtag = '1' then
             rb_meta_toggle_sync1    <= '0';
             rb_meta_toggle_sync2    <= '0';
             rb_meta_toggle_sync3    <= '0';

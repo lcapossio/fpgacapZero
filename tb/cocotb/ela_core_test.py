@@ -294,6 +294,9 @@ async def _stream_event_monitor(dut) -> None:
     while True:
         await RisingEdge(dut.sample_clk)
         await ReadOnly()
+        if int(dut.sample_rst.value):
+            prev = None  # a reset changes the registers without an event
+            continue
         cur = tuple(int(r.value) for r in regs)
         if prev is not None:
             want = int(cur != prev)
@@ -1666,10 +1669,11 @@ async def rolling_prehistory_and_rearm(dut):
     assert await ela.read(ADDR_STATUS) & 0x4
     first = await ela.read_samples(10)
     assert first[0] & 0xFF == 24
-    # The pulse spans probe values 27..29; the pre-trigger window has only
-    # filled by 29, the last of them, so that is the marked sample.
-    assert first[8] & 0xFF == 29
-    assert first[9] & 0xFF == 30
+    # The pulse spans probe values 27..29.  The idle history already holds
+    # the pre-trigger window when the arm lands (BUG-336), so the first of
+    # them is the marked sample; the probe sits at 24 while the arm crosses.
+    assert first[8] & 0xFF == 27
+    assert first[9] & 0xFF == 28
     FUNCTIONAL_COVERAGE.hit("rolling_prehistory")
 
     ela.dut.probe_in.value = 80
@@ -2957,6 +2961,191 @@ async def stream_off_keeps_segments_terminal(dut):
     assert await ela.wait_done(400) & 0x4
     counter.cancel()
     assert await ela.read(ADDR_STREAM_STATUS) & 0x2 == 0
+
+
+# -- Resets of one clock domain (BUG-336) -------------------------------------
+# A reset of sample_rst alone, or of jtag_rst alone, must leave the two
+# domains agreeing on the commands and snapshots in flight: no replayed ARM,
+# RESET or stream release, and no DONE left over from before the reset.  The
+# parity of earlier commands decides whether a stale toggle looks like an
+# edge, so each case runs with an odd and an even count.
+
+
+async def _cmd_settle(ela: ElaDriver, what: str = "STATUS[4]") -> int:
+    for _ in range(200):
+        status = await ela.read(ADDR_STATUS)
+        if not status & 0x10:
+            return status
+    raise AssertionError(f"{what} did not clear")
+
+
+async def _pulse_sample_rst(ela: ElaDriver) -> None:
+    await RisingEdge(ela.dut.sample_clk)
+    ela.dut.sample_rst.value = 1
+    await ela.wait_sample(3)
+    ela.dut.sample_rst.value = 0
+
+
+async def _pulse_jtag_rst(ela: ElaDriver) -> None:
+    await RisingEdge(ela.dut.jtag_clk)
+    ela.dut.jtag_rst.value = 1
+    await ela.wait_jtag(3)
+    ela.dut.jtag_rst.value = 0
+
+
+async def _count_arms(dut, counts: list[int]) -> None:
+    prev = 0
+    while True:
+        await RisingEdge(dut.sample_clk)
+        await ReadOnly()
+        cur = int(dut.armed_out.value)
+        if cur and not prev:
+            counts[0] += 1
+        prev = cur
+
+
+async def _configure_never_fires(ela: ElaDriver) -> None:
+    # Change detection with mask 0 never fires: an armed core stays armed.
+    await ela.write(ADDR_PRETRIG, 0)
+    await ela.write(ADDR_POSTTRIG, 2)
+    await ela.write(ADDR_TRIG_MODE, 2)
+    await ela.write(ADDR_TRIG_MASK, 0)
+
+
+@cocotb.test()
+async def sample_reset_alone_does_not_replay_an_arm(dut):
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut)
+    dut.probe_in.value = 0
+    await _configure_never_fires(ela)
+    arms = [0]
+    cocotb.start_soon(_count_arms(dut, arms))
+    for total in (1, 2, 3):  # the arm toggle is odd, even, odd
+        await ela.write(ADDR_CTRL, 0x1)
+        await _cmd_settle(ela)
+        assert arms[0] == 1, f"ARM {total}: {arms[0]} arms seen"
+        arms[0] = 0
+        await _pulse_sample_rst(ela)
+        await ela.wait_sample(30)
+        status = await _cmd_settle(ela, "STATUS[4] after the sample reset")
+        assert arms[0] == 0, f"after {total} ARMs a sample reset replayed an arm"
+        assert not status & 0x1, f"armed after a sample reset: 0x{status:x}"
+
+
+@cocotb.test()
+async def jtag_reset_alone_does_not_replay_an_arm(dut):
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut)
+    dut.probe_in.value = 0
+    arms = [0]
+    cocotb.start_soon(_count_arms(dut, arms))
+    for total in (1, 2, 3):
+        await _configure_never_fires(ela)
+        await ela.write(ADDR_CTRL, 0x1)
+        await _cmd_settle(ela)
+        # Two RESETs: idle again, the reset toggle back where it was.
+        for _ in range(2):
+            await ela.write(ADDR_CTRL, 0x2)
+            await _cmd_settle(ela)
+        assert arms[0] == 1, f"ARM {total}: {arms[0]} arms seen"
+        arms[0] = 0
+        await _pulse_jtag_rst(ela)
+        await ela.wait_sample(30)
+        await _cmd_settle(ela, "STATUS[4] after the JTAG reset")
+        assert arms[0] == 0, f"after {total} ARMs a JTAG reset replayed an arm"
+
+
+@cocotb.test()
+async def sample_reset_alone_clears_done(dut):
+    """DONE and CAPTURE_LEN describe the buffer; a sample-side reset starts
+    the buffer over, so neither may survive it, whatever the number of
+    snapshots that crossed before."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut)
+    for captures in (1, 2, 3):
+        await ela.configure_value_capture(pre=0, post=2, value=0, mask=0)
+        for _ in range(captures):
+            await ela.write(ADDR_CTRL, 0x1)
+            await _cmd_settle(ela)
+            await ela.wait_done()
+        await _pulse_sample_rst(ela)
+        await ela.wait_sample(30)
+        status = await _cmd_settle(ela, "STATUS[4] after the sample reset")
+        assert not status & 0x4, (
+            f"DONE still set after a sample reset ({captures} captures): 0x{status:x}"
+        )
+        assert await ela.read(ADDR_CAPTURE_LEN) == 0
+
+
+@cocotb.test()
+async def sample_reset_alone_does_not_replay_a_release(dut):
+    if NUM_SEGMENTS < 2:
+        return
+    ela = await setup(dut)
+    stream = StreamHost(ela)
+    await stream.start(raw=False)
+    session = (await stream.status() >> 8) & 0xFF
+    await stream.release(session, 0)  # the release toggle is now odd
+    await _pulse_sample_rst(ela)
+    strobes = 0
+    for _ in range(30):
+        await RisingEdge(dut.sample_clk)
+        await ReadOnly()
+        if int(dut.rel_req_sync2.value) != int(dut.rel_req_sync3.value):
+            strobes += 1
+    assert strobes == 0, "a sample reset replayed a stream release"
+
+
+@cocotb.test()
+async def first_arm_uses_the_idle_history(dut):
+    """The ring fills from reset, so the first ARM's trigger needs no fresh
+    pre-trigger samples: it lands where it lands after a soft reset, whose
+    idle prefill had a pre-trigger length to count to."""
+    ela = await setup(dut)
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    pre = 6
+
+    async def arm_offset() -> int:
+        await ela.configure_value_capture(pre=pre, post=1, value=0, mask=0)
+        counter = cocotb.start_soon(free_running_counter(dut))
+        await ela.wait_sample(DEPTH + 10)  # idle history
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_armed()
+        armed_at = int(dut.probe_in.value)
+        assert await ela.wait_done() & 0x4
+        counter.cancel()
+        window = [s & 0xFF for s in await ela.read_samples(pre + 2)]
+        assert counter_steps(window) == [1] * (pre + 1), window
+        return ((window[pre] - armed_at + 128) & 0xFF) - 128
+
+    first = await arm_offset()
+    await ela.write(ADDR_CTRL, 0x2)  # idle again, pretrig_len now latched
+    await _cmd_settle(ela)
+    after_soft_reset = await arm_offset()
+    assert first == after_soft_reset, (
+        f"first arm waited for pre-trigger samples: offset {first}, "
+        f"{after_soft_reset} after a soft reset"
+    )
+
+
+@cocotb.test()
+async def ctrl_arm_and_reset_together_resets_then_arms(dut):
+    """CTRL=3 is RESET followed by ARM, whatever order the two crossings
+    would arrive in, and STATUS[4] covers both."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut, sample_period_ns=60)
+    dut.probe_in.value = 0
+    await _configure_never_fires(ela)
+    for _ in range(3):
+        await ela.write(ADDR_CTRL, 0x3)
+        status = await _cmd_settle(ela)
+        assert status & 0x1, f"CTRL=3 left the core idle: 0x{status:x}"
+        assert not status & 0x6, f"CTRL=3: 0x{status:x}"
 
 
 # -- fcapz_ela_tiny -----------------------------------------------------------

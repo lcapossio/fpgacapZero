@@ -92,6 +92,16 @@ RLE_TESTS = (
     "arm_takes_the_settings_written_before_it",
 )
 
+# Resets of one clock domain alone, and the first arm after a reset
+# (BUG-336); run on both cores.
+RESET_DOMAIN_TESTS = (
+    "sample_reset_alone_does_not_replay_an_arm",
+    "jtag_reset_alone_does_not_replay_an_arm",
+    "sample_reset_alone_clears_done",
+    "first_arm_uses_the_idle_history",
+    "ctrl_arm_and_reset_together_resets_then_arms",
+)
+
 TARGETS: tuple[CocotbTarget, ...] = (
     CocotbTarget(
         "base",
@@ -124,6 +134,7 @@ TARGETS: tuple[CocotbTarget, ...] = (
             "startup_arm_written_just_before_reset_rearms",
             "rearm_mid_capture_restarts_cleanly",
             "capture_gen_counts_restarts",
+            *RESET_DOMAIN_TESTS,
         ),
     ),
     CocotbTarget("timestamp32", {"DECIM_EN": 1, "TIMESTAMP_W": 32},
@@ -135,7 +146,8 @@ TARGETS: tuple[CocotbTarget, ...] = (
                   "segment_restart_keeps_the_first_sample",
                   "rearm_mid_capture_restarts_cleanly",
                   "capture_gen_counts_restarts",
-                  "soft_reset_clears_segment_metadata")),
+                  "soft_reset_clears_segment_metadata",
+                  "sample_reset_alone_does_not_replay_a_release")),
     *(
         CocotbTarget(name, params,
                      ("stream_caps_and_registers", "stream_raw_blocks_are_gapless",
@@ -318,6 +330,7 @@ TINY_SHARED_TESTS = (
     "arm_takes_the_settings_written_before_it",
     "startup_arm_written_just_before_reset_rearms",
     "rearm_mid_capture_restarts_cleanly",
+    *RESET_DOMAIN_TESTS,
 )
 TINY_OWN_TESTS = (
     "tiny_identity_and_caps",

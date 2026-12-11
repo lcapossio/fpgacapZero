@@ -444,6 +444,12 @@ architecture rtl of fcapz_ela is
 
     signal arm_toggle_jtag   : std_logic := '0';
     signal reset_toggle_jtag : std_logic := '0';
+    -- Handshake reset; see rtl/fcapz_ela.v.
+    signal hs_arst           : std_logic;
+    signal hs_rst_jtag_q     : std_logic := '0';
+    signal hs_rst_jtag       : std_logic := '0';
+    signal hs_rst_sample_q   : std_logic := '0';
+    signal hs_rst_sample     : std_logic := '0';
     -- sync1 -> sync2 synchronize the toggles.  A toggle reaching sync2 stages
     -- the settings (cfg_stage_en); sync3 xor sync4 then pulses with them in
     -- place.
@@ -547,6 +553,8 @@ architecture rtl of fcapz_ela is
     signal rle_en_stage      : std_logic := '0';
     signal rle_active_next   : std_logic := '0';
     signal arm_rle_change    : std_logic := '0';
+    signal arm_decim_change  : std_logic := '0';
+    signal arm_sq_change     : std_logic := '0';
     signal rle_active        : std_logic := '0';  -- latched on arm
     signal rle_open          : std_logic := '0';  -- the newest entry can still be extended
     signal rle_value         : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
@@ -648,6 +656,7 @@ architecture rtl of fcapz_ela is
     signal rb_done_jtag           : std_logic := '0';
     signal rb_meta_sample_busy    : std_logic := '0';
     signal rb_meta_event_sample   : std_logic := '0';
+    signal rb_meta_send           : std_logic := '0';
 
     -- Continuous capture: segment ring (see rtl/fcapz_ela.v).  stream_w
     -- counts completed segments and stream_r the segments the host has
@@ -678,6 +687,7 @@ architecture rtl of fcapz_ela is
     -- the acknowledgement is back.
     signal jtag_rel_payload       : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_rel_req           : std_logic := '0';
+    signal rel_write              : std_logic := '0';
     signal jtag_rel_ack_sync1     : std_logic := '0';
     signal jtag_rel_ack_sync2     : std_logic := '0';
     signal rel_req_sync1          : std_logic := '0';
@@ -942,8 +952,20 @@ begin
     rle_active_next <= '1' when HAS_RLE and rle_en_stage = '1' and decim_stage = 0 and
                                 sq_mode_on = '0' else '0';
     arm_rle_change <= '1' when HAS_RLE and rle_active_next /= rle_active else '0';
+    -- The history holds samples stored at the running cadence (every clock
+    -- while idle, the latched ratio while armed) and under the latched
+    -- storage qualifier; see rtl/fcapz_ela.v.
+    arm_decim_change <= '1' when DECIM_EN /= 0 and
+                                 ((armed = '1' and decim_stage /= decim_ratio) or
+                                  (armed = '0' and decim_stage /= 0)) else '0';
+    arm_sq_change <= '1' when STOR_QUAL /= 0 and
+                              (sq_mode_on /= sq_enable or
+                               (sq_mode_on = '1' and
+                                (std_logic_vector(unsigned(sq_mode_stage(3 downto 0)) - 1) /= sq_cmp_mode or
+                                 sq_value_hold /= sq_value or sq_mask_hold /= sq_mask))) else '0';
     -- Arms after which the rolling pre-arm history cannot be trusted.
-    arm_voids_history <= arm_sel_change or arm_sq_bubble or arm_rle_change;
+    arm_voids_history <= arm_sel_change or arm_sq_bubble or arm_rle_change or
+                         arm_decim_change or arm_sq_change;
     -- An arm or soft reset restarts the capture on this edge.
     capture_restart <= arm_sync_pulse or startup_arm_pending or
                        reset_sync_pulse;
@@ -1343,9 +1365,54 @@ begin
     -- sync4.  A host
     -- waits for it to clear before the next ARM or RESET, which would
     -- overwrite the *_hold snapshot the arm latch still has to read.
-    p_ctrl_ack : process(jtag_clk, jtag_rst)
+    -- Handshake reset: a reset of either domain resets the handshake state
+    -- of both (see rtl/fcapz_ela.v), asserted at once and released on each
+    -- side's own clock.
+    hs_arst <= jtag_rst or sample_rst;
+    p_hs_rst_jtag : process(jtag_clk, hs_arst)
     begin
-        if jtag_rst = '1' then
+        if hs_arst = '1' then
+            hs_rst_jtag_q <= '1';
+            hs_rst_jtag <= '1';
+        elsif rising_edge(jtag_clk) then
+            hs_rst_jtag_q <= '0';
+            hs_rst_jtag <= hs_rst_jtag_q;
+        end if;
+    end process;
+    p_hs_rst_sample : process(sample_clk, hs_arst)
+    begin
+        if hs_arst = '1' then
+            hs_rst_sample_q <= '1';
+            hs_rst_sample <= '1';
+        elsif rising_edge(sample_clk) then
+            hs_rst_sample_q <= '0';
+            hs_rst_sample <= hs_rst_sample_q;
+        end if;
+    end process;
+
+    -- CTRL=3 is RESET then ARM, sent as one RESET whose startup arm the
+    -- snapshot forces (startup_arm_hold): two toggles would cross in either
+    -- order.
+    p_ctrl_toggle : process(jtag_clk, hs_rst_jtag)
+    begin
+        if hs_rst_jtag = '1' then
+            arm_toggle_jtag <= '0';
+            reset_toggle_jtag <= '0';
+        elsif rising_edge(jtag_clk) then
+            if jtag_wr_en = '1' and to_integer(unsigned(jtag_addr)) = ADDR_CTRL then
+                if jtag_wdata(0) = '1' and jtag_wdata(1) = '0' then
+                    arm_toggle_jtag <= not arm_toggle_jtag;
+                end if;
+                if jtag_wdata(1) = '1' then
+                    reset_toggle_jtag <= not reset_toggle_jtag;
+                end if;
+            end if;
+        end if;
+    end process;
+
+    p_ctrl_ack : process(jtag_clk, hs_rst_jtag)
+    begin
+        if hs_rst_jtag = '1' then
             arm_ack_sync1 <= '0';
             arm_ack_sync2 <= '0';
             reset_ack_sync1 <= '0';
@@ -1369,9 +1436,9 @@ begin
     cfg_stage_en <= (arm_toggle_sync2 xor arm_toggle_sync3) or
                     (reset_toggle_sync2 xor reset_toggle_sync3);
 
-    p_toggle_sync : process(sample_clk, sample_rst)
+    p_toggle_sync : process(sample_clk, hs_rst_sample)
     begin
-        if sample_rst = '1' then
+        if hs_rst_sample = '1' then
             arm_toggle_sync1 <= '0';
             arm_toggle_sync2 <= '0';
             arm_toggle_sync3 <= '0';
@@ -1381,7 +1448,6 @@ begin
             reset_toggle_sync3 <= '0';
             reset_toggle_sync4 <= '0';
             reset_toggle_sync5 <= '0';
-            startup_arm_pending <= bool_to_sl(STARTUP_ARM /= 0);
         elsif rising_edge(sample_clk) then
             arm_toggle_sync1 <= arm_toggle_jtag;
             arm_toggle_sync2 <= arm_toggle_sync1;
@@ -1392,6 +1458,14 @@ begin
             reset_toggle_sync3 <= reset_toggle_sync2;
             reset_toggle_sync4 <= reset_toggle_sync3;
             reset_toggle_sync5 <= reset_toggle_sync4;
+        end if;
+    end process;
+
+    p_startup_pending : process(sample_clk, sample_rst)
+    begin
+        if sample_rst = '1' then
+            startup_arm_pending <= bool_to_sl(STARTUP_ARM /= 0);
+        elsif rising_edge(sample_clk) then
             if reset_sync_pulse = '1' then
                 startup_arm_pending <= startup_arm_stage;
             elsif startup_arm_pending = '1' then
@@ -1616,8 +1690,6 @@ begin
             jtag_startup_arm <= '1' when STARTUP_ARM /= 0 else '0';
             jtag_trig_delay <= (others => '0');
             jtag_trig_holdoff <= (others => '0');
-            arm_toggle_jtag <= '0';
-            reset_toggle_jtag <= '0';
             burst_start <= '0';
             burst_timestamp <= '0';
             burst_rle <= '0';
@@ -1630,12 +1702,6 @@ begin
                 case addr is
                     when ADDR_CTRL =>
                         jtag_ctrl <= jtag_wdata;
-                        if jtag_wdata(0) = '1' then
-                            arm_toggle_jtag <= not arm_toggle_jtag;
-                        end if;
-                        if jtag_wdata(1) = '1' then
-                            reset_toggle_jtag <= not reset_toggle_jtag;
-                        end if;
                         -- Every host arms or resets before a capture, so a
                         -- DATA_OFFSET left by a session that died while
                         -- paging cannot shift the next one's reads.
@@ -1831,15 +1897,36 @@ begin
         end if;
     end process;
 
+    -- Hold the multi-bit snapshot stable until jtag_clk has copied it.
+    rb_meta_send <= '1' when rb_meta_sample_busy = '0' and
+                             (rb_meta_pending_sample = '1' or rb_meta_event_sample = '1')
+                    else '0';
+
+    p_rb_meta_hs : process(sample_clk, hs_rst_sample)
+    begin
+        if hs_rst_sample = '1' then
+            rb_meta_toggle_sample <= '0';
+            rb_meta_ack_sync1 <= '0';
+            rb_meta_ack_sync2 <= '0';
+            rb_meta_pending_sample <= '0';
+        elsif rising_edge(sample_clk) then
+            rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
+            rb_meta_ack_sync2 <= rb_meta_ack_sync1;
+            if rb_meta_event_sample = '1' then
+                rb_meta_pending_sample <= '1';
+            end if;
+            if rb_meta_send = '1' then
+                rb_meta_toggle_sample <= not rb_meta_toggle_sample;
+                rb_meta_pending_sample <= '0';
+            end if;
+        end if;
+    end process;
+
     p_rb_meta_sample : process(sample_clk, sample_rst)
     begin
         if sample_rst = '1' then
             rb_done_d <= '0';
             rb_seg_count_d <= 0;
-            rb_meta_toggle_sample <= '0';
-            rb_meta_ack_sync1 <= '0';
-            rb_meta_ack_sync2 <= '0';
-            rb_meta_pending_sample <= '0';
             rb_done_sample <= '0';
             rb_gen_sample <= "00";
             rb_capture_len_sample <= (others => '0');
@@ -1857,14 +1944,7 @@ begin
             rb_done_d <= done;
             rb_seg_count_d <= seg_count;
             stream_flags_d <= stream_flags;
-            rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
-            rb_meta_ack_sync2 <= rb_meta_ack_sync1;
-
-            if rb_meta_event_sample = '1' then
-                rb_meta_pending_sample <= '1';
-            end if;
-
-            if rb_meta_sample_busy = '0' and (rb_meta_pending_sample = '1' or rb_meta_event_sample = '1') then
+            if rb_meta_send = '1' then
                 rb_done_sample <= done;
                 rb_gen_sample <= arm_toggle_sync4 & reset_toggle_sync4;
                 rb_capture_len_sample <= capture_len;
@@ -1885,17 +1965,15 @@ begin
                 else
                     rb_seg_len_sample <= (others => (others => '0'));
                 end if;
-                rb_meta_toggle_sample <= not rb_meta_toggle_sample;
-                rb_meta_pending_sample <= '0';
             end if;
         end if;
     end process;
 
     rb_window_len_jtag <= rb_seg_len_jtag(jtag_seg_sel) when HAS_RLE_SEG_LEN else rb_capture_len_jtag;
 
-    p_rb_meta_jtag : process(jtag_clk, jtag_rst)
+    p_rb_meta_jtag : process(jtag_clk, hs_rst_jtag)
     begin
-        if jtag_rst = '1' then
+        if hs_rst_jtag = '1' then
             rb_meta_toggle_sync1 <= '0';
             rb_meta_toggle_sync2 <= '0';
             rb_meta_toggle_sync3 <= '0';
@@ -1951,29 +2029,58 @@ begin
 
     -- Continuous capture: settings and release mailbox (jtag_clk).
     -- STREAM_CTRL is staged with the other settings on ARM.
-    p_stream_jtag : process(jtag_clk, jtag_rst)
+    -- A release written while the previous one is in flight is dropped: the
+    -- host waits for STREAM_STATUS[0] to clear.
+    rel_write <= '1' when NUM_SEGMENTS > 1 and jtag_wr_en = '1' and
+                          to_integer(unsigned(jtag_addr)) = ADDR_STREAM_RELEASE and
+                          jtag_rel_req = jtag_rel_ack_sync2 and hs_rst_jtag = '0'
+                 else '0';
+    p_rel_jtag : process(jtag_clk, hs_rst_jtag)
     begin
-        if jtag_rst = '1' then
-            jtag_stream_ctrl <= (others => '0');
-            stream_cfg_hold <= "00";
-            jtag_rel_payload <= (others => '0');
+        if hs_rst_jtag = '1' then
             jtag_rel_req <= '0';
             jtag_rel_ack_sync1 <= '0';
             jtag_rel_ack_sync2 <= '0';
         elsif rising_edge(jtag_clk) then
             jtag_rel_ack_sync1 <= rel_ack_sample;
             jtag_rel_ack_sync2 <= jtag_rel_ack_sync1;
+            if rel_write = '1' then
+                jtag_rel_req <= not jtag_rel_req;
+            end if;
+        end if;
+    end process;
+    p_rel_sample : process(sample_clk, hs_rst_sample)
+    begin
+        if hs_rst_sample = '1' then
+            rel_req_sync1 <= '0';
+            rel_req_sync2 <= '0';
+            rel_req_sync3 <= '0';
+            rel_ack_sample <= '0';
+        elsif rising_edge(sample_clk) then
+            rel_req_sync1 <= jtag_rel_req;
+            rel_req_sync2 <= rel_req_sync1;
+            rel_req_sync3 <= rel_req_sync2;
+            if (rel_req_sync2 xor rel_req_sync3) = '1' then
+                rel_ack_sample <= rel_req_sync2;
+            end if;
+        end if;
+    end process;
+
+    p_stream_jtag : process(jtag_clk, jtag_rst)
+    begin
+        if jtag_rst = '1' then
+            jtag_stream_ctrl <= (others => '0');
+            stream_cfg_hold <= "00";
+            jtag_rel_payload <= (others => '0');
+        elsif rising_edge(jtag_clk) then
             if NUM_SEGMENTS > 1 and jtag_wr_en = '1' and
                to_integer(unsigned(jtag_addr)) = ADDR_STREAM_CTRL then
                 jtag_stream_ctrl <= jtag_wdata(5 downto 0);
             end if;
             -- A release written while the previous one is in flight is
             -- dropped: the host waits for STREAM_STATUS[0] to clear.
-            if NUM_SEGMENTS > 1 and jtag_wr_en = '1' and
-               to_integer(unsigned(jtag_addr)) = ADDR_STREAM_RELEASE and
-               jtag_rel_req = jtag_rel_ack_sync2 then
+            if rel_write = '1' then
                 jtag_rel_payload <= jtag_wdata;
-                jtag_rel_req <= not jtag_rel_req;
             end if;
             if jtag_wr_en = '1' and to_integer(unsigned(jtag_addr)) = ADDR_CTRL and
                (jtag_wdata(0) = '1' or jtag_wdata(1) = '1') then
@@ -2004,10 +2111,6 @@ begin
             stream_session <= (others => '0');
             stream_lost <= (others => '0');
             stream_rel_err <= '0';
-            rel_req_sync1 <= '0';
-            rel_req_sync2 <= '0';
-            rel_req_sync3 <= '0';
-            rel_ack_sample <= '0';
             stream_ev_q <= '0';
         elsif rising_edge(sample_clk) then
             if cfg_stage_en = '1' then
@@ -2026,9 +2129,6 @@ begin
             -- takes a new value.
             stream_ev_q <= bool_to_sl(arm_rst or stream_w_d1 /= stream_w_pub or lost_inc or
                                       (rel_take and rel_seq /= stream_r));
-            rel_req_sync1 <= jtag_rel_req;
-            rel_req_sync2 <= rel_req_sync1;
-            rel_req_sync3 <= rel_req_sync2;
             -- Published two clocks late: the last write of a completed
             -- window (queued with INPUT_PIPE) has landed by then.
             stream_w_d1 <= stream_w;
@@ -2039,7 +2139,6 @@ begin
             if (rel_req_sync2 xor rel_req_sync3) = '1' then
                 -- The payload is stable: jtag_clk holds it until this
                 -- acknowledgement returns.
-                rel_ack_sample <= rel_req_sync2;
                 if rel_take then
                     stream_r <= rel_seq;
                 else
@@ -2098,7 +2197,7 @@ begin
                 trig_ext_hold <= jtag_trig_ext;
                 probe_sel_hold <= jtag_probe_sel;
                 chan_sel_hold <= jtag_chan_sel;
-                startup_arm_hold <= jtag_startup_arm;
+                startup_arm_hold <= jtag_startup_arm or (jtag_wdata(0) and jtag_wdata(1));
                 trig_delay_hold <= unsigned(jtag_trig_delay);
                 trig_holdoff_hold <= unsigned(jtag_trig_holdoff);
                 rle_en_hold <= bool_to_sl(HAS_RLE) and jtag_rle_ctrl(0);
@@ -2141,8 +2240,8 @@ begin
     -- and stage configs) have no *_stage: only the arm latch in p_capture
     -- reads them, on the arm pulse one clock after cfg_stage_en, and *_hold
     -- has not changed since the CTRL write that sent the arm toggle.
-    -- jtag_rst must not assert without sample_rst (every wrapper derives it
-    -- from sample_rst): it clears *_hold under an arm already on its way.
+    -- A reset of jtag_rst alone clears *_hold, but it resets the handshake
+    -- too (hs_rst_sample), so no arm on its way survives to read them.
     -- Mirrors rtl/fcapz_ela.v.
     p_config_stage : process(sample_clk, sample_rst)
     begin
@@ -2431,7 +2530,10 @@ begin
                 trig_delay_pending <= '0';
                 trig_delay_count <= (others => '0');
                 if NUM_SEGMENTS = 1 and store_ok then
-                    if pre_count < count_u(pretrig_len) and
+                    -- Count the whole ring, not just the last arm's
+                    -- pre-trigger length, so the next arm finds the history
+                    -- whatever its own length.
+                    if pre_count /= to_unsigned(DEPTH, pre_count'length) and
                        not (any_arm_pulse_now and arm_voids_history = '1') then
                         pre_count <= pre_count + 1;
                     end if;
