@@ -116,7 +116,7 @@ nav:
       - 10 CLI reference: 10_cli_reference.md
       - 11 JSON-RPC server: 11_rpc_server.md
       - 12 Desktop GUI: 12_gui.md
-      - 13 Register map: 13_register_map.md
+      - 13 Host–FPGA register ABI: 13_register_map.md
       - 14 Transports: 14_transports.md
       - 15 Export formats: 15_export_formats.md
       - 16 Versioning and release: 16_versioning_and_release.md
@@ -127,7 +127,7 @@ nav:
       - 21 Broker: 21_broker.md
   - Reference specs:
       - Architecture: specs/architecture.md
-      - Register map: specs/register_map.md
+      - Host–FPGA register ABI: specs/register_map.md
       - Transport API: specs/transport_api.md
       - Python API reference: specs/python_api.md
       - Waveform schema: specs/waveform_schema.md

@@ -9,6 +9,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
+  to a decoded ELA, EIO, or managed register bus. The RTL integration guide
+  covers wiring, framing, and host requirements.
 - **DE0-Nano and Arty S7-25 examples** (contributed in #85).  ELA + EIO
   reference designs with build scripts and hardware tests for the Terasic
   DE0-Nano (Cyclone IV E, Quartus II 13.1, USB-Blaster) and the Digilent

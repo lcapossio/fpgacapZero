@@ -84,6 +84,7 @@ DEBUG_MULTI_CORE_SOURCES = (
     *ELA_CORE,
     *EIO_CORE,
     RTL / "fcapz_core_manager.v",
+    RTL / "fcapz_axi_mon.v",
     RTL / "fcapz_debug_multi_core.v",
     RTL / "fcapz_hub_reset.v",
 )
@@ -341,6 +342,11 @@ TARGETS = (
         name="fcapz_uart_tap",
         top="fcapz_uart_tap",
         sources=(RTL / "fcapz_tap_bridge.v", RTL / "fcapz_uart_tap.v"),
+    ),
+    LintTarget(
+        name="fcapz_spi_reg_iface",
+        top="fcapz_spi_reg_iface",
+        sources=(RTL / "fcapz_spi_reg_iface.v",),
     ),
     LintTarget(
         name="fcapz_ela_uart",

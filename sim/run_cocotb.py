@@ -35,6 +35,7 @@ class Target:
     vhdl_sources: tuple[Path, ...] = ()
     vhdl_top: str | None = None
     vhdl_parameters: dict[str, int] | None = None
+    test_module: str = "core_test"
 
 
 ELA_TARGET = "ela"
@@ -113,6 +114,7 @@ def _debug_multi_target(vendor: str, *, tlr_reset: bool = False, powerup: str = 
         RTL / "vhdl" / "core" / "fcapz_eio.vhd",
         RTL / "vhdl" / "core" / "jtag_pipe_iface.vhd",
         RTL / "vhdl" / "core" / "fcapz_core_manager.vhd",
+        RTL / "vhdl" / "core" / "fcapz_axi_mon.vhd",
         RTL / "vhdl" / "core" / "fcapz_debug_multi_core.vhd",
         RTL / "vhdl" / "core" / "fcapz_hub_reset.vhd",
         RTL / "vhdl" / "core" / "fcapz_debug_multi.vhd",
@@ -128,6 +130,7 @@ def _debug_multi_target(vendor: str, *, tlr_reset: bool = False, powerup: str = 
          RTL / "fcapz_eio.v",
          RTL / "jtag_pipe_iface.v",
          RTL / "fcapz_core_manager.v",
+         RTL / "fcapz_axi_mon.v",
          RTL / "fcapz_debug_multi_core.v",
          RTL / "fcapz_hub_reset.v",
          RTL / "fcapz_debug_multi.v",
@@ -199,6 +202,23 @@ def _axi_mon_target(vendor: str) -> Target:
 
 
 TARGETS: tuple[Target, ...] = (
+    Target(
+        "fcapz_spi_reg_iface",
+        "fcapz_spi_reg_iface",
+        (RTL / "fcapz_spi_reg_iface.v",),
+        "spi_register_default_opcodes",
+        vhdl_sources=(RTL / "vhdl" / "core" / "fcapz_spi_reg_iface.vhd",),
+        test_module="spi_register_test",
+    ),
+    Target(
+        "fcapz_spi_reg_iface_custom",
+        "fcapz_spi_reg_iface",
+        (RTL / "fcapz_spi_reg_iface.v",),
+        "spi_register_custom_opcodes",
+        {"CMD_READ": 0x37, "CMD_WRITE": 0xF2},
+        (RTL / "vhdl" / "core" / "fcapz_spi_reg_iface.vhd",),
+        test_module="spi_register_test",
+    ),
     Target("trig_compare_light", "trig_compare", _TRIG_COMPARE_SRC,
            "trig_compare_light", {"W": 8, "REL_COMPARE": 0},
            (RTL / "vhdl" / "core" / "trig_compare.vhd",)),
@@ -413,6 +433,20 @@ TARGETS: tuple[Target, ...] = (
     _debug_multi_target("ecp5"),
     _debug_multi_target("polarfire"),
     _debug_multi_target("efinix"),
+    *(
+        replace(
+            _debug_multi_target("efinix"),
+            name=f"fcapz_debug_multi_efinix_axi_{mode}",
+            top="fcapz_debug_multi_axi_efinix",
+            vhdl_top="fcapz_debug_multi_efinix",
+            testcase="fcapz_debug_multi_axi_monitor",
+            parameters={"AXI_MON_EN": 1, "AXI_MON_DECODE_EN": 1, **shape},
+        )
+        for mode, shape in (
+            ("register", {}),
+            ("burst", {"NUM_ELAS": 0, "NUM_EIOS": 0, "SAMPLE_W": 160}),
+        )
+    ),
     Target(
         "fcapz_debug_multi_gowin",
         "fcapz_debug_multi_gowin",
@@ -427,6 +461,7 @@ TARGETS: tuple[Target, ...] = (
          RTL / "fcapz_eio.v",
          RTL / "jtag_reg_iface_gowin.v",
          RTL / "fcapz_core_manager.v",
+         RTL / "fcapz_axi_mon.v",
          RTL / "fcapz_debug_multi_core.v",
          RTL / "fcapz_hub_reset.v",
          RTL / "fcapz_debug_multi_gowin.v"),
@@ -444,6 +479,7 @@ TARGETS: tuple[Target, ...] = (
          RTL / "vhdl" / "core" / "fcapz_eio.vhd",
          RTL / "vhdl" / "core" / "jtag_reg_iface_gowin.vhd",
          RTL / "vhdl" / "core" / "fcapz_core_manager.vhd",
+         RTL / "vhdl" / "core" / "fcapz_axi_mon.vhd",
          RTL / "vhdl" / "core" / "fcapz_debug_multi_core.vhd",
          RTL / "vhdl" / "core" / "fcapz_hub_reset.vhd",
          RTL / "vhdl" / "fcapz_debug_multi_gowin.vhd"),
@@ -815,7 +851,7 @@ def run_target(target: Target, args: argparse.Namespace, hdl: str) -> tuple[str,
         })
 
     runner.test(
-        test_module="core_test",
+        test_module=target.test_module,
         hdl_toplevel=target.top if hdl == "verilog" else (target.vhdl_top or target.top),
         hdl_toplevel_lang=hdl,
         test_filter=cocotb_test_filter(target.testcase),

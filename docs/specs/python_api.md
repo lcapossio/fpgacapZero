@@ -7,6 +7,14 @@ generated from the code by `tools/gen_docs.py` (CI fails if this page is
 out of date).  For a guided tour with worked examples, read
 [chapter 09](../09_python_api.md) first.
 
+## `fcapz`
+
+### `ADDR_BUILD_ID`
+
+```python
+ADDR_BUILD_ID = 240
+```
+
 ## `fcapz.analyzer`
 
 ### `Analyzer`
@@ -54,7 +62,7 @@ pin_active_slot() -> None
 Deprecated: use `bind_manager_slot`, which this calls.
 
 It used to bind the slot the manager had active, which another session
-or tool may have moved to an EIO; it now binds the first ELA slot.
+or tool may have moved to an EIO. It now binds the first capture slot.
 
 #### `Analyzer.select_instance`
 
@@ -84,18 +92,26 @@ EJTAG-AXI chain that frame decodes as burst write data; a VERSION read
 is the frame every identity check already sends first.  Behind a
 manager address 0 reaches the active slot, an ELA or an EIO.
 
+#### `Analyzer.check_probe_layout`
+
+```python
+check_probe_layout(expected: int, *, allow_mismatch: bool = False) -> int
+```
+
+Check a stamped map against this ELA, including unstamped hardware.
+
 #### `Analyzer.bind_manager_slot`
 
 ```python
 bind_manager_slot() -> None
 ```
 
-Bind a slot-less analyzer to its manager's first ELA slot.
+Bind to the first ELA slot, or the first AXI monitor if there is no ELA.
 
 Without a slot every access reaches whichever slot the manager has
 active, which another session or tool may have moved to an EIO.  An
 analyzer that already has a slot, or a chain without a manager, is
-left as it is.  Slot 0 is used if no slot reads as an ELA.
+left as it is.  Slot 0 is used if there is no capture slot.
 
 #### `Analyzer.connect`
 
@@ -106,7 +122,7 @@ connect() -> None
 Connect the transport and select this analyzer's chain and slot.
 
 An analyzer with no slot on a chain with a core manager is bound to
-the manager's first ELA slot (see `bind_manager_slot`), never
+the manager's first capture slot (see `bind_manager_slot`), never
 left on whichever slot the manager has active.  A slot bound that way
 is looked up again: the new connection may hold another image.  The
 configuration is kept only when the slot is the same.
@@ -459,7 +475,7 @@ not present the `'LA'` core id.  JTAG/transport errors still propagate.
 Unlike `probe`, this can switch a core manager's slot.  When the
 analyzer has no slot of its own (`instance` is `None`) and the chain
 is a manager whose active slot is not an ELA, for instance an EIO left
-selected, it selects the manager's first ELA slot and keeps it, so
+selected, it selects the manager's first capture slot and keeps it, so
 `instance` is set afterwards.
 
 #### `Analyzer.probe`
@@ -486,6 +502,16 @@ Returns a dict with `version_major`, `version_minor`, `core_id`
 (always 0x4C41 on success),         `trig_stages` (FEATURES[3:0]: hardware
 trigger sequencer depth, 0 if absent), `has_storage_qualification`
 (FEATURES[4]), and the rest of the feature flags.
+
+### `ProbeLayoutMismatch`
+
+```python
+ProbeLayoutMismatch
+```
+
+Subclass of `ValueError`.
+
+The connected analyzer does not match the stamped probe map.
 
 ### `CaptureConfig`
 
@@ -518,6 +544,8 @@ Everything `Analyzer.configure` writes to the ELA before a capture.
 | `trigger_delay` | `int` | `0` | post-trigger delay in sample-clock cycles (0..65535) — shifts the committed trigger sample N cycles after the trigger event, compensating for upstream pipeline latency |
 | `rle` | `bool` | `False` | run-length capture (cores built with RLE_W): each stored entry is a sample plus how many sample clocks it held. Pre/post-trigger lengths then count entries, not clocks. |
 | `post_clocks` | `int` | `0` | run-length only: also end the post-trigger window this many sample clocks after the trigger, if posttrigger entries have not ended it first (0 = no clock limit) |
+| `probe_layout_id` | <code>int &#124; None</code> | `None` |  |
+| `allow_probe_layout_mismatch` | `bool` | `False` |  |
 
 ### `CaptureResult`
 
@@ -631,7 +659,7 @@ Transport
 
 Subclass of `ABC`.
 
-Abstract base class for all fpgacapZero JTAG transports.
+Abstract base class for fpgacapZero register transports.
 
 Implementations must override the five abstract methods below.
 Two optional extension points (`select_chain` and `raw_dr_scan`)
@@ -767,6 +795,14 @@ manager is remembered as standalone and not written; a chain with
 neither is left alone and checked again next time.  The write and its
 readback are one backend operation (`read_regs_after_write`),
 and *chain* is selected for them and the chain active before restored.
+
+#### `Transport.manager_chain_known`
+
+```python
+manager_chain_known(chain: int) -> bool
+```
+
+Whether this transport has identified a manager on the chain.
 
 #### `Transport.manager_chain_caps`
 
@@ -3325,6 +3361,7 @@ Decoded contents of a `.prob` sidecar.
 | `sample_width` | <code>int &#124; None</code> | `None` |  |
 | `sample_clock_hz` | <code>int &#124; None</code> | `None` |  |
 | `core` | `str` | `'ela'` |  |
+| `layout_id` | <code>int &#124; None</code> | `None` |  |
 
 #### `ProbeFile.probe_arg`
 
@@ -3351,6 +3388,7 @@ probe_file_dict(
     sample_width: int | None = None,
     sample_clock_hz: int | None = None,
     core: str = 'ela',
+    stamp_layout: bool = False,
 ) -> dict[str, Any]
 ```
 

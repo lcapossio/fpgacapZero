@@ -12,6 +12,8 @@ exposes the two user buttons (host-readable) and drives the six board LEDs
 (host-controlled over JTAG). The EIO shares the ELA's JTAG chain through the
 register-bus mux at offset `0x8000`.
 
+![BRS-100-GW1NR9 host access through GW_JTAG. One register-bus mux routes access to a six-channel ELA and the EIO at 0x8000. Board buttons, header I/O, LED outputs, and both PLL clocks are shown.](architecture.svg)
+
 ## Files
 
 | File | Purpose |
@@ -267,6 +269,8 @@ openocd -c "adapter driver remote_bitbang; remote_bitbang host 127.0.0.1" \
 ```
 
 ## Core-manager variant
+
+![BRS-100-GW1NR9 core-manager variant. GW_JTAG ER1 reaches two ELA slots and two EIO slots over the register window. Slot 2 drives the board LEDs and slot 3 loops back.](architecture-manager.svg)
 
 `brs_100_gw1nr9_manager_top.v` replaces the ELA and its shared-chain EIO with
 one `fcapz_debug_multi_gowin` hub on `GW_JTAG` ER1, carrying four slots:

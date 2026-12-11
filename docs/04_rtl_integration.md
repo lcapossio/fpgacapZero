@@ -13,7 +13,7 @@ Every fcapz core ships in two flavors:
 | Flavor | Files | Use when |
 |---|---|---|
 | **Vendor wrapper** | `rtl/fcapz_*_xilinx7.v`, `_xilinxus.v`, `_ecp5.v`, `_intel.v`, `_gowin.v`, `_polarfire.v`, `_efinix.v` (not every core exists for every vendor; Efinix has the ELA, the core-manager hub and the AXI monitor) | **Almost always.** Single instantiation, bundles the TAP primitive + register interface + core internally.  No JTAG knowledge required. |
-| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | Only if you already have your own JTAG TAP plumbing.  Advanced use.  `fcapz_ejtagaxi` and `fcapz_ejtaguart` take the TAP signals (`tck`/`tdi`/`tdo`/`capture`/`shift`/`update`/`sel`) directly.  `fcapz_ela` and `fcapz_eio` take a decoded register bus (`jtag_clk`, `jtag_wr_en`, `jtag_addr`, `jtag_wdata`, `jtag_rdata`, ...); put [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) (49-bit register DR) or [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) (register DR plus single-chain 256-bit burst) between your TAP and the core, as the wrappers do. |
+| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela`, `fcapz_ela_tiny` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. [The SPI register adapter](#using-an-spi-register-bus) also connects to the decoded register ports. |
 
 **99% of users want the wrappers.**  This chapter is about wrappers.
 The agnostic cores are documented in chapters 05-08 alongside the
@@ -78,6 +78,21 @@ no board result there is RTL-implemented and lint-clean only.
 > means any future fix to the 7-series wrapper auto-applies to the
 > UltraScale path.  Your `set_property top` and Vivado source-file
 > list still get a clean per-vendor entry point.
+
+## Probe-layout verification
+
+The Vivado post-synthesis insertion flow stamps each analyzer and its `.prob` file
+from the same packed probe mapping. The CLI and RPC host check stamped maps before
+configuring a capture. A zero or mismatched hardware stamp stops capture unless
+explicitly allowed (`--allow-probe-layout-mismatch` on the CLI). Legacy maps
+continue to work without a layout check.
+
+A custom build can run `tools/gen_fcapz_build_id.py --probe-file MAP --output-probes MAP`
+on the map it uses to wire the analyzer. The tool prints the ID as a decimal number.
+Pass it through the `BUILD_ID` generic or parameter (or `ELA_BUILD_IDS` for a managed
+hub, with slot 0 in bits 31:0). A Verilog build can also request `--header` and put
+the generated include directory before `rtl/`. Use the parameter per analyzer when
+an image has multiple probe layouts.
 
 ## The version header (`fcapz_version.vh`)
 
@@ -196,6 +211,93 @@ configuration.  Simple USER1 register-readout builds are ~596 LUTs.  See
 sequencer, storage qualification, width/depth scaling, and the
 `arty_a7_top` reference build.
 
+## Using an SPI register bus
+
+The SPI register adapter connects an SPI host to a fpgacapZero register bus.
+Use [Verilog](../rtl/fcapz_spi_reg_iface.v) or
+[VHDL-2008](../rtl/vhdl/core/fcapz_spi_reg_iface.vhd). Your FPGA
+top level drives the MISO pad through a tri-state output buffer, with
+`spi_miso` as data and `spi_miso_oe` as active-high output enable. The host
+needs a [driver for the SPI register frames](14_transports.md#direct-spi-register-access).
+
+Use mode 0, MSB first, and one access per CS assertion. The address and data
+bytes are big-endian. `CMD_READ` and `CMD_WRITE` must differ. In VHDL, set
+them as integer byte values from 0 to 255.
+
+| Operation | SPI request | Register timing |
+| --- | --- | --- |
+| Read (`CMD_READ` defaults to `0x00`) | Opcode, 2 address bytes, 1 dummy byte, then 4 byte times for the reply | `reg_rd_en` is sampled on the first rising edge of the dummy byte. `reg_rdata` must meet setup at its last rising edge, seven SCK periods later. |
+| Write (`CMD_WRITE` defaults to `0x80`) | Opcode, 2 address bytes, 4 data bytes, then 1 padding byte | The first rising edge of the padding byte commits the write. Raising CS before that edge discards the incomplete write. |
+
+The target uses SCK as `reg_clk`. It must tolerate pauses and rising edges
+with CS high. Keep CS high at startup and between frames for the adapter's
+asynchronous-reset minimum pulse width. Allow reset recovery from CS falling
+to the first SCK edge. Before raising CS, meet the target's hold time after
+the last sampled edge, including when sending only the first padding bit of
+a write.
+
+During a reply, MISO and its enable update on falling edges. The SCK low
+pulse must cover output, board, and host setup delays. Raising CS releases MISO
+even when SCK is stopped. Deselecting after a register strobe leaves that
+access in effect. Extra clocks beyond the first eight bytes are ignored, as
+are unknown opcodes.
+
+### Wiring the target core
+
+Use the following connections for a bare ELA, EIO, or
+[`fcapz_debug_multi_core`](../rtl/fcapz_debug_multi_core.v). The
+`jtag_*` port names identify the decoded bus. The target samples the
+enables on rising edges of `reg_clk`.
+
+| SPI adapter | Target |
+| --- | --- |
+| `reg_clk` | `jtag_clk` |
+| `reg_wr_en` | `jtag_wr_en` |
+| `reg_rd_en` | `jtag_rd_en` on ELA and the managed core. Leave this adapter output open on EIO. |
+| `reg_addr`, `reg_wdata` | `jtag_addr`, `jtag_wdata` |
+| `reg_rdata` | `jtag_rdata` from the target |
+
+Supply a separate target reset so register state survives CS transitions.
+For a standalone ELA, derive `jtag_rst` from its `sample_rst` with
+[`reset_sync`](../rtl/reset_sync.v) clocked by `reg_clk`. For EIO,
+synchronize the design reset to `reg_clk` the same way. Reset release
+requires SCK edges. Supply startup clocks with CS high after releasing the
+reset source, or allow the address and opcode clocks to release the reset
+before the first register strobe.
+
+For a standalone ELA, keep `USER1_DATA_EN=1` and tie `burst_rd_active`
+and `burst_rd_addr` low to read samples through the DATA window. For a
+managed design, set `BURST_EN=0`, keep `USER1_DATA_EN=1` for each ELA,
+and leave `HEADER_EN` and `TLR_RESET_EN` at zero. Tie `burst_rd_active`,
+`burst_rd_addr`, and `tlr` low. Use [`fcapz_hub_reset`](../rtl/fcapz_hub_reset.v)
+with `tck=reg_clk`, the OR of the ELA sample resets on `any_sample_rst`,
+and the design's power-on reset on `hub_por` where required by the FPGA.
+Connect its `por_rst` and `proto_rst` to `jtag_rst` and `proto_rst`
+on the managed core. Each ELA still takes its own sample clock and reset.
+A manager reset command advances with SCK, so its reset request remains
+asserted if SCK stops immediately after the write commit edge.
+
+### Clock and I/O constraints
+
+Route SCK through a clock-capable input and the FPGA clock network. Use
+`create_clock` at the fastest supported SCK rate with a waveform that
+accounts for the shortest high and low pulses. Constrain MOSI and MISO with
+`set_input_delay` and `set_output_delay` using the host and board delays.
+Mode 0 samples MOSI on the rising edge, launches MISO on the falling edge,
+and samples MISO at the next rising edge. Check both the internal
+rising-to-falling paths and the external falling-to-rising path, including
+MISO output enable when sharing the bus. Check the CS pulse width, setup,
+hold, and reset recovery on the board. For an independent ELA sample clock,
+apply the design's CDC constraints between the sample and register domains.
+Use asynchronous clock groups where the crossing design allows a blanket
+exception and preserve any path-specific delay bounds on bundled CDC data.
+
+The [SPI testbench](../tb/fcapz_spi_reg_iface_tb.sv) includes standalone
+and managed-core wiring examples. Run the SPI regression with
+`python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
+Run the shared cocotb protocol test against both languages with
+`python sim/run_cocotb.py --hdl both fcapz_spi_reg_iface fcapz_spi_reg_iface_custom`.
+
 ## LiteX integration
 
 LiteX designs can instantiate the same JTAG-accessible ELA wrapper through
@@ -261,6 +363,8 @@ fcapz::insert -in post_synth.dcp -out instrumented.dcp -rtl rtl \
     -prob design.prob
 # the instrumented design is left open: opt_design, place_design, ...
 ```
+
+![Mark ELA probe nets in RTL, synthesize to a checkpoint, and run fcapz::insert before implementation. The hub connects one JTAG USER chain to a core manager, ELA slots grouped by inferred clock, and optional EIO. The host uses the bitstream and probe map to capture over JTAG.](assets/diagrams/post-synthesis-insertion.svg)
 
 The script opens checkpoints and synthesizes the debug block in an
 in-memory project of its own, closing whatever design or project is open.

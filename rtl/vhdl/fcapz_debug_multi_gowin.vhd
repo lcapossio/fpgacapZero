@@ -63,7 +63,17 @@ entity fcapz_debug_multi_gowin is
         ELA_USER1_DATA_ENS    : std_logic_vector(ELA_PORT_COUNT * 32 - 1 downto 0) := fcapz_repeat_u32(ELA_PORT_COUNT, USER1_DATA_EN);
         EIO_IN_WS        : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_IN_W);
         EIO_OUT_WS       : std_logic_vector(fcapz_nonzero_width(NUM_EIOS) * 32 - 1 downto 0) := fcapz_repeat_u32(fcapz_nonzero_width(NUM_EIOS), EIO_OUT_W);
-        SYNC_SAMPLE_RST  : natural := 0
+        ELA_BUILD_IDS : std_logic_vector(ELA_PORT_COUNT*32-1 downto 0) := (others => '0');
+        SYNC_SAMPLE_RST  : natural := 0;
+        AXI_MON_EN             : natural  := 0;
+        AXI_ADDR_W             : positive := 32;
+        AXI_DATA_W             : positive := 32;
+        AXI_MON_DEPTH          : positive := DEPTH;
+        AXI_MON_TIMESTAMP_W    : natural  := TIMESTAMP_W;
+        AXI_MON_NUM_SEGMENTS   : positive := NUM_SEGMENTS;
+        AXI_MON_TRIG_STAGES    : positive := TRIG_STAGES;
+        AXI_MON_DECODE_EN      : natural  := 0;
+        AXI_MON_USER1_DATA_EN  : natural  := 1
     );
     port (
         -- Oversampling clock for GW_JTAG; also the register-bus clock.
@@ -84,7 +94,33 @@ entity fcapz_debug_multi_gowin is
         tms_pad_i       : in  std_logic;
         tck_pad_i       : in  std_logic;
         tdi_pad_i       : in  std_logic;
-        tdo_pad_o       : out std_logic
+        tdo_pad_o       : out std_logic;
+
+        -- Optional passive AXI4-Lite tap.
+        axi_aclk         : in  std_logic := '0';
+        axi_aresetn      : in  std_logic := '1';
+        axi_awaddr       : in  std_logic_vector(AXI_ADDR_W - 1 downto 0) := (others => '0');
+        axi_awprot       : in  std_logic_vector(2 downto 0) := (others => '0');
+        axi_awvalid      : in  std_logic := '0';
+        axi_awready      : in  std_logic := '0';
+        axi_wdata        : in  std_logic_vector(AXI_DATA_W - 1 downto 0) := (others => '0');
+        axi_wstrb        : in  std_logic_vector(AXI_DATA_W / 8 - 1 downto 0) := (others => '0');
+        axi_wvalid       : in  std_logic := '0';
+        axi_wready       : in  std_logic := '0';
+        axi_bresp        : in  std_logic_vector(1 downto 0) := (others => '0');
+        axi_bvalid       : in  std_logic := '0';
+        axi_bready       : in  std_logic := '0';
+        axi_araddr       : in  std_logic_vector(AXI_ADDR_W - 1 downto 0) := (others => '0');
+        axi_arprot       : in  std_logic_vector(2 downto 0) := (others => '0');
+        axi_arvalid      : in  std_logic := '0';
+        axi_arready      : in  std_logic := '0';
+        axi_rdata        : in  std_logic_vector(AXI_DATA_W - 1 downto 0) := (others => '0');
+        axi_rresp        : in  std_logic_vector(1 downto 0) := (others => '0');
+        axi_rvalid       : in  std_logic := '0';
+        axi_rready       : in  std_logic := '0';
+        axi_trigger_in   : in  std_logic := '0';
+        axi_trigger_out  : out std_logic := '0';
+        axi_armed_out    : out std_logic := '0'
     );
 end entity fcapz_debug_multi_gowin;
 
@@ -131,7 +167,8 @@ begin
             tdi_pad_i => tdi_pad_i, tdo_pad_o => tdo_pad_o
         );
 
-    any_sample_rst <= '1' when ela_sample_rst /= (ela_sample_rst'range => '0') else '0';
+    any_sample_rst <= '1' when ela_sample_rst /= (ela_sample_rst'range => '0') or
+                              (AXI_MON_EN /= 0 and axi_aresetn = '0') else '0';
 
     -- The TAP's events are oversampled onto clk, so the hub resets run there.
     u_hub_reset : entity work.fcapz_hub_reset
@@ -176,7 +213,7 @@ begin
             HEADER_EN => 0, TLR_RESET_EN => 0,
             EIO_IN_W => EIO_IN_W, EIO_OUT_W => EIO_OUT_W,
             ELA_PORT_COUNT => ELA_PORT_COUNT,
-            ELA_SAMPLE_WS => ELA_SAMPLE_WS, ELA_DEPTHS => ELA_DEPTHS,
+            ELA_SAMPLE_WS => ELA_SAMPLE_WS, ELA_DEPTHS => ELA_DEPTHS, ELA_BUILD_IDS => ELA_BUILD_IDS,
             ELA_TRIG_STAGES => ELA_TRIG_STAGES, ELA_STOR_QUALS => ELA_STOR_QUALS,
             ELA_INPUT_PIPES => ELA_INPUT_PIPES, ELA_NUM_CHANNELS => ELA_NUM_CHANNELS,
             ELA_DECIM_ENS => ELA_DECIM_ENS, ELA_EXT_TRIG_ENS => ELA_EXT_TRIG_ENS,
@@ -186,7 +223,12 @@ begin
             ELA_REL_COMPARES => ELA_REL_COMPARES, ELA_DUAL_COMPARES => ELA_DUAL_COMPARES,
             ELA_USER1_DATA_ENS => ELA_USER1_DATA_ENS,
             EIO_IN_WS => EIO_IN_WS, EIO_OUT_WS => EIO_OUT_WS,
-            SYNC_SAMPLE_RST => SYNC_SAMPLE_RST
+            SYNC_SAMPLE_RST => SYNC_SAMPLE_RST,
+            AXI_MON_EN => AXI_MON_EN, AXI_ADDR_W => AXI_ADDR_W,
+            AXI_DATA_W => AXI_DATA_W, AXI_MON_DEPTH => AXI_MON_DEPTH,
+            AXI_MON_TIMESTAMP_W => AXI_MON_TIMESTAMP_W, AXI_MON_NUM_SEGMENTS => AXI_MON_NUM_SEGMENTS,
+            AXI_MON_TRIG_STAGES => AXI_MON_TRIG_STAGES, AXI_MON_DECODE_EN => AXI_MON_DECODE_EN,
+            AXI_MON_USER1_DATA_EN => AXI_MON_USER1_DATA_EN
         )
         port map (
             ela_sample_clk => ela_sample_clk, ela_sample_rst => ela_sample_rst,
@@ -205,6 +247,19 @@ begin
             burst_start => burst_start_unused,
             burst_timestamp => burst_timestamp_unused,
             burst_start_ptr => burst_start_ptr_unused,
-            burst_header => burst_header_unused
+            burst_header => burst_header_unused,
+
+            axi_aclk => axi_aclk, axi_aresetn => axi_aresetn,
+            axi_awaddr => axi_awaddr, axi_awprot => axi_awprot,
+            axi_awvalid => axi_awvalid, axi_awready => axi_awready,
+            axi_wdata => axi_wdata, axi_wstrb => axi_wstrb,
+            axi_wvalid => axi_wvalid, axi_wready => axi_wready,
+            axi_bresp => axi_bresp, axi_bvalid => axi_bvalid,
+            axi_bready => axi_bready, axi_araddr => axi_araddr,
+            axi_arprot => axi_arprot, axi_arvalid => axi_arvalid,
+            axi_arready => axi_arready, axi_rdata => axi_rdata,
+            axi_rresp => axi_rresp, axi_rvalid => axi_rvalid,
+            axi_rready => axi_rready, axi_trigger_in => axi_trigger_in,
+            axi_trigger_out => axi_trigger_out, axi_armed_out => axi_armed_out
         );
 end architecture rtl;

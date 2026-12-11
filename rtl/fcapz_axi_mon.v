@@ -51,18 +51,7 @@ module fcapz_axi_mon #(
     // events (handshakes, response errors) are reachable by the ELA's low-32-bit
     // trigger comparator. DECODE_EN=0 keeps the P1 layout (awaddr at [31:0]).
     parameter DECODE_EN    = 0,
-    // derived
-    localparam STRB_W      = DATA_W / 8,
-    localparam AW_W        = ADDR_W + 5,            // awaddr + awprot[3] + awvalid + awready
-    localparam W_W         = DATA_W + STRB_W + 2,   // wdata + wstrb + wvalid + wready
-    localparam B_W         = 4,                     // bresp[2] + bvalid + bready
-    localparam AR_W        = ADDR_W + 5,            // araddr + arprot[3] + arvalid + arready
-    localparam R_W         = DATA_W + 4,            // rdata + rresp[2] + rvalid + rready
-    localparam EVENTS_W    = (DECODE_EN != 0) ? 8 : 0,
-    localparam CHANNELS_W  = AW_W + W_W + B_W + AR_W + R_W,
-    localparam SAMPLE_W    = CHANNELS_W + EVENTS_W,
-    localparam PTR_W       = $clog2(DEPTH),
-    localparam TS_W        = (TIMESTAMP_W > 0) ? TIMESTAMP_W : 1
+    parameter READBACK_RAM = 1
 ) (
     // ---- Passive AXI4-Lite monitor tap (inputs only) ----
     input  wire                 ACLK,
@@ -74,7 +63,7 @@ module fcapz_axi_mon #(
     input  wire                 AWREADY,
     // Write data channel
     input  wire [DATA_W-1:0]    WDATA,
-    input  wire [STRB_W-1:0]    WSTRB,
+    input  wire [DATA_W/8-1:0]  WSTRB,
     input  wire                 WVALID,
     input  wire                 WREADY,
     // Write response channel
@@ -108,13 +97,26 @@ module fcapz_axi_mon #(
 
     // ---- Burst read port (jtag_clk domain, active when done=1) ----
     input  wire                 burst_rd_active,
-    input  wire [PTR_W-1:0]     burst_rd_addr,
-    output wire [SAMPLE_W-1:0]  burst_rd_data,
-    output wire [TS_W-1:0]      burst_rd_ts_data,
+    input  wire [$clog2(DEPTH)-1:0]     burst_rd_addr,
+    // AW + W + B + AR + R, plus the optional event byte (SAMPLE_W below).
+    output wire [2*ADDR_W + 2*DATA_W + DATA_W/8 + 20 + (DECODE_EN != 0 ? 8 : 0)-1:0]
+                                burst_rd_data,
+    output wire [(TIMESTAMP_W > 0 ? TIMESTAMP_W : 1)-1:0] burst_rd_ts_data,
     output wire                 burst_start,
     output wire                 burst_timestamp,
-    output wire [PTR_W-1:0]     burst_start_ptr
+    output wire [$clog2(DEPTH)-1:0]     burst_start_ptr
 );
+
+    // derived
+    localparam STRB_W      = DATA_W / 8;
+    localparam AW_W        = ADDR_W + 5;            // awaddr + awprot[3] + awvalid + awready
+    localparam W_W         = DATA_W + STRB_W + 2;   // wdata + wstrb + wvalid + wready
+    localparam B_W         = 4;                     // bresp[2] + bvalid + bready
+    localparam AR_W        = ADDR_W + 5;            // araddr + arprot[3] + arvalid + arready
+    localparam R_W         = DATA_W + 4;            // rdata + rresp[2] + rvalid + rready
+    localparam EVENTS_W    = (DECODE_EN != 0) ? 8 : 0;
+    localparam CHANNELS_W  = AW_W + W_W + B_W + AR_W + R_W;
+    localparam SAMPLE_W    = CHANNELS_W + EVENTS_W;
 
     // ---- Flatten the AXI channels into the capture vector (LSB-first) -------
     wire [CHANNELS_W-1:0] channels = {
@@ -207,7 +209,8 @@ module fcapz_axi_mon #(
         .REL_COMPARE(REL_COMPARE),
         .DUAL_COMPARE(DUAL_COMPARE),
         .USER1_DATA_EN(USER1_DATA_EN),
-        .WIDE_TRIG(WIDE_TRIG)
+        .WIDE_TRIG(WIDE_TRIG),
+        .READBACK_RAM(READBACK_RAM)
     ) u_ela (
         .sample_clk(ACLK),
         .sample_rst(~ARESETN),

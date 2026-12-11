@@ -284,6 +284,7 @@ class CaptureConfigDict(TypedDict, total=False):
     sample_clock_hz: int
     probes: list[ProbeEntry] | str
     probe_file: str
+    allow_probe_layout_mismatch: bool
     channel: int
     # Runtime probe-mux slice (cores with probe_mux_w > 0 in fcapz_probe).
     probe_sel: int
@@ -1526,6 +1527,8 @@ class FcapzMcpSession:
         )
 
         inlined = {k: v for k, v in config.items() if k != "probe_file"}
+        if parsed.layout_id is not None:
+            inlined["probe_layout_id"] = parsed.layout_id
         inlined["probes"] = [
             {"name": spec.name, "width": spec.width, "lsb": spec.lsb}
             for spec in parsed.probes

@@ -33,7 +33,8 @@ entity fcapz_ela_xilinxus is
         REL_COMPARE      : natural := 0;
         DUAL_COMPARE     : natural := 1;
         USER1_DATA_EN    : natural := 1;
-        RLE_W            : natural := 0   -- 0 = no run-length capture, 1..16 = run-count width
+        RLE_W            : natural := 0;  -- 0 = no run-length capture, 1..16 = run-count width
+        BUILD_ID : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
         sample_clk    : in  std_logic;
@@ -51,6 +52,7 @@ architecture rtl of fcapz_ela_xilinxus is
 begin
     u_inner : entity work.fcapz_ela_xilinx7
         generic map (
+                BUILD_ID => BUILD_ID,
             SAMPLE_W => SAMPLE_W,
             DEPTH => DEPTH,
             TRIG_STAGES => TRIG_STAGES,

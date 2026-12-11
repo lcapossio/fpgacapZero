@@ -13,6 +13,8 @@ RTL and the host transport it uses are board- and vendor-agnostic. See
 [`docs/14_transports.md`](../../docs/14_transports.md#tapbridgetransport-and-serialtaptransport) for
 the general mechanism.
 
+![Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED.](architecture.svg)
+
 ## Quick start
 
 You need Efinity (2025.1 here), the Pico SDK with `picotool`, Python 3 and a

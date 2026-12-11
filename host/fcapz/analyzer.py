@@ -20,6 +20,7 @@ from .registers import (
     ADDR_MGR_SELECT_COUNT,
     ADDR_MGR_SLOT_EPOCH,
     ADDR_MGR_TLR_COUNT,
+    AXI_MON_MAGIC,
     MGR_CAP_BURST_HEADER,
     MGR_CAP_EPOCH_OWNER,
     MGR_CAP_SELECT_COUNT,
@@ -43,6 +44,10 @@ from .transport import (
 _log = logging.getLogger(__name__)
 
 
+class ProbeLayoutMismatch(ValueError):
+    """The connected analyzer does not match the stamped probe map."""
+
+
 class CaptureNotReady(TimeoutError):
     """The armed capture has not completed yet.
 
@@ -61,6 +66,7 @@ _ADDR_VERSION = 0x0000
 # this magic before touching any other ELA register on the same chain.
 ELA_CORE_ID = 0x4C41
 _ELA_CORE_ID = ELA_CORE_ID  # in-module alias
+CAPTURE_CORE_IDS = (ELA_CORE_ID, AXI_MON_MAGIC)
 CORE_MANAGER_CORE_ID = 0x434D  # ASCII "CM" (mixed core manager)
 _CORE_MANAGER_CORE_ID = CORE_MANAGER_CORE_ID
 _EIO_CORE_ID = 0x494F  # fcapz.eio.EIO_CORE_ID ("IO"); eio imports this module
@@ -165,6 +171,9 @@ _ADDR_SQ_MASK = 0x0038
 # Wide-trigger indexed-word window (comparator A value/mask beyond the low 32
 # bits); present when COMPARE_CAPS bit 18 is set (WIDE_TRIG cores).
 _ADDR_WIDE_SEL = 0x00E4
+# Reads report the probe layout ID. Writes at this address are WIDE_DATA.
+_ADDR_BUILD_ID = 0x00F0
+ADDR_BUILD_ID = _ADDR_BUILD_ID
 _ADDR_WIDE_DATA = 0x00F0
 _COMPARE_CAPS_WIDE_TRIG = 1 << 18
 # COMPARE_CAPS bit 19: the timestamp window base is decoded at full width.
@@ -392,6 +401,9 @@ class CaptureConfig:
                                # window this many sample clocks after the
                                # trigger, if posttrigger entries have not
                                # ended it first (0 = no clock limit)
+
+    probe_layout_id: int | None = None
+    allow_probe_layout_mismatch: bool = False
 
 
 @dataclass
@@ -652,7 +664,7 @@ class Analyzer:
         """Deprecated: use :meth:`bind_manager_slot`, which this calls.
 
         It used to bind the slot the manager had active, which another session
-        or tool may have moved to an EIO; it now binds the first ELA slot."""
+        or tool may have moved to an EIO. It now binds the first capture slot."""
         self.bind_manager_slot()
 
     def select_instance(self, instance: int | None) -> None:
@@ -703,13 +715,30 @@ class Analyzer:
             core_id = int(self.transport.read_reg(base_addr | _ADDR_VERSION)) & 0xFFFF
         return core_id in (_ELA_CORE_ID, _EIO_CORE_ID)
 
+    def check_probe_layout(self, expected: int, *, allow_mismatch: bool = False) -> int:
+        """Check a stamped map against this ELA, including unstamped hardware."""
+        if type(expected) is not int or not 0 < expected <= 0xFFFFFFFF:
+            raise ValueError("probe layout ID must be a nonzero unsigned 32-bit integer")
+        with self._selected():
+            actual = int(self.transport.read_reg(_ADDR_BUILD_ID)) & 0xFFFFFFFF
+        if actual != expected:
+            message = (
+                f"probe map expects layout 0x{expected:08X}, "
+                f"but FPGA reports 0x{actual:08X}"
+                + (" (unstamped)" if actual == 0 else "")
+            )
+            if not allow_mismatch:
+                raise ProbeLayoutMismatch(message)
+            _log.warning("%s; continuing with the override", message)
+        return actual
+
     def bind_manager_slot(self) -> None:
-        """Bind a slot-less analyzer to its manager's first ELA slot.
+        """Bind to the first ELA slot, or the first AXI monitor if there is no ELA.
 
         Without a slot every access reaches whichever slot the manager has
         active, which another session or tool may have moved to an EIO.  An
         analyzer that already has a slot, or a chain without a manager, is
-        left as it is.  Slot 0 is used if no slot reads as an ELA.
+        left as it is.  Slot 0 is used if there is no capture slot.
         """
         with self.transport.transaction_lock():
             if self._instance is not None:
@@ -724,14 +753,14 @@ class Analyzer:
         without a manager."""
         if not self.speaks_register_protocol() or not self._behind_manager():
             return None
-        slot = CoreManager(self.transport, chain=self._chain).first_slot(_ELA_CORE_ID)
+        slot = CoreManager(self.transport, chain=self._chain)._first_capture_slot()
         return 0 if slot is None else slot
 
     def connect(self) -> None:
         """Connect the transport and select this analyzer's chain and slot.
 
         An analyzer with no slot on a chain with a core manager is bound to
-        the manager's first ELA slot (see :meth:`bind_manager_slot`), never
+        the manager's first capture slot (see :meth:`bind_manager_slot`), never
         left on whichever slot the manager has active.  A slot bound that way
         is looked up again: the new connection may hold another image.  The
         configuration is kept only when the slot is the same.
@@ -990,6 +1019,11 @@ class Analyzer:
             raise ValueError("post_clocks needs run-length capture (rle=True)")
 
         self._validate_probes(config.probes, config.sample_width)
+        if config.probe_layout_id is not None:
+            self.check_probe_layout(
+                config.probe_layout_id,
+                allow_mismatch=config.allow_probe_layout_mismatch,
+            )
 
         # Writes to a slot held in reset are lost; a reset during them loses
         # some, and a hub reset sends the rest to slot 0.  The slot state
@@ -2581,12 +2615,12 @@ class Analyzer:
         Unlike :meth:`probe`, this can switch a core manager's slot.  When the
         analyzer has no slot of its own (``instance`` is ``None``) and the chain
         is a manager whose active slot is not an ELA, for instance an EIO left
-        selected, it selects the manager's first ELA slot and keeps it, so
+        selected, it selects the manager's first capture slot and keeps it, so
         ``instance`` is set afterwards.
         """
         raw = self._read_ela_probe_registers_raw()
         if (raw[0] & 0xFFFF) != _ELA_CORE_ID:
-            slot = self._first_ela_slot_behind_manager(raw[0])
+            slot = self._first_capture_slot_behind_manager(raw[0])
             if slot is None:
                 return None
             self.select_instance(slot)
@@ -2596,8 +2630,8 @@ class Analyzer:
                 return None
         return self._probe_dict_from_raw(*raw)
 
-    def _first_ela_slot_behind_manager(self, version: int) -> Optional[int]:
-        """First ELA slot of a manager on this chain, or ``None``.
+    def _first_capture_slot_behind_manager(self, version: int) -> Optional[int]:
+        """First ELA or AXI monitor slot of a manager on this chain, or ``None``.
 
         *version* is what ``0x0000`` read.  Only a chain that answered as an
         fcapz register core is asked for the manager block (see
@@ -2606,10 +2640,9 @@ class Analyzer:
         if self._instance is not None or (version & 0xFFFF) not in REGISTER_PIPE_CORE_IDS:
             return None
         try:
-            core_ids = CoreManager(self.transport, chain=self._chain).slot_core_ids()
+            return CoreManager(self.transport, chain=self._chain)._first_capture_slot()
         except RuntimeError:
             return None
-        return next((i for i, c in enumerate(core_ids) if c == _ELA_CORE_ID), None)
 
     def probe(self) -> Dict:
         """Read the ELA identity and feature registers.
@@ -2899,7 +2932,7 @@ class CoreManager:
             }
 
     def slot_core_ids(self) -> list[int]:
-        """Core ID (``VERSION[15:0]``) of every slot, in order.
+        """Descriptor core ID of each slot, falling back to ``VERSION[15:0]``.
 
         Read from the descriptors when the manager has them (``MGR_CAPS``
         bit 1).  Without them each slot is selected in turn, its VERSION read,
@@ -2946,6 +2979,13 @@ class CoreManager:
                 return slot
         return None
 
+    def _first_capture_slot(self) -> int | None:
+        ids = self.slot_core_ids()
+        for core_id in CAPTURE_CORE_IDS:
+            if core_id in ids:
+                return ids.index(core_id)
+        return None
+
     def select_raw(self, instance: int) -> None:
         """Write *instance* to ``MGR_ACTIVE`` now, whatever was cached."""
         with self._unselected():
@@ -2975,9 +3015,9 @@ class CoreManager:
         ]
 
     def probe_all(self) -> list[Dict]:
-        """Probe every LA slot and include the slot index in each dict.
+        """Probe every ELA and AXI monitor slot and include its slot index.
 
-        With descriptors the slot type decides, and a failed probe of an LA
+        With descriptors the slot type decides, and a failed probe of a capture
         slot is raised, not skipped.  A manager without descriptors gives no
         type, so a slot whose probe fails is taken to be another core.
         """
@@ -2985,7 +3025,7 @@ class CoreManager:
         has_descriptors = bool(info["capabilities"] & 0x2)
         out: list[Dict] = []
         for idx in range(max(0, int(info["num_slots"]))):
-            if has_descriptors and self.slot_info(idx)["core_id"] != ELA_CORE_ID:
+            if has_descriptors and self.slot_info(idx)["core_id"] not in CAPTURE_CORE_IDS:
                 continue
             analyzer = Analyzer(self.transport, chain=self._chain, instance=idx)
             try:

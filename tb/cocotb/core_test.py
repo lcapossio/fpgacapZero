@@ -1588,19 +1588,20 @@ def _debug_multi_primitive(dut):
     target = os.environ.get("FCAPZ_COCOTB_TARGET", "")
     vendor = next(v for v in ("xilinx7", "xilinxus", "intel", "polarfire", "efinix")
                   if f"_{v}" in target)
+    impl = getattr(dut, "u_hub", dut)
     if vendor == "intel":
         # sld_virtual_jtag has no sel; jtag_tap_intel ties it high.
         pins = dict(tck="tck", tdi="tdi", capture="virtual_state_cdr",
                     shift="virtual_state_sdr", update="virtual_state_udr", sel=None,
                     tlr="jtag_state_tlr")
-        return dut.u_tap_ctrl.u_vjtag, pins, "sld_instance_index", 1
+        return impl.u_tap_ctrl.u_vjtag, pins, "sld_instance_index", 1
     if vendor == "polarfire":
         # UJTAG selects the chain by the user instruction in UIREG.
         pins = dict(tck="UDRCK", tdi="UTDI", capture="UDRCAP", shift="UDRSH",
                     update="UDRUPD", sel="UIREG", tlr=None)
         # The VHDL shell keeps the default IR_USER1 (run_cocotb.py).
         ir = _DEBUG_MULTI_POLARFIRE_IR if os.environ.get("FCAPZ_COCOTB_HDL") == "verilog" else 0x20
-        return dut.u_tap_ctrl.u_ujtag, pins, None, ir
+        return impl.u_tap_ctrl.u_ujtag, pins, None, ir
     if vendor == "efinix":
         # The Interface Designer User TAP block's signals are shell ports.
         pins = dict(tck="jtag1_tck", tdi="jtag1_tdi", capture="jtag1_capture",
@@ -1608,7 +1609,7 @@ def _debug_multi_primitive(dut):
         return dut, pins, None, 1
     pins = dict(tck="TCK", tdi="TDI", capture="CAPTURE", shift="SHIFT",
                 update="UPDATE", sel="SEL", tlr="RESET")
-    ctrl = dut.u_tap_ctrl.u_tap if vendor == "xilinxus" else dut.u_tap_ctrl
+    ctrl = impl.u_tap_ctrl.u_tap if vendor == "xilinxus" else impl.u_tap_ctrl
     return ctrl.u_bscan, pins, "JTAG_CHAIN", 1
 
 
@@ -1732,7 +1733,7 @@ class _DebugMultiBench:
         return captured
 
     def _tdo(self) -> int:
-        return int(self.dut.tap_tdo.value)
+        return int(getattr(self.dut, "u_hub", self.dut).tap_tdo.value)
 
     async def read(self, addr: int) -> int:
         await self.scan(49, make_frame(addr, 0, False))
@@ -1814,7 +1815,7 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
 
     def __init__(self, dut) -> None:
         self.dut = dut
-        self.prim = dut.u_tap_ctrl.u_jtagg
+        self.prim = getattr(dut, "u_hub", dut).u_tap_ctrl.u_jtagg
         self.pin = {}
         self.chain_param = None
         self.intel = False
@@ -2138,7 +2139,7 @@ class _GowinDebugMultiBench(_DebugMultiBench):
 
     def __init__(self, dut) -> None:
         self.dut = dut
-        self.prim = dut.u_tap_ctrl.u_jtag
+        self.prim = getattr(dut, "u_hub", dut).u_tap_ctrl.u_jtag
         self.chain_idx = _DEBUG_MULTI_ER_CHAIN - 1
         self.intel = False
         self.rng = random.Random(0x5EED)
@@ -2173,7 +2174,7 @@ class _GowinDebugMultiBench(_DebugMultiBench):
         return tdo
 
     def _tdo(self) -> int:
-        return (int(self.dut.tap_tdo.value) >> self.chain_idx) & 1
+        return (int(getattr(self.dut, "u_hub", self.dut).tap_tdo.value) >> self.chain_idx) & 1
 
     async def idle(self, n: int) -> None:
         for _ in range(n):
@@ -2313,6 +2314,90 @@ class _AxiMonEcp5Bench(_AxiMonBench, _Ecp5DebugMultiBench):
 
 class _AxiMonGowinBench(_AxiMonBench, _GowinDebugMultiBench):
     pass
+
+
+@cocotb.test()
+async def fcapz_debug_multi_axi_monitor(dut):
+    """Capture a full AXI sample through the manager on the Efinix TAP."""
+    burst = os.environ["FCAPZ_COCOTB_TARGET"].endswith("_burst")
+    tb = _debug_multi_bench(dut)
+    tb._tap_init()
+    dut.jtag1_drck.value = 0
+    dut.ela_sample_clk.value = 0
+    dut.ela_sample_rst.value = 0
+    dut.ela_probe_in.value = 0
+    dut.ela_trigger_in.value = 0
+    dut.eio_probe_in.value = 0
+    dut.axi_trigger_in.value = 0
+    dut.axi_aresetn.value = 0
+    if not burst:
+        cocotb.start_soon(tb._sample_clocks())
+    cocotb.start_soon(Clock(dut.axi_aclk, 8, unit="ns").start())
+    beat = {name: 0 for name, _ in _AXI_MON_FIELDS}
+    beat.update(AWADDR=0xC012_3456, AWPROT=5, AWVALID=1, AWREADY=1,
+                WDATA=0x8BAD_F00D, WSTRB=0xA, WVALID=1, WREADY=1,
+                BRESP=2, BVALID=1, BREADY=1, ARADDR=0x8123_4000, ARPROT=3, ARVALID=1,
+                RDATA=0xDEAD_BEEF, RRESP=3, RVALID=1, RREADY=1)
+    for name, value in beat.items():
+        getattr(dut, f"axi_{name.lower()}").value = value
+    sample = (_axi_mon_flatten(beat) << 8) | 0xF7
+
+    await tb.idle(8)
+    dut.axi_aresetn.value = 1
+    await tb.idle(12)
+    assert await tb.read(0xF000) & 0xFFFF == 0x434D
+    monitor_slot = 0 if burst else 3
+    assert await tb.read(0xF004) == monitor_slot + 1
+    if not burst:
+        for slot, core_id in enumerate((0x4C41, 0x4C41, 0x494F)):
+            await tb.write(0xF014, slot)
+            assert await tb.read(0xF018) == core_id
+        assert await tb.read(0x00E8) == 0
+        await tb.write(0xF008, 2)
+        await tb.write(0x0100, 1)
+        assert int(dut.eio_probe_out.value) == 1
+
+    await tb.write(0xF014, monitor_slot)
+    assert await tb.read(0xF018) == 0x414D
+    assert await tb.read(0xF01C) == int(burst)
+    await tb.write(0xF008, monitor_slot)
+    assert await tb.read(0x0000) & 0xFFFF == 0x4C41
+    assert await tb.read(0x000C) == 160
+    assert await tb.read(0x00E8) == 0x414D0101
+    assert await tb.read(0x00EC) == 0x00502020
+
+    await tb.write(0x0014, 0)  # PRETRIG
+    await tb.write(0x0018, 2)  # POSTTRIG
+    await tb.write(0x0020, 1)  # compare A
+    await tb.write(0x0024, sample & 0xFFFF_FFFF)
+    await tb.write(0x0028, 0xFFFF_FFFF)
+    await tb.write(0x0004, 1)  # ARM
+    await tb.idle(24)
+    assert await tb.read(0x0008) & 0x4  # DONE
+    assert await tb.read(0x001C) == 3
+
+    if burst:
+        await tb.write(0x002C, 0)  # BURST_PTR
+        await tb.idle(16)
+        header = await tb.scan(256)
+        assert header & 0xFFFF == 0x4248
+        assert (header >> 16) & 0xFFFF == monitor_slot
+        assert (header >> 144) & 0xFFFF == 160
+        for _ in range(3):
+            assert await tb.scan(256) & width_mask(160) == sample
+    else:
+        for i in range(3):
+            words = [await tb.read(0x0100 + 4 * (5 * i + word)) for word in range(5)]
+            assert sum(word << (32 * n) for n, word in enumerate(words)) == sample
+
+        hub_epoch = await tb.read(0xF020)
+        monitor_epoch = await tb.slot_epoch(monitor_slot)
+        await tb.write(0xF028, 2)  # reset the descriptor-selected slot
+        assert await tb.read(0xF020) == hub_epoch
+        assert await tb.slot_epoch(monitor_slot) == (monitor_epoch + 2) & 0xFFFF
+        assert await tb.read(0xF008) == monitor_slot
+        assert not (await tb.read(0x0008) & 0x4)
+        assert int(dut.eio_probe_out.value) == 1
 
 
 @cocotb.test()

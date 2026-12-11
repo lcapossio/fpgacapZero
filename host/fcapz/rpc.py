@@ -23,7 +23,7 @@ from .analyzer import (
 )
 from .axi_decode import decode_axi, looks_like_axi
 from .axi_monitor import AXI_MON_MAGIC, AxiMonitor
-from .discovery import discover_cores
+from .discovery import discover_cores, find_axi_monitor
 from .eio import EioController, default_eio_chains, discover_eio
 from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
@@ -407,9 +407,8 @@ class RpcServer:
         (reusing an already-attached controller, else a read-only probe that
         restores chain 1). When the connected chain is a core manager, the
         manager and its other slots are listed too, each with its ``instance``.
-        A core on another chain is listed once, with the slot a ``rebind`` to
-        that chain binds. Bridges are not scanned here; the ``discover``
-        command scans every chain. Each entry: ``{type, name, core_id, chain,
+        Capture cores on other chains carry their slot too. The ``discover``
+        command scans every chain and includes bridges. Each entry: ``{type, name, core_id, chain,
         base_addr, instance, version_major, version_minor, info}``.
         """
         cores: list[Dict[str, Any]] = []
@@ -417,14 +416,15 @@ class RpcServer:
             ela = analyzer.probe()
         except RuntimeError:
             ela = None
+        bound = self._bound_slot(analyzer) if ela is not None else None
         if ela is not None:
-            cores.append({
+            cores.append(self._axi_mon_entry(analyzer, ela) or {
                 "type": "ela",
                 "name": _CORE_NAMES.get(ela["core_id"], "Logic Analyzer"),
                 "core_id": ela["core_id"],
                 "chain": analyzer.bscan_chain,
                 "base_addr": 0,
-                "instance": self._bound_slot(analyzer),
+                "instance": bound,
                 "version_major": ela["version_major"],
                 "version_minor": ela["version_minor"],
                 "info": ela,
@@ -437,8 +437,9 @@ class RpcServer:
         slots: list[Dict[str, Any]] = []
         try:
             transport = analyzer.transport
-            if (
-                register_pipe_identity(transport, analyzer.bscan_chain) is not None
+            chain = analyzer.bscan_chain
+            if transport.manager_chain_known(chain) or (
+                register_pipe_identity(transport, chain) is not None
                 and analyzer._behind_manager()  # noqa: SLF001
             ):
                 slots = discover_cores(
@@ -450,7 +451,7 @@ class RpcServer:
             if (
                 ela is not None
                 and entry["type"] in ("ela", "axi_mon")
-                and entry["instance"] == analyzer.instance
+                and entry["instance"] == bound
             ):
                 continue
             cores.append(entry)
@@ -481,40 +482,20 @@ class RpcServer:
                 "info": {"in_w": eio.in_w, "out_w": eio.out_w},
             })
 
-        # The AXI monitor is an ELA plus an identity/geometry pair — report it
-        # so clients can label the session as a bus monitor.
-        mon_entry = self._axi_mon_entry(analyzer, ela)
-        if mon_entry is not None:
-            cores.append(mon_entry)
-
-        # Other ELA-protocol chains (see _ELA_SCAN_CHAINS): a plain or monitor
-        # ELA the client can switch the session to — chains are an
-        # implementation detail the UI resolves with a "use this core" action.
-        for chain in _scan_chains(analyzer.transport):
-            if chain == analyzer.bscan_chain:
-                continue
+        # Other ELA-protocol chains can also contain several capture slots.
+        other_chains = tuple(
+            c for c in _scan_chains(analyzer.transport) if c != analyzer.bscan_chain
+        )
+        if other_chains:
             try:
-                other = Analyzer(analyzer.transport, chain=chain)
-                other.bind_manager_slot()
-                ident = other.probe_optional()
+                cores.extend(
+                    entry for entry in discover_cores(
+                        analyzer.transport, chains=other_chains, bridges=False
+                    )
+                    if entry["type"] in ("ela", "axi_mon")
+                )
             except Exception:
-                ident = None
-            if ident is None:
-                continue
-            entry = self._axi_mon_entry(other, ident)
-            if entry is None:
-                entry = {
-                    "type": "ela",
-                    "name": _CORE_NAMES.get(ident["core_id"], "Logic Analyzer"),
-                    "core_id": ident["core_id"],
-                    "chain": chain,
-                    "base_addr": 0,
-                    "instance": other.instance,
-                    "version_major": ident["version_major"],
-                    "version_minor": ident["version_minor"],
-                    "info": ident,
-                }
-            cores.append(entry)
+                pass
         try:
             analyzer.transport.select_chain(analyzer.bscan_chain)
         except NotImplementedError:
@@ -674,7 +655,7 @@ class RpcServer:
 
     @staticmethod
     def _pin_manager_slot(analyzer: Analyzer) -> None:
-        """Bind the session to the first ELA slot when its chain has a manager.
+        """Bind the session to the first ELA or AXI monitor slot on a managed chain.
 
         Without a slot the analyzer uses whichever slot the manager last
         selected, and an EIO side session on that chain moves it: connect then
@@ -740,45 +721,6 @@ class RpcServer:
         except Exception:
             pass
         return found
-
-    @staticmethod
-    def _probe_axi_mon(analyzer: Analyzer):
-        """``(chain, geometry, probes)`` of the AXI monitor, or None.
-
-        The connected chain is answered directly; otherwise an ELA-protocol
-        sweep (see _ELA_SCAN_CHAINS: USER1/2 plus the monitor instance 5 the
-        DE25-Nano uses) so cores speaking a different DR protocol (the EJTAG
-        bridge on chain 4) never see stray shifts. Restores the analyzer's chain
-        afterwards, so the caller's session is untouched wherever the monitor
-        was found.
-        """
-        mon = AxiMonitor(analyzer)
-        geo = mon.geometry() if mon.present else None
-        if geo is not None:
-            return analyzer.bscan_chain, geo, mon.probe_map(geo).probes
-        result = None
-        for chain in _scan_chains(analyzer.transport):
-            if chain == analyzer.bscan_chain:
-                continue
-            try:
-                alt_analyzer = Analyzer(analyzer.transport, chain=chain)
-                alt_analyzer.bind_manager_slot()
-                alt = AxiMonitor(alt_analyzer)
-                alt_geo = alt.geometry() if alt.present else None
-            except Exception:
-                alt_geo = None
-            if alt_geo is not None:
-                result = (chain, alt_geo, alt.probe_map(alt_geo).probes)
-                break
-        try:
-            analyzer.transport.select_chain(analyzer.bscan_chain)
-        except NotImplementedError:
-            pass
-        try:
-            analyzer.transport.invalidate_manager_instance_cache()
-        except Exception:
-            pass
-        return result
 
     # Request fields that pick the board a transport opens (_build_transport).
     _TARGET_FIELDS = ("backend", "host", "port", "tap", "hardware", "serial_port")
@@ -1103,6 +1045,13 @@ class RpcServer:
             ),
             sample_clock_hz=int(req.get("sample_clock_hz", file_sample_clock_hz)),
             probes=probes,
+            probe_layout_id=(
+                probe_file.layout_id if probe_file is not None else req.get("probe_layout_id")
+            ),
+            allow_probe_layout_mismatch=cls._validated_bool(
+                req.get("allow_probe_layout_mismatch", False),
+                field="allow_probe_layout_mismatch",
+            ),
             channel=int(req.get("channel", 0)),
             probe_sel=cls._validated_probe_sel(int(req.get("probe_sel", 0))),
             decimation=int(req.get("decimation", 0)),
@@ -1381,7 +1330,7 @@ class RpcServer:
                 instance=instance,
             )
             try:
-                # Binds the first ELA slot when the chain has a manager.
+                # Binds the first capture slot when the chain has a manager.
                 analyzer.connect()
                 if requested is None and analyzer.probe_optional() is None:
                     # No chain given and no ELA on the default chain:
@@ -1452,7 +1401,7 @@ class RpcServer:
                 raise ValueError("rebind requires a chain or an instance")
             # ``instance`` names the core-manager slot on the new chain; left
             # out, a rebind to the same chain keeps the slot and one to
-            # another chain binds that chain's first ELA slot, if it has a
+            # another chain binds that chain's first capture slot, if it has a
             # manager.
             if "instance" in req:
                 instance = req["instance"]
@@ -1609,21 +1558,16 @@ class RpcServer:
             return self._ok(cores=found)
 
         if cmd == "axi_mon_probe":
-            # Detect an AXI monitor and return its geometry + the bundled
-            # probe map so the client can capture with named AXI fields. The
-            # monitor captures like an ELA; this just adds the AXI-aware glue.
-            # The scan covers the other conservative USER chains too, so a
-            # session bound to a plain ELA still gets the monitor's full
-            # identity — `chain` says where it lives (== the session's chain
-            # when the monitor is the connected core), letting clients offer
-            # a seamless switch. Absent everywhere -> {present: False}.
-            found = self._probe_axi_mon(analyzer)
+            chains = (analyzer.bscan_chain, *_scan_chains(analyzer.transport))
+            found = find_axi_monitor(analyzer, chains=chains)
             if found is None:
                 return self._ok(present=False)
-            chain, geo, probes = found
+            monitor, geo = found
+            probes = AxiMonitor(monitor).probe_map(geo).probes
             return self._ok(
                 present=True,
-                chain=chain,
+                chain=monitor.bscan_chain,
+                instance=monitor.instance,
                 proto=geo.proto,
                 addr_w=geo.addr_w,
                 data_w=geo.data_w,
@@ -1713,7 +1657,7 @@ class RpcServer:
             if shared and chain == self._analyzer.bscan_chain:
                 # The EIO's selects move MGR_ACTIVE: an analyzer that connect
                 # could not bind (its chain's active slot did not answer then)
-                # is bound to its first ELA slot before they start.
+                # is bound to its first capture slot before they start.
                 self._analyzer.bind_manager_slot()
             eio = EioController(
                 self._analyzer.transport if shared
