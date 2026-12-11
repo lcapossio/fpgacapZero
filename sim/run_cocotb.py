@@ -778,19 +778,24 @@ def merge_coverage(paths: list[Path], out: Path) -> dict[str, object] | None:
 
 
 def run_ela(args: argparse.Namespace, hdl: str) -> None:
-    cmd = [
-        sys.executable,
-        str(ROOT / "sim" / "run_cocotb_ela.py"),
-        "--runner",
-        "native",
-        "--hdl",
-        hdl,
-        "--suite",
-        "all",
-    ]
-    if args.clean:
-        cmd.append("--clean")
-    subprocess.check_call(cmd, cwd=ROOT)
+    # Both cores: the tiny suite (shared tests, differential harness, UART
+    # host test) runs only with --core tiny.
+    for core in ("full", "tiny"):
+        cmd = [
+            sys.executable,
+            str(ROOT / "sim" / "run_cocotb_ela.py"),
+            "--runner",
+            "native",
+            "--hdl",
+            hdl,
+            "--core",
+            core,
+            "--suite",
+            "all",
+        ]
+        if args.clean:
+            cmd.append("--clean")
+        subprocess.check_call(cmd, cwd=ROOT)
 
 
 def target_supports_hdl(target: Target, hdl: str) -> bool:

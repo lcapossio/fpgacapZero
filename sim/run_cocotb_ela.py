@@ -295,7 +295,9 @@ SMOKE_TARGETS = (TARGETS[0],)
 # The tiny core takes only these HDL parameters; the tests still read the
 # full-core parameter set from ELA_PARAM_*, set to the fcapz_ela build the
 # tiny core stands for (every option off, no comparator B).
-TINY_HDL_PARAMETERS = ("SAMPLE_W", "DEPTH", "STARTUP_ARM", "CLK_HZ", "BAUD_RATE")
+TINY_HDL_PARAMETERS = (
+    "SAMPLE_W", "DEPTH", "STARTUP_ARM", "CLK_HZ", "BAUD_RATE", "RX_TIMEOUT_US",
+)
 TINY_BASE_PARAMETERS = {"DUAL_COMPARE": 0}
 
 # Shared fcapz_ela tests whose behaviour the tiny core must match exactly.
