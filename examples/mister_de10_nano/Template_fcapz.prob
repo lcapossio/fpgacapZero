@@ -1,0 +1,13 @@
+{
+  "format": "fpgacapzero.probes.v1",
+  "core": "ela",
+  "probes": [
+    {"name": "counter", "width": 12, "lsb": 0},
+    {"name": "pixel_enable", "width": 1, "lsb": 12},
+    {"name": "hsync", "width": 1, "lsb": 13},
+    {"name": "vsync", "width": 1, "lsb": 14},
+    {"name": "video_active", "width": 1, "lsb": 15}
+  ],
+  "sample_clock_hz": 20000000,
+  "sample_width": 16
+}
