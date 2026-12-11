@@ -79,6 +79,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **ELA resets of one clock domain, and the first arm after a reset.**
+  A reset of `sample_rst` or `jtag_rst` alone now resets the ARM / RESET
+  handshake, the capture snapshot and the stream release in both domains,
+  so it no longer replays an ARM or release the other side had sent, and
+  `DONE` / `CAPTURE_LEN` no longer report the capture from before it.  The
+  first arm after a reset uses the history stored since then, instead of
+  refilling the pre-trigger window because the idle count stopped at the
+  previous arm's length; an arm with decimation, or that changes the
+  storage qualifier, drops that history.  `CTRL = 3` always resets then
+  arms; it used to depend on which of two toggles crossed first.  A `STARTUP_ARM` build that is never
+  reset no longer captures X in Verilog simulation.  Full and tiny cores,
+  Verilog and VHDL.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

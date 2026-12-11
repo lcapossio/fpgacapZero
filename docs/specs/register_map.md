@@ -211,6 +211,9 @@ B-combine sequencer configurations.
 - [1] `reset` (write 1 to reset)
 - [31:2] reserved
 
+Writing both bits (`CTRL = 3`) resets and then arms, with the snapshot that
+write takes, whatever `STARTUP_ARM` holds.
+
 A write with `arm` or `reset` set snapshots the capture settings for that
 capture (and, for `reset`, `STARTUP_ARM` for the re-arm). Settings written
 after it apply from the next arm or reset.
@@ -222,6 +225,12 @@ stages and the storage qualifier from the last `ARM` or `RESET` write, and
 the other settings (trigger mode, lengths, probe select, decimation)
 from their reset values. Write `ARM` or `RESET` after such a reset to get
 one consistent set.
+
+A reset of either clock domain alone (`sample_rst` or `jtag_rst`) also
+resets the `ARM` / `RESET` handshake in both: a command still crossing is
+dropped and not replayed, and `DONE` and `CAPTURE_LEN` read 0 until the next
+capture completes.  Neither reset touches the settings the other domain
+holds.
 
 <a id="regmap-status"></a>
 ### STATUS
@@ -235,6 +244,11 @@ one consistent set.
   `ARM` or `RESET` write; a second write while it is set can arm with a mix of
   the two writes' settings. It stays set while the sample clock is stopped.
 - [31:5] reserved
+
+`armed`, `triggered` and `overflow` are read straight from the sample clock
+domain, so they describe the latest command only once `cmd_busy` reads 0:
+read them, and act on them, with bit 4 clear.  `done` comes from the
+capture snapshot and counts only for the latest `ARM` or `RESET`.
 
 <a id="regmap-features"></a>
 ### FEATURES

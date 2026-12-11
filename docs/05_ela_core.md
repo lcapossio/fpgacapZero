@@ -43,11 +43,16 @@ history. Segmented capture mode has separate per-segment bookkeeping and
 does not use this rolling pre-arm path. That single-segment history is
 not reset by `arm()`, so samples taken before the latest arm can legally
 appear in the pre-trigger window — but only while they form one
-unbroken run with the samples after it.  Arms that break that run start
-the pre-trigger window afresh: one that switches channel or probe slice,
-one with storage qualification on and `INPUT_PIPE>=1` (the registered
-qualifier restarts, so the next sample is not stored), and one that
-restarts a capture which had already triggered.
+unbroken run with the samples after it.  The history counts every sample
+stored since the last reset or completed capture, up to the whole buffer,
+so an arm finds it whatever pre-trigger length the previous arm used.
+Arms that break that run start the pre-trigger window afresh: one that
+switches channel or probe slice, one with decimation (the idle history is
+stored at every sample clock), one that turns storage qualification on or
+off or changes its mode, value or mask, one with storage qualification on
+and `INPUT_PIPE>=1` (the registered qualifier restarts, so the next sample
+is not stored), and one that restarts a capture which had already
+triggered.
 
 Sample writes stop while a completed capture is being read out, which
 puts a hole in that history. The core therefore drops its pre-trigger
@@ -275,11 +280,11 @@ See [chapter 10](10_cli_reference.md) for the full JSON schema.
 
 ## Storage qualification (`STOR_QUAL=1`)
 
-The single-segment rolling pre-trigger buffer respects storage
-qualification and decimation even before `arm()`. If `STOR_QUAL=1`,
-the pre-arm history contains only samples that satisfy the current
-qualification registers; update those registers before relying on the
-rolling window.
+The single-segment rolling pre-trigger buffer keeps storing while idle,
+under the storage qualifier the last arm took and without decimation.  An
+arm that changes the qualifier, or that sets a decimation ratio, drops that
+history and fills the pre-trigger window afresh, so the window never mixes
+samples stored under two settings.
 
 Sometimes you don't care about every sample — you only want to
 record the ones where some condition is true.  Storage qualification
