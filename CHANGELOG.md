@@ -52,8 +52,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   VHDL) are the ELA vendor wrappers with `fcapz_ela_tiny` in place of
   `fcapz_ela`: same TAP primitive, chains and readout path, so the host
   drives them as it drives the full wrappers. They drop the core options
-  and the EIO. Lint- and simulation-checked; `_xilinx7` also tested on an
-  Arty A7, the others not yet run on hardware.
+  and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
+  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`),
+  where `fcapz_ela_ecp5` instantiates it twice and does not place.
+  Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
+  `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
 - **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
   `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
   non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
@@ -66,6 +69,13 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ValueError` instead of capturing at the undelayed trigger, or
   `ManagerResetError` when a slot reset cleared it. `fcapz_ela` captures as
   before, with one more read per nonzero setting; zero settings cost none.
+- **`Analyzer.configure` refuses options the bitstream was built without.**
+  Nonzero `decimation` without `DECIM_EN`, `ext_trigger_mode` without
+  `EXT_TRIG_EN`, `probe_sel` without a probe mux, and an explicit
+  `sequence` on a single-stage core (`TRIG_STAGES=1`) now raise
+  `ValueError` before any write.  The core dropped those settings and
+  captured every sample, ignored `trigger_in`, kept the fixed probe or
+  fired on `TRIG_VALUE` / `TRIG_MASK` instead.
 
 ### Fixed
 

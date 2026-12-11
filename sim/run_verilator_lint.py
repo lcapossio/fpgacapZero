@@ -446,6 +446,17 @@ TARGETS = (
         ),
     ),
     LintTarget(
+        name="fcapz_ela_tiny_ecp5_no_burst",
+        top="fcapz_ela_tiny_ecp5",
+        sources=(
+            SIM / "jtagg_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_ecp5.v",
+            RTL / "fcapz_ela_tiny_ecp5.v",
+        ),
+        extra_flags=("-GBURST_EN=0", "-GCTRL_CHAIN=2"),
+    ),
+    LintTarget(
         name="fcapz_ela_tiny_gowin",
         top="fcapz_ela_tiny_gowin",
         sources=(

@@ -785,8 +785,8 @@ Each ELA vendor wrapper has a tiny counterpart,
 `fcapz_ela_tiny_<vendor>` (`_xilinx7`, `_xilinxus`, `_intel`, `_ecp5`,
 `_gowin`, `_polarfire`, `_efinix`, Verilog and VHDL).  It is the vendor
 wrapper with `fcapz_ela_tiny` in place of `fcapz_ela`: the same TAP
-primitive, chains and readout path, and the host drives it with the same
-transport settings as the full wrapper.  It drops the core options and the
+primitive, chains and readout path (ECP5 differs; see below), and the host
+drives it with the same transport settings as the full wrapper.  It drops the core options and the
 EIO (`EIO_EN`): the tiny core has no `DATA_OFFSET` paging, so EIO at
 `0x8000` would overlap the sample window of an 8192-deep capture.  It keeps
 `SAMPLE_W`, `DEPTH`, `STARTUP_ARM` and the vendor's chain and readout
@@ -809,10 +809,17 @@ fcapz_ela_tiny_xilinx7 #(
 );
 ```
 
+ECP5 differs in its chains.  The chip has one `JTAGG` site, and
+`fcapz_ela_ecp5` instantiates the primitive twice (ER1 and ER2), which
+nextpnr cannot place.  `fcapz_ela_tiny_ecp5` instantiates it once: registers
+and burst readout share `CTRL_CHAIN` (ER1 by default) through
+`jtag_pipe_iface`, the single-chain burst `OpenOcdTransport` uses by
+default.  `BURST_EN=0` keeps registers only.  It has no `DATA_CHAIN`.
+
 The saving is the core's: the readout engine (`jtag_pipe_iface` or
 `jtag_burst_read`) is the full wrapper's.  For the smallest JTAG build, set
 `SINGLE_CHAIN_BURST=0, BURST_EN=0` on `_xilinx7` / `_xilinxus` /
-`_polarfire` and connect with `--no-burst`: samples then come back through
+`_polarfire`, or `BURST_EN=0` on `_ecp5`, and connect with `--no-burst`: samples then come back through
 the register window, one 32-bit word per sample.  The Gowin wrapper always reads
 that way, as `fcapz_ela_gowin` does.  The wrappers are lint- and
 simulation-checked (`_xilinx7` end to end through its BSCANE2 model, in

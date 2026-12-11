@@ -15,8 +15,8 @@ entity fcapz_ela_tiny_ecp5 is
         DEPTH       : positive := 1024;
         STARTUP_ARM : natural  := 0;
         BURST_W     : positive := 256;
-        CTRL_CHAIN  : positive := 1;
-        DATA_CHAIN  : positive := 2
+        BURST_EN    : natural  := 1;  -- 0 = registers only, no burst readout
+        CTRL_CHAIN  : positive := 1   -- 1 = ER1, 2 = ER2
     );
     port (
         sample_clk : in  std_logic;
@@ -29,10 +29,8 @@ end entity fcapz_ela_tiny_ecp5;
 architecture rtl of fcapz_ela_tiny_ecp5 is
     constant PTR_W : positive := fcapz_clog2(DEPTH);
 
-    signal tap1_tck, tap1_tdi, tap1_tdo_next : std_logic;
-    signal tap1_capture, tap1_shift, tap1_update, tap1_sel : std_logic;
-    signal tap2_tck, tap2_tdi, tap2_tdo_next : std_logic;
-    signal tap2_capture, tap2_shift, tap2_update, tap2_sel : std_logic;
+    signal tap_tck, tap_tdi, tap_tdo_next : std_logic;
+    signal tap_capture, tap_shift, tap_update, tap_sel : std_logic;
 
     signal jtag_clk   : std_logic;
     signal jtag_rst   : std_logic;
@@ -50,41 +48,62 @@ architecture rtl of fcapz_ela_tiny_ecp5 is
     signal burst_timestamp  : std_logic;
     signal burst_start_ptr  : std_logic_vector(PTR_W - 1 downto 0);
     signal jtag_rst_ctrl    : std_logic;
-    signal jtag_rst_data    : std_logic;
 begin
+    assert CTRL_CHAIN = 1 or CTRL_CHAIN = 2
+        report "fcapz_ela_tiny_ecp5: CTRL_CHAIN must be 1 (ER1) or 2 (ER2)"
+        severity failure;
+
     u_tap_ctrl : entity work.jtag_tap_ecp5
         generic map (CHAIN => CTRL_CHAIN)
         port map (
-            tck => tap1_tck, tdi => tap1_tdi, tdo_next => tap1_tdo_next,
-            capture => tap1_capture, shift => tap1_shift,
-            update => tap1_update, sel => tap1_sel
-        );
-
-    u_tap_data : entity work.jtag_tap_ecp5
-        generic map (CHAIN => DATA_CHAIN)
-        port map (
-            tck => tap2_tck, tdi => tap2_tdi, tdo_next => tap2_tdo_next,
-            capture => tap2_capture, shift => tap2_shift,
-            update => tap2_update, sel => tap2_sel
+            tck => tap_tck, tdi => tap_tdi, tdo_next => tap_tdo_next,
+            capture => tap_capture, shift => tap_shift,
+            update => tap_update, sel => tap_sel
         );
 
     u_rst_sync_ctrl : entity work.reset_sync
-        port map (clk => tap1_tck, arst => sample_rst, srst => jtag_rst_ctrl);
+        port map (clk => tap_tck, arst => sample_rst, srst => jtag_rst_ctrl);
 
-    u_rst_sync_data : entity work.reset_sync
-        port map (clk => tap2_tck, arst => sample_rst, srst => jtag_rst_data);
+    g_pipe_iface : if BURST_EN /= 0 generate
+    begin
+        u_pipe : entity work.jtag_pipe_iface
+            generic map (
+                SAMPLE_W => SAMPLE_W, TIMESTAMP_W => 0,
+                DEPTH => DEPTH, BURST_W => BURST_W, SEG_DEPTH => DEPTH,
+                BURST_PTR_ADDR => 16#002C#
+            )
+            port map (
+                arst => jtag_rst_ctrl,
+                tck => tap_tck, tdi => tap_tdi, tdo => open, tdo_next => tap_tdo_next,
+                capture => tap_capture, shift_en => tap_shift,
+                update => tap_update, sel => tap_sel,
+                reg_clk => jtag_clk, reg_rst => jtag_rst,
+                reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
+                reg_addr => jtag_addr, reg_wdata => jtag_wdata,
+                reg_rdata => jtag_rdata,
+                mem_addr => burst_rd_addr, mem_active => burst_rd_active,
+                sample_data => burst_rd_data, timestamp_data => burst_rd_ts_data,
+                burst_start => burst_start, burst_timestamp => burst_timestamp,
+                burst_ptr_in => burst_start_ptr
+            );
+    end generate;
 
-    u_reg : entity work.jtag_reg_iface
-        port map (
-            arst => jtag_rst_ctrl,
-            tck => tap1_tck, tdi => tap1_tdi, tdo => open, tdo_next => tap1_tdo_next,
-            capture => tap1_capture, shift_en => tap1_shift,
-            update => tap1_update, sel => tap1_sel,
-            reg_clk => jtag_clk, reg_rst => jtag_rst,
-            reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
-            reg_addr => jtag_addr, reg_wdata => jtag_wdata,
-            reg_rdata => jtag_rdata
-        );
+    g_reg_iface : if BURST_EN = 0 generate
+    begin
+        u_reg : entity work.jtag_reg_iface
+            port map (
+                arst => jtag_rst_ctrl,
+                tck => tap_tck, tdi => tap_tdi, tdo => open, tdo_next => tap_tdo_next,
+                capture => tap_capture, shift_en => tap_shift,
+                update => tap_update, sel => tap_sel,
+                reg_clk => jtag_clk, reg_rst => jtag_rst,
+                reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
+                reg_addr => jtag_addr, reg_wdata => jtag_wdata,
+                reg_rdata => jtag_rdata
+            );
+        burst_rd_addr   <= (others => '0');
+        burst_rd_active <= '0';
+    end generate;
 
     u_ela : entity work.fcapz_ela_tiny
         generic map (SAMPLE_W => SAMPLE_W, DEPTH => DEPTH, STARTUP_ARM => STARTUP_ARM)
@@ -100,21 +119,5 @@ begin
             burst_rd_data => burst_rd_data, burst_rd_ts_data => burst_rd_ts_data,
             burst_start => burst_start, burst_timestamp => burst_timestamp,
             burst_start_ptr => burst_start_ptr
-        );
-
-    u_burst : entity work.jtag_burst_read
-        generic map (
-            SAMPLE_W => SAMPLE_W, TIMESTAMP_W => 0,
-            DEPTH => DEPTH, BURST_W => BURST_W, SEG_DEPTH => DEPTH
-        )
-        port map (
-            arst => jtag_rst_data,
-            tck => tap2_tck, tdi => tap2_tdi, tdo => open, tdo_next => tap2_tdo_next,
-            capture => tap2_capture, shift_en => tap2_shift,
-            update => tap2_update, sel => tap2_sel,
-            mem_addr => burst_rd_addr, mem_active => burst_rd_active,
-            sample_data => burst_rd_data, timestamp_data => burst_rd_ts_data,
-            burst_start => burst_start, burst_timestamp => burst_timestamp,
-            burst_ptr_in => burst_start_ptr
         );
 end architecture rtl;

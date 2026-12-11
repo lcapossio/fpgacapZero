@@ -5,9 +5,14 @@
 
 // Tiny ELA wrapper for Lattice ECP5.
 //
-// fcapz_ela_ecp5 with fcapz_ela_tiny in place of fcapz_ela: the same JTAGG
-// chains (ER1 registers, ER2 burst readout), none of the core options, and
-// no EIO.  The host drives it as it drives fcapz_ela_ecp5.
+// fcapz_ela_tiny behind one JTAGG chain, CTRL_CHAIN (1 = ER1, 2 = ER2).  An
+// ECP5 has a single JTAGG site and each jtag_tap_ecp5 instantiates one, so
+// the wrapper uses one TAP:
+//   BURST_EN=1 (default): register access and burst readout both on
+//     CTRL_CHAIN (jtag_pipe_iface), as the host's default single-chain
+//     burst expects.
+//   BURST_EN=0: registers only; samples come back through the DATA window.
+// None of the core options, and no EIO.  The other ER chain stays free.
 //
 // Usage:
 //   fcapz_ela_tiny_ecp5 #(.SAMPLE_W(8), .DEPTH(1024)) u_ela (
@@ -20,8 +25,8 @@ module fcapz_ela_tiny_ecp5 #(
     parameter DEPTH       = 1024,
     parameter STARTUP_ARM = 0,
     parameter BURST_W     = 256,
-    parameter CTRL_CHAIN  = 1,
-    parameter DATA_CHAIN  = 2
+    parameter BURST_EN    = 1,  // 0 = registers only, no burst readout
+    parameter CTRL_CHAIN  = 1   // 1 = ER1, 2 = ER2
 ) (
     input  wire                sample_clk,
     input  wire                sample_rst,
@@ -31,13 +36,16 @@ module fcapz_ela_tiny_ecp5 #(
 
     localparam PTR_W = $clog2(DEPTH);
 
-    // TAP signals -- control (ER1)
-    wire tap1_tck, tap1_tdi, tap1_tdo_next;
-    wire tap1_capture, tap1_shift, tap1_update, tap1_sel;
+    initial begin
+        if (CTRL_CHAIN < 1 || CTRL_CHAIN > 2) begin
+            $error("fcapz_ela_tiny_ecp5: CTRL_CHAIN %0d must be 1 (ER1) or 2 (ER2)",
+                   CTRL_CHAIN);
+        end
+    end
 
-    // TAP signals -- burst data (ER2)
-    wire tap2_tck, tap2_tdi, tap2_tdo_next;
-    wire tap2_capture, tap2_shift, tap2_update, tap2_sel;
+    // TAP signals (the one JTAGG, chain CTRL_CHAIN)
+    wire tap_tck, tap_tdi, tap_tdo_next;
+    wire tap_capture, tap_shift, tap_update, tap_sel;
 
     // Register bus
     wire        jtag_clk, jtag_rst;
@@ -54,44 +62,58 @@ module fcapz_ela_tiny_ecp5 #(
     wire                burst_timestamp;
     wire [PTR_W-1:0]    burst_start_ptr;
     wire                jtag_rst_ctrl;
-    wire                jtag_rst_data;
 
-    // ---- TAP wrappers ----
+    // ---- TAP wrapper ----
     jtag_tap_ecp5 #(.CHAIN(CTRL_CHAIN)) u_tap_ctrl (
-        .tck(tap1_tck), .tdi(tap1_tdi), .tdo_next(tap1_tdo_next),
-        .capture(tap1_capture), .shift(tap1_shift),
-        .update(tap1_update), .sel(tap1_sel)
-    );
-
-    jtag_tap_ecp5 #(.CHAIN(DATA_CHAIN)) u_tap_data (
-        .tck(tap2_tck), .tdi(tap2_tdi), .tdo_next(tap2_tdo_next),
-        .capture(tap2_capture), .shift(tap2_shift),
-        .update(tap2_update), .sel(tap2_sel)
+        .tck(tap_tck), .tdi(tap_tdi), .tdo_next(tap_tdo_next),
+        .capture(tap_capture), .shift(tap_shift),
+        .update(tap_update), .sel(tap_sel)
     );
 
     reset_sync u_rst_sync_ctrl (
-        .clk(tap1_tck),
+        .clk(tap_tck),
         .arst(sample_rst),
         .srst(jtag_rst_ctrl)
     );
 
-    reset_sync u_rst_sync_data (
-        .clk(tap2_tck),
-        .arst(sample_rst),
-        .srst(jtag_rst_data)
-    );
-
-    // ---- Register interface ----
-    jtag_reg_iface u_reg (
-        .arst(jtag_rst_ctrl),
-        .tck(tap1_tck), .tdi(tap1_tdi), .tdo(), .tdo_next(tap1_tdo_next),
-        .capture(tap1_capture), .shift_en(tap1_shift),
-        .update(tap1_update), .sel(tap1_sel),
-        .reg_clk(jtag_clk), .reg_rst(jtag_rst),
-        .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
-        .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
-        .reg_rdata(jtag_rdata)
-    );
+    // ---- Register / single-chain pipe interface ----
+    generate
+        if (BURST_EN != 0) begin : g_pipe_iface
+            jtag_pipe_iface #(
+                .SAMPLE_W(SAMPLE_W), .TIMESTAMP_W(0),
+                .DEPTH(DEPTH), .BURST_W(BURST_W), .SEG_DEPTH(DEPTH),
+                .BURST_PTR_ADDR(16'h002C)
+            ) u_pipe (
+                .arst(jtag_rst_ctrl),
+                .tck(tap_tck), .tdi(tap_tdi), .tdo(), .tdo_next(tap_tdo_next),
+                .capture(tap_capture), .shift_en(tap_shift),
+                .update(tap_update), .sel(tap_sel),
+                .reg_clk(jtag_clk), .reg_rst(jtag_rst),
+                .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
+                .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
+                .reg_rdata(jtag_rdata),
+                .mem_addr(burst_rd_addr),
+                .mem_active(burst_rd_active),
+                .sample_data(burst_rd_data), .timestamp_data(burst_rd_ts_data),
+                .burst_start(burst_start), .burst_timestamp(burst_timestamp),
+                .burst_ptr_in(burst_start_ptr),
+                .burst_header({BURST_W{1'b0}})
+            );
+        end else begin : g_reg_iface
+            jtag_reg_iface u_reg (
+                .arst(jtag_rst_ctrl),
+                .tck(tap_tck), .tdi(tap_tdi), .tdo(), .tdo_next(tap_tdo_next),
+                .capture(tap_capture), .shift_en(tap_shift),
+                .update(tap_update), .sel(tap_sel),
+                .reg_clk(jtag_clk), .reg_rst(jtag_rst),
+                .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
+                .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
+                .reg_rdata(jtag_rdata)
+            );
+            assign burst_rd_addr   = {PTR_W{1'b0}};
+            assign burst_rd_active = 1'b0;
+        end
+    endgenerate
 
     // ---- Tiny ELA core ----
     fcapz_ela_tiny #(
@@ -109,22 +131,6 @@ module fcapz_ela_tiny_ecp5 #(
         .burst_rd_ts_data(burst_rd_ts_data),
         .burst_start(burst_start), .burst_timestamp(burst_timestamp),
         .burst_start_ptr(burst_start_ptr)
-    );
-
-    // ---- Burst read engine ----
-    jtag_burst_read #(
-        .SAMPLE_W(SAMPLE_W), .TIMESTAMP_W(0),
-        .DEPTH(DEPTH), .BURST_W(BURST_W), .SEG_DEPTH(DEPTH)
-    ) u_burst (
-        .arst(jtag_rst_data),
-        .tck(tap2_tck), .tdi(tap2_tdi), .tdo(), .tdo_next(tap2_tdo_next),
-        .capture(tap2_capture), .shift_en(tap2_shift),
-        .update(tap2_update), .sel(tap2_sel),
-        .mem_addr(burst_rd_addr),
-        .mem_active(burst_rd_active),
-        .sample_data(burst_rd_data), .timestamp_data(burst_rd_ts_data),
-        .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-        .burst_ptr_in(burst_start_ptr)
     );
 
 endmodule
