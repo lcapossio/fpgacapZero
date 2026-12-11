@@ -54,6 +54,9 @@ class CocotbTarget:
     name: str
     parameters: dict[str, int] = field(default_factory=dict)
     testcases: tuple[str, ...] = ()
+    # Per-target toplevel / test module; None uses --top / --test-module.
+    top: str | None = None
+    test_module: str | None = None
 
     @property
     def merged_parameters(self) -> dict[str, int]:
@@ -288,6 +291,86 @@ TARGETS: tuple[CocotbTarget, ...] = (
 
 SMOKE_TARGETS = (TARGETS[0],)
 
+# ---- fcapz_ela_tiny ---------------------------------------------------------
+# The tiny core takes only these HDL parameters; the tests still read the
+# full-core parameter set from ELA_PARAM_*, set to the fcapz_ela build the
+# tiny core stands for (every option off, no comparator B).
+TINY_HDL_PARAMETERS = (
+    "SAMPLE_W", "DEPTH", "STARTUP_ARM", "CLK_HZ", "BAUD_RATE", "RX_TIMEOUT_US",
+)
+TINY_BASE_PARAMETERS = {"DUAL_COMPARE": 0}
+
+# Shared fcapz_ela tests whose behaviour the tiny core must match exactly.
+TINY_SHARED_TESTS = (
+    "identity_registers",
+    "features_registers",
+    "value_capture",
+    "burst_active_blocks_user1_data_window",
+    "randomized_value_capture",
+    "edge_capture",
+    "both_mode_fires_on_value_or_change",
+    "ctrl_cmd_busy_clears_after_the_arm",
+    "overflow_and_reset",
+    "oversize_length_is_reported_not_truncated",
+    "oversize_length_sum_still_reports_overflow",
+    "posttrigger_at_depth_still_completes",
+    "burst_start_register",
+    "arm_takes_the_settings_written_before_it",
+    "startup_arm_written_just_before_reset_rearms",
+    "rearm_mid_capture_restarts_cleanly",
+)
+TINY_OWN_TESTS = (
+    "tiny_identity_and_caps",
+    "tiny_unbuilt_registers_read_zero",
+    "tiny_config_readback_keeps_used_bits",
+    "tiny_window_reads_zero_past_capture",
+)
+TINY_DIFF_TESTS = (
+    "tiny_matches_full_core_at_power_up",
+    "tiny_matches_full_core",
+    "tiny_matches_full_core_slow_sample",
+)
+
+TINY_TARGETS: tuple[CocotbTarget, ...] = (
+    CocotbTarget("tiny_base", {}, TINY_SHARED_TESTS + TINY_OWN_TESTS,
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_prefill", {"DEPTH": 128}, ("soft_reset_drops_idle_prefill_credit",),
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_full_depth", {"DEPTH": 8}, ("full_depth_capture",),
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_boot", {"STARTUP_ARM": 1},
+                 ("boot_startup_arm_holds_status4", "tiny_identity_and_caps",
+                  "tiny_sample_reset_startup_arms_from_reset_values"),
+                 top="fcapz_ela_tiny"),
+    # Alone in their simulation: they read the state before any reset.
+    *(
+        CocotbTarget(f"tiny_power_up_sa{sa}", {"STARTUP_ARM": sa}, ("tiny_power_up_values",),
+                     top="fcapz_ela_tiny")
+        for sa in (0, 1)
+    ),
+    CocotbTarget("tiny_w1_d4", {"SAMPLE_W": 1, "DEPTH": 4},
+                 ("identity_registers", "tiny_config_readback_keeps_used_bits",
+                  "tiny_window_reads_zero_past_capture"),
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_w32", {"SAMPLE_W": 32, "DEPTH": 16},
+                 ("identity_registers", "randomized_value_capture",
+                  "tiny_config_readback_keeps_used_bits"),
+                 top="fcapz_ela_tiny"),
+    # Both cores side by side on the same stimulus, compared every clock.
+    *(
+        CocotbTarget(f"tiny_diff_w{w}_d{d}_sa{sa}", {"SAMPLE_W": w, "DEPTH": d, "STARTUP_ARM": sa},
+                     TINY_DIFF_TESTS, top="fcapz_ela_tiny_diff",
+                     test_module="ela_tiny_diff_test")
+        for w, d, sa in ((8, 16, 0), (4, 8, 1), (32, 32, 0), (1, 4, 0))
+    ),
+    # The unchanged host (Analyzer + SerialTapTransport) over UART bytes into
+    # fcapz_ela_tiny_uart.
+    CocotbTarget("tiny_uart_host",
+                 {"SAMPLE_W": 8, "DEPTH": 32, "CLK_HZ": 4_000_000, "BAUD_RATE": 1_000_000},
+                 ("host_captures_through_tiny_uart",), top="fcapz_ela_tiny_uart",
+                 test_module="ela_tiny_uart_host_test"),
+)
+
 
 def parse_parameter(text: str) -> tuple[str, int]:
     if "=" not in text:
@@ -302,10 +385,13 @@ def parse_parameter(text: str) -> tuple[str, int]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hdl", choices=("verilog", "vhdl"), default="verilog")
+    parser.add_argument("--core", choices=("full", "tiny"), default="full",
+                        help="fcapz_ela (full) or fcapz_ela_tiny and its differential test")
     parser.add_argument("--suite", choices=("all", "smoke", "manual"), default="all")
     parser.add_argument("--sim", default=None)
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
-    parser.add_argument("--top", default="fcapz_ela")
+    parser.add_argument("--top", default=None,
+                        help="toplevel (default: fcapz_ela, or fcapz_ela_tiny with --core tiny)")
     parser.add_argument("--test-module", default="ela_core_test")
     parser.add_argument("--testcase", action="append", default=[])
     parser.add_argument("--vhdl-source", action="append", type=Path, default=[])
@@ -318,15 +404,25 @@ def parse_args() -> argparse.Namespace:
 
 def resolve_sources(args: argparse.Namespace) -> tuple[list[Path], list[Path]]:
     if args.hdl == "verilog":
+        if args.core == "tiny":
+            return VERILOG_SOURCES + [
+                RTL / "fcapz_ela_tiny.v",
+                TB_COCOTB / "fcapz_ela_tiny_diff.v",
+                RTL / "jtag_reg_iface.v",
+                RTL / "fcapz_tap_bridge.v",
+                RTL / "fcapz_uart_tap.v",
+                RTL / "fcapz_ela_tiny_uart.v",
+            ], []
         return VERILOG_SOURCES, []
 
     vhdl_sources = args.vhdl_source
     if not vhdl_sources:
+        core_file = "fcapz_ela_tiny.vhd" if args.core == "tiny" else "fcapz_ela.vhd"
         default_sources = [
             RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",
             RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",
             RTL / "vhdl" / "core" / "fcapz_dpram.vhd",
-            RTL / "vhdl" / "core" / "fcapz_ela.vhd",
+            RTL / "vhdl" / "core" / core_file,
         ]
         if all(source.exists() for source in default_sources):
             vhdl_sources = default_sources
@@ -350,6 +446,14 @@ def selected_targets(args: argparse.Namespace) -> tuple[CocotbTarget, ...]:
         )
     if args.parameter or args.testcase:
         raise SystemExit("--parameter and --testcase are only supported with --suite manual")
+    if args.core == "tiny":
+        targets = TINY_TARGETS
+        if args.hdl == "vhdl":
+            # The differential harness reads fcapz_ela internals by Verilog
+            # hierarchy, and the UART wrapper exists in Verilog only: the VHDL
+            # core runs the shared and tiny-only tests.
+            targets = tuple(t for t in targets if t.top == "fcapz_ela_tiny")
+        return targets if args.suite == "all" else targets[:1]
     return TARGETS if args.suite == "all" else SMOKE_TARGETS
 
 
@@ -402,7 +506,8 @@ def main() -> None:
     sim = args.sim or ("icarus" if args.hdl == "verilog" else "ghdl")
     verilog_sources, vhdl_sources = resolve_sources(args)
     targets = selected_targets(args)
-    build_dir = BUILD_ROOT / f"{args.hdl}_{sim}_{args.suite}"
+    core_tag = "" if args.core == "full" else f"_{args.core}"
+    build_dir = BUILD_ROOT / f"{args.hdl}_{sim}_{args.suite}{core_tag}"
     runner = get_runner(sim)
     if str(TB_COCOTB) not in sys.path:
         sys.path.insert(0, str(TB_COCOTB))
@@ -412,12 +517,18 @@ def main() -> None:
         results_xml = target_dir / "results.xml"
         coverage_json = target_dir / "functional_coverage.json"
         parameters = target.merged_parameters
+        top = target.top or args.top or ("fcapz_ela_tiny" if args.core == "tiny" else "fcapz_ela")
+        test_module = target.test_module or args.test_module
+        hdl_parameters = parameters
+        if args.core == "tiny":
+            parameters = {**BASE_PARAMETERS, **TINY_BASE_PARAMETERS, **target.parameters}
+            hdl_parameters = {k: v for k, v in parameters.items() if k in TINY_HDL_PARAMETERS}
 
         runner.build(
             sources=verilog_sources if args.hdl == "verilog" else vhdl_sources,
             includes=[RTL],
-            parameters=parameters,
-            hdl_toplevel=args.top,
+            parameters=hdl_parameters,
+            hdl_toplevel=top,
             build_dir=target_dir,
             clean=args.clean,
             always=True,
@@ -427,8 +538,8 @@ def main() -> None:
             build_args=["-Wall"] if args.hdl == "verilog" else ["--std=08"],
         )
         runner.test(
-            test_module=args.test_module,
-            hdl_toplevel=args.top,
+            test_module=test_module,
+            hdl_toplevel=top,
             hdl_toplevel_lang=args.hdl,
             test_filter=cocotb_test_filter(target.testcases),
             build_dir=target_dir,
@@ -441,6 +552,7 @@ def main() -> None:
                 "COCOTB_RESOLVE_X": "ZEROS",
                 "ELA_COCOTB_COVERAGE_JSON": str(coverage_json),
                 "ELA_COCOTB_RUN": target.name,
+                "ELA_CORE": args.core,
                 **{f"ELA_PARAM_{name}": str(value) for name, value in parameters.items()},
             },
         )

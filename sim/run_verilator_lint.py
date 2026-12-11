@@ -61,6 +61,17 @@ JTAG_REG_SOURCES = (
     RTL / "jtag_reg_iface.v",
 )
 
+# Tiny vendor wrappers: the tiny core and every readout engine a wrapper
+# can select.
+TINY_WRAPPER_SOURCES = (
+    RTL / "reset_sync.v",
+    RTL / "dpram.v",
+    RTL / "fcapz_ela_tiny.v",
+    RTL / "jtag_reg_iface.v",
+    RTL / "jtag_reg_iface_gowin.v",
+    RTL / "jtag_burst_read.v",
+    RTL / "jtag_pipe_iface.v",
+)
 ELA_WRAPPER_SOURCES = (
     *ELA_CORE,
     RTL / "jtag_reg_iface.v",
@@ -346,6 +357,144 @@ TARGETS = (
             RTL / "fcapz_uart_tap.v",
             RTL / "fcapz_ela_uart.v",
         ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny",
+        top="fcapz_ela_tiny",
+        sources=(RTL / "dpram.v", RTL / "fcapz_ela_tiny.v"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_w32",
+        top="fcapz_ela_tiny",
+        sources=(RTL / "dpram.v", RTL / "fcapz_ela_tiny.v"),
+        extra_flags=("-GSAMPLE_W=32", "-GDEPTH=4", "-GSTARTUP_ARM=1"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_uart",
+        top="fcapz_ela_tiny_uart",
+        sources=(
+            RTL / "reset_sync.v",
+            RTL / "dpram.v",
+            RTL / "jtag_reg_iface.v",
+            RTL / "fcapz_ela_tiny.v",
+            RTL / "fcapz_tap_bridge.v",
+            RTL / "fcapz_uart_tap.v",
+            RTL / "fcapz_ela_tiny_uart.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_xilinx7",
+        top="fcapz_ela_tiny_xilinx7",
+        sources=(
+            SIM / "bscane2_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_xilinx7.v",
+            RTL / "fcapz_ela_tiny_xilinx7.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_xilinx7_two_chain",
+        top="fcapz_ela_tiny_xilinx7",
+        sources=(
+            SIM / "bscane2_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_xilinx7.v",
+            RTL / "fcapz_ela_tiny_xilinx7.v",
+        ),
+        extra_flags=("-GSINGLE_CHAIN_BURST=0", "-GSAMPLE_W=32", "-GDEPTH=8192"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_xilinx7_no_burst",
+        top="fcapz_ela_tiny_xilinx7",
+        sources=(
+            SIM / "bscane2_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_xilinx7.v",
+            RTL / "fcapz_ela_tiny_xilinx7.v",
+        ),
+        extra_flags=("-GSINGLE_CHAIN_BURST=0", "-GBURST_EN=0", "-GSAMPLE_W=1", "-GDEPTH=4"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_xilinxus",
+        top="fcapz_ela_tiny_xilinxus",
+        sources=(
+            SIM / "bscane2_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_xilinx7.v",
+            RTL / "fcapz_ela_tiny_xilinx7.v",
+            RTL / "fcapz_ela_tiny_xilinxus.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_intel",
+        top="fcapz_ela_tiny_intel",
+        sources=(
+            SIM / "sld_virtual_jtag_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_intel.v",
+            RTL / "fcapz_ela_tiny_intel.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_ecp5",
+        top="fcapz_ela_tiny_ecp5",
+        sources=(
+            SIM / "jtagg_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_ecp5.v",
+            RTL / "fcapz_ela_tiny_ecp5.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_ecp5_no_burst",
+        top="fcapz_ela_tiny_ecp5",
+        sources=(
+            SIM / "jtagg_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_ecp5.v",
+            RTL / "fcapz_ela_tiny_ecp5.v",
+        ),
+        extra_flags=("-GBURST_EN=0", "-GCTRL_CHAIN=2"),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_gowin",
+        top="fcapz_ela_tiny_gowin",
+        sources=(
+            SIM / "gw_jtag_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_gowin.v",
+            RTL / "fcapz_ela_tiny_gowin.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_efinix",
+        top="fcapz_ela_tiny_efinix",
+        sources=(
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_efinix.v",
+            RTL / "fcapz_ela_tiny_efinix.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_polarfire",
+        top="fcapz_ela_tiny_polarfire",
+        sources=(
+            SIM / "ujtag_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_polarfire.v",
+            RTL / "fcapz_ela_tiny_polarfire.v",
+        ),
+    ),
+    LintTarget(
+        name="fcapz_ela_tiny_polarfire_two_chain",
+        top="fcapz_ela_tiny_polarfire",
+        sources=(
+            SIM / "ujtag_stub.v",
+            *TINY_WRAPPER_SOURCES,
+            RTL / "jtag_tap" / "jtag_tap_polarfire.v",
+            RTL / "fcapz_ela_tiny_polarfire.v",
+        ),
+        extra_flags=("-GSINGLE_CHAIN_BURST=0", "-GSTARTUP_ARM=1"),
     ),
     LintTarget(
         name="jtag_tap_xilinx7",

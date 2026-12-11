@@ -36,6 +36,8 @@ The canonical spec covers the core register maps and bridge commands.
     (`STREAM_*`) registers
   - `FEATURES` and `COMPARE_CAPS` capability words
   - Sample data window and optional burst readout
+  - [Tiny ELA differences](specs/register_map.md#regmap-tiny): what
+    `fcapz_ela_tiny` reads back and leaves out
 - **EIO core**
   - `VERSION` at `0x0000` with the `IO` core_id magic
   - `IN_W` / `OUT_W` parameter registers

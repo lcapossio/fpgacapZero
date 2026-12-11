@@ -15,6 +15,10 @@ the general mechanism.
 
 ![Forgix host access over USB CDC and the RP2354 UART bridge. After configuration, CCK and CDI carry UART to the fabric TAP and embedded logic analyzer. The 32 MHz counter feeds capture and ELA armed state drives the LED.](architecture.svg)
 
+*The full `forgix_top` is shown. The [tiny build](#tiny-ela-build)
+(`forgix_tiny_top`) uses the same pins and counter, with one control chain
+and readback through the register window.*
+
 ## Quick start
 
 You need Efinity (2025.1 here), the Pico SDK with `picotool`, Python 3 and a
@@ -193,8 +197,9 @@ Efinity also rewrites the `last_change` timestamp in `forgix.xml`, so run
 
 [`forgix.sdc`](forgix.sdc) is not optional: `tap_tck` is generated inside the
 fabric, and Efinity does not infer a clock for it — without the
-`create_generated_clock` in there, that domain (roughly 940 flops plus both
-sample-RAM ports) is placed and routed but never timed, and the report looks
+`create_generated_clock` in there, that domain (the register interface and
+the sample RAM's read port: 645 flops, 211 on the tiny build) is placed and
+routed but never timed, and the report looks
 clean because it only covers `clk_in`.
 
 > **`CLK_HZ` is 32 MHz**, matching the `clk_32m` signal in the vendor's own
@@ -261,15 +266,16 @@ and the defaults in [`forgix_top.v`](forgix_top.v) (8-bit x 1024,
 
 | | Used | Available | Share |
 |---|---:|---:|---:|
-| Logic elements | 2,103 | 7,384 | 28.5 % |
-| — LUTs/adders | 1,468 | 7,384 | 19.9 % |
-| — registers | 1,163 | 5,280 | 22.0 % |
+| Logic elements | 2,142 | 7,384 | 29.0 % |
+| — LUTs/adders | 1,442 | 7,384 | 19.5 % |
+| — registers | 1,173 | 5,280 | 22.2 % |
 | Memory blocks | 2 | 24 | 8.3 % |
 | Multipliers | 0 | 8 | 0 % |
 
 The sample buffer maps to `EFX_RAM_5K` blocks, not LUT memory. Timing closes
-with margin at the board's 32 MHz: `clk_in` reaches 47.6 MHz, and the `tap_tck`
-domain 28.8 MHz against the 16 MHz it needs.
+with margin at the board's 32 MHz: `clk_in` reaches 45.8 MHz, and the `tap_tck`
+domain 29.8 MHz against the 16 MHz it needs. For about 60 % of this area, see
+the [tiny ELA build](#tiny-ela-build).
 
 `USER1_DATA_EN=0` drops the ELA's register-window sample readout, which this
 design never uses: samples come back over the burst chain. That saves 64 LE.
@@ -313,8 +319,8 @@ moved.
 The fourth round was not a structure at all but a parameter. `BURST_W` was 256,
 copied from the hard-TAP wrappers, and it sets both this module's scan buffer
 and `jtag_burst_read`'s `sr`/`staging` pair. Once `CMD_BREAD` existed a wide DR
-stopped buying throughput (see below), so it went to 64 — the floor set by the
-49-bit control frame. That alone was **2,744 -> 2,174 LE and 1,726 -> 1,140
+stopped buying throughput (see below), so it went to 64: room for the 49-bit
+control frame (the wrapper's lower bound) and eight 8-bit samples per scan. That alone was **2,744 -> 2,174 LE and 1,726 -> 1,140
 registers**, most of it out of the burst engine.
 
 Turning `DUAL_COMPARE` back on, or widening `SAMPLE_W`, adds to the `fcapz_ela`
@@ -337,6 +343,63 @@ essentially the sample itself at any width; going to 256 bits would cost
 grows too. Width is a pure area decision on this transport, which is why it is
 64 here and 256 on the hard-TAP wrappers.
 
+## Tiny ELA build
+
+[`forgix_tiny_top.v`](forgix_tiny_top.v) is the same design with
+`fcapz_ela_tiny_uart` in place of `fcapz_ela_uart`: same pins, clock, probe
+counter and [`forgix.sdc`](forgix.sdc). It is a second project in the same
+folder, so build it the same way with `forgix_tiny.xml`:
+
+```sh
+cd efinity
+efx_run.bat forgix_tiny.xml --flow interface
+efx_run.bat forgix_tiny.xml --flow map
+efx_run.bat forgix_tiny.xml --flow pnr
+efx_run.bat forgix_tiny.xml --flow pgm   # -> efinity/outflow/forgix_tiny.hex
+```
+
+Program it with the loader command from [Quick start](#quick-start), passing
+`--file <fpgacapZero>/examples/forgix/efinity/outflow/forgix_tiny.hex`, then
+connect as for the full build.  The host needs no option, because the bridge
+reports a single chain and the host reads samples through the register window
+on its own. Measured with the same tool, seed and settings as the
+table above:
+
+| | `fcapz_ela_uart` | `fcapz_ela_tiny_uart` |
+|---|---:|---:|
+| Logic elements | 2,142 (29.0 %) | **1,260 (17.1 %)** |
+| — LUTs/adders | 1,442 | 974 |
+| — registers | 1,173 | 623 |
+| Memory blocks | 2 | 2 |
+| `clk_in` Fmax (needs 32 MHz) | 45.8 MHz | 47.3 MHz |
+| `tap_tck` Fmax (needs 16 MHz) | 29.8 MHz | 33.5 MHz |
+| 1024-sample capture | ~16 ms burst readback | ~1.07 s arm to samples |
+
+The core itself halves (327 LUTs/adders and 290 registers against 628 and
+655), and `jtag_burst_read` goes. What is left is mostly the UART bridge, which
+both builds share.
+
+What it costs:
+
+- **Readback.** Without a burst chain every sample is one register-window
+  read, ~48 bytes on the wire (see [Throughput](#throughput)), so a full
+  capture takes about a second, nearly all of it readback, against about
+  16 ms of burst readback on the full build.
+- **Trigger features.** One comparator (value match, any change under a mask,
+  or either), pre/post-trigger windows and startup arm. Against the full build
+  as shipped, which already leaves comparator B, decimation, storage
+  qualification, timestamps, segments and the external trigger out, tiny loses
+  trigger delay and holdoff (`Analyzer.configure` refuses a nonzero one).
+  The full core can turn those other options on in a rebuild; tiny cannot.
+
+[`test_hw_tiny.py`](test_hw_tiny.py) checks a programmed board: identity,
+value, full-depth and edge captures with the transport's default and with
+`burst=False`, the trigger-delay refusal, and 20 full-depth captures in a row.
+
+```sh
+FPGACAP_SERIAL_PORT=COM5 python -m pytest examples/forgix/test_hw_tiny.py -v
+```
+
 ## Status
 
 **Validated on real hardware.** On a Forgix board with the patched RP2354
@@ -351,10 +414,12 @@ firmware and the bitstream from [`efinity/`](efinity/):
 - ten consecutive captures were all clean, averaging **16 ms** per readback —
   against ~11 ms of ideal wire time for 1,068 bytes at 1 Mbaud.
 
-Timing and fit, measured: 2,103 LE (28.5 %), `clk_in` 47.6 MHz against the
-32 MHz it needs and `tap_tck` 28.8 MHz against 16 MHz. After a byte is lost
-mid-command, the link recovers without a reset: a truncated scan followed by
-`connect()` and a capture works first time.
+After a byte is lost mid-command, the link recovers without a reset: a
+truncated scan followed by `connect()` and a capture works first time. Timing
+and fit are in [Fitting the core in a T8](#fitting-the-core-in-a-t8).
+
+The [tiny ELA build](#tiny-ela-build) passes `test_hw_tiny.py` on the same
+board: all 11 tests, with every capture a clean ramp.
 
 The firmware patch compiles with the Pico SDK (2.3.1, `PICO_BOARD=pico2`) and
 runs. The RTL and host transport are also covered by simulation and unit tests

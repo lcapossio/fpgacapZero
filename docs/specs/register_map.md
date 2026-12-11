@@ -9,6 +9,7 @@
   - [Register control scans](#regmap-control-scans)
 - **ELA** (logic analyzer)
   - [Address map](#regmap-ela-user1)
+  - [Tiny ELA differences](#regmap-tiny)
   - [Managers (multi-ELA and mixed active-slot)](#regmap-ela-manager)
   - [SEQ_STAGE_N_CFG encoding](#regmap-seq-cfg)
   - [Compare modes](#regmap-compare-modes)
@@ -125,13 +126,39 @@ describes the idle clocks between scans.
 | `0x00D4` | TRIG_DELAY | RW | Post-trigger delay in sample-clock cycles (0..65535). When non-zero, the committed trigger sample shifts N cycles after the trigger event. |
 | `0x00D8` | STARTUP_ARM | RW | Bit 0. When set, RESET leaves the core armed instead of idle. `STARTUP_ARM=1` in RTL changes this register's power-up default. |
 | `0x00DC` | TRIG_HOLDOFF | RW | Trigger holdoff in sample-clock cycles (0..65535). Trigger hits are ignored for N cycles after ARM and after segmented auto-rearm. |
-| `0x00E0` | COMPARE_CAPS | RO | Compare capability bitmask. Bits 0-8 report compare modes. Bit 16 reports comparator B / dual-combine support when bit 17 is set. Bit 17 marks the extended capability schema; older bitstreams omit bit 17 and should be treated as dual-compare capable. Bit 18 reports full-width comparator A (`WIDE_TRIG`, the `WIDE_SEL`/`WIDE_DATA` window). Bit 19 is always set: the timestamp window base is decoded at full width. Cores without it decode a base at or past `0x10000` at its low 16 bits, so hosts stop DATA window reads at that alias on them. Bit 20 reports `DATA_OFFSET` and the USER1 DATA window (set when `USER1_DATA_EN=1`). Bit 21 reports `CAPTURE_GEN`; current cores always set it, independently of bit 20, so bit 21 without bit 20 means a core built with `USER1_DATA_EN=0`, which has no DATA window, and hosts refuse window reads of it. Cores older than bit 21 cannot say. Bit 22 is always set: `SQ_MODE` holds the compare mode plus one. Bit 23 reports continuous capture (the `STREAM_*` registers; set when `NUM_SEGMENTS > 1`). |
+| `0x00E0` | COMPARE_CAPS | RO | Compare capability bitmask. Bits 0-8 report compare modes. Bit 16 reports comparator B / dual-combine support when bit 17 is set. Bit 17 marks the extended capability schema; older bitstreams omit bit 17 and should be treated as dual-compare capable. Bit 18 reports full-width comparator A (`WIDE_TRIG`, the `WIDE_SEL`/`WIDE_DATA` window). Bit 19 is always set: the timestamp window base is decoded at full width. Cores without it decode a base at or past `0x10000` at its low 16 bits, so hosts stop DATA window reads at that alias on them. Bit 20 reports `DATA_OFFSET` and the USER1 DATA window (set when `USER1_DATA_EN=1`). Bit 21 reports `CAPTURE_GEN`; `fcapz_ela` always sets it, independently of bit 20, so bit 21 without bit 20 means a core built with `USER1_DATA_EN=0`, which has no DATA window, and hosts refuse window reads of it. Cores older than bit 21 cannot say, and `fcapz_ela_tiny` sets neither bit: its DATA window is always built and never paged (see [tiny ELA differences](#regmap-tiny)). Bit 22 is always set: `SQ_MODE` holds the compare mode plus one. Bit 23 reports continuous capture (the `STREAM_*` registers; set when `NUM_SEGMENTS > 1`). |
 | `0x00E4` | WIDE_SEL | RW | `WIDE_TRIG` only. Selects the target for the next `WIDE_DATA` write: `[0]` = mask (1) vs value (0), `[7:4]` = 32-bit word index. |
 | `0x00F0` | PROBE_LAYOUT_ID / WIDE_DATA | RO / WO | Reads return the 32-bit probe-layout fingerprint, or zero for an unstamped ELA. A write on a WIDE_TRIG core loads the 32-bit word selected by `WIDE_SEL` into comparator A's value/mask, letting the host program the comparator across the full `SAMPLE_W` (word 0 also aliases `TRIG_VALUE`/`TRIG_MASK`). |
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
 | `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset: each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the first follows a counted reset, and the second fill the segments of one capture. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
 | `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. Bit 6 follows `CTRL` writes only: after a reset with `STARTUP_ARM` set it can show the reset's state before the automatic re-arm's. |
 | `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). Cores without bit 21 cannot report a disabled window. |
+
+<a id="regmap-tiny"></a>
+### Tiny ELA differences
+
+[`fcapz_ela_tiny`](../../rtl/fcapz_ela_tiny.v) uses the address map above
+with these differences; the host needs no setting for them.
+
+- `FEATURES` reads `0x00010101` (one stage, channel and segment) and
+  `COMPARE_CAPS` reads `0x004A01C3`: compare modes, bits 17, 19 and 22, and
+  neither bit 20 nor bit 21.
+- The DATA window at `0x0100` is always built and covers the whole buffer
+  without paging (`DEPTH` is at most 8192). `DATA_OFFSET` and `CAPTURE_GEN`
+  are absent, so the host reads the window and skips its capture-generation
+  checks.
+- `TRIG_DELAY` and `TRIG_HOLDOFF` ignore writes and read 0, and no
+  capability bit says so: `Analyzer.configure` reads a nonzero setting back
+  and raises `ValueError` when it was dropped.
+- `CTRL` accepts commands and reads 0. `TRIG_MODE` keeps bits `[1:0]`,
+  `TRIG_VALUE` and `TRIG_MASK` keep `SAMPLE_W` bits, `PRETRIG` and
+  `POSTTRIG` keep `$clog2(DEPTH+1)` bits; the rest read 0.
+- `NUM_CHAN` and `NUM_SEGMENTS` read 1, `SEG_STATUS` reads `0x80000000` and
+  `SEG_START` the capture's start pointer.
+- `PROBE_LAYOUT_ID` reads 0: the core takes no `BUILD_ID`.
+- Every other register of the map ignores writes and reads 0.
+
+[↑ Top](#regmap-top)
 
 <a id="regmap-seq-cfg"></a>
 ### SEQ_STAGE_N_CFG encoding
@@ -233,7 +260,7 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
   - 2 = `edge_detect`: any masked bit changed from the previous sample
     (CHANGED; not a rising-edge detector)
   - 3 = both: EQ or CHANGED, with the same value and mask
-- [31:2] reserved (read back as written)
+- [31:2] reserved (read back as written on `fcapz_ela`; read 0 on `fcapz_ela_tiny`)
 
 [↑ Top](#regmap-top)
 

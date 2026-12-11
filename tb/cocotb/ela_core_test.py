@@ -11,7 +11,7 @@ from pathlib import Path
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ReadOnly, RisingEdge
+from cocotb.triggers import ReadOnly, RisingEdge, Timer
 
 
 ADDR_CTRL = 0x0004
@@ -2957,3 +2957,164 @@ async def stream_off_keeps_segments_terminal(dut):
     assert await ela.wait_done(400) & 0x4
     counter.cancel()
     assert await ela.read(ADDR_STREAM_STATUS) & 0x2 == 0
+
+
+# -- fcapz_ela_tiny -----------------------------------------------------------
+# Run by `run_cocotb_ela.py --core tiny`, which also runs the shared tests
+# above that the tiny core must pass unchanged.  The tiny core's own contract:
+# what it reports, and the registers it leaves out or narrows.
+
+TINY_LEN_W = (DEPTH).bit_length()  # $clog2(DEPTH + 1) for a power-of-two DEPTH
+
+
+def _tiny_only() -> None:
+    assert os.environ.get("ELA_CORE") == "tiny", "fcapz_ela_tiny test run on another core"
+
+
+@cocotb.test()
+async def tiny_identity_and_caps(dut):
+    """The tiny core reports one trigger stage, one channel and segment, the
+    compare caps of fcapz_ela built with every option off, and none of the
+    optional window features (DATA_OFFSET, CAPTURE_GEN, wide trigger, stream
+    ring)."""
+    _tiny_only()
+    ela = await setup(dut)
+    assert await ela.read(0x0000) & 0xFFFF == 0x4C41
+    assert await ela.read(ADDR_FEATURES) == 0x0001_0101
+    assert await ela.read(ADDR_COMPARE_CAPS) == 0x004A_01C3
+    assert await ela.read(ADDR_NUM_CHAN) == 1
+    assert await ela.read(ADDR_NUM_SEGMENTS) == 1
+    assert await ela.read(ADDR_SEG_STATUS) == 0x8000_0000
+    for addr in (ADDR_TIMESTAMP_W, ADDR_PROBE_MUX_W, ADDR_RLE_W):
+        assert await ela.read(addr) == 0, f"{addr:#06x}"
+
+
+@cocotb.test()
+async def tiny_unbuilt_registers_read_zero(dut):
+    """Registers of features the tiny core does not build ignore writes and
+    read 0, CTRL included; a write to them changes no capture."""
+    _tiny_only()
+    ela = await setup(dut)
+    unbuilt = (
+        ADDR_CTRL, ADDR_SQ_MODE, ADDR_SQ_VALUE, ADDR_SQ_MASK, ADDR_CHAN_SEL,
+        ADDR_PROBE_SEL, ADDR_DECIM, ADDR_TRIG_EXT, ADDR_SEG_SEL, ADDR_TRIG_DELAY,
+        ADDR_TRIG_HOLDOFF, ADDR_WIDE_SEL, ADDR_DATA_OFFSET, ADDR_CAPTURE_GEN,
+        ADDR_RLE_CTRL, ADDR_RLE_POST_CLKS, ADDR_STREAM_CTRL, ADDR_STREAM_RELEASE,
+        ADDR_STREAM_DATA, ADDR_STREAM_STATUS, ADDR_SEQ_BASE, ADDR_SEQ_BASE + 4,
+    )
+    for addr in unbuilt:
+        if addr != ADDR_CTRL:
+            await ela.write(addr, 0xFFFF_FFFC)  # never ARM / RESET via CTRL
+        assert await ela.read(addr) == 0, f"{addr:#06x} reads back"
+    # Trigger delay / decimation writes above must not reach a capture.
+    window = await _counter_window(ela, pre=2, post=2, value=0x40)
+    assert window == [0x3E, 0x3F, 0x40, 0x41, 0x42], window
+
+
+@cocotb.test()
+async def tiny_config_readback_keeps_used_bits(dut):
+    """Configuration registers read back the bits the core uses -- the low
+    SAMPLE_W bits of TRIG_VALUE / TRIG_MASK, the low LEN_W bits of PRETRIG /
+    POSTTRIG, TRIG_MODE[1:0], STARTUP_ARM[0] -- and their reset values."""
+    _tiny_only()
+    ela = await setup(dut)
+    sample_mask = (1 << SAMPLE_W) - 1
+    len_mask = (1 << TINY_LEN_W) - 1
+    resets = {
+        ADDR_PRETRIG: 0, ADDR_POSTTRIG: 0, ADDR_TRIG_MODE: 1,
+        ADDR_TRIG_VALUE: 0, ADDR_TRIG_MASK: sample_mask,
+        ADDR_STARTUP_ARM: env_int("ELA_PARAM_STARTUP_ARM", 0),
+    }
+    for addr, want in resets.items():
+        got = await ela.read(addr)
+        assert got == want, f"reset {addr:#06x}: {got:#x}, want {want:#x}"
+    kept = {
+        ADDR_PRETRIG: len_mask, ADDR_POSTTRIG: len_mask, ADDR_TRIG_MODE: 0x3,
+        ADDR_TRIG_VALUE: sample_mask, ADDR_TRIG_MASK: sample_mask,
+        ADDR_STARTUP_ARM: 0x1,
+    }
+    for pattern in (0xFFFF_FFFF, 0xA5C3_5A3C):
+        for addr in kept:
+            await ela.write(addr, pattern)
+        for addr, used in kept.items():
+            got = await ela.read(addr)
+            assert got == pattern & used, f"{addr:#06x}: {got:#x}, want {pattern & used:#x}"
+    await ela.write(ADDR_STARTUP_ARM, 0)
+
+
+@cocotb.test()
+async def tiny_window_reads_zero_past_capture(dut):
+    """Before any capture the whole DATA window reads 0; after one, words
+    0..CAPTURE_LEN-1 are the samples, oldest first, and every word past them
+    reads 0 up to the end of the window."""
+    _tiny_only()
+    ela = await setup(dut)
+    for i in (0, 1, DEPTH - 1):
+        assert await ela.read(ADDR_DATA_BASE + 4 * i) == 0, f"word {i} before capture"
+    sample_mask = (1 << SAMPLE_W) - 1
+    pre, post = 1, 1
+    await ela.configure_value_capture(pre=pre, post=post, value=5 & sample_mask,
+                                      mask=sample_mask)
+    await ela.arm()
+    await ela.drive_counter(24, mask=sample_mask)
+    assert await ela.wait_done() & 0x4
+    n = pre + post + 1
+    assert await ela.read(ADDR_CAPTURE_LEN) == n
+    got = [await ela.read(ADDR_DATA_BASE + 4 * i) for i in range(n)]
+    want = [(5 - pre + i) & sample_mask for i in range(n)]
+    assert got == want, f"window {got}, want {want}"
+    for i in sorted({n, n + 1, DEPTH - 1}):
+        if i < DEPTH:
+            assert await ela.read(ADDR_DATA_BASE + 4 * i) == 0, f"word {i} past the capture"
+
+
+@cocotb.test()
+async def tiny_power_up_values(dut):
+    """Before any clock or reset the core already holds the values fcapz_ela
+    sets at configuration: idle, and a startup arm pending if STARTUP_ARM."""
+    _tiny_only()
+    await Timer(1, "ns")  # let the configuration-time values settle
+    startup = env_int("ELA_PARAM_STARTUP_ARM", 0)
+    expect = {"armed": 0, "triggered": 0, "done": 0,
+              "startup_arm_pending": startup, "jtag_startup_arm": startup}
+    for name, value in expect.items():
+        got = str(getattr(dut, name).value)
+        assert got == str(value), (name, got, value)
+
+
+@cocotb.test()
+async def tiny_sample_reset_startup_arms_from_reset_values(dut):
+    """STARTUP_ARM=1: after a reset of sample_rst alone the startup arm takes
+    the reset values (lengths 0, EQ mode), as fcapz_ela's *_stage registers
+    hold them, not the settings snapshotted by the last ARM."""
+    _tiny_only()
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    ela = await setup(dut)
+    dut.probe_in.value = 0
+
+    async def settle() -> None:
+        for _ in range(200):
+            if not await ela.read(ADDR_STATUS) & 0x10:
+                return
+        raise AssertionError("STATUS[4] did not clear")
+
+    await settle()
+    # Change detection with mask 0 never fires: the core stays armed.
+    await ela.write(ADDR_PRETRIG, 2)
+    await ela.write(ADDR_POSTTRIG, 2)
+    await ela.write(ADDR_TRIG_MODE, 2)
+    await ela.write(ADDR_TRIG_MASK, 0)
+    for _ in range(2):  # two ARMs: the arm toggle is back at 0
+        await ela.write(ADDR_CTRL, 0x1)
+        await settle()
+    await ela.wait_sample(20)
+    assert not await ela.read(ADDR_STATUS) & 0x4, "change capture with mask 0 completed"
+
+    await RisingEdge(dut.sample_clk)
+    dut.sample_rst.value = 1
+    await ela.wait_sample(2)
+    dut.sample_rst.value = 0
+    status = await ela.wait_done()
+    assert not status & 0x8, f"overflow, status=0x{status:08x}"
+    assert await ela.read(ADDR_CAPTURE_LEN) == 1

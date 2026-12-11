@@ -1,27 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 #
-# Efinity timing constraints for forgix_top (Trion T8F49).
+# Efinity timing constraints for forgix_top and forgix_tiny_top (Trion T8F49).
 #
 # Verified with Efinity 2025.1, T8F49 / C2, optimization_level TIMING_3:
-#   Logic elements   2174 / 7384  (29.4%)
-#   Memory blocks       2 / 24    (EFX_RAM_5K, not LUT memory)
+#   forgix_top        2142 / 7384 LE (29.0%), clk_in 45.8 MHz, tap_tck 29.8 MHz
+#   forgix_tiny_top   1260 / 7384 LE (17.1%), clk_in 47.3 MHz, tap_tck 33.5 MHz
+#   Memory blocks     2 / 24 in both (EFX_RAM_5K, not LUT memory)
 #
-# At 50 MHz this design closes with very little to spare and the result is
-# placer-seed sensitive -- the critical path is inside fcapz_ela (post_count
-# -> wr_ptr enable), and across seeds 1/3/5/9/12 clk_in landed between 49.4
-# and 51.8 MHz.  At the Forgix board's 32 MHz there is ample margin, but if
-# you retarget this to a faster oscillator and miss by a tenth of a
-# nanosecond, try another seed before changing the design.
+# At the Forgix board's 32 MHz there is ample margin.  Fmax is placer-seed
+# sensitive (the critical path is inside the ELA core), so if you retarget
+# this to a faster oscillator and miss by a tenth of a nanosecond, try another
+# seed before changing the design.
 #
-# Keep this period in step with the CLK_HZ parameter of forgix_top.
+# Keep this period in step with the CLK_HZ parameter of both tops.
 
 # 31.25 ns = 32 MHz, the Forgix board oscillator (see forgix_top.v).
 create_clock -period 31.25 -name clk_in [get_ports clk_in]
 
 # tap_tck is generated inside fcapz_tap_bridge -- a registered output, so it is
-# glitch-free, but it is still a fabric clock, and it drives roughly 940 flops
-# plus both ports of the sample RAM.  Efinity does not infer a clock for it:
+# glitch-free, but it is still a fabric clock, and it drives the register
+# interface and the sample RAM's read port (645 flops on forgix_top, 211 on
+# forgix_tiny_top).  Efinity does not infer a clock for it:
 # without this constraint that whole domain is placed and routed but never
 # timed, and the timing report silently covers only clk_in.  The bridge toggles
 # it at most once every other clk_in edge, so it is clk_in / 2.

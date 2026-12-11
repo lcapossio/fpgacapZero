@@ -54,13 +54,14 @@ Bumping the version is now a **two-step procedure**:
 
 That's it.  The script regenerates `rtl/fcapz_version.vh` and the
 VHDL package `rtl/vhdl/pkg/fcapz_pkg.vhd` from the canonical
-`VERSION` value.  `pyproject.toml` already reads `VERSION`
+`VERSION` value, and sets the `"version"` field of the source manifest
+`core.json`.  `pyproject.toml` already reads `VERSION`
 via setuptools' `dynamic` mechanism, so the next `pip install -e .`
 picks up the new version automatically.  Tests use
 `fcapz._version_tuple()` instead of hardcoded numbers, so they
 follow the canonical value too.
 
-CI fails the build if either generated file has drifted from
+CI fails the build if any of the three has drifted from
 `VERSION` — see "CI guard" below.
 
 ## The canonical files
@@ -83,7 +84,7 @@ should edit.
 The generator.  Two modes:
 
 ```bash
-python tools/sync_version.py            # regenerate rtl/fcapz_version.vh and rtl/vhdl/pkg/fcapz_pkg.vhd
+python tools/sync_version.py            # regenerate fcapz_version.vh, fcapz_pkg.vhd and core.json's version
 python tools/sync_version.py --check    # exit 1 if drift, 0 if in sync
 ```
 
@@ -96,7 +97,7 @@ error: rtl/fcapz_version.vh out of sync with VERSION (0.3.1). Run `python tools/
 
 The message names every drifted file; the script also generates
 `rtl/vhdl/pkg/fcapz_pkg.vhd`, the VHDL package that carries the same
-constants.
+constants, and updates `core.json`.
 
 ### `rtl/fcapz_version.vh`
 

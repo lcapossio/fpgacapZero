@@ -111,6 +111,8 @@ _ADDR_SEG_START = 0x00C8
 _ADDR_TIMESTAMP_W = 0x00C4
 _ADDR_FEATURES = 0x003C
 _FEATURE_STOR_QUAL = 1 << 4  # FEATURES[4]: built with STOR_QUAL
+_FEATURE_DECIM = 1 << 5  # FEATURES[5]: built with DECIM_EN
+_FEATURE_EXT_TRIG = 1 << 6  # FEATURES[6]: built with EXT_TRIG_EN
 _ADDR_SEQ_BASE = 0x0040
 _SEQ_STRIDE = 20
 _ADDR_PROBE_SEL = 0x00AC
@@ -988,9 +990,12 @@ class Analyzer:
         """Validate ``config`` and write it to the core; does not arm.
 
         Raises `ValueError` if the window does not fit ``depth`` or a field is
-        out of range for the core, and :class:`ManagerResetError` if the
+        out of range for the core (a nonzero ``trigger_delay`` or
+        ``trigger_holdoff`` that does not read back, as on
+        ``fcapz_ela_tiny``), and :class:`ManagerResetError` if the
         core's core-manager slot is held in reset, or was reset (or, with no
-        ``instance``, the hub's active slot moved) while it was written.  A
+        ``instance``, the hub's active slot moved) while it was written,
+        including a reset that cleared one of those two settings.  A
         configure that raises leaves the analyzer unconfigured: the core may
         hold part of the new configuration.
         """
@@ -1063,6 +1068,16 @@ class Analyzer:
             raise ValueError(
                 "storage qualification not present in this bitstream (STOR_QUAL=0)"
             )
+        # Likewise for these: a core built without one drops the write and
+        # keeps every sample, ignores trigger_in or keeps the fixed probe.
+        if config.decimation and not hw_features & _FEATURE_DECIM:
+            raise ValueError("decimation not present in this bitstream (DECIM_EN=0)")
+        if config.ext_trigger_mode and not hw_features & _FEATURE_EXT_TRIG:
+            raise ValueError(
+                "external trigger not present in this bitstream (EXT_TRIG_EN=0)"
+            )
+        if config.probe_sel and not int(_read(_ADDR_PROBE_MUX_W)):
+            raise ValueError("probe mux not present in this bitstream (PROBE_MUX_W=0)")
         sq_mode = _sq_mode_register(raw_compare_caps, config.stor_qual_mode)
         self._hw_timestamp_w = int(_read(_ADDR_TIMESTAMP_W))
         self._hw_num_segments = max(1, int(_read(_ADDR_NUM_SEGMENTS)))
@@ -1099,9 +1114,12 @@ class Analyzer:
         if sequence is not None:
             # All of it before any write: a sequence refused halfway would
             # leave the core holding settings this Analyzer does not know.
-            if hw_trig_stages == 0:
+            # TRIG_STAGES=1 is the simple trigger: the core drops the stage
+            # writes and fires on TRIG_VALUE/MASK instead.
+            if hw_trig_stages < 2:
                 raise ValueError(
-                    "trigger sequencer not present in this bitstream (TRIG_STAGES=0)"
+                    "trigger sequencer not present in this bitstream "
+                    f"(TRIG_STAGES={hw_trig_stages})"
                 )
             if len(sequence) > hw_trig_stages:
                 raise ValueError(
@@ -1160,6 +1178,17 @@ class Analyzer:
         self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
+        # No capability bit says a core has them: fcapz_ela reads both back,
+        # a core without them (fcapz_ela_tiny) reads 0 and would capture at
+        # the undelayed trigger.
+        for name, addr, value in (
+            ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
+            ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
+        ):
+            if value and (int(_read(addr)) & 0xFFFF) != value:
+                # A slot reset between the write and the read clears it too.
+                self._raise_if_slot_moved(state_before)
+                raise ValueError(f"{name}={value} not supported: this core has no {name}")
         if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             # A paged read puts it back to 0, but not one cut short.
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
@@ -1195,6 +1224,11 @@ class Analyzer:
                 self.transport.write_reg(base + 12, stage.value_b)
                 self.transport.write_reg(base + 16, stage.mask_b)
 
+        self._config_state = self._raise_if_slot_moved(state_before)
+        self._config = config
+
+    def _raise_if_slot_moved(self, state_before):
+        """Return the slot state; raise if it differs from ``state_before``."""
         state_after = self._slot_state()
         if state_after != state_before:
             raise ManagerResetError(
@@ -1204,8 +1238,7 @@ class Analyzer:
                 "reset, or another controller's slot select, sent some writes "
                 "elsewhere"
             )
-        self._config_state = state_after
-        self._config = config
+        return state_after
 
     @_selected_transaction
     def immediate_variant(self, base: CaptureConfig) -> CaptureConfig:

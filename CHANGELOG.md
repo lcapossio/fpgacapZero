@@ -29,6 +29,53 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   encrypted and BSRAM-initialized ones are refused.  Validated on the
   BRS-100 (about 2.5 s a load; both example images pass their hardware
   suites afterwards).
+- **Tiny ELA core for small FPGAs.** `fcapz_ela_tiny` is `fcapz_ela` with
+  every option off, rewritten without the logic those options leave behind:
+  one comparator (value, change or either), pre/post-trigger, startup arm,
+  the full ARM / RESET protocol and window readout, in the same register
+  map, so the host needs no other change. `fcapz_ela_tiny_uart` puts it behind a
+  single-chain UART TAP bridge: 1,288 logic cells and 2 EBR on an
+  iCE40UP5K at 8 bits x 1024 samples, against about 2,080 for `fcapz_ela`
+  with every option off behind the same bridge (2,348 for `fcapz_ela_uart`
+  at its defaults).
+  The core has a VHDL mirror. A differential cocotb test checks its
+  capture state and register reads cycle for cycle against the equivalent
+  `fcapz_ela` build, masking the readback bits tiny drops by design
+  (`sim/run_cocotb_ela.py --core tiny`), and another runs the host's
+  `Analyzer` and `SerialTapTransport` over simulated UART bytes into the
+  wrapper.
+  The Forgix example (Trion T8F49) gains a tiny build alongside the full
+  one: 1,260 logic elements against 2,142, hardware-tested on the board
+  (`examples/forgix/test_hw_tiny.py`).
+- **Tiny ELA vendor wrappers.** `fcapz_ela_tiny_xilinx7`, `_xilinxus`,
+  `_intel`, `_ecp5`, `_gowin`, `_polarfire` and `_efinix` (Verilog and
+  VHDL) are the ELA vendor wrappers with `fcapz_ela_tiny` in place of
+  `fcapz_ela`: same TAP primitive, chains and readout path, so the host
+  drives them as it drives the full wrappers. They drop the core options
+  and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
+  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`),
+  where `fcapz_ela_ecp5` instantiates it twice and does not place.
+  Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
+  `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
+- **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
+  `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
+  non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
+
+### Changed
+
+- **`Analyzer.configure` refuses a trigger delay or holdoff the core does
+  not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
+  after it is written, and a core that drops it (`fcapz_ela_tiny`) raises
+  `ValueError` instead of capturing at the undelayed trigger, or
+  `ManagerResetError` when a slot reset cleared it. `fcapz_ela` captures as
+  before, with one more read per nonzero setting; zero settings cost none.
+- **`Analyzer.configure` refuses options the bitstream was built without.**
+  Nonzero `decimation` without `DECIM_EN`, `ext_trigger_mode` without
+  `EXT_TRIG_EN`, `probe_sel` without a probe mux, and an explicit
+  `sequence` on a single-stage core (`TRIG_STAGES=1`) now raise
+  `ValueError` before any write.  The core dropped those settings and
+  captured every sample, ignored `trigger_in`, kept the fixed probe or
+  fired on `TRIG_VALUE` / `TRIG_MASK` instead.
 
 ### Fixed
 

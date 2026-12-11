@@ -1,10 +1,10 @@
 {
   "name": "fpgacapZero",
-  "version": "0.1.0",
+  "version": "0.5.2",
   "manifest_note": "Source manifest for FuseSoC-style and external build tooling; keep in sync when adding or removing RTL files.",
   "description": "Open-source, vendor-agnostic FPGA debug cores: Embedded Logic Analyzer (ELA) for waveform capture and Embedded I/O (EIO) for runtime read/write of fabric signals, all over JTAG. Includes single-instantiation wrappers for Xilinx 7-series/UltraScale, Lattice ECP5, Intel/Altera, and Gowin.",
   "author": "Leonardo Capossio - bard0 design - <hello@bard0.com>",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "language": "verilog",
   "category": "debug",
   "tags": ["ela", "jtag", "logic-analyzer", "eio", "ejtagaxi", "axi", "debug", "fpga", "capture", "waveform"],
@@ -50,6 +50,7 @@
     "rtl/fcapz_version.vh",
     "rtl/fcapz_build_id.vh",
     "rtl/fcapz_ela.v",
+    "rtl/fcapz_ela_tiny.v",
     "rtl/fcapz_core_manager.v",
     "rtl/fcapz_axi_mon.v",
     "rtl/fcapz_debug_multi_core.v",
@@ -75,9 +76,19 @@
     "rtl/fcapz_regbus_mux.v",
     "rtl/dpram.v",
     "rtl/fcapz_ela_xilinx7.v",
+    "rtl/fcapz_ela_tiny_xilinx7.v",
     "rtl/fcapz_ela_ecp5.v",
+    "rtl/fcapz_ela_tiny_ecp5.v",
     "rtl/fcapz_ela_intel.v",
+    "rtl/fcapz_ela_tiny_intel.v",
     "rtl/fcapz_ela_gowin.v",
+    "rtl/fcapz_ela_tiny_gowin.v",
+    "rtl/fcapz_ela_tiny_xilinxus.v",
+    "rtl/fcapz_ela_tiny_polarfire.v",
+    "rtl/fcapz_ela_tiny_efinix.v",
+    "rtl/fcapz_ela_tiny_uart.v",
+    "rtl/fcapz_uart_tap.v",
+    "rtl/fcapz_tap_bridge.v",
     "rtl/fcapz_eio_xilinx7.v",
     "rtl/fcapz_eio_ecp5.v",
     "rtl/fcapz_eio_intel.v",
@@ -95,6 +106,32 @@
     "rtl/fcapz_ejtagaxi_intel.v"
   ],
   "cores": {
+    "ela_tiny": {
+      "description": "Cut-down ELA with the same register map: one comparator, pre/post-trigger windows, startup arm, DATA window and burst-read ports. Vendor wrappers fcapz_ela_tiny_<vendor> and the UART wrapper fcapz_ela_tiny_uart.",
+      "top": "fcapz_ela_tiny",
+      "parameters": {
+        "SAMPLE_W": {
+          "type": "integer",
+          "default": 8,
+          "description": "Probe width in bits (1 to 32)"
+        },
+        "DEPTH": {
+          "type": "integer",
+          "default": 1024,
+          "description": "Sample buffer depth, a power of two from 4 to 8192"
+        },
+        "STARTUP_ARM": {
+          "type": "integer",
+          "default": 0,
+          "description": "1 = the core comes out of reset armed"
+        }
+      },
+      "files": [
+        "rtl/fcapz_version.vh",
+        "rtl/fcapz_ela_tiny.v",
+        "rtl/dpram.v"
+      ]
+    },
     "ejtagaxi": {
       "description": "JTAG-to-AXI4 bridge: 72-bit pipelined DR for single and burst AXI4 transactions over JTAG",
       "top": "fcapz_ejtagaxi",
