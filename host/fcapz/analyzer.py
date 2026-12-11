@@ -111,6 +111,8 @@ _ADDR_SEG_START = 0x00C8
 _ADDR_TIMESTAMP_W = 0x00C4
 _ADDR_FEATURES = 0x003C
 _FEATURE_STOR_QUAL = 1 << 4  # FEATURES[4]: built with STOR_QUAL
+_FEATURE_DECIM = 1 << 5  # FEATURES[5]: built with DECIM_EN
+_FEATURE_EXT_TRIG = 1 << 6  # FEATURES[6]: built with EXT_TRIG_EN
 _ADDR_SEQ_BASE = 0x0040
 _SEQ_STRIDE = 20
 _ADDR_PROBE_SEL = 0x00AC
@@ -1066,6 +1068,16 @@ class Analyzer:
             raise ValueError(
                 "storage qualification not present in this bitstream (STOR_QUAL=0)"
             )
+        # Likewise for these: a core built without one drops the write and
+        # keeps every sample, ignores trigger_in or keeps the fixed probe.
+        if config.decimation and not hw_features & _FEATURE_DECIM:
+            raise ValueError("decimation not present in this bitstream (DECIM_EN=0)")
+        if config.ext_trigger_mode and not hw_features & _FEATURE_EXT_TRIG:
+            raise ValueError(
+                "external trigger not present in this bitstream (EXT_TRIG_EN=0)"
+            )
+        if config.probe_sel and not int(_read(_ADDR_PROBE_MUX_W)):
+            raise ValueError("probe mux not present in this bitstream (PROBE_MUX_W=0)")
         sq_mode = _sq_mode_register(raw_compare_caps, config.stor_qual_mode)
         self._hw_timestamp_w = int(_read(_ADDR_TIMESTAMP_W))
         self._hw_num_segments = max(1, int(_read(_ADDR_NUM_SEGMENTS)))
@@ -1102,9 +1114,12 @@ class Analyzer:
         if sequence is not None:
             # All of it before any write: a sequence refused halfway would
             # leave the core holding settings this Analyzer does not know.
-            if hw_trig_stages == 0:
+            # TRIG_STAGES=1 is the simple trigger: the core drops the stage
+            # writes and fires on TRIG_VALUE/MASK instead.
+            if hw_trig_stages < 2:
                 raise ValueError(
-                    "trigger sequencer not present in this bitstream (TRIG_STAGES=0)"
+                    "trigger sequencer not present in this bitstream "
+                    f"(TRIG_STAGES={hw_trig_stages})"
                 )
             if len(sequence) > hw_trig_stages:
                 raise ValueError(
@@ -1170,7 +1185,7 @@ class Analyzer:
             ("trigger_holdoff", _ADDR_TRIG_HOLDOFF, config.trigger_holdoff),
             ("trigger_delay", _ADDR_TRIG_DELAY, config.trigger_delay),
         ):
-            if value and (self.transport.read_reg(addr) & 0xFFFF) != value:
+            if value and (int(_read(addr)) & 0xFFFF) != value:
                 # A slot reset between the write and the read clears it too.
                 self._raise_if_slot_moved(state_before)
                 raise ValueError(f"{name}={value} not supported: this core has no {name}")

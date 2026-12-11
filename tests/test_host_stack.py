@@ -2853,6 +2853,7 @@ class SequencerTests(unittest.TestCase):
 
     def test_probe_sel_written(self):
         transport = FakeTransport()
+        transport.regs[0x00D0] = 32  # PROBE_MUX_W: four 8-bit slices
         analyzer = Analyzer(transport)
         analyzer.connect()
 
@@ -2866,6 +2867,49 @@ class SequencerTests(unittest.TestCase):
         )
         analyzer.configure(cfg)
         self.assertEqual(transport.regs[0x00AC], 3)
+
+    def test_options_the_core_lacks_are_refused_before_any_write(self):
+        # FEATURES 0x00010101: one stage, no DECIM_EN or EXT_TRIG_EN, and
+        # PROBE_MUX_W reads 0, like fcapz_ela_tiny or a default fcapz_ela.
+        stage = SequencerStage(
+            cmp_mode_a=0, cmp_mode_b=0, combine=0, next_state=0,
+            is_final=True, count_target=1,
+            value_a=0x55, mask_a=0xFF, value_b=0, mask_b=0,
+        )
+        cases = (
+            ({"decimation": 7}, "DECIM_EN=0"),
+            ({"ext_trigger_mode": 1}, "EXT_TRIG_EN=0"),
+            ({"probe_sel": 1}, "PROBE_MUX_W=0"),
+            ({"sequence": [stage]}, "TRIG_STAGES=1"),
+        )
+        class RecordingTransport(FakeTransport):
+            def __init__(self):
+                super().__init__()
+                self.writes: list[tuple[int, int]] = []
+
+            def write_reg(self, addr: int, value: int) -> None:
+                if addr < 0xF000:  # ELA registers, not the manager's
+                    self.writes.append((addr, value))
+                super().write_reg(addr, value)
+
+        for options, message in cases:
+            with self.subTest(options=options):
+                transport = RecordingTransport()
+                transport.regs[0x003C] = 0x00010101
+                analyzer = Analyzer(transport)
+                analyzer.connect()
+                transport.writes.clear()
+                cfg = CaptureConfig(
+                    pretrigger=1,
+                    posttrigger=2,
+                    trigger=TriggerConfig(mode="value_match", value=0, mask=0),
+                    sample_width=8,
+                    depth=1024,
+                    **options,
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    analyzer.configure(cfg)
+                self.assertEqual(transport.writes, [])
 
     def test_probe_reports_probe_mux_w(self):
         transport = FakeTransport()
@@ -2988,6 +3032,43 @@ class SequencerTests(unittest.TestCase):
                     analyzer.configure(cfg)
                 # Zero is what the core does: still accepted.
                 analyzer.configure(replace(cfg, **{field: 0}))
+
+    def test_delay_readback_uses_the_stable_read(self):
+        """A transport whose first read after a write is stale overrides
+        read_reg_stable; the delay/holdoff check must go through it."""
+
+        class StaleFirstReadTransport(FakeTransport):
+            def __init__(self):
+                super().__init__()
+                self._stale: set[int] = set()
+
+            def write_reg(self, addr: int, value: int) -> None:
+                super().write_reg(addr, value)
+                self._stale.add(addr)
+
+            def read_reg(self, addr: int) -> int:
+                if addr in self._stale:
+                    self._stale.discard(addr)
+                    return 0
+                return super().read_reg(addr)
+
+            def read_reg_stable(self, addr: int) -> int:
+                self.read_reg(addr)
+                return self.read_reg(addr)
+
+        analyzer = Analyzer(StaleFirstReadTransport())
+        analyzer.connect()
+        analyzer.configure(
+            CaptureConfig(
+                pretrigger=1,
+                posttrigger=2,
+                trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+                sample_width=8,
+                depth=1024,
+                trigger_delay=5,
+                trigger_holdoff=3,
+            )
+        )
 
     def test_delay_cleared_by_a_slot_reset_raises_manager_reset(self):
         """A slot reset between the TRIG_DELAY write and its readback also
