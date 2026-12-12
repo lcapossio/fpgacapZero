@@ -913,11 +913,15 @@ module fcapz_ela #(
     wire simple_hit_a_raw, simple_hit_b_raw;
     // BOTH_MODE: TRIG_MODE 3 maps comparator A to mode 9 (EQ or CHANGED).
     // Only this comparator has it; a sequencer stage written with mode 9
-    // never fires.
+    // never fires.  Without the sequencer, TRIG_MODE sets only modes 0, 8
+    // and 9; saying so here drops the other modes from the comparator, which
+    // synthesis cannot work out once the mode register has a power-up value.
+    wire [3:0] simple_mode_a = HAS_SEQUENCER ? trig_cmp_mode_a
+        : {trig_cmp_mode_a[3], 2'b00, trig_cmp_mode_a[3] & trig_cmp_mode_a[0]};
     trig_compare #(.W(SAMPLE_W), .REL_COMPARE(REL_COMPARE), .BOTH_MODE(1)) u_simple_a (
         .probe(active_probe), .probe_prev(probe_prev),
         .value(trig_value), .mask(trig_mask),
-        .mode(trig_cmp_mode_a), .hit(simple_hit_a_raw)
+        .mode(simple_mode_a), .hit(simple_hit_a_raw)
     );
     generate
         if (HAS_DUAL_COMPARE) begin : g_simple_b_cmp
@@ -2614,7 +2618,9 @@ module fcapz_ela #(
 
     // ---- Power-up values ---------------------------------------------------
     // Zero, except the values set by parameters (STARTUP_ARM,
-    // DEFAULT_TRIG_EXT, the selection flush for PROBE_PIPE): what an iCE40
+    // DEFAULT_TRIG_EXT, the selection flush for PROBE_PIPE, and the masks
+    // of a comparator the build leaves out, which stay all ones and so
+    // synthesize to constants): what an iCE40
     // or Xilinx flop powers up to at no cost, and what the VHDL core's
     // signal defaults give.  They are not the reset values (the trigger mask
     // powers up 0, not all ones), so a build that is never reset
@@ -2776,7 +2782,8 @@ module fcapz_ela #(
         trig_value       = {SAMPLE_W{1'b0}};
         trig_mask        = {SAMPLE_W{1'b0}};
         trig_value_b     = {SAMPLE_W{1'b0}};
-        trig_mask_b      = {SAMPLE_W{1'b0}};
+        trig_mask_b      = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
+                           ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
         sq_enable        = 1'b0;
         sq_cmp_mode      = 4'd0;
         sq_value         = {SAMPLE_W{1'b0}};
@@ -2795,9 +2802,11 @@ module fcapz_ela #(
             seq_mode_b[init_i]       = 4'd0;
             seq_combine[init_i]      = 2'd0;
             seq_value_a[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_a[init_i]       = {SAMPLE_W{1'b0}};
+            seq_mask_a[init_i]       = HAS_SEQUENCER ? {SAMPLE_W{1'b0}}
+                                                     : NARROW_MASK_ONES;
             seq_value_b[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_b[init_i]       = {SAMPLE_W{1'b0}};
+            seq_mask_b[init_i]       = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
+                                       ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
             seq_count_target[init_i] = 16'h0;
             seq_next_state[init_i]   = {SEQ_STATE_W{1'b0}};
             seq_is_final[init_i]     = 1'b0;

@@ -324,6 +324,17 @@ architecture rtl of fcapz_ela is
 
     constant TRIG_MASK_ONES : std_logic_vector(SAMPLE_W - 1 downto 0) := trig_mask_reset;
 
+    -- Power-up value of a comparator mask: all ones for a comparator the
+    -- build leaves out (every ARM and reset loads ones, so it synthesizes
+    -- to a constant), zero otherwise.  Mirrors rtl/fcapz_ela.v.
+    function unused_mask_init(unused : boolean) return std_logic_vector is
+    begin
+        if unused then
+            return NARROW_MASK_ONES;
+        end if;
+        return (SAMPLE_W - 1 downto 0 => '0');
+    end function;
+
     type reg32_array_t is array (natural range <>) of std_logic_vector(31 downto 0);
     type sample_array_t is array (natural range <>) of std_logic_vector(SAMPLE_W - 1 downto 0);
     type seq_mode_array_t is array (natural range <>) of std_logic_vector(3 downto 0);
@@ -410,7 +421,8 @@ architecture rtl of fcapz_ela is
     signal trig_value             : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal trig_mask              : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal trig_value_b           : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
-    signal trig_mask_b            : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask_b            : std_logic_vector(SAMPLE_W - 1 downto 0) :=
+        unused_mask_init(not (TRIG_STAGES > 1 and DUAL_COMPARE /= 0));
     signal chan_sel               : natural range 0 to 255 := 0;
     signal probe_sel              : natural range 0 to 255 := 0;
     signal decim_ratio            : unsigned(23 downto 0) := (others => '0');
@@ -423,9 +435,11 @@ architecture rtl of fcapz_ela is
     signal seq_mode_b             : seq_mode_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_combine            : seq_combine_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_value_a            : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
-    signal seq_mask_a             : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
+    signal seq_mask_a             : sample_array_t(0 to TRIG_STAGES - 1) :=
+        (others => unused_mask_init(TRIG_STAGES <= 1));
     signal seq_value_b            : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
-    signal seq_mask_b             : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
+    signal seq_mask_b             : sample_array_t(0 to TRIG_STAGES - 1) :=
+        (others => unused_mask_init(not (TRIG_STAGES > 1 and DUAL_COMPARE /= 0)));
     signal seq_count_target       : seq_count_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_next_state         : seq_next_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_is_final           : seq_flag_array_t(0 to TRIG_STAGES - 1) := (others => '0');
@@ -1213,7 +1227,10 @@ begin
                 );
             end if;
         else
-            hit_a := cmp_hit(compare_probe, probe_prev, trig_value, trig_mask, trig_cmp_mode_a, true);
+            -- TRIG_MODE sets only modes 0, 8 and 9 (see rtl/fcapz_ela.v).
+            hit_a := cmp_hit(compare_probe, probe_prev, trig_value, trig_mask,
+                             trig_cmp_mode_a(3) & "00" & (trig_cmp_mode_a(3) and trig_cmp_mode_a(0)),
+                             true);
             hit_b := '0';
             if DUAL_COMPARE /= 0 then
                 hit_b := cmp_hit(compare_probe, probe_prev, trig_value_b, trig_mask_b, trig_cmp_mode_b);
