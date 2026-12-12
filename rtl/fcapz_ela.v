@@ -393,6 +393,10 @@ module fcapz_ela #(
     endgenerate
 
     // Per-stage sequencer JTAG registers
+    // Stage 0's FINAL bit (12) is stored inverted, here and in
+    // seq_cfg_hold: its reset value 1 is then a stored 0, the value every
+    // register holds at power-up, and the one seq_cfg_hold resets to.
+    localparam [31:0] SEQ0_CFG_FLIP = 32'h0000_1000;
     reg [31:0] jtag_seq_cfg     [0:TRIG_STAGES-1];
     reg [31:0] jtag_seq_value_a [0:TRIG_STAGES-1];
     reg [31:0] jtag_seq_mask_a  [0:TRIG_STAGES-1];
@@ -444,42 +448,28 @@ module fcapz_ela #(
     reg reset_toggle_sync1, reset_toggle_sync2, reset_toggle_sync3, reset_toggle_sync4;
     reg reset_toggle_sync5;  // reset taken, incl. its startup arm (STATUS[4])
 
-    // ---- Handshake reset ---------------------------------------------------
+    // ---- Handshake state ---------------------------------------------------
     // The handshakes between the clock domains (ARM / RESET and their
-    // acknowledgements, the readback snapshot, the stream release) keep a
-    // toggle level on each side.  A reset of one side alone would leave the
-    // other side's level behind as an edge: a replayed ARM, RESET or release,
-    // or a DONE that outlives the buffer it describes.  A reset of either
-    // domain therefore resets the handshake state of both, asserted at once
-    // and released on each side's own clock.  Settings and the capture keep
-    // their own resets.
-    wire hs_arst = jtag_rst | sample_rst;
-    reg  hs_rst_jtag_q, hs_rst_jtag;
-    reg  hs_rst_sample_q, hs_rst_sample;
-    initial begin
-        hs_rst_jtag_q   = 1'b0;
-        hs_rst_jtag     = 1'b0;
-        hs_rst_sample_q = 1'b0;
-        hs_rst_sample   = 1'b0;
-    end
-    always @(posedge jtag_clk or posedge hs_arst) begin
-        if (hs_arst) begin
-            hs_rst_jtag_q <= 1'b1;
-            hs_rst_jtag   <= 1'b1;
-        end else begin
-            hs_rst_jtag_q <= 1'b0;
-            hs_rst_jtag   <= hs_rst_jtag_q;
-        end
-    end
-    always @(posedge sample_clk or posedge hs_arst) begin
-        if (hs_arst) begin
-            hs_rst_sample_q <= 1'b1;
-            hs_rst_sample   <= 1'b1;
-        end else begin
-            hs_rst_sample_q <= 1'b0;
-            hs_rst_sample   <= hs_rst_sample_q;
-        end
-    end
+    // acknowledgements, the readback snapshot, the stream release) are
+    // toggles: a level change is an event.  The toggles and their
+    // synchronizers have no reset, so a reset of either domain changes no
+    // level and neither makes nor replays an event in the other.  Only what
+    // consumes an event resets: a command that reaches a domain held in reset
+    // is dropped there, and the readback snapshot is copied once jtag_rst is
+    // released.  They start at 0 where the flow keeps initial values;
+    // elsewhere a reset of both domains, with the clocks running, brings each
+    // synchronizer to its toggle's level within a few clocks.
+    //
+    // *_hold, the settings a command takes, resets only while both resets
+    // are asserted, so a command crossing through a reset of one domain still
+    // reads the settings its CTRL write took.
+    // hold_rst ANDs two asynchronous resets: if they overlap only briefly
+    // (one released as the other is asserted) the AND can glitch.  The
+    // supplied wrappers derive jtag_rst from sample_rst through reset_sync:
+    // it asserts with sample_rst and releases after it, so the AND follows
+    // sample_rst cleanly.  A custom wrapper with unrelated resets should
+    // do the same.
+    wire hold_rst = jtag_rst & sample_rst;
 
     // Settings snapshot on ARM / RESET (*_hold, jtag_clk) and its sample_clk
     // copy (*_stage), narrowed to the bits used on the sample side.  The
@@ -643,7 +633,6 @@ module fcapz_ela #(
     reg [LEN_W-1:0]    rb_seg_len_sample [0:NUM_SEGMENTS-1];
     reg                rb_meta_toggle_sync1;
     reg                rb_meta_toggle_sync2;
-    reg                rb_meta_toggle_sync3;
     reg                rb_meta_ack_toggle_jtag;
     reg                rb_meta_ack_sync1;
     reg                rb_meta_ack_sync2;
@@ -684,7 +673,7 @@ module fcapz_ela #(
     // sample side has taken it and its acknowledgement is back.
     reg [31:0] jtag_rel_payload;
     reg        jtag_rel_req, jtag_rel_ack_sync1, jtag_rel_ack_sync2;
-    reg        rel_req_sync1, rel_req_sync2, rel_req_sync3, rel_ack_sample;
+    reg        rel_req_sync1, rel_req_sync2, rel_req_sync3;
     reg        stream_rel_err;               // a release was refused since arm
     // stream_w - stream_r stays in 0..NUM_SEGMENTS: both clear together,
     // stream_w advances only while stream_hold is clear, and a release
@@ -843,11 +832,26 @@ module fcapz_ela #(
                 + ((capture_gen_release && capture_gen_write) ? 16'd2 : 16'd1);
     end
 
+    // A command (or release) already inside its synchronizer when
+    // sample_rst is released was sent before or during the reset, and the
+    // settings it was staged with may have been cleared: it is dropped.  A
+    // toggle reaches its pulse at most three sample clocks after entering
+    // sync1, so the guard covers the first three clocks after the reset.  The
+    // acknowledgements follow the toggles regardless, so STATUS[4] clears.
+    reg [2:0] sample_rst_guard;
+    always @(posedge sample_clk or posedge sample_rst) begin
+        if (sample_rst)
+            sample_rst_guard <= 3'b111;
+        else
+            sample_rst_guard <= {sample_rst_guard[1:0], 1'b0};
+    end
+    wire cmd_drop = sample_rst_guard[2];
+
     // ---- Trigger logic (combinational) -------------------------------------
-    wire arm_pulse   = arm_toggle_sync3 ^ arm_toggle_sync4;
+    wire arm_pulse   = (arm_toggle_sync3 ^ arm_toggle_sync4) & !cmd_drop;
     wire startup_arm_pulse = startup_arm_pending;
     wire any_arm_pulse = arm_pulse | startup_arm_pulse;
-    wire reset_pulse = reset_toggle_sync3 ^ reset_toggle_sync4;
+    wire reset_pulse = (reset_toggle_sync3 ^ reset_toggle_sync4) & !cmd_drop;
     // An arm or soft reset restarts the capture on this edge and takes
     // priority over every decision of the capture already running.
     wire capture_restart = any_arm_pulse | reset_pulse;
@@ -859,7 +863,8 @@ module fcapz_ela #(
     // capture neither stores nor evaluates the trigger, so no old-selection
     // sample is captured, counted as pre-trigger history, compared, or used
     // as the previous sample of an edge.  Arms that keep the selection pay
-    // nothing.
+    // nothing.  A sample-side reset starts one too: the probe pipe holds its
+    // reset value, not a sample, for the same clocks.
     wire [7:0] chan_sel_next = (HAS_CHANNEL_MUX && chan_sel_stage < NUM_CHANNELS)
                                ? chan_sel_stage : 8'h0;
     wire [7:0] probe_sel_next = (HAS_PROBE_MUX && probe_sel_stage < PROBE_MUX_SLICES)
@@ -878,14 +883,12 @@ module fcapz_ela #(
     wire arm_rle_change = HAS_RLE && (rle_active_next != rle_active);
     // The history holds samples stored at the running cadence: every clock
     // while idle (decim_count holds at 0), the latched ratio while armed, and
-    // under the latched storage qualifier.  An arm that changes either
-    // makes it a different kind of window.
-    wire [23:0] history_decim = armed ? decim_ratio : 24'h0;
-    wire arm_decim_change = HAS_DECIM && (decim_stage != history_decim);
-    wire arm_sq_change = HAS_STOR_QUAL &&
-        ((sq_mode_on != sq_enable) ||
-         (sq_mode_on && ((sq_mode_stage - 4'd1) != sq_cmp_mode ||
-                         sq_value_hold != sq_value || sq_mask_hold != sq_mask)));
+    // under the latched storage qualifier.  Rather than compare the old and
+    // new settings, an arm that sets decimation or qualification, or follows
+    // an armed capture that used one, drops the history.
+    wire arm_decim_change = HAS_DECIM &&
+        ((decim_stage != 24'h0) || (armed && decim_ratio != 24'h0));
+    wire arm_sq_change = HAS_STOR_QUAL && (sq_mode_on || sq_enable);
     // Arms after which the rolling pre-arm history cannot be trusted.
     wire arm_voids_history = arm_sel_change || arm_sq_bubble || arm_rle_change ||
                              arm_decim_change || arm_sq_change;
@@ -893,8 +896,8 @@ module fcapz_ela #(
     reg [SEL_FLUSH_W-1:0] sel_flush_count;
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst) begin
-            sel_flush_active <= 1'b0;
-            sel_flush_count  <= {SEL_FLUSH_W{1'b0}};
+            sel_flush_active <= (PROBE_PIPE >= 1);
+            sel_flush_count  <= (PROBE_PIPE >= 1) ? SEL_FLUSH_LEN - 1 : 0;
         end else if (sel_flush_start) begin
             sel_flush_active <= 1'b1;
             sel_flush_count  <= SEL_FLUSH_LEN - 1;
@@ -1163,11 +1166,9 @@ module fcapz_ela #(
     // CTRL=3 is RESET then ARM, sent as one RESET whose startup arm the
     // snapshot forces (startup_arm_hold): two toggles would cross in either
     // order.
-    always @(posedge jtag_clk or posedge hs_rst_jtag) begin
-        if (hs_rst_jtag) begin
-            arm_toggle_jtag   <= 1'b0;
-            reset_toggle_jtag <= 1'b0;
-        end else if (jtag_wr_en && jtag_addr == ADDR_CTRL) begin
+    // No reset (see Handshake state); a write during jtag_rst is ignored.
+    always @(posedge jtag_clk) begin
+        if (jtag_wr_en && !jtag_rst && jtag_addr == ADDR_CTRL) begin
             if (jtag_wdata[0] && !jtag_wdata[1]) arm_toggle_jtag <= ~arm_toggle_jtag;
             if (jtag_wdata[1]) reset_toggle_jtag <= ~reset_toggle_jtag;
         end
@@ -1199,7 +1200,7 @@ module fcapz_ela #(
             burst_timestamp    <= 1'b0;
             burst_start_ptr    <= {PTR_W{1'b0}};
             for (s = 0; s < TRIG_STAGES; s = s + 1) begin
-                jtag_seq_cfg[s]     <= (s == 0) ? 32'h0000_1000 : 32'h0;
+                jtag_seq_cfg[s]     <= 32'h0;  // stage 0: FINAL, stored inverted
                 jtag_seq_value_a[s] <= 32'h0;
                 jtag_seq_mask_a[s]  <= 32'hFFFF_FFFF;
                 jtag_seq_value_b[s] <= 32'h0;
@@ -1276,9 +1277,10 @@ module fcapz_ela #(
                         if (HAS_SEQUENCER) begin
                             for (s = 0; s < TRIG_STAGES; s = s + 1) begin
                                 if (jtag_addr == ADDR_SEQ_BASE + s * SEQ_STRIDE)
-                                    jtag_seq_cfg[s] <= HAS_DUAL_COMPARE
-                                                       ? jtag_wdata
-                                                       : (jtag_wdata & ~32'h0000_03F0);
+                                    jtag_seq_cfg[s] <= (HAS_DUAL_COMPARE
+                                                        ? jtag_wdata
+                                                        : (jtag_wdata & ~32'h0000_03F0))
+                                                       ^ ((s == 0) ? SEQ0_CFG_FLIP : 32'h0);
                                 if (jtag_addr == ADDR_SEQ_BASE + s * SEQ_STRIDE + 4)
                                     jtag_seq_value_a[s] <= jtag_wdata;
                                 if (jtag_addr == ADDR_SEQ_BASE + s * SEQ_STRIDE + 8)
@@ -1313,80 +1315,78 @@ module fcapz_ela #(
                                 stream_event_sample;
     // Hold the multi-bit snapshot stable until jtag_clk has copied it.
     // Fast segment updates can otherwise overwrite the source while the
-    // three-flop toggle synchronizer is still in flight.
-    wire rb_meta_send = !rb_meta_sample_busy &&
+    // toggle synchronizer is still in flight.  Nothing is sent while a
+    // startup arm is pending: a reset that re-arms (STARTUP_ARM, CTRL=3)
+    // publishes the armed state, not the idle one between.
+    wire rb_meta_send = !rb_meta_sample_busy && !startup_arm_pending &&
                         (rb_meta_pending_sample || rb_meta_event_sample);
 
-    always @(posedge sample_clk or posedge hs_rst_sample) begin
-        if (hs_rst_sample) begin
-            rb_meta_toggle_sample  <= 1'b0;
-            rb_meta_ack_sync1      <= 1'b0;
-            rb_meta_ack_sync2      <= 1'b0;
+    always @(posedge sample_clk) begin
+        rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
+        rb_meta_ack_sync2 <= rb_meta_ack_sync1;
+        if (rb_meta_send)
+            rb_meta_toggle_sample <= ~rb_meta_toggle_sample;
+    end
+
+    // A reset of the sample side sends a snapshot of the reset state (DONE
+    // clear) after the one in flight, if any, has been copied.
+    always @(posedge sample_clk or posedge sample_rst) begin
+        if (sample_rst)
+            rb_meta_pending_sample <= 1'b1;
+        else if (rb_meta_send)
             rb_meta_pending_sample <= 1'b0;
-        end else begin
-            rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
-            rb_meta_ack_sync2 <= rb_meta_ack_sync1;
-            if (rb_meta_event_sample)
-                rb_meta_pending_sample <= 1'b1;
-            if (rb_meta_send) begin
-                rb_meta_toggle_sample  <= ~rb_meta_toggle_sample;
-                rb_meta_pending_sample <= 1'b0;
-            end
-        end
+        else if (rb_meta_event_sample)
+            rb_meta_pending_sample <= 1'b1;
     end
 
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst) begin
             rb_done_d <= 1'b0;
             rb_seg_count_d <= {SEG_IDX_W{1'b0}};
-            rb_done_sample <= 1'b0;
-            rb_gen_sample <= 2'b00;
-            rb_capture_len_sample <= {LEN_W{1'b0}};
-            rb_start_ptr_sample <= {PTR_W{1'b0}};
             stream_flags_d   <= 4'd0;
-            rb_stream_w_sample       <= 24'd0;
-            rb_stream_r_sample       <= 24'd0;
-            rb_stream_session_sample <= 8'd0;
-            rb_stream_lost_sample    <= 32'd0;
-            rb_stream_flags_sample   <= 4'd0;
-            rb_stream_gap_sample     <= {NUM_SEGMENTS{1'b0}};
-            for (rb_sample_i = 0; rb_sample_i < NUM_SEGMENTS; rb_sample_i = rb_sample_i + 1) begin
-                rb_seg_start_ptr_sample[rb_sample_i] <= {PTR_W{1'b0}};
-                rb_seg_len_sample[rb_sample_i]       <= {LEN_W{1'b0}};
-            end
         end else begin
             rb_done_d <= done;
             rb_seg_count_d <= seg_count;
             stream_flags_d   <= stream_flags;
-            if (rb_meta_send) begin
-                rb_done_sample <= done;
-                rb_gen_sample <= {arm_toggle_sync4, reset_toggle_sync4};
-                rb_capture_len_sample <= capture_len;
-                rb_start_ptr_sample <= start_ptr;
-                rb_stream_w_sample       <= stream_w_pub;
-                rb_stream_r_sample       <= stream_r;
-                rb_stream_session_sample <= stream_session;
-                rb_stream_lost_sample    <= stream_lost;
-                rb_stream_flags_sample   <= stream_flags;
-                rb_stream_gap_sample     <= stream_seg_gap;
-                for (rb_sample_i = 0; rb_sample_i < NUM_SEGMENTS; rb_sample_i = rb_sample_i + 1) begin
-                    rb_seg_start_ptr_sample[rb_sample_i] <= seg_start_ptr[rb_sample_i];
-                    // Without a clock limit every segment reads the
-                    // capture length, as on a core without seg_len.
-                    rb_seg_len_sample[rb_sample_i] <= !HAS_RLE_SEG_LEN ? {LEN_W{1'b0}}
-                                                    : post_clk_en ? seg_len[rb_sample_i]
-                                                    : capture_len;
-                end
+        end
+    end
+
+    // The snapshot has no reset: it must not change while it crosses.
+    always @(posedge sample_clk) begin
+        if (rb_meta_send) begin
+            rb_done_sample <= done;
+            rb_gen_sample <= {arm_toggle_sync4, reset_toggle_sync4};
+            rb_capture_len_sample <= capture_len;
+            rb_start_ptr_sample <= start_ptr;
+            rb_stream_w_sample       <= stream_w_pub;
+            rb_stream_r_sample       <= stream_r;
+            rb_stream_session_sample <= stream_session;
+            rb_stream_lost_sample    <= stream_lost;
+            rb_stream_flags_sample   <= stream_flags;
+            rb_stream_gap_sample     <= stream_seg_gap;
+            for (rb_sample_i = 0; rb_sample_i < NUM_SEGMENTS; rb_sample_i = rb_sample_i + 1) begin
+                rb_seg_start_ptr_sample[rb_sample_i] <= seg_start_ptr[rb_sample_i];
+                // Without a clock limit every segment reads the
+                // capture length, as on a core without seg_len.
+                rb_seg_len_sample[rb_sample_i] <= !HAS_RLE_SEG_LEN ? {LEN_W{1'b0}}
+                                                : post_clk_en ? seg_len[rb_sample_i]
+                                                : capture_len;
             end
         end
     end
 
-    always @(posedge jtag_clk or posedge hs_rst_jtag) begin
-        if (hs_rst_jtag) begin
-            rb_meta_toggle_sync1 <= 1'b0;
-            rb_meta_toggle_sync2 <= 1'b0;
-            rb_meta_toggle_sync3 <= 1'b0;
-            rb_meta_ack_toggle_jtag <= 1'b0;
+    // A snapshot is copied while its toggle differs from the acknowledgement,
+    // so one that arrives while jtag_rst is asserted is copied after it.
+    wire rb_meta_copy = (rb_meta_toggle_sync2 != rb_meta_ack_toggle_jtag) && !jtag_rst;
+    always @(posedge jtag_clk) begin
+        rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
+        rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
+        if (rb_meta_copy)
+            rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
+    end
+
+    always @(posedge jtag_clk or posedge jtag_rst) begin
+        if (jtag_rst) begin
             rb_capture_len_jtag <= {LEN_W{1'b0}};
             rb_start_ptr_jtag <= {PTR_W{1'b0}};
             rb_done_jtag <= 1'b0;
@@ -1402,12 +1402,9 @@ module fcapz_ela #(
                 rb_seg_len_jtag[rb_jtag_i]       <= {LEN_W{1'b0}};
             end
         end else begin
-            rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
-            rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-            rb_meta_toggle_sync3 <= rb_meta_toggle_sync2;
             // Every snapshot is copied and acknowledged; a dropped ack would
             // leave the sample side busy and stop all later snapshots.
-            if (rb_meta_toggle_sync2 ^ rb_meta_toggle_sync3) begin
+            if (rb_meta_copy) begin
                 rb_capture_len_jtag <= rb_capture_len_sample;
                 rb_start_ptr_jtag <= rb_start_ptr_sample;
                 rb_stream_w_jtag       <= rb_stream_w_sample;
@@ -1420,7 +1417,6 @@ module fcapz_ela #(
                     rb_seg_start_ptr_jtag[rb_jtag_i] <= rb_seg_start_ptr_sample[rb_jtag_i];
                     rb_seg_len_jtag[rb_jtag_i]       <= rb_seg_len_sample[rb_jtag_i];
                 end
-                rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
                 // Done counts only for the latest ARM / reset: a capture that
                 // completed while an ARM was still crossing is the previous
                 // one.  One bit per toggle suffices, since a JTAG write takes
@@ -1437,24 +1433,16 @@ module fcapz_ela #(
     end
 
     // ---- CDC: arm/reset toggles --------------------------------------------
-    always @(posedge sample_clk or posedge hs_rst_sample) begin
-        if (hs_rst_sample) begin
-            arm_toggle_sync1   <= 1'b0; arm_toggle_sync2   <= 1'b0;
-            arm_toggle_sync3   <= 1'b0; arm_toggle_sync4   <= 1'b0;
-            reset_toggle_sync1 <= 1'b0; reset_toggle_sync2 <= 1'b0;
-            reset_toggle_sync3 <= 1'b0; reset_toggle_sync4 <= 1'b0;
-            reset_toggle_sync5 <= 1'b0;
-        end else begin
-            arm_toggle_sync1   <= arm_toggle_jtag;
-            arm_toggle_sync2   <= arm_toggle_sync1;
-            arm_toggle_sync3   <= arm_toggle_sync2;
-            arm_toggle_sync4   <= arm_toggle_sync3;
-            reset_toggle_sync1 <= reset_toggle_jtag;
-            reset_toggle_sync2 <= reset_toggle_sync1;
-            reset_toggle_sync3 <= reset_toggle_sync2;
-            reset_toggle_sync4 <= reset_toggle_sync3;
-            reset_toggle_sync5 <= reset_toggle_sync4;
-        end
+    always @(posedge sample_clk) begin
+        arm_toggle_sync1   <= arm_toggle_jtag;
+        arm_toggle_sync2   <= arm_toggle_sync1;
+        arm_toggle_sync3   <= arm_toggle_sync2;
+        arm_toggle_sync4   <= arm_toggle_sync3;
+        reset_toggle_sync1 <= reset_toggle_jtag;
+        reset_toggle_sync2 <= reset_toggle_sync1;
+        reset_toggle_sync3 <= reset_toggle_sync2;
+        reset_toggle_sync4 <= reset_toggle_sync3;
+        reset_toggle_sync5 <= reset_toggle_sync4;
     end
 
     always @(posedge sample_clk or posedge sample_rst) begin
@@ -1487,17 +1475,17 @@ module fcapz_ela #(
         startup_pend_sync1 = (STARTUP_ARM != 0);
         startup_pend_sync2 = (STARTUP_ARM != 0);
     end
-    always @(posedge jtag_clk or posedge hs_rst_jtag) begin
-        if (hs_rst_jtag) begin
-            arm_ack_sync1   <= 1'b0; arm_ack_sync2   <= 1'b0;
-            reset_ack_sync1 <= 1'b0; reset_ack_sync2 <= 1'b0;
+    always @(posedge jtag_clk) begin
+        arm_ack_sync1   <= arm_toggle_sync4;
+        arm_ack_sync2   <= arm_ack_sync1;
+        reset_ack_sync1 <= reset_toggle_sync5;
+        reset_ack_sync2 <= reset_ack_sync1;
+    end
+    always @(posedge jtag_clk or posedge jtag_rst) begin
+        if (jtag_rst) begin
             startup_pend_sync1 <= (STARTUP_ARM != 0);
             startup_pend_sync2 <= (STARTUP_ARM != 0);
         end else begin
-            arm_ack_sync1   <= arm_toggle_sync4;
-            arm_ack_sync2   <= arm_ack_sync1;
-            reset_ack_sync1 <= reset_toggle_sync5;
-            reset_ack_sync2 <= reset_ack_sync1;
             startup_pend_sync1 <= startup_arm_pending;
             startup_pend_sync2 <= startup_pend_sync1;
         end
@@ -1513,13 +1501,13 @@ module fcapz_ela #(
     // since that write, into *_stage (sample_clk) one clock before the arm /
     // reset pulse latches it: an ARM or RESET uses exactly the settings
     // written before it, however slow sample_clk is.
-    wire cfg_snapshot = jtag_wr_en && jtag_addr == ADDR_CTRL &&
+    wire cfg_snapshot = jtag_wr_en && !jtag_rst && jtag_addr == ADDR_CTRL &&
                         (jtag_wdata[0] || jtag_wdata[1]);
     wire cfg_stage_en = (arm_toggle_sync2 ^ arm_toggle_sync3) |
                         (reset_toggle_sync2 ^ reset_toggle_sync3);
     integer hi;
-    always @(posedge jtag_clk or posedge jtag_rst) begin
-        if (jtag_rst) begin
+    always @(posedge jtag_clk or posedge hold_rst) begin
+        if (hold_rst) begin
             pretrig_len_hold  <= 0;
             posttrig_len_hold <= 0;
             trig_mode_hold    <= 0;
@@ -1591,8 +1579,8 @@ module fcapz_ela #(
     // straight from *_hold.  A startup arm after a full reset reads the
     // reset values, like *_stage held; after a reset of sample_rst alone it
     // reads the last snapshot, where *_stage held its reset values.
-    // A reset of jtag_rst alone clears *_hold, but it resets the handshake
-    // too (hs_rst_sample), so no arm on its way survives to read them.
+    // A reset of jtag_rst alone keeps *_hold (hold_rst), so an arm still on
+    // its way reads the settings its CTRL write took.
     always @(posedge sample_clk or posedge sample_rst) begin : cdc_cfg
         if (sample_rst) begin
             pretrig_len_stage  <= 0;
@@ -1630,33 +1618,31 @@ module fcapz_ela #(
     // A release written while the previous one is in flight is dropped: the
     // host waits for STREAM_STATUS[0] to clear.
     wire rel_take = HAS_SEGMENTS && jtag_wr_en && jtag_addr == ADDR_STREAM_RELEASE &&
-                    (jtag_rel_req == jtag_rel_ack_sync2) && !hs_rst_jtag;
-    always @(posedge jtag_clk or posedge hs_rst_jtag) begin
-        if (hs_rst_jtag) begin
-            jtag_rel_req       <= 1'b0;
-            jtag_rel_ack_sync1 <= 1'b0;
-            jtag_rel_ack_sync2 <= 1'b0;
-        end else begin
-            jtag_rel_ack_sync1 <= rel_ack_sample;
-            jtag_rel_ack_sync2 <= jtag_rel_ack_sync1;
-            if (rel_take)
-                jtag_rel_req <= ~jtag_rel_req;
-        end
+                    (jtag_rel_req == jtag_rel_ack_sync2) && !jtag_rst;
+    always @(posedge jtag_clk) begin
+        jtag_rel_ack_sync1 <= rel_req_sync3;
+        jtag_rel_ack_sync2 <= jtag_rel_ack_sync1;
+        if (rel_take)
+            jtag_rel_req <= ~jtag_rel_req;
     end
 
     always @(posedge jtag_clk or posedge jtag_rst) begin
         if (jtag_rst) begin
             jtag_stream_ctrl   <= 6'h0;
-            stream_cfg_hold    <= 2'b00;
             jtag_rel_payload   <= 32'h0;
         end else begin
             if (HAS_SEGMENTS && jtag_wr_en && jtag_addr == ADDR_STREAM_CTRL)
                 jtag_stream_ctrl <= jtag_wdata[5:0];
             if (rel_take)
                 jtag_rel_payload <= jtag_wdata;
-            if (cfg_snapshot)
-                stream_cfg_hold <= HAS_SEGMENTS ? jtag_stream_ctrl[1:0] : 2'b00;
         end
+    end
+
+    always @(posedge jtag_clk or posedge hold_rst) begin
+        if (hold_rst)
+            stream_cfg_hold <= 2'b00;
+        else if (cfg_snapshot)
+            stream_cfg_hold <= HAS_SEGMENTS ? jtag_stream_ctrl[1:0] : 2'b00;
     end
 
     // A release names the session it belongs to and the sequence number of
@@ -1665,20 +1651,16 @@ module fcapz_ela #(
     // harmless.
     wire [23:0] rel_seq      = jtag_rel_payload[23:0];
     wire [23:0] rel_advance  = rel_seq - stream_r;
-    wire        rel_strobe   = rel_req_sync2 ^ rel_req_sync3;
-    always @(posedge sample_clk or posedge hs_rst_sample) begin
-        if (hs_rst_sample) begin
-            rel_req_sync1  <= 1'b0;
-            rel_req_sync2  <= 1'b0;
-            rel_req_sync3  <= 1'b0;
-            rel_ack_sample <= 1'b0;
-        end else begin
-            rel_req_sync1 <= jtag_rel_req;
-            rel_req_sync2 <= rel_req_sync1;
-            rel_req_sync3 <= rel_req_sync2;
-            if (rel_strobe)
-                rel_ack_sample <= rel_req_sync2;
-        end
+    // The release is taken on the edge sync2 ^ sync3 and acknowledged by
+    // sync3, which follows the request level, so the two sides agree again
+    // within three clocks of any reset or power-up value.  A release inside
+    // the synchronizer when sample_rst is released is dropped, as a command
+    // is (sample_rst_guard).
+    wire        rel_strobe   = (rel_req_sync2 ^ rel_req_sync3) & !sample_rst_guard[1];
+    always @(posedge sample_clk) begin
+        rel_req_sync1 <= jtag_rel_req;
+        rel_req_sync2 <= rel_req_sync1;
+        rel_req_sync3 <= rel_req_sync2;
     end
     wire        rel_ok       = stream_on && (jtag_rel_payload[31:24] == stream_session) &&
                                (rel_advance <= stream_owned);
@@ -1853,7 +1835,8 @@ module fcapz_ela #(
                 seq_next_state[si]   <= HAS_SEQUENCER
                                          ? seq_cfg_hold[si][10 +: SEQ_STATE_W]
                                          : {SEQ_STATE_W{1'b0}};
-                seq_is_final[si]     <= HAS_SEQUENCER ? seq_cfg_hold[si][12] : 1'b0;
+                seq_is_final[si]     <= HAS_SEQUENCER ? (seq_cfg_hold[si][12] ^ (si == 0))
+                                                      : 1'b0;
                 seq_count_target[si] <= HAS_SEQUENCER ? seq_cfg_hold[si][31:16] : 16'h0;
                 seq_value_a[si]      <= HAS_SEQUENCER ? seq_value_a_hold[si] : {SAMPLE_W{1'b0}};
                 seq_mask_a[si]       <= HAS_SEQUENCER ? seq_mask_a_hold[si] : NARROW_MASK_ONES;
@@ -2493,7 +2476,8 @@ module fcapz_ela #(
                 seq_rd_r = 32'h0;
                 for (seq_rd_i = 0; seq_rd_i < TRIG_STAGES; seq_rd_i = seq_rd_i + 1) begin
                     if (jtag_addr == ADDR_SEQ_BASE + seq_rd_i * SEQ_STRIDE)
-                        seq_rd_r = seq_rd_r | jtag_seq_cfg[seq_rd_i];
+                        seq_rd_r = seq_rd_r | (jtag_seq_cfg[seq_rd_i] ^
+                                               ((seq_rd_i == 0) ? SEQ0_CFG_FLIP : 32'h0));
                     if (jtag_addr == ADDR_SEQ_BASE + seq_rd_i * SEQ_STRIDE + 4)
                         seq_rd_r = seq_rd_r | (jtag_seq_value_a[seq_rd_i] & CFG_LO_MASK);
                     if (jtag_addr == ADDR_SEQ_BASE + seq_rd_i * SEQ_STRIDE + 8)
@@ -2629,21 +2613,26 @@ module fcapz_ela #(
     end
 
     // ---- Power-up values ---------------------------------------------------
-    // The reset values, so a build that is never reset (STARTUP_ARM=1, armed
-    // from configuration) starts from them in simulation, as the VHDL core's
-    // signal defaults give.  Synthesis keeps the zero ones, and those set
-    // by parameters (STARTUP_ARM, DEFAULT_TRIG_EXT), which cost nothing.  The
-    // constant ones (masks, trigger mode, post_left_zero) are for
-    // simulation only: an iCE40 flop powers up 0, so a 1 costs an inverter
-    // per bit, and in hardware they only shape settings an ARM or RESET
-    // write replaces.  A flow that drops initial values (Libero) needs a
-    // reset.
+    // Zero, except the values set by parameters (STARTUP_ARM,
+    // DEFAULT_TRIG_EXT, the selection flush for PROBE_PIPE): what an iCE40
+    // or Xilinx flop powers up to at no cost, and what the VHDL core's
+    // signal defaults give.  They are not the reset values (the trigger mask
+    // powers up 0, not all ones), so a build that is never reset
+    // (STARTUP_ARM=1, armed from configuration) captures with the mask clear
+    // until a reset.  Sequencer stage 0's FINAL bit is stored inverted
+    // (SEQ0_CFG_FLIP), so it powers up set, as it resets.  The comparator
+    // arrays written over JTAG have none: Libero maps them to RAM and
+    // rejects initial values (MF682).  A flow that drops initial values
+    // (Libero) needs a reset.
     integer init_i;
     initial begin
         trig_in_sync1 = 1'b0;
         trig_in_sync2 = 1'b0;
-        sel_flush_active = 1'b0;
-        sel_flush_count  = {SEL_FLUSH_W{1'b0}};
+        trigger_out_r = 1'b0;
+        // As after sample_rst: the probe pipe holds no sample yet.
+        sel_flush_active = (PROBE_PIPE >= 1);
+        sel_flush_count  = (PROBE_PIPE >= 1) ? SEL_FLUSH_LEN - 1 : 0;
+        sample_rst_guard = 3'b000;
         simple_hit_a_q = 1'b0;
         simple_hit_b_q = 1'b0;
         seq_hit_a_q    = {TRIG_STAGES{1'b0}};
@@ -2670,16 +2659,15 @@ module fcapz_ela #(
         burst_start        = 1'b0;
         burst_timestamp    = 1'b0;
         burst_start_ptr    = {PTR_W{1'b0}};
-        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
-            jtag_seq_cfg[init_i]     = 32'h0;
-            jtag_seq_value_a[init_i] = 32'h0;
-            jtag_seq_value_b[init_i] = 32'h0;
-        end
+        jtag_trig_mode     = 32'h0;
+        jtag_trig_mask     = 32'h0;
+        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1)
+            jtag_seq_cfg[init_i] = 32'h0;
         jtag_wide_sel = 8'h0;
         jtag_data_offset = 32'h0;
         for (init_i = 0; init_i < WORDS_PER_SAMPLE; init_i = init_i + 1) begin
             wide_va[init_i] = 32'h0;
-            wide_ma[init_i] = (init_i == 0) ? 32'hFFFF_FFFF : 32'h0;
+            wide_ma[init_i] = 32'h0;
         end
         rb_meta_toggle_sample  = 1'b0;
         rb_meta_ack_sync1      = 1'b0;
@@ -2704,7 +2692,6 @@ module fcapz_ela #(
         end
         rb_meta_toggle_sync1 = 1'b0;
         rb_meta_toggle_sync2 = 1'b0;
-        rb_meta_toggle_sync3 = 1'b0;
         rb_meta_ack_toggle_jtag = 1'b0;
         rb_capture_len_jtag = {LEN_W{1'b0}};
         rb_start_ptr_jtag = {PTR_W{1'b0}};
@@ -2773,7 +2760,6 @@ module fcapz_ela #(
         rel_req_sync1  = 1'b0;
         rel_req_sync2  = 1'b0;
         rel_req_sync3  = 1'b0;
-        rel_ack_sample = 1'b0;
         stream_cfg_stage = 2'b00;
         stream_r         = 24'd0;
         stream_w_d1      = 24'd0;
@@ -2788,7 +2774,9 @@ module fcapz_ela #(
         trig_cmp_mode_b  = 4'd0;
         trig_combine     = 2'd0;  // A only
         trig_value       = {SAMPLE_W{1'b0}};
+        trig_mask        = {SAMPLE_W{1'b0}};
         trig_value_b     = {SAMPLE_W{1'b0}};
+        trig_mask_b      = {SAMPLE_W{1'b0}};
         sq_enable        = 1'b0;
         sq_cmp_mode      = 4'd0;
         sq_value         = {SAMPLE_W{1'b0}};
@@ -2807,7 +2795,9 @@ module fcapz_ela #(
             seq_mode_b[init_i]       = 4'd0;
             seq_combine[init_i]      = 2'd0;
             seq_value_a[init_i]      = {SAMPLE_W{1'b0}};
+            seq_mask_a[init_i]       = {SAMPLE_W{1'b0}};
             seq_value_b[init_i]      = {SAMPLE_W{1'b0}};
+            seq_mask_b[init_i]       = {SAMPLE_W{1'b0}};
             seq_count_target[init_i] = 16'h0;
             seq_next_state[init_i]   = {SEQ_STATE_W{1'b0}};
             seq_is_final[init_i]     = 1'b0;
@@ -2830,6 +2820,7 @@ module fcapz_ela #(
         trig_ptr    = {PTR_W{1'b0}};
         start_ptr   = {PTR_W{1'b0}};
         post_left   = {LEN_W{1'b0}};
+        post_left_zero = 1'b0;
         post_left_one  = 1'b0;
         pre_count   = {LEN_W{1'b0}};
         capture_len = {LEN_W{1'b0}};
@@ -2860,20 +2851,6 @@ module fcapz_ela #(
         datawin_oob_q    = 1'b0;
         datawin_is_ts_q  = 1'b0;
         datawin_chunk_q  = 32'h0;
-`ifndef SYNTHESIS
-        jtag_trig_mode  = 32'h1;
-        jtag_trig_mask  = 32'hFFFF_FFFF;
-        jtag_seq_cfg[0] = 32'h0000_1000;
-        for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1) begin
-            jtag_seq_mask_a[init_i] = 32'hFFFF_FFFF;
-            jtag_seq_mask_b[init_i] = 32'hFFFF_FFFF;
-            seq_mask_a[init_i]      = NARROW_MASK_ONES;
-            seq_mask_b[init_i]      = NARROW_MASK_ONES;
-        end
-        trig_mask      = TRIG_MASK_ONES;
-        trig_mask_b    = NARROW_MASK_ONES;
-        post_left_zero = 1'b1;
-`endif
     end
 
 endmodule
