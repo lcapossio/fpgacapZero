@@ -46,13 +46,14 @@ appear in the pre-trigger window — but only while they form one
 unbroken run with the samples after it.  The history counts every sample
 stored since the last reset or completed capture, up to the whole buffer,
 so an arm finds it whatever pre-trigger length the previous arm used.
+After a reset it starts once the probe pipeline (`INPUT_PIPE`) has
+refilled, so it never holds the pipeline's reset value.
 Arms that break that run start the pre-trigger window afresh: one that
-switches channel or probe slice, one with decimation (the idle history is
-stored at every sample clock), one that turns storage qualification on or
-off or changes its mode, value or mask, one with storage qualification on
-and `INPUT_PIPE>=1` (the registered qualifier restarts, so the next sample
-is not stored), and one that restarts a capture which had already
-triggered.
+switches channel or probe slice, one with a decimation ratio set or that
+ends a decimated capture still running (the idle history is stored at
+every sample clock, and the decimator restarts on the arm), one with
+storage qualification on or that turns it off, and one that restarts a
+capture which had already triggered.
 
 Sample writes stop while a completed capture is being read out, which
 puts a hole in that history. The core therefore drops its pre-trigger
@@ -280,11 +281,11 @@ See [chapter 10](10_cli_reference.md) for the full JSON schema.
 
 ## Storage qualification (`STOR_QUAL=1`)
 
-The single-segment rolling pre-trigger buffer keeps storing while idle,
-under the storage qualifier the last arm took and without decimation.  An
-arm that changes the qualifier, or that sets a decimation ratio, drops that
-history and fills the pre-trigger window afresh, so the window never mixes
-samples stored under two settings.
+The single-segment rolling pre-trigger buffer keeps storing while idle.
+Only an arm with storage qualification and
+decimation both off keeps that history: an arm with either on, or one
+that turns either off, drops it and fills the pre-trigger window afresh,
+so the window never mixes samples stored under two settings.
 
 Sometimes you don't care about every sample — you only want to
 record the ones where some condition is true.  Storage qualification

@@ -131,7 +131,7 @@ describes the idle clocks between scans.
 | `0x00F0` | PROBE_LAYOUT_ID / WIDE_DATA | RO / WO | Reads return the 32-bit probe-layout fingerprint, or zero for an unstamped ELA. A write on a WIDE_TRIG core loads the 32-bit word selected by `WIDE_SEL` into comparator A's value/mask, letting the host program the comparator across the full `SAMPLE_W` (word 0 also aliases `TRIG_VALUE`/`TRIG_MASK`). |
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
 | `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset: each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the first follows a counted reset, and the second fill the segments of one capture. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
-| `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. Bit 6 follows `CTRL` writes only: after a reset with `STARTUP_ARM` set it can show the reset's state before the automatic re-arm's. |
+| `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. After a reset with `STARTUP_ARM` set, or `CTRL = 3`, the core sends no state until its re-arm, so the first state with bit 6 set is from after the re-arm. |
 | `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). Cores without bit 21 cannot report a disabled window. |
 
 <a id="regmap-tiny"></a>
@@ -221,16 +221,30 @@ after it apply from the next arm or reset.
 Wait for `STATUS[4]` to clear before the next `ARM` or `RESET` write.
 A `STARTUP_ARM` arm after a reset of the sample clock domain alone (the
 JTAG side not reset) takes the trigger values and masks, the sequencer
-stages and the storage qualifier from the last `ARM` or `RESET` write, and
-the other settings (trigger mode, lengths, probe select, decimation)
-from their reset values. Write `ARM` or `RESET` after such a reset to get
-one consistent set.
+stages and the storage qualifier's value and mask from the last `ARM` or
+`RESET` write, and the other settings (trigger mode, lengths, probe select,
+decimation, storage qualifier mode) from their reset values, so it captures
+without storage qualification. Write `ARM` or `RESET` after such a reset to
+get one consistent set.
 
-A reset of either clock domain alone (`sample_rst` or `jtag_rst`) also
-resets the `ARM` / `RESET` handshake in both: a command still crossing is
-dropped and not replayed, and `DONE` and `CAPTURE_LEN` read 0 until the next
-capture completes.  Neither reset touches the settings the other domain
-holds.
+Neither clock domain's reset replays a command or touches the settings the
+other domain holds.  A `sample_rst` drops an `ARM` or `RESET` still
+crossing to the sample side; one that only reaches it after the reset runs
+with the settings its write took.  It also starts the buffer over, so `DONE`
+and `CAPTURE_LEN` read 0 until the next capture completes.  A `jtag_rst`
+alone drops no command: one still crossing runs with the settings its write
+took.  `DONE` and `CAPTURE_LEN` read 0 until the next state reaches JTAG;
+the buffer still holds the last capture, so that state can show its `DONE`
+and `CAPTURE_LEN` again, with its samples.  `STATUS[4]` clears either way.
+
+Before the first reset, where the flow keeps initial values, every register
+starts at 0, not at its reset value, except those a parameter sets
+(`STARTUP_ARM`, `DEFAULT_TRIG_EXT`) and sequencer stage 0's final bit, which
+starts set: `TRIG_MODE` starts at 0 (value match) and the trigger masks at 0
+instead of all ones.  The sequencer's value and mask tables have no
+power-up value.  A `STARTUP_ARM` capture at power-up runs from these values.
+Write the settings, or reset the core, before the first `ARM`.  A flow that
+drops initial values (Libero on PolarFire) needs a reset before use.
 
 <a id="regmap-status"></a>
 ### STATUS
