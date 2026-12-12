@@ -76,9 +76,35 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ValueError` before any write.  The core dropped those settings and
   captured every sample, ignored `trigger_in`, kept the fixed probe or
   fired on `TRIG_VALUE` / `TRIG_MASK` instead.
+- **ELA power-up values are zero.**  Before its first reset, where the
+  flow keeps initial values, `fcapz_ela` and `fcapz_ela_tiny` start every
+  register at 0 except those set from parameters, in Verilog and VHDL
+  alike: what iCE40 and Xilinx flops power up to.  The trigger masks start
+  at 0 instead of all ones and `TRIG_MODE` at 0, so on a VHDL build that
+  is never reset (it started at the reset values) a manual ARM before any
+  configuration now fires on the first sample.  Verilog simulation no
+  longer shows X there.  Configure or reset the core before the first ARM.
 
 ### Fixed
 
+- **ELA resets of one clock domain, and the first arm after a reset.**
+  The ARM / RESET and stream-release toggles and their synchronizers no
+  longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
+  replay an ARM or release the other side had sent nor make one from reset
+  skew.  A `sample_rst` drops a command still crossing; a `jtag_rst` alone
+  lets it run with the settings its write took.  `DONE` / `CAPTURE_LEN` no
+  longer report the capture from before a sample reset.  The first arm
+  after a reset uses the history stored since then, from when the probe
+  pipeline has refilled, instead of refilling the pre-trigger window
+  because the idle count stopped at the previous arm's length; an arm with
+  decimation or storage qualification on, or that turns either off, drops
+  that history.  `CTRL = 3` always resets then arms (it used to depend on
+  which of two toggles crossed first), and the first `STREAM_STATUS` with
+  bit 6 set after it names the session the ring runs in.  A `STARTUP_ARM`
+  build whose `jtag_rst` releases after the boot capture still reports
+  it, and a `STARTUP_ARM` sequencer build (`TRIG_STAGES` > 1) now fires its
+  startup capture: stage 0 reset to non-final on the sample side, so it
+  never triggered.  Full and tiny cores, Verilog and VHDL.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

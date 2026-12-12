@@ -110,61 +110,68 @@ architecture rtl of fcapz_ela_tiny is
     constant S_ONES   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
 
     -- ---- JTAG-domain registers ---------------------------------------------
-    signal jtag_pretrig_len  : unsigned(LEN_W - 1 downto 0);
-    signal jtag_posttrig_len : unsigned(LEN_W - 1 downto 0);
-    signal jtag_trig_mode    : std_logic_vector(1 downto 0);  -- [0] value_match, [1] edge_detect
-    signal jtag_trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal jtag_pretrig_len  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal jtag_posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal jtag_trig_mode    : std_logic_vector(1 downto 0) := "00";  -- [0] value_match, [1] edge_detect
+    signal jtag_trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal jtag_startup_arm  : std_logic := STARTUP_ARM_SL;
-    signal arm_toggle_jtag   : std_logic;
-    signal reset_toggle_jtag : std_logic;
+    signal arm_toggle_jtag   : std_logic := '0';
+    signal reset_toggle_jtag : std_logic := '0';
 
     -- Snapshot taken by every CTRL write that arms or resets.
-    signal pretrig_len_hold  : unsigned(LEN_W - 1 downto 0);
-    signal posttrig_len_hold : unsigned(LEN_W - 1 downto 0);
-    signal trig_mode_hold    : std_logic_vector(1 downto 0);
-    signal trig_value_hold   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal trig_mask_hold    : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal startup_arm_hold  : std_logic;
+    signal pretrig_len_hold  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal posttrig_len_hold : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal trig_mode_hold    : std_logic_vector(1 downto 0) := "00";
+    signal trig_value_hold   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask_hold    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal startup_arm_hold  : std_logic := STARTUP_ARM_SL;
 
     signal ctrl_cmd_write : std_logic;
 
+    -- *_hold resets only while both resets are asserted (see fcapz_ela_tiny.v).
+    signal hold_rst        : std_logic;
+
     -- ---- CDC: ARM / RESET toggles into sample_clk ---------------------------
-    signal arm_toggle_sync1, arm_toggle_sync2   : std_logic;
-    signal arm_toggle_sync3, arm_toggle_sync4   : std_logic;
-    signal reset_toggle_sync1, reset_toggle_sync2 : std_logic;
-    signal reset_toggle_sync3, reset_toggle_sync4, reset_toggle_sync5 : std_logic;
+    signal arm_toggle_sync1, arm_toggle_sync2   : std_logic := '0';
+    signal arm_toggle_sync3, arm_toggle_sync4   : std_logic := '0';
+    signal reset_toggle_sync1, reset_toggle_sync2 : std_logic := '0';
+    signal reset_toggle_sync3, reset_toggle_sync4, reset_toggle_sync5 : std_logic := '0';
     signal startup_arm_pending : std_logic := STARTUP_ARM_SL;
 
     signal arm_pulse         : std_logic;
+    -- Commands inside their synchronizer when sample_rst is released are
+    -- dropped (see fcapz_ela_tiny.v).
+    signal sample_rst_guard  : std_logic_vector(2 downto 0) := "000";
+    signal cmd_drop          : std_logic;
     signal startup_arm_pulse : std_logic;
     signal any_arm_pulse     : std_logic;
     signal reset_pulse       : std_logic;
     signal capture_restart   : std_logic;
 
     -- ---- CDC: ARM / RESET in flight (STATUS[4]) ---------------------------
-    signal arm_ack_sync1, arm_ack_sync2     : std_logic;
-    signal reset_ack_sync1, reset_ack_sync2 : std_logic;
+    signal arm_ack_sync1, arm_ack_sync2     : std_logic := '0';
+    signal reset_ack_sync1, reset_ack_sync2 : std_logic := '0';
     signal startup_pend_sync1 : std_logic := STARTUP_ARM_SL;
     signal startup_pend_sync2 : std_logic := STARTUP_ARM_SL;
     signal ctrl_cmd_busy : std_logic;
 
     -- ---- Settings taken by an arm (see fcapz_ela_tiny.v) --------------------
     signal cfg_stage_en     : std_logic;
-    signal cfg_staged       : std_logic;
+    signal cfg_staged       : std_logic := '0';
     signal arm_pretrig_len  : unsigned(LEN_W - 1 downto 0);
     signal arm_posttrig_len : unsigned(LEN_W - 1 downto 0);
     signal arm_trig_mode    : std_logic_vector(1 downto 0);
 
     -- ---- Settings latched on arm (sample_clk) -------------------------------
-    signal pretrig_len  : unsigned(LEN_W - 1 downto 0);
-    signal posttrig_len : unsigned(LEN_W - 1 downto 0);
-    signal trig_mode    : std_logic_vector(1 downto 0);
-    signal trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0);
-    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal pretrig_len  : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal trig_mode    : std_logic_vector(1 downto 0) := "00";
+    signal trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
 
     -- ---- Trigger compare -----------------------------------------------------
-    signal probe_prev  : std_logic_vector(SAMPLE_W - 1 downto 0);
+    signal probe_prev  : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal cmp_eq      : std_logic;
     signal cmp_changed : std_logic;
     signal trigger_hit : std_logic;
@@ -174,15 +181,15 @@ architecture rtl of fcapz_ela_tiny is
     signal armed          : std_logic := '0';
     signal triggered      : std_logic := '0';
     signal done           : std_logic := '0';
-    signal overflow       : std_logic;
-    signal wr_ptr         : unsigned(PTR_W - 1 downto 0);
-    signal trig_ptr       : unsigned(PTR_W - 1 downto 0);
-    signal start_ptr      : unsigned(PTR_W - 1 downto 0);
-    signal post_left      : unsigned(LEN_W - 1 downto 0);
-    signal post_left_zero : std_logic;
-    signal post_left_one  : std_logic;
-    signal pre_count      : unsigned(LEN_W - 1 downto 0);
-    signal capture_len    : unsigned(LEN_W - 1 downto 0);
+    signal overflow       : std_logic := '0';
+    signal wr_ptr         : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal trig_ptr       : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal start_ptr      : unsigned(PTR_W - 1 downto 0) := (others => '0');
+    signal post_left      : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal post_left_zero : std_logic := '0';
+    signal post_left_one  : std_logic := '0';
+    signal pre_count      : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal capture_len    : unsigned(LEN_W - 1 downto 0) := (others => '0');
 
     signal pretrigger_ready   : std_logic;
     signal config_capture_len : unsigned(LEN_W downto 0);
@@ -198,36 +205,37 @@ architecture rtl of fcapz_ela_tiny is
     signal mem_dout_b : std_logic_vector(SAMPLE_W - 1 downto 0);
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
-    signal rb_done_d             : std_logic;
-    signal rb_meta_pending       : std_logic;
-    signal rb_meta_toggle_sample : std_logic;
-    signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic;
-    signal rb_done_sample        : std_logic;
-    signal rb_gen_sample         : std_logic_vector(1 downto 0);
-    signal rb_capture_len_sample : unsigned(LEN_W - 1 downto 0);
-    signal rb_start_ptr_sample   : unsigned(PTR_W - 1 downto 0);
+    signal rb_done_d             : std_logic := '0';
+    signal rb_meta_pending       : std_logic := '0';
+    signal rb_meta_toggle_sample : std_logic := '0';
+    signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
+    signal rb_done_sample        : std_logic := '0';
+    signal rb_gen_sample         : std_logic_vector(1 downto 0) := "00";
+    signal rb_capture_len_sample : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal rb_start_ptr_sample   : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
-    signal rb_meta_toggle_sync1, rb_meta_toggle_sync2 : std_logic;
-    signal rb_meta_toggle_sync3    : std_logic;
-    signal rb_meta_ack_toggle_jtag : std_logic;
-    signal rb_done_jtag            : std_logic;
-    signal rb_capture_len_jtag     : unsigned(LEN_W - 1 downto 0);
-    signal rb_start_ptr_jtag       : unsigned(PTR_W - 1 downto 0);
+    signal rb_meta_toggle_sync1, rb_meta_toggle_sync2 : std_logic := '0';
+    signal rb_meta_ack_toggle_jtag : std_logic := '0';
+    signal rb_done_jtag            : std_logic := '0';
+    signal rb_capture_len_jtag     : unsigned(LEN_W - 1 downto 0) := (others => '0');
+    signal rb_start_ptr_jtag       : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
     signal rb_meta_busy  : std_logic;
     signal rb_meta_event : std_logic;
+    signal rb_meta_send  : std_logic;
+    signal rb_meta_copy   : std_logic;
 
-    signal burst_start_r     : std_logic;
-    signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0);
+    signal burst_start_r     : std_logic := '0';
+    signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
     -- ---- DATA window readout (jtag_clk) -------------------------------------
     signal datawin_hit     : std_logic;
     signal datawin_index   : unsigned(13 downto 0);
     signal datawin_oob     : std_logic;
-    signal datawin_reply_q : std_logic;
-    signal datawin_zero_q  : std_logic;
+    signal datawin_reply_q : std_logic := '0';
+    signal datawin_zero_q  : std_logic := '0';
     signal jtag_rdata_mux  : std_logic_vector(31 downto 0);
-    signal jtag_rdata_r    : std_logic_vector(31 downto 0);
+    signal jtag_rdata_r    : std_logic_vector(31 downto 0) := (others => '0');
 
 begin
 
@@ -239,9 +247,33 @@ begin
         report "fcapz_ela_tiny: DEPTH must be a power of two, 4..8192"
         severity failure;
 
-    ctrl_cmd_write <= '1' when jtag_wr_en = '1' and to_integer(unsigned(jtag_addr)) = ADDR_CTRL
+    ctrl_cmd_write <= '1' when jtag_wr_en = '1' and jtag_rst = '0' and to_integer(unsigned(jtag_addr)) = ADDR_CTRL
                                and (jtag_wdata(0) = '1' or jtag_wdata(1) = '1')
                       else '0';
+
+    -- ---- Handshake state ---------------------------------------------------
+    -- As in fcapz_ela: the toggles and their synchronizers have no reset, so
+    -- a reset of either domain neither makes nor replays an event in the
+    -- other, and *_hold resets only while both resets are asserted.
+    -- The AND can glitch on unrelated resets; see fcapz_ela.
+    hold_rst <= jtag_rst and sample_rst;
+
+    -- CTRL=3 is RESET then ARM, sent as one RESET whose startup arm the
+    -- snapshot forces (startup_arm_hold): two toggles would cross in either
+    -- order.
+    p_ctrl_toggle : process (jtag_clk)
+    begin
+        if rising_edge(jtag_clk) then
+            if ctrl_cmd_write = '1' then
+                if jtag_wdata(0) = '1' and jtag_wdata(1) = '0' then
+                    arm_toggle_jtag <= not arm_toggle_jtag;
+                end if;
+                if jtag_wdata(1) = '1' then
+                    reset_toggle_jtag <= not reset_toggle_jtag;
+                end if;
+            end if;
+        end if;
+    end process;
 
     p_jtag_regs : process (jtag_clk, jtag_rst)
     begin
@@ -252,18 +284,9 @@ begin
             jtag_trig_value   <= (others => '0');
             jtag_trig_mask    <= (others => '1');
             jtag_startup_arm  <= STARTUP_ARM_SL;
-            arm_toggle_jtag   <= '0';
-            reset_toggle_jtag <= '0';
         elsif rising_edge(jtag_clk) then
             if jtag_wr_en = '1' then
                 case to_integer(unsigned(jtag_addr)) is
-                    when ADDR_CTRL =>
-                        if jtag_wdata(0) = '1' then
-                            arm_toggle_jtag <= not arm_toggle_jtag;
-                        end if;
-                        if jtag_wdata(1) = '1' then
-                            reset_toggle_jtag <= not reset_toggle_jtag;
-                        end if;
                     when ADDR_PRETRIG =>
                         jtag_pretrig_len  <= unsigned(jtag_wdata(LEN_W - 1 downto 0));
                     when ADDR_POSTTRIG =>
@@ -285,9 +308,9 @@ begin
 
     -- Reset values are those a startup arm after a full reset reads, as in
     -- fcapz_ela: the snapshot has not been taken yet.
-    p_hold : process (jtag_clk, jtag_rst)
+    p_hold : process (jtag_clk, hold_rst)
     begin
-        if jtag_rst = '1' then
+        if hold_rst = '1' then
             pretrig_len_hold  <= (others => '0');
             posttrig_len_hold <= (others => '0');
             trig_mode_hold    <= "00";
@@ -301,32 +324,31 @@ begin
                 trig_mode_hold    <= jtag_trig_mode;
                 trig_value_hold   <= jtag_trig_value;
                 trig_mask_hold    <= jtag_trig_mask;
-                startup_arm_hold  <= jtag_startup_arm;
+                startup_arm_hold  <= jtag_startup_arm or (jtag_wdata(0) and jtag_wdata(1));
             end if;
         end if;
     end process;
 
     -- ---- CDC: ARM / RESET toggles into sample_clk ---------------------------
-    arm_pulse         <= arm_toggle_sync3 xor arm_toggle_sync4;
-    startup_arm_pulse <= startup_arm_pending;
-    any_arm_pulse     <= arm_pulse or startup_arm_pulse;
-    reset_pulse       <= reset_toggle_sync3 xor reset_toggle_sync4;
-    capture_restart   <= any_arm_pulse or reset_pulse;
-
-    p_cmd_sync : process (sample_clk, sample_rst)
+    p_sample_rst_guard : process (sample_clk, sample_rst)
     begin
         if sample_rst = '1' then
-            arm_toggle_sync1    <= '0';
-            arm_toggle_sync2    <= '0';
-            arm_toggle_sync3    <= '0';
-            arm_toggle_sync4    <= '0';
-            reset_toggle_sync1  <= '0';
-            reset_toggle_sync2  <= '0';
-            reset_toggle_sync3  <= '0';
-            reset_toggle_sync4  <= '0';
-            reset_toggle_sync5  <= '0';
-            startup_arm_pending <= STARTUP_ARM_SL;
+            sample_rst_guard <= "111";
         elsif rising_edge(sample_clk) then
+            sample_rst_guard <= sample_rst_guard(1 downto 0) & '0';
+        end if;
+    end process;
+    cmd_drop <= sample_rst_guard(2);
+
+    arm_pulse         <= (arm_toggle_sync3 xor arm_toggle_sync4) and not cmd_drop;
+    startup_arm_pulse <= startup_arm_pending;
+    any_arm_pulse     <= arm_pulse or startup_arm_pulse;
+    reset_pulse       <= (reset_toggle_sync3 xor reset_toggle_sync4) and not cmd_drop;
+    capture_restart   <= any_arm_pulse or reset_pulse;
+
+    p_cmd_sync : process (sample_clk)
+    begin
+        if rising_edge(sample_clk) then
             arm_toggle_sync1   <= arm_toggle_jtag;
             arm_toggle_sync2   <= arm_toggle_sync1;
             arm_toggle_sync3   <= arm_toggle_sync2;
@@ -336,6 +358,14 @@ begin
             reset_toggle_sync3 <= reset_toggle_sync2;
             reset_toggle_sync4 <= reset_toggle_sync3;
             reset_toggle_sync5 <= reset_toggle_sync4;
+        end if;
+    end process;
+
+    p_startup_pending : process (sample_clk, sample_rst)
+    begin
+        if sample_rst = '1' then
+            startup_arm_pending <= STARTUP_ARM_SL;
+        elsif rising_edge(sample_clk) then
             -- A soft reset re-arms on the next clock if STARTUP_ARM is set.
             if reset_pulse = '1' then
                 startup_arm_pending <= startup_arm_hold;
@@ -346,20 +376,22 @@ begin
     end process;
 
     -- ---- CDC: ARM / RESET in flight (STATUS[4]) ---------------------------
-    p_ack_sync : process (jtag_clk, jtag_rst)
+    p_ack_sync : process (jtag_clk)
+    begin
+        if rising_edge(jtag_clk) then
+            arm_ack_sync1   <= arm_toggle_sync4;
+            arm_ack_sync2   <= arm_ack_sync1;
+            reset_ack_sync1 <= reset_toggle_sync5;
+            reset_ack_sync2 <= reset_ack_sync1;
+        end if;
+    end process;
+
+    p_startup_pend_sync : process (jtag_clk, jtag_rst)
     begin
         if jtag_rst = '1' then
-            arm_ack_sync1      <= '0';
-            arm_ack_sync2      <= '0';
-            reset_ack_sync1    <= '0';
-            reset_ack_sync2    <= '0';
             startup_pend_sync1 <= STARTUP_ARM_SL;
             startup_pend_sync2 <= STARTUP_ARM_SL;
         elsif rising_edge(jtag_clk) then
-            arm_ack_sync1      <= arm_toggle_sync4;
-            arm_ack_sync2      <= arm_ack_sync1;
-            reset_ack_sync1    <= reset_toggle_sync5;
-            reset_ack_sync2    <= reset_ack_sync1;
             startup_pend_sync1 <= startup_arm_pending;
             startup_pend_sync2 <= startup_pend_sync1;
         end if;
@@ -502,7 +534,9 @@ begin
                 if mem_we_a = '1' then
                     wr_ptr <= wr_ptr + 1;
                 end if;
-                if pretrigger_ready = '0' then
+                -- pre_count counts the whole ring, so the next arm finds
+                -- the history whatever its pre-trigger length.
+                if pre_count /= to_unsigned(DEPTH, LEN_W) then
                     pre_count <= pre_count + 1;
                 end if;
             end if;
@@ -566,32 +600,62 @@ begin
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
     rb_meta_event <= done and not rb_done_d;
 
-    p_rb_sample : process (sample_clk, sample_rst)
+    -- Nothing is sent while a startup arm is pending (see fcapz_ela_tiny.v).
+    rb_meta_send  <= '1' when rb_meta_busy = '0' and startup_arm_pending = '0'
+                              and (rb_meta_pending = '1' or rb_meta_event = '1')
+                     else '0';
+
+    p_rb_hs : process (sample_clk)
     begin
-        if sample_rst = '1' then
-            rb_done_d             <= '0';
-            rb_meta_pending       <= '0';
-            rb_meta_toggle_sample <= '0';
-            rb_meta_ack_sync1     <= '0';
-            rb_meta_ack_sync2     <= '0';
-            rb_done_sample        <= '0';
-            rb_gen_sample         <= "00";
-            rb_capture_len_sample <= (others => '0');
-            rb_start_ptr_sample   <= (others => '0');
-        elsif rising_edge(sample_clk) then
-            rb_done_d         <= done;
+        if rising_edge(sample_clk) then
             rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
             rb_meta_ack_sync2 <= rb_meta_ack_sync1;
-            if rb_meta_event = '1' then
+            if rb_meta_send = '1' then
+                rb_meta_toggle_sample <= not rb_meta_toggle_sample;
+            end if;
+        end if;
+    end process;
+
+    -- A sample-side reset sends a snapshot of the reset state.
+    p_rb_pending : process (sample_clk, sample_rst)
+    begin
+        if sample_rst = '1' then
+            rb_meta_pending <= '1';
+            rb_done_d       <= '0';
+        elsif rising_edge(sample_clk) then
+            rb_done_d <= done;
+            if rb_meta_send = '1' then
+                rb_meta_pending <= '0';
+            elsif rb_meta_event = '1' then
                 rb_meta_pending <= '1';
             end if;
-            if rb_meta_busy = '0' and (rb_meta_pending = '1' or rb_meta_event = '1') then
+        end if;
+    end process;
+
+    -- No reset: the snapshot must not change while it crosses.
+    p_rb_sample : process (sample_clk)
+    begin
+        if rising_edge(sample_clk) then
+            if rb_meta_send = '1' then
                 rb_done_sample        <= done;
                 rb_gen_sample         <= arm_toggle_sync4 & reset_toggle_sync4;
                 rb_capture_len_sample <= capture_len;
                 rb_start_ptr_sample   <= start_ptr;
-                rb_meta_toggle_sample <= not rb_meta_toggle_sample;
-                rb_meta_pending       <= '0';
+            end if;
+        end if;
+    end process;
+
+    -- A snapshot that arrives while jtag_rst is asserted is copied after it.
+    rb_meta_copy <= '1' when rb_meta_toggle_sync2 /= rb_meta_ack_toggle_jtag and jtag_rst = '0'
+                    else '0';
+
+    p_rb_ack : process (jtag_clk)
+    begin
+        if rising_edge(jtag_clk) then
+            rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
+            rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
+            if rb_meta_copy = '1' then
+                rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
             end if;
         end if;
     end process;
@@ -599,21 +663,13 @@ begin
     p_rb_jtag : process (jtag_clk, jtag_rst)
     begin
         if jtag_rst = '1' then
-            rb_meta_toggle_sync1    <= '0';
-            rb_meta_toggle_sync2    <= '0';
-            rb_meta_toggle_sync3    <= '0';
-            rb_meta_ack_toggle_jtag <= '0';
             rb_done_jtag            <= '0';
             rb_capture_len_jtag     <= (others => '0');
             rb_start_ptr_jtag       <= (others => '0');
         elsif rising_edge(jtag_clk) then
-            rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
-            rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-            rb_meta_toggle_sync3 <= rb_meta_toggle_sync2;
-            if (rb_meta_toggle_sync2 xor rb_meta_toggle_sync3) = '1' then
+            if rb_meta_copy = '1' then
                 rb_capture_len_jtag     <= rb_capture_len_sample;
                 rb_start_ptr_jtag       <= rb_start_ptr_sample;
-                rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
                 -- Done counts only for the latest ARM / RESET.
                 if rb_done_sample = '1'
                    and rb_gen_sample = (arm_toggle_jtag & reset_toggle_jtag) then
