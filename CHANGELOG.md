@@ -79,6 +79,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`fcapz_ela`'s all-features formal parity set closes by induction.**
+  Its Verilog and VHDL state didn't line up, so induction left over a
+  hundred points open and the bounded fallback ran for hours.  The runner
+  gains a manifest `state_renames` map for the candidate, and
+  `split_arrays` pairs a GHDL flat vector with the Verilog array it
+  stands for.  It also keeps each paired name as its signal's canonical
+  name, so the VHDL's readers see the proof's equivalence point instead of
+  a GHDL `nNNN` copy.  Small VHDL changes align internal state the proof
+  pairs, with no readback change.  At done, `seg_count` counts up.  The
+  segment-wrapped flag and the segment start pointer use the Verilog's
+  modular pointer arithmetic.  A soft reset no longer clears the
+  sequencer state, which the next arm clears in both HDLs.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

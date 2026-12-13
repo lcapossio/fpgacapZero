@@ -506,20 +506,189 @@ def yosys_read_verilog(
     return cmds
 
 
+# Wire attribute that makes a paired name canonical; see state_maps.
+_PAIR_ATTR = "fcapz_pair"
+
+
+def netlist_widths(
+    read_cmds: list[str], top: str, out: Path, yosys: str
+) -> dict[str, int]:
+    """Width of every named wire of one side, as the proofs see it after
+    ``flatten`` and ``memory_map``.  Elaboration only: no proof runs."""
+    script = "\n".join(
+        [
+            "design -reset",
+            *read_cmds,
+            f"hierarchy -top {top}",
+            "proc",
+            "flatten",
+            "memory_map",
+            f"write_json {out.as_posix()}",
+        ]
+    ) + "\n"
+    _, output = run([yosys, "-q", "-"], input_text=script)
+    if not out.exists():
+        raise ValueError(
+            "could not list the netlist's wires: "
+            + next((line for line in output.splitlines() if "ERROR:" in line), "yosys failed")
+        )
+    module = json.loads(out.read_text(encoding="utf-8"))["modules"][top]
+    return {
+        name: len(net["bits"])
+        for name, net in module["netnames"].items()
+        if not net.get("hide_name")
+    }
+
+
+def state_renames(
+    side: dict[str, Any],
+    own: dict[str, int],
+) -> tuple[list[str], dict[str, int], int]:
+    """Commands for a side's ``state_renames`` (see ``state_maps``), its wire
+    widths after them, and how many wires they rename."""
+    names = dict(own)
+    cmds: list[str] = []
+    renamed = 0
+    for old, new in (side.get("state_renames") or {}).items():
+        old, new = old.lstrip("\\"), new.lstrip("\\")
+        if old.endswith("*") != new.endswith("*"):
+            raise ValueError(f"state rename {old} -> {new}: use * on both sides or neither")
+        if old.endswith("*"):
+            pairs = [
+                (name, new[:-1] + name[len(old) - 1 :])
+                for name in sorted(names)
+                if name.startswith(old[:-1])
+            ]
+        else:
+            pairs = [(old, new)] if old in names else []
+        for src, dst in pairs:
+            if dst in names:
+                raise ValueError(f"state rename {src} -> {dst}: {dst} already exists")
+            cmds.append(f"rename \\{src} \\{dst}")
+            names[dst] = names.pop(src)
+            renamed += 1
+    return cmds, names, renamed
+
+
+def array_aliases(
+    order: str | None,
+    gold: dict[str, int],
+    gate: dict[str, int],
+) -> tuple[list[str], list[str]]:
+    """Golden-side commands for the candidate's ``split_arrays`` (see
+    ``state_maps``), and the vectors they alias."""
+    if order not in (None, "ascending", "descending"):
+        raise ValueError(f"split_arrays must be ascending or descending, not {order!r}")
+    cmds: list[str] = []
+    joined: list[str] = []
+    if not order:
+        return cmds, joined
+    for base, width in sorted(gate.items()):
+        if "[" in base or base in gold or f"{base}[0]" in gate:
+            continue
+        elems: list[int] = []
+        while f"{base}[{len(elems)}]" in gold:
+            elems.append(gold[f"{base}[{len(elems)}]"])
+        count = len(elems)
+        if not count or len(set(elems)) != 1 or elems[0] * count != width:
+            continue
+        elem_w = elems[0]
+        cmds.append(f"add -wire \\{base} {width}")
+        for index in range(count):
+            slot = count - 1 - index if order == "ascending" else index
+            cmds.append(
+                f"connect -set \\{base}[{(slot + 1) * elem_w - 1}:{slot * elem_w}]"
+                f" \\{base}[{index}]"
+            )
+        joined.append(base)
+    return cmds, joined
+
+
+def _select_name(name: str) -> str:
+    """``name`` as a yosys wire pattern that matches only itself."""
+    return "w:" + "".join("\\" + ch if ch in "\\*?[]" else ch for ch in name)
+
+
+def paired_canonical(names: list[str], chunk: int = 64) -> list[str]:
+    """Commands that make each of ``names`` the canonical name of its signal
+    (see ``state_maps``)."""
+    return [
+        f"setattr -set {_PAIR_ATTR} 1 "
+        + " ".join(_select_name(name) for name in names[start : start + chunk])
+        for start in range(0, len(names), chunk)
+    ]
+
+
+def state_maps(
+    gold_read: list[str],
+    gate_read: list[str],
+    golden: dict[str, Any],
+    candidate: dict[str, Any],
+    work: Path,
+    yosys: str,
+) -> tuple[list[str], list[str]]:
+    """Commands (run inside each side's top module) that line the two sides'
+    state names up.
+
+    ``equiv_induct`` pairs the two sides' state by wire name, and state that
+    pairs with nothing is free in every induction step.  Two manifest keys
+    map the names:
+
+    * ``state_renames`` (either side): ``{old: new}`` renames that side's
+      wires.  A rename whose wire this parameter set lacks is skipped, so one
+      manifest can serve sets that drop features.  ``old*``/``new*`` renames
+      every wire that starts with ``old``.
+    * ``split_arrays`` (candidate): ``"ascending"`` or ``"descending"``.  GHDL
+      emits a VHDL array signal as one flat vector ``X``, while Yosys gives
+      each element of a Verilog array its own ``X[i]`` register.  For each
+      such vector the golden side gets an ``X`` wire that joins its ``X[0]``
+      .. ``X[n-1]``.  GHDL puts the leftmost element at the MSB: element 0
+      for a ``0 to n-1`` array (ascending), element ``n-1`` for a ``downto``
+      array (descending).
+
+    The alias goes on the golden side because ``equiv_make`` routes a side's
+    readers through an equivalence point only when the paired wire is the
+    name those readers use.  An alias on the candidate would leave its
+    readers on the raw vector, which is free once ``equiv_simple`` proves the
+    point.  A golden reader left on its raw register reads the same value.
+
+    For the same reason every candidate wire with a golden namesake is made
+    the canonical name of its signal.  GHDL often leaves a register's readers
+    on an ``nNNN`` copy of it (``n1922 = {x[15:8], x[7:0]}``), and ``opt``
+    then keeps that copy's name for the signal, so the readers would never
+    see the equivalence point on ``x``.  A wire attribute breaks the tie in
+    favour of the paired name; it changes no logic.
+
+    A rename or alias only adds equivalence points, each proven like any
+    other, so a wrong pairing fails the proof instead of hiding a difference.
+    """
+    keys = ("state_renames", "split_arrays")
+    if not any(side.get(key) for side in (golden, candidate) for key in keys):
+        return [], []
+    gold_own = netlist_widths(gold_read, golden["top"], work / "names_gold.json", yosys)
+    gate_own = netlist_widths(gate_read, candidate["top"], work / "names_gate.json", yosys)
+    gold_cmds, gold_names, gold_renamed = state_renames(golden, gold_own)
+    gate_cmds, gate_names, gate_renamed = state_renames(candidate, gate_own)
+    alias_cmds, joined = array_aliases(candidate.get("split_arrays"), gold_names, gate_names)
+    paired = sorted(name for name in gate_names if name in gold_names or name in joined)
+    print(
+        f"[formal-parity] state map: golden {gold_renamed} rename(s), "
+        f"{len(joined)} array alias(es); candidate {gate_renamed} rename(s), "
+        f"{len(paired)} paired name(s)"
+    )
+    return gold_cmds + alias_cmds, gate_cmds + paired_canonical(paired)
+
+
+def in_module(top: str, cmds: list[str]) -> list[str]:
+    return [f"cd {top}", *cmds, "cd"] if cmds else []
+
+
 def prep_side(
     read_cmds: list[str],
     top: str,
     name: str,
-    renames: dict[str, str] | None = None,
+    map_cmds: list[str] | None = None,
 ) -> list[str]:
-    rename_cmds: list[str] = []
-    if renames:
-        rename_cmds.append(f"cd {top}")
-        rename_cmds.extend(
-            f"rename {old_name} {new_name}"
-            for old_name, new_name in renames.items()
-        )
-        rename_cmds.append("cd")
     return [
         "design -reset",
         *read_cmds,
@@ -527,7 +696,7 @@ def prep_side(
         "proc",
         "flatten",
         "memory_map",
-        *rename_cmds,
+        *in_module(top, map_cmds or []),
         "async2sync",
         "setundef -zero",
         "opt -full",
@@ -592,6 +761,7 @@ def check_init_parity(
     work: Path,
     yosys: str,
     after_reset: bool = True,
+    map_cmds: tuple[list[str], list[str]] = ([], []),
 ) -> str | None:
     """Compare the state the two sides start the proofs from.
 
@@ -633,12 +803,11 @@ def check_init_parity(
             + f" -rstlen {reset_cycles} -n {reset_cycles}"
         )
     sides = {}
-    for name, read_cmds, side in (
-        ("gold", gold_read, golden),
-        ("gate", gate_read, candidate),
+    for name, read_cmds, side, side_map in (
+        ("gold", gold_read, golden, map_cmds[0]),
+        ("gate", gate_read, candidate, map_cmds[1]),
     ):
         out = work / f"init_{name}{'' if after_reset else '_raw'}.json"
-        renames = side.get("state_renames") or {}
         script = "\n".join(
             [
                 "design -reset",
@@ -656,9 +825,7 @@ def check_init_parity(
                 "flatten",
                 # As in the proofs; sim cannot run unmapped memories.
                 "memory_map",
-                *([f"cd {side['top']}"] if renames else []),
-                *(f"rename {old} {new}" for old, new in renames.items()),
-                *(["cd"] if renames else []),
+                *in_module(side["top"], side_map),
                 "opt_clean",
                 f"attrmap -rename {_INIT_ATTR} init",
                 *(
@@ -740,13 +907,21 @@ def prove_config(
         params,
     )
     gate_read = yosys_read_verilog(candidate, [vhdl_netlist], {})
+    try:
+        gold_map, gate_map = state_maps(
+            gold_read, gate_read, golden, candidate, work, yosys
+        )
+    except ValueError as exc:
+        return "FAIL", str(exc)
     init_error = check_init_parity(
-        gold_read, gate_read, golden, candidate, manifest, work, yosys
+        gold_read, gate_read, golden, candidate, manifest, work, yosys,
+        map_cmds=(gold_map, gate_map),
     )
     if init_error is None and manifest.get("formal", {}).get("raw_init_check"):
         init_error = check_init_parity(
             gold_read, gate_read, golden, candidate, manifest, work, yosys,
             after_reset=False,
+            map_cmds=(gold_map, gate_map),
         )
     if init_error is not None:
         return "FAIL", init_error
@@ -756,13 +931,13 @@ def prove_config(
                 gold_read,
                 golden["top"],
                 "gold",
-                golden.get("state_renames"),
+                gold_map,
             ),
             *prep_side(
                 gate_read,
                 candidate["top"],
                 "gate",
-                candidate.get("state_renames"),
+                gate_map,
             ),
             "design -reset",
             "design -copy-from gold -as gold gold",
@@ -825,13 +1000,13 @@ def prove_config(
                 gold_read,
                 golden["top"],
                 "gold",
-                golden.get("state_renames"),
+                gold_map,
             ),
             *prep_side(
                 gate_read,
                 candidate["top"],
                 "gate",
-                candidate.get("state_renames"),
+                gate_map,
             ),
             "design -reset",
             "design -copy-from gold -as gold gold",
