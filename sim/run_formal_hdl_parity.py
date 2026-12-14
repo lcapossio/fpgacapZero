@@ -1178,10 +1178,13 @@ def prove_config(
     if code == 0 and "Equivalence successfully proven" in output:
         k, window = induction_window(output, induct_depth)
         cells = re.findall(r"Found (\d+) \$equiv cells in equiv", output)
-        base_error = check_base_case(
-            gold_read, gate_read, golden, candidate, manifest, work, yosys,
-            (gold_map, gate_map), window, int(cells[-1]) if cells else 0,
-        )
+        try:
+            base_error = check_base_case(
+                gold_read, gate_read, golden, candidate, manifest, work, yosys,
+                (gold_map, gate_map), window, int(cells[-1]) if cells else 0,
+            )
+        except ValueError as exc:
+            base_error = f"base case: {exc}"
         if base_error is not None:
             return "FAIL", f"equiv_induct closed at step {k}, but {base_error}"
         return "PASS", (
