@@ -139,6 +139,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
+  guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
+  path stamps the build.  Yosys reads the copy next to the including file
+  first, so the ID stayed 0 with no warning.  The guide now recommends
+  `-DFCAPZ_BUILD_ID=<id>` or the `BUILD_ID` parameter, says where the header
+  approach works, and adds `fcapz_build_id.vh` to the minimal file list.
 - **Waveform exports and viewers show what was captured.**  A VCD with 30
   or more probes used identifiers past `~` and failed to write.  GTKWave save
   files named offset probes and the timestamp with ranges the dump does not

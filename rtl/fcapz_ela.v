@@ -8,9 +8,8 @@
 // CI verifies this header is in sync (`python tools/sync_version.py --check`).
 `include "fcapz_version.vh"
 
-// Per-bitstream id. The included header defines FCAPZ_BUILD_ID.
-// rtl/fcapz_build_id.vh is 0. tools/gen_fcapz_build_id.py writes a
-// per-bitstream copy; put that directory ahead of rtl/ on the include path.
+// Per-bitstream id. The included header defines FCAPZ_BUILD_ID as 0 unless
+// the build already defined it (-DFCAPZ_BUILD_ID=<id>); see that header.
 `include "fcapz_build_id.vh"
 `ifndef FCAPZ_BUILD_ID
   `define FCAPZ_BUILD_ID 32'h0000_0000
