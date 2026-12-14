@@ -91,6 +91,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   segment-wrapped flag and the segment start pointer use the Verilog's
   modular pointer arithmetic.  A soft reset no longer clears the
   sequencer state, which the next arm clears in both HDLs.
+- **Formal parity checks the induction's base case.**  `equiv_induct`
+  only proves that sides which agree for N cycles keep agreeing, so a
+  difference from power-up, such as an unpaired startup register, could
+  still pass.  After induction closes, the runner now runs a bounded check
+  from both sides' real power-up state through the manifest's reset.  It
+  compares every signal the two sides share by name for as many cycles
+  as the induction needed.  The runner also refuses `state_renames` on
+  ports and names it can't pass to yosys.  It refuses a `split_arrays`
+  alias that collides with an existing wire.  It gives each parameter set
+  its own temporary files and checks yosys's exit code before reading
+  them.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

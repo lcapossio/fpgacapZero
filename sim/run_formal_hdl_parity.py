@@ -12,10 +12,14 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   ``equiv_make`` + ``equiv_induct`` to prove sequential equivalence for each
   manifest parameter set. If induction does not close, the optional bounded
   miter distinguishes a shallow counterexample from a proof-depth limitation.
-  Induction assumes both sides start in the same state, so the state of
-  same-named registers after the manifest's reset (power-up values included)
-  is compared separately. A GHDL or yosys run that exceeds ``--timeout``
-  reports its parameter set as TIMEOUT, which fails like any other non-PASS.
+  ``equiv_induct`` proves only the induction step: two sides whose paired
+  signals agree for N cycles keep agreeing.  A PASS therefore also needs the
+  base case, a bounded check that every paired signal agrees for those N
+  cycles after the manifest's reset, from both sides' real power-up state
+  (see ``check_base_case``).  The state of same-named registers after the
+  reset is also compared directly, a cheaper check that names the registers
+  that differ. A GHDL or yosys run that exceeds ``--timeout`` reports its
+  parameter set as TIMEOUT, which fails like any other non-PASS.
 
 Manifest files are JSON documents with a ``.yml`` suffix so they stay compatible
 with the translateHDL parity-manifest convention without adding PyYAML as a CI
@@ -510,11 +514,32 @@ def yosys_read_verilog(
 _PAIR_ATTR = "fcapz_pair"
 
 
+def yosys_json(script: str, out: Path, yosys: str, what: str) -> str:
+    """Run a yosys script that writes ``out``; return its log.  A failed run
+    raises ValueError, so a stale ``out`` from an earlier run is never read."""
+    out.unlink(missing_ok=True)
+    code, output = run([yosys, "-"], input_text=script)
+    if code != 0 or not out.exists():
+        raise ValueError(
+            f"{what}: "
+            + next((line for line in output.splitlines() if "ERROR:" in line), "yosys failed")
+        )
+    return output
+
+
+def check_name(name: str, what: str) -> str:
+    """``name``, refused if it cannot go into a yosys command as one word."""
+    if not name or re.search(r"[\s;#]", name):
+        raise ValueError(f"{what} {name!r}: names with spaces, ';' or '#' are not supported")
+    return name
+
+
 def netlist_widths(
     read_cmds: list[str], top: str, out: Path, yosys: str
-) -> dict[str, int]:
+) -> tuple[dict[str, int], set[str]]:
     """Width of every named wire of one side, as the proofs see it after
-    ``flatten`` and ``memory_map``.  Elaboration only: no proof runs."""
+    ``flatten`` and ``memory_map``, and the side's port names.  Elaboration
+    only: no proof runs."""
     script = "\n".join(
         [
             "design -reset",
@@ -526,26 +551,24 @@ def netlist_widths(
             f"write_json {out.as_posix()}",
         ]
     ) + "\n"
-    _, output = run([yosys, "-q", "-"], input_text=script)
-    if not out.exists():
-        raise ValueError(
-            "could not list the netlist's wires: "
-            + next((line for line in output.splitlines() if "ERROR:" in line), "yosys failed")
-        )
+    yosys_json(script, out, yosys, "could not list the netlist's wires")
     module = json.loads(out.read_text(encoding="utf-8"))["modules"][top]
-    return {
+    widths = {
         name: len(net["bits"])
         for name, net in module["netnames"].items()
         if not net.get("hide_name")
     }
+    return widths, set(module["ports"])
 
 
 def state_renames(
     side: dict[str, Any],
     own: dict[str, int],
+    ports: set[str],
 ) -> tuple[list[str], dict[str, int], int]:
     """Commands for a side's ``state_renames`` (see ``state_maps``), its wire
-    widths after them, and how many wires they rename."""
+    widths after them, and how many wires they rename.  A port is never
+    renamed: the interface check has already paired the ports by name."""
     names = dict(own)
     cmds: list[str] = []
     renamed = 0
@@ -562,6 +585,10 @@ def state_renames(
         else:
             pairs = [(old, new)] if old in names else []
         for src, dst in pairs:
+            check_name(src, "state rename")
+            check_name(dst, "state rename")
+            if src in ports or dst in ports:
+                raise ValueError(f"state rename {src} -> {dst}: ports cannot be renamed")
             if dst in names:
                 raise ValueError(f"state rename {src} -> {dst}: {dst} already exists")
             cmds.append(f"rename \\{src} \\{dst}")
@@ -593,13 +620,15 @@ def array_aliases(
         if not count or len(set(elems)) != 1 or elems[0] * count != width:
             continue
         elem_w = elems[0]
+        check_name(base, "split array")
         cmds.append(f"add -wire \\{base} {width}")
         for index in range(count):
             slot = count - 1 - index if order == "ascending" else index
-            cmds.append(
-                f"connect -set \\{base}[{(slot + 1) * elem_w - 1}:{slot * elem_w}]"
-                f" \\{base}[{index}]"
-            )
+            part = f"{base}[{(slot + 1) * elem_w - 1}:{slot * elem_w}]"
+            # yosys reads \x[7:0] as a wire of that name if one exists.
+            if part in gold:
+                raise ValueError(f"split array {base}: a wire is named {part}")
+            cmds.append(f"connect -set \\{part} \\{base}[{index}]")
         joined.append(base)
     return cmds, joined
 
@@ -614,7 +643,10 @@ def paired_canonical(names: list[str], chunk: int = 64) -> list[str]:
     (see ``state_maps``)."""
     return [
         f"setattr -set {_PAIR_ATTR} 1 "
-        + " ".join(_select_name(name) for name in names[start : start + chunk])
+        + " ".join(
+            _select_name(check_name(name, "paired wire"))
+            for name in names[start : start + chunk]
+        )
         for start in range(0, len(names), chunk)
     ]
 
@@ -659,16 +691,21 @@ def state_maps(
     see the equivalence point on ``x``.  A wire attribute breaks the tie in
     favour of the paired name; it changes no logic.
 
-    A rename or alias only adds equivalence points, each proven like any
-    other, so a wrong pairing fails the proof instead of hiding a difference.
+    Each pairing is also an assumption: the induction step assumes paired
+    signals agree.  ``check_base_case`` checks every paired signal from
+    reset, so a wrong pairing fails one of the two checks.
     """
     keys = ("state_renames", "split_arrays")
     if not any(side.get(key) for side in (golden, candidate) for key in keys):
         return [], []
-    gold_own = netlist_widths(gold_read, golden["top"], work / "names_gold.json", yosys)
-    gate_own = netlist_widths(gate_read, candidate["top"], work / "names_gate.json", yosys)
-    gold_cmds, gold_names, gold_renamed = state_renames(golden, gold_own)
-    gate_cmds, gate_names, gate_renamed = state_renames(candidate, gate_own)
+    gold_own, gold_ports = netlist_widths(
+        gold_read, golden["top"], work / "names_gold.json", yosys
+    )
+    gate_own, gate_ports = netlist_widths(
+        gate_read, candidate["top"], work / "names_gate.json", yosys
+    )
+    gold_cmds, gold_names, gold_renamed = state_renames(golden, gold_own, gold_ports)
+    gate_cmds, gate_names, gate_renamed = state_renames(candidate, gate_own, gate_ports)
     alias_cmds, joined = array_aliases(candidate.get("split_arrays"), gold_names, gate_names)
     paired = sorted(name for name in gate_names if name in gold_names or name in joined)
     print(
@@ -677,6 +714,10 @@ def state_maps(
         f"{len(paired)} paired name(s)"
     )
     return gold_cmds + alias_cmds, gate_cmds + paired_canonical(paired)
+
+
+# Init attribute name while proc runs; see check_init_parity.
+_INIT_ATTR = "fcapz_init"
 
 
 def in_module(top: str, cmds: list[str]) -> list[str]:
@@ -688,15 +729,26 @@ def prep_side(
     top: str,
     name: str,
     map_cmds: list[str] | None = None,
+    keep_init: bool = False,
 ) -> list[str]:
+    """Commands that prepare one side for a proof and stash it as ``name``.
+    With ``keep_init`` every power-up value survives ``proc`` (see
+    ``check_init_parity``), for a proof that starts from power-up."""
+    init_in = [
+        "proc_clean", "proc_rmdead", "proc_prune", "proc_init",
+        f"attrmap -rename init {_INIT_ATTR}",
+    ] if keep_init else []
+    init_out = ["opt_clean", f"attrmap -rename {_INIT_ATTR} init"] if keep_init else []
     return [
         "design -reset",
         *read_cmds,
         f"hierarchy -top {top}",
+        *init_in,
         "proc",
         "flatten",
         "memory_map",
         *in_module(top, map_cmds or []),
+        *init_out,
         "async2sync",
         "setundef -zero",
         "opt -full",
@@ -709,10 +761,6 @@ _FF_TYPES = {
     "$dff", "$dffe", "$adff", "$adffe", "$sdff", "$sdffe", "$sdffce",
     "$aldff", "$aldffe", "$dffsr", "$dffsre",
 }
-
-
-# Init attribute name while the init check runs proc; see check_init_parity.
-_INIT_ATTR = "fcapz_init"
 
 
 def ff_init_bits(
@@ -848,11 +896,10 @@ def check_init_parity(
                 f"write_json {out.as_posix()}",
             ]
         ) + "\n"
-        _, output = run([yosys, "-"], input_text=script)
-        if not out.exists():
-            return "init check could not write the netlist: " + next(
-                (line for line in output.splitlines() if "ERROR:" in line), "yosys failed"
-            )
+        try:
+            yosys_json(script, out, yosys, "init check could not write the netlist")
+        except ValueError as exc:
+            return str(exc)
         try:
             sides[name] = ff_init_bits(
                 out, side["top"],
@@ -881,6 +928,178 @@ def check_init_parity(
         shown = ", ".join(mismatches[:8])
         more = f" (+{len(mismatches) - 8} more)" if len(mismatches) > 8 else ""
         return f"values {when} differ (Verilog/VHDL): {shown}{more}"
+    return None
+
+# Cells whose Q output holds state in a prepared netlist.
+_STATE_TYPES = _FF_TYPES | {"$ff", "$dlatch", "$adlatch", "$dlatchsr", "$sr"}
+
+
+def induction_window(output: str, induct_depth: int) -> tuple[int, int]:
+    """``(k, window)``: the induction step at which ``equiv_induct`` closed,
+    and the cycles the base case checks, one more than ``k``.
+
+    Step k assumes the paired signals agree for k cycles.  ``equiv_simple``
+    and ``equiv_struct``, which prove most points first, look at most one
+    cycle back.  A proof that closed only by proving cells one at a time is
+    given the full ``induct_depth``.
+    """
+    steps = [int(step) for step in re.findall(r"Proving induction step (\d+)\.", output)]
+    if not steps:
+        k = 1  # nothing was left for equiv_induct
+    elif "Entire workset of" in output:
+        k = steps[-1]
+    else:
+        k = induct_depth
+    return k, k + 1
+
+
+def stray_inits(module: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Nets of a prepared side whose power-up value sits off the registers:
+    ``(stray, mixed)``.
+
+    A ``stray`` net drives no register bit, so its power-up value means
+    nothing in hardware: a VHDL default on a combinational signal, or the
+    copy ``async2sync`` leaves on the mux after an async-reset register
+    (whose own output gets the value too).  ``mixed`` nets put power-up
+    values on register and non-register bits alike, which the base case
+    cannot model.
+    """
+    q_bits: set[int] = set()
+    for cell in module["cells"].values():
+        if cell["type"] in _STATE_TYPES:
+            q_bits.update(bit for bit in cell["connections"]["Q"] if isinstance(bit, int))
+    stray: list[str] = []
+    mixed: list[str] = []
+    for name, net in module["netnames"].items():
+        init = net.get("attributes", {}).get("init")
+        if init is None:
+            continue
+        if not isinstance(init, str) or len(init) != len(net["bits"]):
+            mixed.append(name)
+            continue
+        on_q = off_q = False
+        for bit, value in zip(net["bits"], reversed(init)):
+            if value not in "01" or not isinstance(bit, int):
+                continue
+            if bit in q_bits:
+                on_q = True
+            else:
+                off_q = True
+        if off_q:
+            (mixed if on_q else stray).append(name)
+    return sorted(stray), sorted(mixed)
+
+
+def check_base_case(
+    gold_read: list[str],
+    gate_read: list[str],
+    golden: dict[str, Any],
+    candidate: dict[str, Any],
+    manifest: dict[str, Any],
+    work: Path,
+    yosys: str,
+    map_cmds: tuple[list[str], list[str]],
+    window: int,
+    equiv_cells: int,
+) -> str | None:
+    """Check the base case of ``equiv_induct``'s proof.
+
+    Induction showed that two sides whose paired signals agree for ``window``
+    cycles keep agreeing.  This checks that they do agree for the first
+    ``window`` cycles after the reset: a miter of the two sides, each
+    starting from its own power-up values and running its own logic, with
+    every signal the two share by name exposed and compared.  The manifest's
+    resets are held for ``reset_cycles`` cycles (no comparison there); after
+    that every input but the ``zero_inputs`` is free, resets included, as in
+    the induction.  Returns a failure message, or ``None``.
+    """
+    formal = manifest.get("formal", {})
+    reset_inputs = formal.get("reset_inputs", [])
+    reset_cycles = int(formal.get("reset_cycles", 0)) if reset_inputs else 0
+    zero_inputs = formal.get("zero_inputs", [])
+    steps = reset_cycles + window
+    sat_args: list[str] = []
+    for cycle in range(1, reset_cycles + 1):
+        for reset in reset_inputs:
+            sat_args += ["-set-at", str(cycle), f"in_{reset}", "1"]
+    for cycle in range(1, steps + 1):
+        for zero in zero_inputs:
+            sat_args += ["-set-at", str(cycle), f"in_{zero}", "0"]
+    if reset_cycles:
+        sat_args += ["-prove-skip", str(reset_cycles)]
+    dump_vcd = os.environ.get("FORMAL_PARITY_DUMP_VCD")
+    if dump_vcd:
+        sat_args += ["-dump_vcd", Path(dump_vcd).as_posix()]
+    prepped = work / "base_prepped.il"
+    prepped_json = work / "base_prepped.json"
+    script = "\n".join(
+        [
+            *prep_side(gold_read, golden["top"], "gold", map_cmds[0], keep_init=True),
+            *prep_side(gate_read, candidate["top"], "gate", map_cmds[1], keep_init=True),
+            "design -reset",
+            "design -copy-from gold -as gold gold",
+            "design -copy-from gate -as gate gate",
+            # Every named signal both sides have: the induction's
+            # equivalence points.  Ports are compared anyway.
+            "expose -shared gold/w:* gate/w:* w:$* %d",
+            f"write_rtlil {prepped.as_posix()}",
+            f"write_json {prepped_json.as_posix()}",
+        ]
+    ) + "\n"
+    prepped.unlink(missing_ok=True)
+    try:
+        yosys_json(script, prepped_json, yosys, "base case could not prepare the sides")
+    except ValueError as exc:
+        return str(exc)
+    modules = json.loads(prepped_json.read_text(encoding="utf-8"))["modules"]
+    unset: list[str] = []
+    for side in ("gold", "gate"):
+        stray, mixed = stray_inits(modules[side])
+        if mixed:
+            shown = ", ".join(mixed[:8])
+            more = f" (+{len(mixed) - 8} more)" if len(mixed) > 8 else ""
+            return f"base case: {side} power-up values span registers and logic: {shown}{more}"
+        patterns = [f"{side}/{_select_name(check_name(name, 'net'))}" for name in stray]
+        unset += [
+            "setattr -unset init " + " ".join(patterns[i : i + 64])
+            for i in range(0, len(patterns), 64)
+        ]
+    compared = sum(
+        len(modules["gold"]["netnames"][name]["bits"])
+        for name, port in modules["gold"]["ports"].items()
+        if port["direction"] == "output"
+    )
+    print(
+        f"[formal-parity] base case: {compared} compared bit(s), "
+        f"{equiv_cells} equivalence point(s) in the proof, "
+        f"{window} cycle(s) after {reset_cycles} of reset"
+    )
+    if compared < equiv_cells:
+        return (
+            f"base case compares {compared} bit(s), fewer than the proof's "
+            f"{equiv_cells} equivalence point(s)"
+        )
+    script = "\n".join(
+        [
+            f"read_rtlil {prepped.as_posix()}",
+            *unset,
+            "miter -equiv -make_assert -flatten gold gate base",
+            "hierarchy -top base",
+            # A flip-flop without a power-up value powers up at 0; see
+            # ff_init_bits.
+            "setundef -zero -init",
+            f"sat -seq {steps} " + " ".join(sat_args) + " -prove-asserts -show-inputs",
+        ]
+    ) + "\n"
+    code, output = run([yosys, "-"], input_text=script)
+    if "ERROR:" in output:
+        return "base case could not run: " + next(
+            line for line in output.splitlines() if "ERROR:" in line
+        )
+    if "model found: FAIL!" in output:
+        return f"a paired signal diverges within {window} cycle(s) after the reset"
+    if code != 0 or "no model found: SUCCESS!" not in output:
+        return "base case did not finish"
     return None
 
 
@@ -957,7 +1176,18 @@ def prove_config(
         error = next(line for line in output.splitlines() if "ERROR:" in line)
         return "FAIL", error
     if code == 0 and "Equivalence successfully proven" in output:
-        return "PASS", "equiv_induct closed"
+        k, window = induction_window(output, induct_depth)
+        cells = re.findall(r"Found (\d+) \$equiv cells in equiv", output)
+        base_error = check_base_case(
+            gold_read, gate_read, golden, candidate, manifest, work, yosys,
+            (gold_map, gate_map), window, int(cells[-1]) if cells else 0,
+        )
+        if base_error is not None:
+            return "FAIL", f"equiv_induct closed at step {k}, but {base_error}"
+        return "PASS", (
+            f"equiv_induct closed at step {k}; base case holds for {window} "
+            "cycle(s) after the reset"
+        )
 
     unproven = re.search(r"Found a total of (\d+) unproven", output) or re.search(
         r"(\d+) are unproven",
@@ -1050,10 +1280,14 @@ def run_manifest(manifest_path: Path) -> bool:
         return False
 
     with tempfile.TemporaryDirectory(prefix=".formal_hdl_", dir=ROOT) as tmp:
-        work = Path(tmp)
+        sets = 0
         for module in formal["modules"]:
             for params in module.get("param_sets") or [{}]:
                 tag = ", ".join(f"{name}={value}" for name, value in params.items()) or "default"
+                # Each parameter set gets its own files.
+                sets += 1
+                work = Path(tmp) / f"set{sets}"
+                work.mkdir()
                 try:
                     status, detail = prove_config(
                         manifest_path,
