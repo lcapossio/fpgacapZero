@@ -98,8 +98,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   difference from power-up, such as an unpaired startup register, could
   still pass.  After induction closes, the runner now runs a bounded check
   from both sides' real power-up state through the manifest's reset.  It
-  compares every signal the two sides share by name for as many cycles
-  as the induction needed.  The runner also refuses `state_renames` on
+  compares every signal of equal width the two sides share by name, which
+  covers every equivalence point, for as many cycles as the induction
+  needed.  The runner also refuses `state_renames` on
   ports and names it can't pass to yosys.  It refuses a `split_arrays`
   alias that collides with an existing wire.  It gives each parameter set
   its own temporary files and checks yosys's exit code before reading
@@ -115,13 +116,25 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   source attribute named `fcapz_init` on a wire, cell or process, and a
   reset that is also a zero input.  The manifest's `formal` block, its
   `modules` entries and their parameter sets must have the right types
-  and no unknown fields; a parameter is an integer or a bit string.  No
+  and no unknown fields, as must the `golden` and `candidate` fields.
+  Repeated JSON keys are refused and the depths are bounded.  A parameter
+  must suit the VHDL generic of that name: a whole number for an integer
+  generic, a bit string for a vector.  Negative values, names VHDL cannot
+  use and names that differ only in case are refused.  No
   port may sit in two of the clock, reset and zero lists.  A manifest
   whose Layer 0 check fails is not proven.  A combinational loop on either
   prepared side, or one left by `equiv_make`, fails the proof.  The paired
   netlist is no longer optimised, so no register is folded or merged on
   values the induction only assumes equal, and every equivalence point
-  `equiv_make` creates is kept until it is proven.
+  `equiv_make` creates is kept through the cleanup (`equiv_struct` may
+  still merge duplicates).  A net with two drivers on either side fails,
+  and so does a register whose clock, edge, latch enable or asynchronous
+  controls differ from its namesake's (a register that can never change
+  is left to the proof, which holds its namesake to that value): the proofs step every register once per step, so
+  they cannot see a register moved to another clock or edge.  An undeclared name in either side's Verilog is an error, and
+  GHDL's hidden register names are restored one module at a time.
+  `require_explicit_init` works without `raw_init_check`, and a bounded
+  check that exits with an error fails.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

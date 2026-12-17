@@ -1091,14 +1091,15 @@ def check_init_parity(
     yosys: str,
     after_reset: bool = True,
     map_cmds: tuple[list[str], list[str]] = ([], []),
+    compare: bool = True,
 ) -> str | None:
     """Compare the state the two sides start the proofs from.
 
-    Both proofs leave power-up state unchecked: ``equiv_induct`` matches
-    registers by name and assumes their states equal, and the bounded proof
-    starts after ``reset_cycles`` of reset.  So this compares every register
-    the two sides share by name after that same reset, with every other input
-    held at 0.  A register the reset clears is equal either way; one it does
+    ``equiv_induct`` matches registers by name and assumes their states
+    equal; the base case (see ``check_base_case``) runs each side from its
+    own power-up values.  This cheaper check names the registers that differ:
+    it compares every register the two sides share by name after the
+    manifest's reset, with every other input held at 0.  A register the reset clears is equal either way; one it does
     not clear (a counter, a synchroniser fed by a non-reset input) keeps its
     power-up value, which the two sides must agree on.  That a reset is
     asserted at power-up is the wrappers' contract: their ``reset_sync``
@@ -1112,7 +1113,8 @@ def check_init_parity(
     sides.  ``"raw_init_check": true`` in a manifest runs the check a second
     time with *after_reset* False, on the raw power-up values.
     ``"require_explicit_init": true`` requires a defined init on every flip-flop
-    bit during that raw check.
+    bit in the raw netlists; without ``raw_init_check`` (*compare* False) the
+    raw values are then only checked for being defined, not compared.
     """
     formal = manifest.get("formal", {})
     reset_inputs = formal.get("reset_inputs", [])
@@ -1189,6 +1191,8 @@ def check_init_parity(
         except ValueError as exc:
             return f"{name} init check failed: {exc}"
 
+    if not compare:
+        return None
     gold, gate = sides["gold"], sides["gate"]
     undefined = sorted(
         f"{name}[{index}]"
@@ -1764,11 +1768,15 @@ def prove_config(
         gold_read, gate_read, golden, candidate, manifest, work, yosys,
         map_cmds=(gold_map, gate_map),
     )
-    if init_error is None and manifest.get("formal", {}).get("raw_init_check"):
+    formal = manifest.get("formal", {})
+    if init_error is None and (
+        formal.get("raw_init_check") or formal.get("require_explicit_init")
+    ):
         init_error = check_init_parity(
             gold_read, gate_read, golden, candidate, manifest, work, yosys,
             after_reset=False,
             map_cmds=(gold_map, gate_map),
+            compare=bool(formal.get("raw_init_check")),
         )
     if init_error is not None:
         return "FAIL", init_error
@@ -1903,7 +1911,9 @@ def prove_config(
             + f" -prove-asserts -show-ports{show_args}{dump_args}",
         ]
     ) + "\n"
-    _, bounded_output = run([yosys, "-"], input_text=bounded)
+    bounded_code, bounded_output = run([yosys, "-"], input_text=bounded)
+    if bounded_code != 0:
+        return "FAIL", f"{count} unproven point(s), bounded check exited with code {bounded_code}"
     if "no model found" in pass_log(bounded_output, "SAT"):
         return (
             "BOUNDED",
