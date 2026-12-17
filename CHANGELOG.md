@@ -103,7 +103,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   ports and names it can't pass to yosys.  It refuses a `split_arrays`
   alias that collides with an existing wire.  It gives each parameter set
   its own temporary files and checks yosys's exit code before reading
-  them.
+  them.  The base case reads the same prepared netlist as the induction
+  and must compare each of its equivalence points by name, `$`-named
+  signals included.  A flip-flop without a power-up value now powers up
+  at 0 before `opt` runs, in every proof: `opt` could otherwise replace
+  it with a constant.  The result comes from `equiv_status -assert`, not
+  log text that a source could print.  A manifest with
+  `"init_after_reset": false` also gets a base case from power-up with
+  no reset held.  The runner refuses names containing a backslash, and
+  a reset that is also a zero input.  A manifest whose Layer 0 check
+  fails is not proven.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

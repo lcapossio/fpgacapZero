@@ -16,10 +16,17 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   signals agree for N cycles keep agreeing.  A PASS therefore also needs the
   base case, a bounded check that every paired signal agrees for those N
   cycles after the manifest's reset, from both sides' real power-up state
-  (see ``check_base_case``).  The state of same-named registers after the
-  reset is also compared directly, a cheaper check that names the registers
-  that differ. A GHDL or yosys run that exceeds ``--timeout`` reports its
-  parameter set as TIMEOUT, which fails like any other non-PASS.
+  (see ``check_base_case``).  Both read one prepared netlist per side, in
+  which a flip-flop without a power-up value powers up at 0 (see
+  ``prep_side``).  The state of same-named registers after the reset is also
+  compared directly, a cheaper check that names the registers that differ.
+  The proof's result is taken from ``equiv_status -assert``, not from log
+  text a source could print.  A GHDL or yosys run that exceeds ``--timeout``
+  reports its parameter set as TIMEOUT, which fails like any other non-PASS.
+  The proofs model every clock as one: each flip-flop updates once per step,
+  whichever clock and edge it uses, so a design whose clocks are unrelated,
+  or that relies on the time between a rising and a falling edge, is outside
+  what they prove.
 
 Manifest files are JSON documents with a ``.yml`` suffix so they stay compatible
 with the translateHDL parity-manifest convention without adding PyYAML as a CI
@@ -756,28 +763,27 @@ def prep_side(
     top: str,
     name: str,
     map_cmds: list[str] | None = None,
-    keep_init: bool = False,
 ) -> list[str]:
-    """Commands that prepare one side for a proof and stash it as ``name``.
-    With ``keep_init`` every power-up value survives ``proc`` (see
-    ``check_init_parity``), for a proof that starts from power-up."""
-    init_in = [
-        "proc_clean", "proc_rmdead", "proc_prune", "proc_init",
-        f"attrmap -rename init {_INIT_ATTR}",
-    ] if keep_init else []
-    init_out = ["opt_clean", f"attrmap -rename {_INIT_ATTR} init"] if keep_init else []
+    """Commands that prepare one side for the proofs and stash it as ``name``.
+
+    Every power-up value survives ``proc`` (see ``check_init_parity``), and a
+    flip-flop without one gets 0 (see ``ff_init_bits``) before ``opt`` runs:
+    ``opt`` may replace a flip-flop whose power-up value is undefined with a
+    constant, which a flip-flop that powers up at 0 need not be."""
     return [
         "design -reset",
         *read_cmds,
         f"hierarchy -top {top}",
-        *init_in,
+        "proc_clean", "proc_rmdead", "proc_prune", "proc_init",
+        f"attrmap -rename init {_INIT_ATTR}",
         "proc",
         "flatten",
         "memory_map",
         *in_module(top, map_cmds or []),
-        *init_out,
+        "opt_clean",
+        f"attrmap -rename {_INIT_ATTR} init",
         "async2sync",
-        "setundef -zero",
+        "setundef -zero -init",
         "opt -full",
         f"rename {top} {name}",
         f"design -stash {name}",
@@ -961,19 +967,32 @@ def check_init_parity(
 _STATE_TYPES = _FF_TYPES | {"$ff", "$dlatch", "$adlatch", "$dlatchsr", "$sr"}
 
 
+def pass_log(output: str, name: str) -> str:
+    """The log of the last ``name`` pass in ``output``.  Text an HDL source
+    prints while it is read (``$display`` in an initial block) comes before
+    any pass of the proof, so it cannot pose as that pass's result."""
+    start = output.rfind(f"Executing {name} pass")
+    if start < 0:
+        return ""
+    end = re.search(r"\n\d+(\.\d+)*\. Executing ", output[start:])
+    return output[start : start + end.start()] if end else output[start:]
+
+
 def induction_window(output: str, induct_depth: int) -> tuple[int, int]:
     """``(k, window)``: the induction step at which ``equiv_induct`` closed,
     and the cycles the base case checks, one more than ``k``.
 
     Step k assumes the paired signals agree for k cycles.  ``equiv_simple``
     and ``equiv_struct``, which prove most points first, look at most one
-    cycle back.  A proof that closed only by proving cells one at a time is
-    given the full ``induct_depth``.
+    cycle back, so a proof they finish gets k = 1.  Any other log, such as a
+    proof that closed only by proving cells one at a time, gets the full
+    ``induct_depth``.
     """
-    steps = [int(step) for step in re.findall(r"Proving induction step (\d+)\.", output)]
-    if not steps:
-        k = 1  # nothing was left for equiv_induct
-    elif "Entire workset of" in output:
+    log = pass_log(output, "EQUIV_INDUCT")
+    steps = [int(step) for step in re.findall(r"Proving induction step (\d+)\.", log)]
+    if not steps and "No selected unproven $equiv cells found" in log:
+        k = 1
+    elif steps and "Entire workset of" in log:
         k = steps[-1]
     else:
         k = induct_depth
@@ -988,7 +1007,7 @@ def stray_inits(module: dict[str, Any]) -> tuple[list[str], list[str]]:
     nothing in hardware: a VHDL default on a combinational signal, or the
     copy ``async2sync`` leaves on the mux after an async-reset register
     (whose own output gets the value too).  ``mixed`` nets put power-up
-    values on register and non-register bits alike, which the base case
+    values on register and non-register bits alike, which the proofs
     cannot model.
     """
     q_bits: set[int] = set()
@@ -1017,17 +1036,93 @@ def stray_inits(module: dict[str, Any]) -> tuple[list[str], list[str]]:
     return sorted(stray), sorted(mixed)
 
 
-def check_base_case(
+def prep_design(
     gold_read: list[str],
     gate_read: list[str],
     golden: dict[str, Any],
     candidate: dict[str, Any],
+    map_cmds: tuple[list[str], list[str]],
+    work: Path,
+    yosys: str,
+) -> tuple[Path, list[str]]:
+    """Prepare both sides once for every proof of a parameter set.
+
+    Returns the prepared design (modules ``gold`` and ``gate``) and the
+    commands that drop the power-up values found off the registers (see
+    ``stray_inits``).  The induction, the base case and the bounded check all
+    read this design, so the base case checks the very signals the induction
+    paired.  Raises ValueError if the design cannot be prepared or a net mixes
+    register and non-register power-up values.
+    """
+    prepped = work / "prepped.il"
+    prepped_json = work / "prepped.json"
+    script = "\n".join(
+        [
+            *prep_side(gold_read, golden["top"], "gold", map_cmds[0]),
+            *prep_side(gate_read, candidate["top"], "gate", map_cmds[1]),
+            "design -reset",
+            "design -copy-from gold -as gold gold",
+            "design -copy-from gate -as gate gate",
+            f"write_rtlil {prepped.as_posix()}",
+            f"write_json {prepped_json.as_posix()}",
+        ]
+    ) + "\n"
+    prepped.unlink(missing_ok=True)
+    yosys_json(script, prepped_json, yosys, "could not prepare the sides")
+    if not prepped.exists():
+        raise ValueError("could not prepare the sides: no RTLIL written")
+    modules = json.loads(prepped_json.read_text(encoding="utf-8"))["modules"]
+    unset: list[str] = []
+    for side in ("gold", "gate"):
+        stray, mixed = stray_inits(modules[side])
+        if mixed:
+            shown = ", ".join(mixed[:8])
+            more = f" (+{len(mixed) - 8} more)" if len(mixed) > 8 else ""
+            raise ValueError(f"{side} power-up values span registers and logic: {shown}{more}")
+        patterns = [f"{side}/{_select_name(check_name(name, 'net'))}" for name in stray]
+        unset += [
+            "setattr -unset init " + " ".join(patterns[i : i + 64])
+            for i in range(0, len(patterns), 64)
+        ]
+    return prepped, unset
+
+
+def equiv_points(equiv_json: Path) -> set[tuple[str, int]]:
+    """``(signal, bit)`` of every equivalence point ``equiv_make`` created:
+    the named signal each ``$equiv`` cell drives."""
+    module = json.loads(equiv_json.read_text(encoding="utf-8"))["modules"]["equiv"]
+    names: dict[int, list[tuple[str, int]]] = {}
+    for name, net in module["netnames"].items():
+        if net.get("hide_name"):
+            continue
+        for index, bit in enumerate(net["bits"]):
+            if isinstance(bit, int):
+                names.setdefault(bit, []).append((name, index))
+    points: set[tuple[str, int]] = set()
+    for cell in module["cells"].values():
+        if cell["type"] != "$equiv":
+            continue
+        for bit in cell["connections"]["Y"]:
+            named = [
+                (name, index)
+                for name, index in names.get(bit, [])
+                if not name.endswith(("_gold", "_gate"))
+            ]
+            if not named:
+                raise ValueError("an equivalence point drives no named signal")
+            points.update(named)
+    return points
+
+
+def check_base_case(
+    prepped: Path,
+    unset: list[str],
     manifest: dict[str, Any],
     work: Path,
     yosys: str,
-    map_cmds: tuple[list[str], list[str]],
     window: int,
-    equiv_cells: int,
+    points: set[tuple[str, int]],
+    after_reset: bool = True,
 ) -> str | None:
     """Check the base case of ``equiv_induct``'s proof.
 
@@ -1035,14 +1130,18 @@ def check_base_case(
     cycles keep agreeing.  This checks that they do agree for the first
     ``window`` cycles after the reset: a miter of the two sides, each
     starting from its own power-up values and running its own logic, with
-    every signal the two share by name exposed and compared.  The manifest's
-    resets are held for ``reset_cycles`` cycles (no comparison there); after
-    that every input but the ``zero_inputs`` is free, resets included, as in
-    the induction.  Returns a failure message, or ``None``.
+    every signal the two share by name exposed and compared.  Every one of
+    the induction's equivalence ``points`` must be among them.  The
+    manifest's resets are held for ``reset_cycles`` cycles (no comparison
+    there); after that every input but the ``zero_inputs`` is free, resets
+    included, as in the induction.  With *after_reset* False no reset is
+    held: the comparison starts at power-up, for a manifest whose power-up
+    state is itself the contract (``"init_after_reset": false``).  Returns a
+    failure message, or ``None``.
     """
     formal = manifest.get("formal", {})
     reset_inputs = formal.get("reset_inputs", [])
-    reset_cycles = int(formal.get("reset_cycles", 0)) if reset_inputs else 0
+    reset_cycles = int(formal.get("reset_cycles", 0)) if reset_inputs and after_reset else 0
     zero_inputs = formal.get("zero_inputs", [])
     steps = reset_cycles + window
     sat_args: list[str] = []
@@ -1057,63 +1156,57 @@ def check_base_case(
     dump_vcd = os.environ.get("FORMAL_PARITY_DUMP_VCD")
     if dump_vcd:
         sat_args += ["-dump_vcd", Path(dump_vcd).as_posix()]
-    prepped = work / "base_prepped.il"
-    prepped_json = work / "base_prepped.json"
-    script = "\n".join(
-        [
-            *prep_side(gold_read, golden["top"], "gold", map_cmds[0], keep_init=True),
-            *prep_side(gate_read, candidate["top"], "gate", map_cmds[1], keep_init=True),
-            "design -reset",
-            "design -copy-from gold -as gold gold",
-            "design -copy-from gate -as gate gate",
-            # Every named signal both sides have: the induction's
-            # equivalence points.  Ports are compared anyway.
-            "expose -shared gold/w:* gate/w:* w:$* %d",
-            f"write_rtlil {prepped.as_posix()}",
-            f"write_json {prepped_json.as_posix()}",
-        ]
-    ) + "\n"
-    prepped.unlink(missing_ok=True)
-    try:
-        yosys_json(script, prepped_json, yosys, "base case could not prepare the sides")
-    except ValueError as exc:
-        return str(exc)
-    modules = json.loads(prepped_json.read_text(encoding="utf-8"))["modules"]
-    unset: list[str] = []
-    for side in ("gold", "gate"):
-        stray, mixed = stray_inits(modules[side])
-        if mixed:
-            shown = ", ".join(mixed[:8])
-            more = f" (+{len(mixed) - 8} more)" if len(mixed) > 8 else ""
-            return f"base case: {side} power-up values span registers and logic: {shown}{more}"
-        patterns = [f"{side}/{_select_name(check_name(name, 'net'))}" for name in stray]
-        unset += [
-            "setattr -unset init " + " ".join(patterns[i : i + 64])
-            for i in range(0, len(patterns), 64)
-        ]
-    compared = sum(
-        len(modules["gold"]["netnames"][name]["bits"])
-        for name, port in modules["gold"]["ports"].items()
-        if port["direction"] == "output"
-    )
-    print(
-        f"[formal-parity] base case: {compared} compared bit(s), "
-        f"{equiv_cells} equivalence point(s) in the proof, "
-        f"{window} cycle(s) after {reset_cycles} of reset"
-    )
-    if compared < equiv_cells:
-        return (
-            f"base case compares {compared} bit(s), fewer than the proof's "
-            f"{equiv_cells} equivalence point(s)"
-        )
+    tag = "" if after_reset else "_raw"
+    exposed = work / f"base{tag}.il"
+    exposed_json = work / f"base{tag}.json"
     script = "\n".join(
         [
             f"read_rtlil {prepped.as_posix()}",
             *unset,
+            # Every named signal both sides have, as outputs.  Ports are
+            # compared anyway.
+            "expose -shared gold/w:* gate/w:*",
+            f"write_rtlil {exposed.as_posix()}",
+            f"write_json {exposed_json.as_posix()}",
+        ]
+    ) + "\n"
+    exposed.unlink(missing_ok=True)
+    try:
+        yosys_json(script, exposed_json, yosys, "base case could not expose the signals")
+    except ValueError as exc:
+        return str(exc)
+    gold = json.loads(exposed_json.read_text(encoding="utf-8"))["modules"]["gold"]
+    width = {
+        name: len(gold["netnames"][name]["bits"])
+        for name, port in gold["ports"].items()
+        if port["direction"] == "output"
+    }
+    inputs = {name for name, port in gold["ports"].items() if port["direction"] == "input"}
+    missing = sorted(
+        f"{name}[{index}]"
+        for name, index in points
+        if name not in inputs and index >= width.get(name, 0)
+    )
+    compared = sum(width.values())
+    when = f"after {reset_cycles} of reset" if after_reset else "from power-up, no reset held"
+    print(
+        f"[formal-parity] base case: {compared} compared bit(s) cover the proof's "
+        f"{len(points)} equivalence point(s), {window} cycle(s) {when}"
+        if not missing
+        else f"[formal-parity] base case: {len(missing)} of {len(points)} "
+        "equivalence point(s) not compared"
+    )
+    if missing:
+        shown = ", ".join(missing[:8])
+        more = f" (+{len(missing) - 8} more)" if len(missing) > 8 else ""
+        return f"base case does not compare equivalence point(s) {shown}{more}"
+    script = "\n".join(
+        [
+            f"read_rtlil {exposed.as_posix()}",
             "miter -equiv -make_assert -flatten gold gate base",
             "hierarchy -top base",
             # A flip-flop without a power-up value powers up at 0; see
-            # ff_init_bits.
+            # ff_init_bits.  The prep gave each one already.
             "setundef -zero -init",
             f"sat -seq {steps} " + " ".join(sat_args) + " -prove-asserts -show-inputs",
         ]
@@ -1123,9 +1216,10 @@ def check_base_case(
         return "base case could not run: " + next(
             line for line in output.splitlines() if "ERROR:" in line
         )
-    if "model found: FAIL!" in output:
-        return f"a paired signal diverges within {window} cycle(s) after the reset"
-    if code != 0 or "no model found: SUCCESS!" not in output:
+    result = pass_log(output, "SAT")
+    if "model found: FAIL!" in result:
+        return f"a paired signal diverges within {window} cycle(s) {when}"
+    if code != 0 or "no model found: SUCCESS!" not in result:
         return "base case did not finish"
     return None
 
@@ -1171,45 +1265,54 @@ def prove_config(
         )
     if init_error is not None:
         return "FAIL", init_error
+    try:
+        prepped, unset = prep_design(
+            gold_read, gate_read, golden, candidate, (gold_map, gate_map), work, yosys
+        )
+    except ValueError as exc:
+        return "FAIL", str(exc)
+    points_json = work / "equiv_points.json"
+    points_json.unlink(missing_ok=True)
     script = "\n".join(
         [
-            *prep_side(
-                gold_read,
-                golden["top"],
-                "gold",
-                gold_map,
-            ),
-            *prep_side(
-                gate_read,
-                candidate["top"],
-                "gate",
-                gate_map,
-            ),
-            "design -reset",
-            "design -copy-from gold -as gold gold",
-            "design -copy-from gate -as gate gate",
+            f"read_rtlil {prepped.as_posix()}",
+            *unset,
             "equiv_make gold gate equiv",
             "hierarchy -top equiv",
+            f"write_json {points_json.as_posix()}",
             "clean -purge",
             "opt -full",
             "equiv_struct",
             "equiv_simple",
             f"equiv_induct -undef -seq {induct_depth}",
-            "equiv_status",
+            # Fails the run if any point is unproven.
+            "equiv_status -assert",
         ]
     ) + "\n"
     code, output = run([yosys, "-"], input_text=script)
-    if "ERROR:" in output:
-        error = next(line for line in output.splitlines() if "ERROR:" in line)
-        return "FAIL", error
-    if code == 0 and "Equivalence successfully proven" in output:
+    status = pass_log(output, "EQUIV_STATUS")
+    errors = [line for line in output.splitlines() if "ERROR:" in line]
+    unproven = re.search(r"(\d+) are unproven", status)
+    count = unproven.group(1) if unproven else "?"
+    if errors and not (unproven and int(count) and len(errors) == 1 and errors[0] in status):
+        return "FAIL", errors[0]
+    if code == 0 and not errors and unproven and int(count) == 0:
+        cells = re.search(r"Found (\d+) \$equiv cells", status)
+        if not cells or not int(cells.group(1)) or not points_json.exists():
+            return "FAIL", "the proof has no equivalence points"
         k, window = induction_window(output, induct_depth)
-        cells = re.findall(r"Found (\d+) \$equiv cells in equiv", output)
         try:
+            points = equiv_points(points_json)
             base_error = check_base_case(
-                gold_read, gate_read, golden, candidate, manifest, work, yosys,
-                (gold_map, gate_map), window, int(cells[-1]) if cells else 0,
+                prepped, unset, manifest, work, yosys, window, points,
             )
+            if base_error is None and not manifest.get("formal", {}).get(
+                "init_after_reset", True
+            ):
+                base_error = check_base_case(
+                    prepped, unset, manifest, work, yosys, window, points,
+                    after_reset=False,
+                )
         except ValueError as exc:
             base_error = f"base case: {exc}"
         if base_error is not None:
@@ -1217,13 +1320,11 @@ def prove_config(
         return "PASS", (
             f"equiv_induct closed at step {k}; base case holds for {window} "
             "cycle(s) after the reset"
+            + ("" if manifest.get("formal", {}).get("init_after_reset", True)
+               else " and from power-up")
         )
-
-    unproven = re.search(r"Found a total of (\d+) unproven", output) or re.search(
-        r"(\d+) are unproven",
-        output,
-    )
-    count = unproven.group(1) if unproven else "?"
+    if not unproven or not int(count):
+        return "FAIL", "equiv_status gave no result"
     if bounded_depth <= 0:
         return "FAIL", f"{count} unproven equivalence point(s)"
 
@@ -1256,21 +1357,8 @@ def prove_config(
 
     bounded = "\n".join(
         [
-            *prep_side(
-                gold_read,
-                golden["top"],
-                "gold",
-                gold_map,
-            ),
-            *prep_side(
-                gate_read,
-                candidate["top"],
-                "gate",
-                gate_map,
-            ),
-            "design -reset",
-            "design -copy-from gold -as gold gold",
-            "design -copy-from gate -as gate gate",
+            f"read_rtlil {prepped.as_posix()}",
+            *unset,
             "miter -equiv -make_assert -make_outputs -make_outcmp -flatten gold gate miter",
             "hierarchy -top miter",
             "opt -full",
@@ -1282,7 +1370,7 @@ def prove_config(
         ]
     ) + "\n"
     _, bounded_output = run([yosys, "-"], input_text=bounded)
-    if "no model found" in bounded_output:
+    if "no model found" in pass_log(bounded_output, "SAT"):
         return (
             "BOUNDED",
             f"{count} unproven point(s), no counterexample within {bounded_depth} cycles",
