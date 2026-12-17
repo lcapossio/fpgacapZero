@@ -683,10 +683,23 @@ def normalize_ghdl_isignal_aliases(netlist: Path) -> None:
     names it ``n1234_q``). Yosys then
     sees the real flop as ``n1234`` and cannot line it up with the Verilog
     state named ``foo`` during induction. This pass keeps the synthesized logic
-    identical while restoring those state names for SEC.
+    identical while restoring those state names for SEC.  Each module of the
+    netlist is renamed on its own: GHDL reuses ``nNNN`` names across modules.
     """
 
     text = netlist.read_text(encoding="utf-8")
+    renamed = re.sub(
+        r"^module\b.*?^endmodule\b",
+        lambda match: _rename_isignal_aliases(match.group(0)),
+        text,
+        flags=re.M | re.S,
+    )
+    if renamed != text:
+        netlist.write_text(renamed, encoding="utf-8")
+
+
+def _rename_isignal_aliases(text: str) -> str:
+    """``normalize_ghdl_isignal_aliases`` for one module's text."""
     reg_decl_re = re.compile(
         r"^\s*reg(?P<width>\s+\[[^\]]+\])?\s+(?P<name>[A-Za-z_][A-Za-z0-9_$]*)\s*;",
         re.M,
@@ -715,7 +728,7 @@ def normalize_ghdl_isignal_aliases(netlist: Path) -> None:
             rename.setdefault(hidden, public)
 
     if not rename:
-        return
+        return text
 
     for hidden, public in rename.items():
         text = re.sub(
@@ -743,7 +756,7 @@ def normalize_ghdl_isignal_aliases(netlist: Path) -> None:
                 continue
             seen_regs.add(name)
         lines.append(line)
-    netlist.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines)
 
 
 def yosys_read_verilog(
@@ -752,7 +765,9 @@ def yosys_read_verilog(
     params: dict[str, int],
 ) -> list[str]:
     joined = " ".join(source.as_posix() for source in sources)
-    cmds = [f"read_verilog -sv -defer -I{RTL.as_posix()} {joined}"]
+    # -noautowire: an undeclared name is an error, not an implicit 1-bit
+    # wire that would silently cut a vector down.
+    cmds = [f"read_verilog -sv -defer -noautowire -I{RTL.as_posix()} {joined}"]
     if params:
         sets = " ".join(f"-set {name} {param_int(value)}" for name, value in params.items())
         cmds.append(f"chparam {sets} {side['top']}")
