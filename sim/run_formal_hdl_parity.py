@@ -260,8 +260,18 @@ def find_tool(*names: str) -> str | None:
     return None
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads keeps the last of two equal keys, so the schema checks would
+    # see only one of them.
+    keys = [key for key, _ in pairs]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    if repeated:
+        raise json.JSONDecodeError(f"repeated key(s) {', '.join(repeated)}", "", 0)
+    return dict(pairs)
+
+
 def load_manifest(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
 
 
 def resolve_sources(manifest: Path, sources: list[str]) -> list[Path]:
@@ -361,16 +371,67 @@ def parse_vhdl_ports(text: str, top: str) -> dict[str, Port]:
     return ports
 
 
+_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+# Side fields and their checks.  The runner synthesizes the candidate with
+# GHDL and reads the golden side as Verilog, so the languages are fixed.
+_SIDE_KEYS = {
+    "language": lambda v, side: v == ("verilog" if side == "golden" else "vhdl"),
+    "sources": lambda v, side: isinstance(v, list) and bool(v)
+    and all(isinstance(s, str) and s for s in v),
+    "top": lambda v, side: isinstance(v, str) and re.fullmatch(_IDENT, v) is not None,
+    "std": lambda v, side: isinstance(v, str) and re.fullmatch(r"[0-9]{2}", v) is not None,
+    "synth_options": lambda v, side: isinstance(v, list)
+    and all(isinstance(o, str) and o.startswith("-") for o in v),
+    "state_renames": lambda v, side: isinstance(v, dict)
+    and all(isinstance(k, str) and isinstance(n, str) for k, n in v.items()),
+    "split_arrays": lambda v, side: side == "candidate" and v in ("ascending", "descending"),
+}
+
+
+def check_sides(manifest: Any) -> bool:
+    """The manifest's ``golden`` and ``candidate`` fields have the right
+    types: a string where a list belongs would be read letter by letter, and
+    a field the runner does not know would be ignored."""
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("name"), str):
+        print("  FAIL manifest: must be a mapping with a name")
+        return False
+    ok = True
+    for side in ("golden", "candidate"):
+        spec = manifest.get(side)
+        if not isinstance(spec, dict):
+            print(f"  FAIL {side}: must be a mapping")
+            ok = False
+            continue
+        for key in ("language", "sources", "top"):
+            if key not in spec:
+                print(f"  FAIL {side}.{key}: missing")
+                ok = False
+        for key, value in spec.items():
+            check = _SIDE_KEYS.get(key)
+            if check is None:
+                print(f"  FAIL {side}.{key}: unknown field")
+                ok = False
+            elif not check(value, side):
+                print(f"  FAIL {side}.{key} {value!r}: wrong type or value")
+                ok = False
+    return ok
+
+
 def check_interface(manifest_path: Path, manifest: dict[str, Any]) -> bool:
+    if not check_sides(manifest):
+        print("[formal-parity] Layer 0 interface: manifest fields wrong, nothing checked")
+        return False
     print(f"[formal-parity] Layer 0 interface: {manifest['name']}")
     parsers = {"verilog": parse_verilog_ports, "vhdl": parse_vhdl_ports}
     parsed: dict[str, dict[str, Port]] = {}
+    texts: dict[str, str] = {}
     for side in ("golden", "candidate"):
         spec = manifest[side]
         text = "\n".join(
             source.read_text(encoding="utf-8", errors="ignore")
             for source in resolve_sources(manifest_path, spec["sources"])
         )
+        texts[side] = text
         parsed[side] = parsers[spec["language"].lower()](text, spec["top"])
 
     ok = True
@@ -391,13 +452,18 @@ def check_interface(manifest_path: Path, manifest: dict[str, Any]) -> bool:
             ok = False
     if ok:
         print(f"  PASS {len(golden_ports)} port(s) match by name and direction")
-    return check_formal_inputs(manifest, golden_ports) and ok
+    if not check_formal_inputs(manifest, golden_ports):
+        return False
+    generics = parse_vhdl_generics(texts["candidate"], manifest["candidate"]["top"])
+    return check_param_kinds(manifest, generics) and ok
 
 
 # Manifest fields the proofs read, with their types.  A string where a list
 # belongs would be read letter by letter, and "false" is a true value.
 _PORT_LISTS = ("clock_inputs", "reset_inputs", "zero_inputs")
-_COUNTS = {"reset_cycles": 0, "induct_depth": 1, "bounded_depth": 0}
+# Each count's range.  The upper bounds keep a typo from asking for a proof
+# that would never finish.
+_COUNTS = {"reset_cycles": (0, 64), "induct_depth": (1, 100), "bounded_depth": (0, 200)}
 _FLAGS = ("init_after_reset", "raw_init_check", "require_explicit_init")
 _FORMAL_KEYS = {*_PORT_LISTS, *_COUNTS, *_FLAGS, "modules"}
 _MODULE_KEYS = {"name", "param_sets"}
@@ -436,10 +502,10 @@ def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> boo
             if name not in ports or ports[name].direction != "input":
                 print(f"  FAIL {key} {name}: not an input port")
                 ok = False
-    for key, least in _COUNTS.items():
+    for key, (least, most) in _COUNTS.items():
         value = formal.get(key, least)
-        if type(value) is not int or value < least:
-            print(f"  FAIL {key} {value!r}: must be a whole number, at least {least}")
+        if type(value) is not int or not least <= value <= most:
+            print(f"  FAIL {key} {value!r}: must be a whole number from {least} to {most}")
             ok = False
     for key in _FLAGS:
         if type(formal.get(key, False)) is not bool:
@@ -479,19 +545,89 @@ def check_module_entry(module: Any) -> bool:
             print(f"  FAIL modules[{label}] parameter set {params!r}: must be a mapping")
             ok = False
             continue
+        folded: dict[str, str] = {}
         for name, value in params.items():
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            # VHDL names ignore case, so W and w would be one generic.
+            if name.lower() in folded:
+                print(
+                    f"  FAIL modules[{label}] parameters {folded[name.lower()]} and "
+                    f"{name}: VHDL reads them as one name"
+                )
+                ok = False
+            folded.setdefault(name.lower(), name)
+            # A leading underscore is not a VHDL name.
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or "__" in name or name.endswith("_"):
                 print(f"  FAIL modules[{label}] parameter {name!r}: not a parameter name")
                 ok = False
             if not (
-                type(value) is int
+                (type(value) is int and value >= 0)
                 or (isinstance(value, str) and re.fullmatch(r"[01]+", value))
             ):
+                # chparam drops the sign of a negative value given to an
+                # untyped Verilog parameter, so the sides could differ.
                 print(
                     f"  FAIL modules[{label}] {name}={value!r}: "
-                    "must be an integer or a bit string"
+                    "must be a whole number (not negative) or a bit string"
                 )
                 ok = False
+    return ok
+
+
+def parse_vhdl_generics(text: str, top: str) -> dict[str, str]:
+    """The top entity's generics, lower-cased, each with its type's kind:
+    ``"integer"``, ``"vector"`` or the type's own name for any other."""
+    entity = re.search(
+        rf"\bentity\s+{re.escape(top)}\s+is\b(.*?)\bend\b",
+        strip_comments(text),
+        re.S | re.I,
+    )
+    clause = entity and re.search(r"\bgeneric\s*\(", entity.group(1), re.I)
+    if not clause:
+        return {}
+    body = entity.group(1)
+    depth, start = 1, clause.end()
+    i = start
+    while i < len(body) and depth:
+        depth += {"(": 1, ")": -1}.get(body[i], 0)
+        i += 1
+    kinds: dict[str, str] = {}
+    for decl in body[start : i - 1].split(";"):
+        match = re.match(r"\s*(?:constant\s+)?([\w\s,]+?)\s*:\s*(?:in\s+)?(\w+(?:\.\w+)*)", decl, re.I)
+        if not match:
+            continue
+        type_name = match.group(2).lower().rsplit(".", 1)[-1]
+        kind = (
+            "integer" if type_name in ("integer", "natural", "positive")
+            else "vector" if type_name in (
+                "std_logic_vector", "std_ulogic_vector", "unsigned", "signed", "bit_vector"
+            )
+            else type_name
+        )
+        for name in re.split(r"\s*,\s*", match.group(1).strip()):
+            kinds[name.lower()] = kind
+    return kinds
+
+
+def check_param_kinds(manifest: dict[str, Any], generics: dict[str, str]) -> bool:
+    """Each parameter fits the candidate's generic of that name: an integer
+    for an integer generic, a bit string for a vector one.  GHDL reads
+    ``-gW=10`` as ten for an integer generic and as two bits for a vector,
+    while yosys gets the value itself, so a mismatch would elaborate the two
+    sides with different values."""
+    ok = True
+    for module in (manifest.get("formal") or {}).get("modules", []):
+        for params in module.get("param_sets", [{}]):
+            for name, value in params.items():
+                kind = generics.get(name.lower())
+                want = "integer" if type(value) is int else "vector"
+                if kind != want:
+                    found = f"a VHDL {kind} generic" if kind else "no VHDL generic"
+                    print(
+                        f"  FAIL modules[{module['name']}] {name}={value!r}: "
+                        f"{found} by that name, but the value suits "
+                        f"{'an integer' if want == 'integer' else 'a vector'} one"
+                    )
+                    ok = False
     return ok
 
 
