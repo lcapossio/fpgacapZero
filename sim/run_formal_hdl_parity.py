@@ -780,7 +780,10 @@ def prep_side(
         "flatten",
         "memory_map",
         *in_module(top, map_cmds or []),
-        "opt_clean",
+        # No opt_clean here: on a register still driven straight by its
+        # async-reset flip-flop, it would pick the flip-flop's own net (a
+        # GHDL nNNN copy) over the paired name, so the readers skip the
+        # equivalence point (see state_maps).
         f"attrmap -rename {_INIT_ATTR} init",
         "async2sync",
         "setundef -zero -init",
