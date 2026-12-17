@@ -114,7 +114,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   comma, a source attribute named `fcapz_init`, and a reset that is also
   a zero input.  The manifest's `formal` fields must have the right types,
   and no port may sit in two of its clock, reset and zero lists.  A
-  manifest whose Layer 0 check fails is not proven.
+  manifest whose Layer 0 check fails is not proven.  A combinational loop
+  left by `equiv_make` fails the proof, and the paired netlist is no
+  longer optimised, so no register is folded or merged on values the
+  induction only assumes equal.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

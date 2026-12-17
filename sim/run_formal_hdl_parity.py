@@ -21,7 +21,11 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   ``prep_side``).  The state of same-named registers after the reset is also
   compared directly, a cheaper check that names the registers that differ.
   The proof's result is taken from ``equiv_status -assert``, not from log
-  text a source could print.  A GHDL or yosys run that exceeds ``--timeout``
+  text a source could print.  Once ``equiv_make`` reroutes readers through
+  the paired nets, a combinational loop fails the proof, and nothing
+  optimises the result: ``opt`` could fold or merge registers using values
+  the induction only assumes equal, which the base case never compares
+  during the reset.  A GHDL or yosys run that exceeds ``--timeout``
   reports its parameter set as TIMEOUT, which fails like any other non-PASS.
   The proofs model every clock as one: each flip-flop updates once per step,
   whichever clock and edge it uses, so a design whose clocks are unrelated,
@@ -1309,8 +1313,14 @@ def prove_config(
             "equiv_make gold gate equiv",
             "hierarchy -top equiv",
             f"write_json {points_json.as_posix()}",
+            # equiv_make reroutes readers through the paired nets.  Two pairs
+            # on one net can close a loop with no consistent value, and SAT
+            # then finds no counterexample on those steps.
+            "scc -expect 0",
+            # No opt here: with readers rerouted, it could fold or merge
+            # registers using values assumed equal during the reset, which
+            # the base case does not compare.
             "clean -purge",
-            "opt -full",
             "equiv_struct",
             "equiv_simple",
             f"equiv_induct -undef -seq {induct_depth}",
@@ -1323,6 +1333,11 @@ def prove_config(
     errors = [line for line in output.splitlines() if "ERROR:" in line]
     unproven = re.search(r"(\d+) are unproven", status)
     count = unproven.group(1) if unproven else "?"
+    if any("SCCs but expected 0" in line for line in errors):
+        return "FAIL", (
+            "pairing made a combinational loop (two paired names on one "
+            "net?)"
+        )
     if errors and not (unproven and int(count) and len(errors) == 1 and errors[0] in status):
         return "FAIL", errors[0]
     if code == 0 and not errors and unproven and int(count) == 0:
