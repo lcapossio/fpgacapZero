@@ -32,7 +32,13 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   The proofs model every clock as one: each flip-flop updates once per step,
   whichever clock and edge it uses, so a design whose clocks are unrelated,
   or that relies on the time between a rising and a falling edge, is outside
-  what they prove.
+  what they prove.  What a structural check can cover is checked instead:
+  every register must use the same clock, edge and asynchronous controls as
+  its namesake on the other side (see ``check_registers``).  Other limits:
+  the loop checks work per cell, so logic that is loop-free only bit by bit
+  fails; and ``equiv_induct -undef`` models undefined values (such as an
+  out-of-range dynamic bit select) while the base case is two-valued, so
+  a difference that only shows through an undefined value may pass.
 
 Manifest files are JSON documents with a ``.yml`` suffix so they stay compatible
 with the translateHDL parity-manifest convention without adding PyYAML as a CI
@@ -998,13 +1004,16 @@ def prep_side(
     top: str,
     name: str,
     map_cmds: list[str] | None = None,
+    regs_json: Path | None = None,
 ) -> list[str]:
     """Commands that prepare one side for the proofs and stash it as ``name``.
 
     Every power-up value survives ``proc`` (see ``check_init_parity``), and a
     flip-flop without one gets 0 (see ``ff_init_bits``) before ``opt`` runs:
     ``opt`` may replace a flip-flop whose power-up value is undefined with a
-    constant, which a flip-flop that powers up at 0 need not be."""
+    constant, which a flip-flop that powers up at 0 need not be.  With
+    *regs_json*, the side is also written there before ``async2sync`` and
+    ``opt`` change its registers (see ``check_registers``)."""
     return [
         "design -reset",
         *read_cmds,
@@ -1020,6 +1029,7 @@ def prep_side(
         # GHDL nNNN copy) over the paired name, so the readers skip the
         # equivalence point (see state_maps).
         f"attrmap -rename {_INIT_ATTR} init",
+        *([f"write_json {regs_json.as_posix()}"] if regs_json else []),
         "async2sync",
         "setundef -zero -init",
         "opt -full",
@@ -1274,6 +1284,247 @@ def stray_inits(module: dict[str, Any]) -> tuple[list[str], list[str]]:
     return sorted(stray), sorted(mixed)
 
 
+# The inputs of each register cell that decide when it changes, each with the
+# parameter that gives its active level or edge.  An enable or a synchronous
+# reset is logic the proofs see; these are not: SAT steps every register once
+# per step, whichever clock edge it uses, and ``async2sync`` samples an async
+# reset only at that step.
+_CONTROLS = {
+    **{t: (("CLK", "CLK_POLARITY"),) for t in ("$dff", "$dffe", "$sdff", "$sdffe", "$sdffce")},
+    **{t: (("CLK", "CLK_POLARITY"), ("ARST", "ARST_POLARITY")) for t in ("$adff", "$adffe")},
+    **{t: (("CLK", "CLK_POLARITY"), ("ALOAD", "ALOAD_POLARITY")) for t in ("$aldff", "$aldffe")},
+    **{
+        t: (("CLK", "CLK_POLARITY"), ("SET", "SET_POLARITY"), ("CLR", "CLR_POLARITY"))
+        for t in ("$dffsr", "$dffsre")
+    },
+    "$dlatch": (("EN", "EN_POLARITY"),),
+    "$adlatch": (("EN", "EN_POLARITY"), ("ARST", "ARST_POLARITY")),
+    "$dlatchsr": (("EN", "EN_POLARITY"), ("SET", "SET_POLARITY"), ("CLR", "CLR_POLARITY")),
+    "$sr": (("SET", "SET_POLARITY"), ("CLR", "CLR_POLARITY")),
+    "$ff": (),
+}
+_INVERTERS = {"$not": True, "$_NOT_": True, "$logic_not": True, "$buf": False, "$_BUF_": False, "$pos": False}
+
+
+def _bit_param(value: Any, index: int = 0) -> str:
+    """Bit *index* of a cell parameter as ``write_json`` gives it."""
+    if isinstance(value, int):
+        return str((value >> index) & 1)
+    bits = str(value)
+    return bits[-1 - index] if index < len(bits) else "0"
+
+
+# Cell inputs that load a value into a register, and the parameters that
+# give a reset's value.
+_LOADS = ("D", "AD")
+_RESET_VALUES = ("ARST_VALUE", "SRST_VALUE")
+
+
+def side_registers(module: dict[str, Any]) -> tuple[dict[tuple[str, int], tuple], list[str]]:
+    """One side's ``(net, bit) -> controls`` for every named register bit, and
+    the nets with more than one driver.
+
+    A register bit's controls are its cell's control inputs (see
+    ``_CONTROLS``) with their levels, each traced back through inverters and
+    buffers to an input port bit: ``(role, source, active level)``.  A
+    control that no inverter chain leads to a port from is named by the nets
+    on its own bit instead.  A bit that every load leaves at its power-up
+    value (never written, or written only with that value) never changes,
+    so its controls are just ``("constant", value, 1)``.  Two drivers on one net would leave the SAT
+    model only the inputs on which they agree, hiding any difference on the
+    rest, so they are returned for the caller to refuse."""
+    names: dict[Any, list[str]] = {}
+    keys: dict[Any, list[tuple[str, int]]] = {}
+    for net_name, net in module["netnames"].items():
+        if net.get("hide_name"):
+            continue
+        for index, bit in enumerate(net["bits"]):
+            names.setdefault(bit, []).append(
+                net_name if len(net["bits"]) == 1 else f"{net_name}[{index}]"
+            )
+            keys.setdefault(bit, []).append((net_name, index))
+    drivers: dict[Any, list[str]] = {}
+    for port_name, port in module["ports"].items():
+        if port["direction"] in ("input", "inout"):
+            for index, bit in enumerate(port["bits"]):
+                drivers.setdefault(bit, []).append(f"input {port_name}[{index}]")
+    driven_by: dict[int, tuple[dict[str, Any], int]] = {}
+    for cell_name, cell in module["cells"].items():
+        for port_name, direction in cell.get("port_directions", {}).items():
+            if direction != "output":
+                continue
+            for index, bit in enumerate(cell["connections"].get(port_name, [])):
+                drivers.setdefault(bit, []).append(f"{cell['type']} {cell_name}")
+                if isinstance(bit, int):
+                    driven_by[bit] = (cell, index)
+    conflicts = sorted(
+        "/".join(names.get(bit, [f"bit {bit}"])[:1])
+        for bit, who in drivers.items()
+        if len(who) > 1 or not isinstance(bit, int)
+    )
+    init: dict[int, str] = {}
+    for net in module["netnames"].values():
+        value = net.get("attributes", {}).get("init")
+        if isinstance(value, str) and len(value) == len(net["bits"]):
+            for bit, level in zip(net["bits"], reversed(value)):
+                if isinstance(bit, int) and level in "01":
+                    init.setdefault(bit, level)
+
+    def loaded(bit: Any) -> Any:
+        # Follow a multiplexer whose select is constant, as an unused
+        # branch leaves it before opt.
+        seen: set[Any] = set()
+        while isinstance(bit, int) and bit not in seen:
+            seen.add(bit)
+            cell, index = driven_by.get(bit, (None, 0))
+            if cell is None or cell["type"] != "$mux" or cell["connections"]["S"][0] not in ("0", "1"):
+                break
+            bit = cell["connections"]["B" if cell["connections"]["S"][0] == "1" else "A"][index]
+        return bit
+
+    def constant(cell: dict[str, Any], index: int, q: int) -> str | None:
+        """The value of a register bit that every load leaves at its
+        power-up value (0 unless an init says 1), or None."""
+        if cell["type"] in ("$dffsr", "$dffsre", "$dlatchsr", "$sr"):
+            return None
+        value = init.get(q, "0")
+        for port in _LOADS:
+            if port in cell["connections"]:
+                src = loaded(cell["connections"][port][index])
+                if src != q and src != value:
+                    return None
+        params = cell.get("parameters", {})
+        for name in _RESET_VALUES:
+            if name in params and _bit_param(params[name], index) != value:
+                return None
+        return value
+
+    port_bits = {
+        bit: f"{port_name}[{index}]" if len(port["bits"]) > 1 else port_name
+        for port_name, port in module["ports"].items()
+        if port["direction"] in ("input", "inout")
+        for index, bit in enumerate(port["bits"])
+    }
+
+    def source(bit: Any, level: int) -> tuple[Any, int]:
+        seen: set[Any] = set()
+        while isinstance(bit, int) and bit not in port_bits and bit not in seen:
+            seen.add(bit)
+            cell, index = driven_by.get(bit, (None, 0))
+            if cell is None or cell["type"] not in _INVERTERS:
+                break
+            inputs = cell["connections"]["A"]
+            if cell["type"] == "$logic_not" and len(inputs) != 1:
+                break
+            bit = inputs[min(index, len(inputs) - 1)]
+            level ^= _INVERTERS[cell["type"]]
+        if not isinstance(bit, int):
+            return f"constant {bit}", level
+        if bit in port_bits:
+            return port_bits[bit], level
+        return frozenset(names.get(bit, [])), level
+
+    regs: dict[tuple[str, int], tuple] = {}
+    for cell in module["cells"].values():
+        roles = _CONTROLS.get(cell["type"])
+        if roles is None:
+            continue
+        params = cell.get("parameters", {})
+        for index, bit in enumerate(cell["connections"]["Q"]):
+            value = constant(cell, index, bit)
+            controls = []
+            if value is not None:
+                # It never changes, so its clock is moot.
+                controls.append(("constant", value, 1))
+            for role, polarity in roles if value is None else ():
+                pins = cell["connections"][role]
+                pin = pins[index] if len(pins) > 1 else pins[0]
+                # Every polarity parameter is a single bit.
+                level = int(_bit_param(params.get(polarity, 1)))
+                controls.append((role, *source(pin, level)))
+            for key in keys.get(bit, []):
+                regs[key] = tuple(controls)
+    return regs, conflicts
+
+
+def _show_controls(controls: tuple) -> str:
+    def where(src: Any) -> str:
+        if isinstance(src, frozenset):
+            return "net " + (min(src) if src else "(unnamed)")
+        return src
+    edges = {"CLK": ("falling", "rising"), "EN": ("low", "high")}
+    return ", ".join(
+        f"constant {src}" if role == "constant"
+        else f"{role} {where(src)} {edges.get(role, ('active-low', 'active-high'))[level]}"
+        for role, src, level in controls
+    ) or "no clock"
+
+
+def _is_constant(controls: tuple) -> bool:
+    return bool(controls) and controls[0][0] == "constant"
+
+
+def _same_controls(gold: tuple, gate: tuple) -> bool:
+    if _is_constant(gold) or _is_constant(gate):
+        # A register that never changes has no clock to compare.  The proof
+        # holds its namesake to that value at every step, whatever clocks
+        # it, so only two different constants differ here.
+        return not (_is_constant(gold) and _is_constant(gate)) or gold == gate
+    if len(gold) != len(gate):
+        return False
+    for (role_a, src_a, level_a), (role_b, src_b, level_b) in zip(gold, gate):
+        if role_a != role_b or level_a != level_b:
+            return False
+        if isinstance(src_a, frozenset) and isinstance(src_b, frozenset):
+            # Internal nets match by a name the two sides share.
+            if not src_a & src_b:
+                return False
+        elif src_a != src_b:
+            return False
+    return True
+
+
+def check_registers(gold_json: Path, gold_top: str, gate_json: Path, gate_top: str) -> str:
+    """Refuse a side with two drivers on a net, or a register whose clock,
+    edge, latch enable or asynchronous controls differ from those of its
+    namesake on the other side.
+
+    The proofs cannot see either: they step every register once per step
+    (see the module docstring).  So a register moved to another clock, or to
+    the other edge, would still pass.  This compares the registers before
+    ``async2sync``, by the same names ``equiv_make`` pairs.  Registers the
+    two sides do not share a name for are not compared, and neither is one
+    that never changes on either side (its namesake is held to its value by
+    the proof itself), unless both are constants of different values.  Returns a summary;
+    raises ValueError on a mismatch."""
+    sides = {}
+    for side, path, top in (("gold", gold_json, gold_top), ("gate", gate_json, gate_top)):
+        module = json.loads(path.read_text(encoding="utf-8"))["modules"][top]
+        regs, conflicts = side_registers(module)
+        if conflicts:
+            shown = ", ".join(conflicts[:8])
+            more = f" (+{len(conflicts) - 8} more)" if len(conflicts) > 8 else ""
+            raise ValueError(f"{side} has nets with more than one driver: {shown}{more}")
+        sides[side] = regs
+    gold, gate = sides["gold"], sides["gate"]
+    shared = sorted(gold.keys() & gate.keys())
+    differ = [key for key in shared if not _same_controls(gold[key], gate[key])]
+    if differ:
+        net, index = differ[0]
+        more = f" (+{len(differ) - 1} more)" if len(differ) > 1 else ""
+        raise ValueError(
+            f"register {net}[{index}] is clocked differently: "
+            f"{_show_controls(gold[(net, index)])} (Verilog) vs "
+            f"{_show_controls(gate[(net, index)])} (VHDL){more}"
+        )
+    alone = len(gold.keys() - gate.keys()) + len(gate.keys() - gold.keys())
+    fixed = sum(_is_constant(gold[key]) or _is_constant(gate[key]) for key in shared)
+    return (
+        f"{len(shared) - fixed} paired register bit(s) share clocks and edges, "
+        f"{fixed} never change, {alone} unpaired"
+    )
+
+
 def prep_design(
     gold_read: list[str],
     gate_read: list[str],
@@ -1296,8 +1547,8 @@ def prep_design(
     prepped_json = work / "prepped.json"
     script = "\n".join(
         [
-            *prep_side(gold_read, golden["top"], "gold", map_cmds[0]),
-            *prep_side(gate_read, candidate["top"], "gate", map_cmds[1]),
+            *prep_side(gold_read, golden["top"], "gold", map_cmds[0], work / "regs_gold.json"),
+            *prep_side(gate_read, candidate["top"], "gate", map_cmds[1], work / "regs_gate.json"),
             "design -reset",
             "design -copy-from gold -as gold gold",
             "design -copy-from gate -as gate gate",
@@ -1318,6 +1569,9 @@ def prep_design(
         raise
     if not prepped.exists():
         raise ValueError("could not prepare the sides: no RTLIL written")
+    print("[formal-parity] registers: " + check_registers(
+        work / "regs_gold.json", golden["top"], work / "regs_gate.json", candidate["top"]
+    ))
     modules = json.loads(prepped_json.read_text(encoding="utf-8"))["modules"]
     unset: list[str] = []
     for side in ("gold", "gate"):
