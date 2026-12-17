@@ -562,7 +562,11 @@ def check_module_entry(module: Any) -> bool:
                 ok = False
             folded.setdefault(name.lower(), name)
             # A leading underscore is not a VHDL name.
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or "__" in name or name.endswith("_"):
+            if (
+                not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name)
+                or "__" in name
+                or name.endswith("_")
+            ):
                 print(f"  FAIL modules[{label}] parameter {name!r}: not a parameter name")
                 ok = False
             if not (
@@ -598,7 +602,9 @@ def parse_vhdl_generics(text: str, top: str) -> dict[str, str]:
         i += 1
     kinds: dict[str, str] = {}
     for decl in body[start : i - 1].split(";"):
-        match = re.match(r"\s*(?:constant\s+)?([\w\s,]+?)\s*:\s*(?:in\s+)?(\w+(?:\.\w+)*)", decl, re.I)
+        match = re.match(
+            r"\s*(?:constant\s+)?([\w\s,]+?)\s*:\s*(?:in\s+)?(\w+(?:\.\w+)*)", decl, re.I
+        )
         if not match:
             continue
         type_name = match.group(2).lower().rsplit(".", 1)[-1]
@@ -1099,9 +1105,10 @@ def check_init_parity(
     equal; the base case (see ``check_base_case``) runs each side from its
     own power-up values.  This cheaper check names the registers that differ:
     it compares every register the two sides share by name after the
-    manifest's reset, with every other input held at 0.  A register the reset clears is equal either way; one it does
-    not clear (a counter, a synchroniser fed by a non-reset input) keeps its
-    power-up value, which the two sides must agree on.  That a reset is
+    manifest's reset, with every other input held at 0.  A register the
+    reset clears is equal either way; one it does not clear (a counter, a
+    synchroniser fed by a non-reset input) keeps its power-up value, which
+    the two sides must agree on.  That a reset is
     asserted at power-up is the wrappers' contract: their ``reset_sync``
     powers up asserted.  ``reset_sync`` itself is checked raw, with
     ``"init_after_reset": false`` in its manifest, since its power-up value is
@@ -1307,7 +1314,10 @@ _CONTROLS = {
     "$sr": (("SET", "SET_POLARITY"), ("CLR", "CLR_POLARITY")),
     "$ff": (),
 }
-_INVERTERS = {"$not": True, "$_NOT_": True, "$logic_not": True, "$buf": False, "$_BUF_": False, "$pos": False}
+_INVERTERS = {
+    "$not": True, "$_NOT_": True, "$logic_not": True,
+    "$buf": False, "$_BUF_": False, "$pos": False,
+}
 
 
 def _bit_param(value: Any, index: int = 0) -> str:
@@ -1381,9 +1391,12 @@ def side_registers(module: dict[str, Any]) -> tuple[dict[tuple[str, int], tuple]
         while isinstance(bit, int) and bit not in seen:
             seen.add(bit)
             cell, index = driven_by.get(bit, (None, 0))
-            if cell is None or cell["type"] != "$mux" or cell["connections"]["S"][0] not in ("0", "1"):
+            if cell is None or cell["type"] != "$mux":
                 break
-            bit = cell["connections"]["B" if cell["connections"]["S"][0] == "1" else "A"][index]
+            select = cell["connections"]["S"][0]
+            if select not in ("0", "1"):
+                break
+            bit = cell["connections"]["B" if select == "1" else "A"][index]
         return bit
 
     def constant(cell: dict[str, Any], index: int, q: int) -> str | None:
