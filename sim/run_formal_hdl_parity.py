@@ -397,6 +397,8 @@ def check_interface(manifest_path: Path, manifest: dict[str, Any]) -> bool:
 _PORT_LISTS = ("clock_inputs", "reset_inputs", "zero_inputs")
 _COUNTS = {"reset_cycles": 0, "induct_depth": 1, "bounded_depth": 0}
 _FLAGS = ("init_after_reset", "raw_init_check", "require_explicit_init")
+_FORMAL_KEYS = {*_PORT_LISTS, *_COUNTS, *_FLAGS, "modules"}
+_MODULE_KEYS = {"name", "param_sets"}
 
 
 def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> bool:
@@ -404,10 +406,16 @@ def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> boo
     and zero inputs are golden input ports, and no port is in two of those
     lists: a reset also held at 0 would never be asserted, since the later
     constraint wins."""
-    formal = manifest.get("formal")
-    if formal is None:
+    if "formal" not in manifest:
         return True
+    formal = manifest["formal"]
+    if not isinstance(formal, dict):
+        print(f"  FAIL formal {formal!r}: must be a mapping")
+        return False
     ok = True
+    for key in sorted(set(formal) - _FORMAL_KEYS):
+        print(f"  FAIL formal.{key}: unknown field")
+        ok = False
     listed: dict[str, str] = {}
     for key in _PORT_LISTS:
         names = formal.get(key, [])
@@ -435,9 +443,53 @@ def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> boo
         if type(formal.get(key, False)) is not bool:
             print(f"  FAIL {key} {formal[key]!r}: must be true or false")
             ok = False
-    if not isinstance(formal.get("modules"), list):
+    modules = formal.get("modules")
+    if not isinstance(modules, list):
         print("  FAIL modules: must be a list")
+        return False
+    for module in modules:
+        ok = check_module_entry(module) and ok
+    return ok
+
+
+def check_module_entry(module: Any) -> bool:
+    """One ``formal.modules`` entry: a ``name`` and, optionally, a non-empty
+    list of parameter sets, each mapping a parameter name to an integer or a
+    bit string.  A formal field put here instead of under ``formal`` would
+    be ignored, so it is refused."""
+    if not isinstance(module, dict):
+        print(f"  FAIL modules entry {module!r}: must be a mapping")
+        return False
+    ok = True
+    label = module.get("name")
+    if not isinstance(label, str) or not label:
+        print(f"  FAIL modules entry {module!r}: needs a name")
         ok = False
+    for key in sorted(set(module) - _MODULE_KEYS):
+        print(f"  FAIL modules[{label}].{key}: unknown field")
+        ok = False
+    sets = module.get("param_sets", [{}])
+    if not isinstance(sets, list) or not sets:
+        print(f"  FAIL modules[{label}].param_sets: must be a non-empty list")
+        return False
+    for params in sets:
+        if not isinstance(params, dict):
+            print(f"  FAIL modules[{label}] parameter set {params!r}: must be a mapping")
+            ok = False
+            continue
+        for name, value in params.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                print(f"  FAIL modules[{label}] parameter {name!r}: not a parameter name")
+                ok = False
+            if not (
+                type(value) is int
+                or (isinstance(value, str) and re.fullmatch(r"[01]+", value))
+            ):
+                print(
+                    f"  FAIL modules[{label}] {name}={value!r}: "
+                    "must be an integer or a bit string"
+                )
+                ok = False
     return ok
 
 
@@ -1448,7 +1500,7 @@ def run_manifest(manifest_path: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix=".formal_hdl_", dir=ROOT) as tmp:
         sets = 0
         for module in formal["modules"]:
-            for params in module.get("param_sets") or [{}]:
+            for params in module.get("param_sets", [{}]):
                 tag = ", ".join(f"{name}={value}" for name, value in params.items()) or "default"
                 # Each parameter set gets its own files.
                 sets += 1
