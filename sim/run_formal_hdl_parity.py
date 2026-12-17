@@ -378,6 +378,31 @@ def check_interface(manifest_path: Path, manifest: dict[str, Any]) -> bool:
             ok = False
     if ok:
         print(f"  PASS {len(golden_ports)} port(s) match by name and direction")
+    return check_formal_inputs(manifest, golden_ports) and ok
+
+
+def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> bool:
+    """The manifest's clock, reset and zero inputs are golden input ports, and
+    no reset is also held at 0: a later constraint would override the reset,
+    which then would never be asserted."""
+    formal = manifest.get("formal")
+    if formal is None:
+        return True
+    ok = True
+    resets = formal.get("reset_inputs", [])
+    zeros = formal.get("zero_inputs", [])
+    for key in ("clock_inputs", "reset_inputs", "zero_inputs"):
+        for name in formal.get(key, []):
+            if name not in ports or ports[name].direction != "input":
+                print(f"  FAIL {key} {name}: not an input port")
+                ok = False
+    for name in sorted(set(resets) & set(zeros)):
+        print(f"  FAIL {name}: in both reset_inputs and zero_inputs")
+        ok = False
+    cycles = formal.get("reset_cycles", 0)
+    if not isinstance(cycles, int) or cycles < 0:
+        print(f"  FAIL reset_cycles {cycles!r}: must be a whole number")
+        ok = False
     return ok
 
 
@@ -529,8 +554,10 @@ def yosys_json(script: str, out: Path, yosys: str, what: str) -> str:
 
 def check_name(name: str, what: str) -> str:
     """``name``, refused if it cannot go into a yosys command as one word."""
-    if not name or re.search(r"[\s;#]", name):
-        raise ValueError(f"{what} {name!r}: names with spaces, ';' or '#' are not supported")
+    if not name or re.search(r"[\s;#\\]", name):
+        raise ValueError(
+            f"{what} {name!r}: names with spaces, ';', '#' or '\\' are not supported"
+        )
     return name
 
 
@@ -1275,6 +1302,10 @@ def run_manifest(manifest_path: Path) -> bool:
         # behavior is covered by the shared cocotb regression.
         print(f"[formal-parity] {manifest['name']}: interface only, no proof configured")
         return ok
+    if not ok:
+        # A proof on mismatched ports or misdeclared inputs proves nothing.
+        print(f"[formal-parity] {manifest['name']}: Layer 0 failed, proof skipped")
+        return False
     induct_depth = int(formal.get("induct_depth", 20))
     bounded_depth = int(formal.get("bounded_depth", 0))
     yosys = find_tool("yosys", "yowasp-yosys")
