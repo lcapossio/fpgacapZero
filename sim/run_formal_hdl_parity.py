@@ -388,27 +388,51 @@ def check_interface(manifest_path: Path, manifest: dict[str, Any]) -> bool:
     return check_formal_inputs(manifest, golden_ports) and ok
 
 
+# Manifest fields the proofs read, with their types.  A string where a list
+# belongs would be read letter by letter, and "false" is a true value.
+_PORT_LISTS = ("clock_inputs", "reset_inputs", "zero_inputs")
+_COUNTS = {"reset_cycles": 0, "induct_depth": 1, "bounded_depth": 0}
+_FLAGS = ("init_after_reset", "raw_init_check", "require_explicit_init")
+
+
 def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> bool:
-    """The manifest's clock, reset and zero inputs are golden input ports, and
-    no reset is also held at 0: a later constraint would override the reset,
-    which then would never be asserted."""
+    """The manifest's ``formal`` fields have the right types, its clock, reset
+    and zero inputs are golden input ports, and no port is in two of those
+    lists: a reset also held at 0 would never be asserted, since the later
+    constraint wins."""
     formal = manifest.get("formal")
     if formal is None:
         return True
     ok = True
-    resets = formal.get("reset_inputs", [])
-    zeros = formal.get("zero_inputs", [])
-    for key in ("clock_inputs", "reset_inputs", "zero_inputs"):
-        for name in formal.get(key, []):
+    listed: dict[str, str] = {}
+    for key in _PORT_LISTS:
+        names = formal.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            print(f"  FAIL {key}: must be a list of port names")
+            ok = False
+            continue
+        for name in names:
+            if name in listed:
+                where = f"twice in {key}" if listed[name] == key else (
+                    f"in both {listed[name]} and {key}"
+                )
+                print(f"  FAIL {name}: listed {where}")
+                ok = False
+            listed.setdefault(name, key)
             if name not in ports or ports[name].direction != "input":
                 print(f"  FAIL {key} {name}: not an input port")
                 ok = False
-    for name in sorted(set(resets) & set(zeros)):
-        print(f"  FAIL {name}: in both reset_inputs and zero_inputs")
-        ok = False
-    cycles = formal.get("reset_cycles", 0)
-    if not isinstance(cycles, int) or cycles < 0:
-        print(f"  FAIL reset_cycles {cycles!r}: must be a whole number")
+    for key, least in _COUNTS.items():
+        value = formal.get(key, least)
+        if type(value) is not int or value < least:
+            print(f"  FAIL {key} {value!r}: must be a whole number, at least {least}")
+            ok = False
+    for key in _FLAGS:
+        if type(formal.get(key, False)) is not bool:
+            print(f"  FAIL {key} {formal[key]!r}: must be true or false")
+            ok = False
+    if not isinstance(formal.get("modules"), list):
+        print("  FAIL modules: must be a list")
         ok = False
     return ok
 
@@ -561,9 +585,9 @@ def yosys_json(script: str, out: Path, yosys: str, what: str) -> str:
 
 def check_name(name: str, what: str) -> str:
     """``name``, refused if it cannot go into a yosys command as one word."""
-    if not name or re.search(r"[\s;#\\]", name):
+    if not name or re.search(r"[\s;#,\\]", name):
         raise ValueError(
-            f"{what} {name!r}: names with spaces, ';', '#' or '\\' are not supported"
+            f"{what} {name!r}: names with spaces, ';', '#', ',' or '\\' are not supported"
         )
     return name
 
@@ -750,8 +774,10 @@ def state_maps(
     return gold_cmds + alias_cmds, gate_cmds + paired_canonical(paired)
 
 
-# Init attribute name while proc runs; see check_init_parity.
+# Init attribute name while proc runs; see check_init_parity.  A source that
+# already uses it is refused: renaming it back would make it a power-up value.
 _INIT_ATTR = "fcapz_init"
+_HIDE_INIT = [f"select -assert-none a:{_INIT_ATTR}", f"attrmap -rename init {_INIT_ATTR}"]
 
 
 def in_module(top: str, cmds: list[str]) -> list[str]:
@@ -775,7 +801,7 @@ def prep_side(
         *read_cmds,
         f"hierarchy -top {top}",
         "proc_clean", "proc_rmdead", "proc_prune", "proc_init",
-        f"attrmap -rename init {_INIT_ATTR}",
+        *_HIDE_INIT,
         "proc",
         "flatten",
         "memory_map",
@@ -904,7 +930,7 @@ def check_init_parity(
                 "proc_rmdead",
                 "proc_prune",
                 "proc_init",
-                f"attrmap -rename init {_INIT_ATTR}",
+                *_HIDE_INIT,
                 "proc",
                 "flatten",
                 # As in the proofs; sim cannot run unmapped memories.

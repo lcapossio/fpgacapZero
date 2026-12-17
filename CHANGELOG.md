@@ -110,9 +110,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   it with a constant.  The result comes from `equiv_status -assert`, not
   log text that a source could print.  A manifest with
   `"init_after_reset": false` also gets a base case from power-up with
-  no reset held.  The runner refuses names containing a backslash, and
-  a reset that is also a zero input.  A manifest whose Layer 0 check
-  fails is not proven.
+  no reset held.  The runner refuses names containing a backslash or a
+  comma, a source attribute named `fcapz_init`, and a reset that is also
+  a zero input.  The manifest's `formal` fields must have the right types,
+  and no port may sit in two of its clock, reset and zero lists.  A
+  manifest whose Layer 0 check fails is not proven.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still
