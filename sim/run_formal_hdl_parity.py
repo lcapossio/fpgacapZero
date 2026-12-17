@@ -22,10 +22,12 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   compared directly, a cheaper check that names the registers that differ.
   The proof's result is taken from ``equiv_status -assert``, not from log
   text a source could print.  Once ``equiv_make`` reroutes readers through
-  the paired nets, a combinational loop fails the proof, and nothing
-  optimises the result: ``opt`` could fold or merge registers using values
-  the induction only assumes equal, which the base case never compares
-  during the reset.  A GHDL or yosys run that exceeds ``--timeout``
+  the paired nets, a combinational loop fails the proof (as does one already
+  on either prepared side), and nothing optimises the result: ``opt`` could
+  fold or merge registers using values the induction only assumes equal,
+  which the base case never compares during the reset.  Every equivalence
+  point is kept through the cleanup, and the proof fails if any is lost.
+  A GHDL or yosys run that exceeds ``--timeout``
   reports its parameter set as TIMEOUT, which fails like any other non-PASS.
   The proofs model every clock as one: each flip-flop updates once per step,
   whichever clock and edge it uses, so a design whose clocks are unrelated,
@@ -1148,12 +1150,21 @@ def prep_design(
             "design -reset",
             "design -copy-from gold -as gold gold",
             "design -copy-from gate -as gate gate",
+            # A loop already on one side is checked here, before pairing can
+            # break it: the base case reads these sides, and SAT finds no
+            # counterexample on steps where a loop has no consistent value.
+            "scc -expect 0",
             f"write_rtlil {prepped.as_posix()}",
             f"write_json {prepped_json.as_posix()}",
         ]
     ) + "\n"
     prepped.unlink(missing_ok=True)
-    yosys_json(script, prepped_json, yosys, "could not prepare the sides")
+    try:
+        yosys_json(script, prepped_json, yosys, "could not prepare the sides")
+    except ValueError as exc:
+        if "SCCs but expected 0" in str(exc):
+            raise ValueError("a side has a combinational loop before pairing") from exc
+        raise
     if not prepped.exists():
         raise ValueError("could not prepare the sides: no RTLIL written")
     modules = json.loads(prepped_json.read_text(encoding="utf-8"))["modules"]
@@ -1170,6 +1181,12 @@ def prep_design(
             for i in range(0, len(patterns), 64)
         ]
     return prepped, unset
+
+
+def equiv_cells(equiv_json: Path) -> int:
+    """How many ``$equiv`` cells ``equiv_make`` created."""
+    module = json.loads(equiv_json.read_text(encoding="utf-8"))["modules"]["equiv"]
+    return sum(cell["type"] == "$equiv" for cell in module["cells"].values())
 
 
 def equiv_points(equiv_json: Path) -> set[tuple[str, int]]:
@@ -1358,6 +1375,8 @@ def prove_config(
         return "FAIL", str(exc)
     points_json = work / "equiv_points.json"
     points_json.unlink(missing_ok=True)
+    kept_txt = work / "equiv_kept.txt"
+    kept_txt.unlink(missing_ok=True)
     script = "\n".join(
         [
             f"read_rtlil {prepped.as_posix()}",
@@ -1369,10 +1388,15 @@ def prove_config(
             # on one net can close a loop with no consistent value, and SAT
             # then finds no counterexample on those steps.
             "scc -expect 0",
+            # A point whose readers all moved to another point or a constant
+            # drives nothing any more, and the cleanup would delete it
+            # unproven.  Keep every point, and count them after the cleanup.
+            "setattr -set keep 1 t:$equiv",
             # No opt here: with readers rerouted, it could fold or merge
             # registers using values assumed equal during the reset, which
             # the base case does not compare.
             "clean -purge",
+            f"tee -q -o {kept_txt.as_posix()} select -count t:$equiv",
             "equiv_struct",
             "equiv_simple",
             f"equiv_induct -undef -seq {induct_depth}",
@@ -1392,6 +1416,15 @@ def prove_config(
         )
     if errors and not (unproven and int(count) and len(errors) == 1 and errors[0] in status):
         return "FAIL", errors[0]
+    made = equiv_cells(points_json) if points_json.exists() else 0
+    kept = re.search(
+        r"(\d+) objects", kept_txt.read_text(encoding="utf-8") if kept_txt.exists() else ""
+    )
+    if not kept or int(kept.group(1)) != made:
+        return "FAIL", (
+            f"the cleanup left {kept.group(1) if kept else '?'} of the {made} "
+            "equivalence point(s) equiv_make made"
+        )
     if code == 0 and not errors and unproven and int(count) == 0:
         cells = re.search(r"Found (\d+) \$equiv cells", status)
         if not cells or not int(cells.group(1)) or not points_json.exists():

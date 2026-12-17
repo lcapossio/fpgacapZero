@@ -117,10 +117,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `modules` entries and their parameter sets must have the right types
   and no unknown fields; a parameter is an integer or a bit string.  No
   port may sit in two of the clock, reset and zero lists.  A manifest
-  whose Layer 0 check fails is not proven.  A combinational loop left by
-  `equiv_make` fails the proof, and the paired netlist is no longer
-  optimised, so no register is folded or merged on values the induction
-  only assumes equal.
+  whose Layer 0 check fails is not proven.  A combinational loop on either
+  prepared side, or one left by `equiv_make`, fails the proof.  The paired
+  netlist is no longer optimised, so no register is folded or merged on
+  values the induction only assumes equal, and every equivalence point
+  `equiv_make` creates is kept until it is proven.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still
