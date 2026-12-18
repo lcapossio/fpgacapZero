@@ -10,3 +10,11 @@ create_clock -period 100 [get_ports clk_10m]
 # warns "Found multiple clock constraints on net 'u_fcapz.jtag_clk'" and uses
 # this one (timing.json reports a 10 MHz constraint).
 create_clock -period 100 [get_nets u_fcapz.jtag_clk]
+
+# nextpnr does not check the clk_10m <-> jtag_clk paths against any
+# constraint: the same effect as the asynchronous clock groups in
+# examples/forgix/forgix.sdc.  That is safe here:
+#   * fcapz_tap_bridge registers its TAP strobes (tdi, capture, shift, update,
+#     sel) a full clk_10m cycle before TCK rises.
+#   * fcapz_ela passes its capture metadata to the JTAG domain through a
+#     toggle handshake.

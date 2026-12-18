@@ -52,18 +52,19 @@ armed (`armed_out`).
 | `uart_rxd` | `IO_SA_A6` | `GPIO12\DBG-UART_TX`: RP2040 GPIO12, UART0 TX | schematic, pico-dirtyJtag |
 | `uart_txd` | `IO_SA_B6` | `GPIO13\DBG-UART_RX`: RP2040 GPIO13, UART0 RX | schematic, pico-dirtyJtag |
 
-Sources: the board schematic, `GateMateA1-EVB` Rev. A, in
-[OLIMEX/GateMateA1-EVB](https://github.com/OLIMEX/GateMateA1-EVB), and the
+Sources: the board schematic, `GateMateA1-EVB` Rev. C
+([`GateMateA1-EVB_Rev_C.pdf`](https://github.com/OLIMEX/GateMateA1-EVB/blob/main/HARDWARE/GateMateA1-EVB-Rev.C/GateMateA1-EVB_Rev_C.pdf)),
+in [OLIMEX/GateMateA1-EVB](https://github.com/OLIMEX/GateMateA1-EVB), and the
 [pico-dirtyJtag README](https://github.com/phdussud/pico-dirtyJtag): its
 default (`BOARD_PICO`) pins put UART0 TX on GPIO12 and RX on GPIO13, and
 JTAG on GPIO16 to GPIO19, as this board wires them.
 
 ## Build
 
-Use [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases)
-2026-12-09 or later, with `yosys`, `nextpnr-himbaechel` and `gmpack` on
-`PATH`. Tested with Yosys 0.71+220, nextpnr `nextpnr-0.11.1-147-g4a262a28`
-and gmpack v1.15 from that release. From the repository root:
+Use [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases),
+with `yosys`, `nextpnr-himbaechel` and `gmpack` on `PATH`. Tested with
+OSS CAD Suite 2026-12-09: Yosys 0.71+220, nextpnr
+`nextpnr-0.11.1-147-g4a262a28` and gmpack v1.15. From the repository root:
 
 ```sh
 python examples/gatemate_evb/build.py
@@ -139,6 +140,17 @@ fcapz --backend serial --serial-port /dev/ttyACM0 capture \
 
 Pass `--probe-file build/gatemate_evb/gatemate_evb.prob` to name the probes
 and check the layout ID against `ADDR_BUILD_ID` before the capture.
+
+Trigger on the button: `--ext-trigger-mode and` with a value match on bit 15
+(`button`) fires when the button is pressed. The capture waits until then.
+
+```sh
+fcapz --backend serial --serial-port /dev/ttyACM0 capture \
+    --pretrigger 8 --posttrigger 247 \
+    --trigger-value 0x8000 --trigger-mask 0x8000 \
+    --ext-trigger-mode and \
+    --sample-clock-hz 10000000 --timeout 30 --format vcd --out button.vcd
+```
 
 ## Hardware tests
 
