@@ -249,9 +249,9 @@ Use the following connections for a bare ELA, EIO, or
 [`fcapz_debug_multi_core`](../rtl/fcapz_debug_multi_core.v). The
 `jtag_*` port names identify the decoded bus. The target samples the
 enables on rising edges of SCK. Clock it from the same net that drives
-`spi_sck`, and leave the adapter's `reg_clk` output open: without `-flatten`,
-yosys puts a second clock buffer in series on a target clocked from `reg_clk`,
-and register accesses can then fail.
+`spi_sck`, and leave the adapter's `reg_clk` output open: in an unflattened
+build, a yosys flow that inserts clock buffers puts a second one in series on
+a target clocked from `reg_clk`, and register accesses can then fail.
 
 | SPI adapter | Target |
 | --- | --- |

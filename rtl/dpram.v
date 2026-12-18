@@ -39,7 +39,7 @@ module dpram #(
                 mem[blk * 1024 + i] = {WIDTH{1'b0}};
     end
 
-    // Port A: write-first read
+    // Port A: read-first (a write returns the old word)
     always @(posedge clk_a) begin
         if (we_a)
             mem[addr_a] <= din_a;
