@@ -108,7 +108,7 @@ describes the idle clocks between scans.
 | `0x0040 + N*20 + 16` | SEQ_STAGE_N_MASK_B | RW | Sequencer stage N comparator B mask. |
 | `0x0090` | RLE_POST_CLKS | RW | `RLE_W` cores only. Post-trigger clock limit for run-length captures: the post-trigger window also ends this many sample clocks after the trigger commit (clock 0), if `POSTTRIG_LEN` entries have not ended it first. `CAPTURE_LEN` then reports the entries stored. 0 = no limit (reset value). `min(32, clog2(DEPTH+1) + RLE_W)` bits wide; taken on arm; ignored while run-length capture is off. |
 | `0x0094` | STREAM_CTRL | RW | `COMPARE_CAPS` bit 23 only. Bit 0 = ring: the segmented capture wraps to segment 0 after the last one instead of ending, writing only segments the host has released. Bit 1 = raw blocks (with bit 0): every stored sample is a trigger, so with `PRETRIG_LEN = 0`, `POSTTRIG_LEN >= 1`, `TRIG_DELAY = 0` and `TRIG_HOLDOFF = 0` the windows hold consecutive stored samples (a delay or holdoff skips samples between windows, unmarked; a one-sample window skips every other sample). Bits 0-1 are taken on arm; the core ignores the ring while run-length capture is on. Bits `[5:4]` select the `STREAM_DATA` field. Resets to 0. See [Continuous capture](../05_ela_core.md#continuous-capture). |
-| `0x0098` | STREAM_RELEASE | RW | `COMPARE_CAPS` bit 23 only. Write `{session[7:0], seq[23:0]}` to release every window before `seq`; reads back the last write. Taken only while the ring runs, for the current session, and for `seq` from the released count up to the completed count; otherwise refused (`STREAM_STATUS[4]`). A write while `STREAM_STATUS[0]` is set is dropped. |
+| `0x0098` | STREAM_RELEASE | RW | `COMPARE_CAPS` bit 23 only. Write `{session[7:0], seq[23:0]}` to release every window before `seq`; reads back the last write, also after a reset of `jtag_rst` alone (0 after a reset of both clock domains). Taken only while the ring runs, for the current session, and for `seq` from the released count up to the completed count; otherwise refused (`STREAM_STATUS[4]`). A write while `STREAM_STATUS[0]` is set is dropped. |
 | `0x009C` | STREAM_DATA | RO | `COMPARE_CAPS` bit 23 only. Field `STREAM_CTRL[5:4]`: 0 = `{session[7:0], completed[23:0]}`, the windows completed since the arm (modulo 2^24); 1 = `[23:0]` the windows released; 2 = what waiting for a free segment has lost since the arm: stored samples in raw mode, sample clocks otherwise, saturating at 2^32 - 1; 3 = 0. Window `n` is in segment `n mod NUM_SEGMENTS`. A window counted here is complete in the buffer, and its `SEG_START` is published with it. |
 | `0x00A0` | CHAN_SEL | RW | `NUM_CHANNELS > 1` only. `[7:0]` = probe channel to capture, taken on arm; a channel at or past `NUM_CHANNELS` captures channel 0. On a core with `PROBE_MUX_W > 0`, `PROBE_SEL` selects the slice instead. Reads 0 and ignores writes on single-channel cores. |
 | `0x00A4` | NUM_CHAN | RO | `NUM_CHANNELS` parameter (1 on single-channel cores). |
@@ -227,15 +227,26 @@ decimation, storage qualifier mode) from their reset values, so it captures
 without storage qualification. Write `ARM` or `RESET` after such a reset to
 get one consistent set.
 
-Neither clock domain's reset replays a command or touches the settings the
-other domain holds.  A `sample_rst` drops an `ARM` or `RESET` still
-crossing to the sample side; one that only reaches it after the reset runs
-with the settings its write took.  It also starts the buffer over, so `DONE`
-and `CAPTURE_LEN` read 0 until the next capture completes.  A `jtag_rst`
-alone drops no command: one still crossing runs with the settings its write
-took.  `DONE` and `CAPTURE_LEN` read 0 until the next state reaches JTAG;
-the buffer still holds the last capture, so that state can show its `DONE`
-and `CAPTURE_LEN` again, with its samples.  `STATUS[4]` clears either way.
+A reset of one or both clock domains replays no command.  `STATUS[4]` clears
+after each once the sample clock runs.  What it does to an `ARM`, a `RESET`
+or a stream release still crossing to the sample side, and to `DONE`:
+
+- **Both resets together** (what the supplied wrappers produce: `jtag_rst`
+  asserts with `sample_rst` and releases after it) drop it, however short
+  the reset and even if no sample clock edge falls in it.  `DONE` and
+  `CAPTURE_LEN` read 0 until the next capture completes; the state of a
+  capture that finished before the reset is dropped with it.
+- **`sample_rst` alone** drops one that has entered the sample side's
+  synchronizer.  One that only reaches it after the reset is taken: an
+  `ARM` or `RESET` runs with the settings its write took, and a release is
+  refused (`STREAM_STATUS[4]`), since the reset ended its session.  The
+  buffer starts over: `DONE` and `CAPTURE_LEN` read 0 once that state has
+  reached JTAG, which needs both clocks running.
+- **`jtag_rst` alone** drops nothing: a command still crossing runs with the
+  settings its write took, and a release with its session and sequence
+  number.  `DONE` and `CAPTURE_LEN` read 0 until the next state reaches
+  JTAG; the buffer still holds the last capture, so that state can show
+  its `DONE` and `CAPTURE_LEN` again, with its samples.
 
 Before the first reset, where the flow keeps initial values, every register
 starts at 0, not at its reset value, except those a parameter sets

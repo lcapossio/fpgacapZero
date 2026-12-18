@@ -148,6 +148,7 @@ module fcapz_ela_tiny #(
     reg [SAMPLE_W-1:0] trig_value_hold;
     reg [SAMPLE_W-1:0] trig_mask_hold;
     reg                startup_arm_hold;
+    reg                hold_valid;       // *_hold come from a CTRL write
 
     wire ctrl_cmd_write = jtag_wr_en && !jtag_rst && (jtag_addr == ADDR_CTRL) &&
                           (jtag_wdata[0] || jtag_wdata[1]);
@@ -157,6 +158,8 @@ module fcapz_ela_tiny #(
     // a reset of either domain neither makes nor replays an event in the
     // other, and *_hold resets only while both resets are asserted, so a
     // command crossing through a reset of one domain reads its own settings.
+    // hold_rst also clears the valid bits of what is still crossing
+    // (hold_valid, rb_valid_sample), which is then ignored on arrival.
     // The AND can glitch on unrelated resets; see fcapz_ela.
     wire hold_rst = jtag_rst & sample_rst;
 
@@ -195,6 +198,7 @@ module fcapz_ela_tiny #(
     // fcapz_ela: the snapshot has not been taken yet.
     always @(posedge jtag_clk or posedge hold_rst) begin
         if (hold_rst) begin
+            hold_valid        <= 1'b0;
             pretrig_len_hold  <= {LEN_W{1'b0}};
             posttrig_len_hold <= {LEN_W{1'b0}};
             trig_mode_hold    <= 2'b00;
@@ -202,6 +206,7 @@ module fcapz_ela_tiny #(
             trig_mask_hold    <= {SAMPLE_W{1'b0}};
             startup_arm_hold  <= (STARTUP_ARM != 0);
         end else if (ctrl_cmd_write) begin
+            hold_valid        <= 1'b1;
             pretrig_len_hold  <= jtag_pretrig_len;
             posttrig_len_hold <= jtag_posttrig_len;
             trig_mode_hold    <= jtag_trig_mode;
@@ -219,15 +224,18 @@ module fcapz_ela_tiny #(
     reg startup_arm_pending;
 
     // A command inside its synchronizer when sample_rst is released is
-    // dropped, as in fcapz_ela: the first three sample clocks after it.
+    // dropped, as in fcapz_ela: the first three sample clocks after it.  So
+    // is one that arrives later with its settings gone (cfg_staged clear):
+    // it was sent before a reset of both domains.
     reg [2:0] sample_rst_guard;
+    reg       cfg_staged;  // the last command brought settings (see below)
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst)
             sample_rst_guard <= 3'b111;
         else
             sample_rst_guard <= {sample_rst_guard[1:0], 1'b0};
     end
-    wire cmd_drop = sample_rst_guard[2];
+    wire cmd_drop = sample_rst_guard[2] | !cfg_staged;
 
     wire arm_pulse         = (arm_toggle_sync3 ^ arm_toggle_sync4) & !cmd_drop;
     wire startup_arm_pulse = startup_arm_pending;
@@ -299,14 +307,13 @@ module fcapz_ela_tiny #(
     // *_stage when a command crosses, and sample_rst clears *_stage.  Under
     // the STATUS[4] rule *_stage equals *_hold wherever it is read, except
     // after a reset of sample_rst alone, when a startup arm reads the reset
-    // values instead of the last snapshot.  cfg_staged stands for that one
-    // case.
+    // values instead of the last snapshot.  cfg_staged stands for that case,
+    // and is fcapz_ela's stage_valid.
     wire cfg_stage_en = (arm_toggle_sync2 ^ arm_toggle_sync3) |
                         (reset_toggle_sync2 ^ reset_toggle_sync3);
-    reg  cfg_staged;
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst)        cfg_staged <= 1'b0;
-        else if (cfg_stage_en) cfg_staged <= 1'b1;
+        else if (cfg_stage_en) cfg_staged <= hold_valid;
     end
     wire [LEN_W-1:0] arm_pretrig_len  = cfg_staged ? pretrig_len_hold  : {LEN_W{1'b0}};
     wire [LEN_W-1:0] arm_posttrig_len = cfg_staged ? posttrig_len_hold : {LEN_W{1'b0}};
@@ -508,13 +515,16 @@ module fcapz_ela_tiny #(
     // held until the acknowledgement returns, and a new done while one is in
     // flight waits for it.  A sample-side reset sends one of the reset state,
     // and a snapshot that arrives while jtag_rst is asserted is copied after
-    // it; nothing is sent while a startup arm is pending.
+    // it; nothing is sent while a startup arm is pending, or during and right
+    // after sample_rst.  A reset of both domains drops the one in flight
+    // (rb_valid_sample, see fcapz_ela): it is acknowledged, not copied.
     reg                 rb_done_d;
     reg                 rb_meta_pending;
     reg                 rb_meta_toggle_sample;
     (* ASYNC_REG = "TRUE" *) reg rb_meta_ack_sync1, rb_meta_ack_sync2;
     reg                 rb_done_sample;
     reg [1:0]           rb_gen_sample;
+    reg                 rb_valid_sample;
     reg [LEN_W-1:0]     rb_capture_len_sample;
     reg [PTR_W-1:0]     rb_start_ptr_sample;
 
@@ -527,6 +537,7 @@ module fcapz_ela_tiny #(
     wire rb_meta_busy  = rb_meta_toggle_sample ^ rb_meta_ack_sync2;
     wire rb_meta_event = done && !rb_done_d;
     wire rb_meta_send  = !rb_meta_busy && !startup_arm_pending &&
+                         !sample_rst_guard[2] &&
                          (rb_meta_pending || rb_meta_event);
 
     always @(posedge sample_clk) begin
@@ -559,11 +570,17 @@ module fcapz_ela_tiny #(
         end
     end
 
-    wire rb_meta_copy = (rb_meta_toggle_sync2 != rb_meta_ack_toggle_jtag) && !jtag_rst;
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)          rb_valid_sample <= 1'b0;
+        else if (rb_meta_send) rb_valid_sample <= 1'b1;
+    end
+
+    wire rb_meta_take = (rb_meta_toggle_sync2 != rb_meta_ack_toggle_jtag) && !jtag_rst;
+    wire rb_meta_copy = rb_meta_take && rb_valid_sample;
     always @(posedge jtag_clk) begin
         rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
         rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-        if (rb_meta_copy)
+        if (rb_meta_take)
             rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
     end
 
@@ -676,6 +693,7 @@ module fcapz_ela_tiny #(
         jtag_trig_mode    = 2'b00;
         jtag_trig_value   = {SAMPLE_W{1'b0}};
         jtag_trig_mask    = {SAMPLE_W{1'b0}};
+        hold_valid        = 1'b0;
         pretrig_len_hold  = {LEN_W{1'b0}};
         posttrig_len_hold = {LEN_W{1'b0}};
         trig_mode_hold    = 2'b00;
@@ -713,6 +731,7 @@ module fcapz_ela_tiny #(
         rb_done_d             = 1'b0;
         rb_done_sample        = 1'b0;
         rb_gen_sample         = 2'b00;
+        rb_valid_sample       = 1'b0;
         rb_capture_len_sample = {LEN_W{1'b0}};
         rb_start_ptr_sample   = {PTR_W{1'b0}};
         rb_meta_toggle_sync1    = 1'b0;

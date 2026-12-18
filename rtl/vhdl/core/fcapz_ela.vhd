@@ -399,6 +399,7 @@ architecture rtl of fcapz_ela is
 
     -- Settings snapshot on ARM / RESET (*_hold, jtag_clk) and its sample_clk
     -- copy (*_stage), as in rtl/fcapz_ela.v.
+    signal hold_valid, stage_valid : std_logic := '0';
     signal pretrig_len_hold      : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal pretrig_len_stage      : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal posttrig_len_hold     : unsigned(LEN_W - 1 downto 0) := (others => '0');
@@ -476,6 +477,8 @@ architecture rtl of fcapz_ela is
     -- dropped (see rtl/fcapz_ela.v).
     signal sample_rst_guard  : std_logic_vector(2 downto 0) := "000";
     signal cmd_drop          : std_logic;
+    signal cmd_taken         : std_logic;
+    signal cmd_dropped_q     : std_logic := '0';
     signal rel_strobe        : std_logic;
     -- sync1 -> sync2 synchronize the toggles.  A toggle reaching sync2 stages
     -- the settings (cfg_stage_en); sync3 xor sync4 then pulses with them in
@@ -671,6 +674,7 @@ architecture rtl of fcapz_ela is
     -- {arm, reset} toggles the sample domain had processed when the snapshot
     -- was taken; see p_rb_meta_jtag.
     signal rb_gen_sample          : std_logic_vector(1 downto 0) := "00";
+    signal rb_valid_sample        : std_logic := '0';
     signal rb_capture_len_jtag    : unsigned(PTR_W downto 0) := (others => '0');
     signal rb_start_ptr_jtag      : natural range 0 to DEPTH - 1 := 0;
     signal rb_seg_start_ptr_jtag  : seg_ptr_t := (others => 0);
@@ -684,6 +688,7 @@ architecture rtl of fcapz_ela is
     signal rb_meta_event_sample   : std_logic := '0';
     signal rb_meta_send           : std_logic := '0';
     signal rb_meta_copy           : std_logic := '0';
+    signal rb_meta_take           : std_logic := '0';
 
     -- Continuous capture: segment ring (see rtl/fcapz_ela.v).  stream_w
     -- counts completed segments and stream_r the segments the host has
@@ -713,6 +718,7 @@ architecture rtl of fcapz_ela is
     -- Release mailbox, jtag_clk -> sample_clk; the payload is held until
     -- the acknowledgement is back.
     signal jtag_rel_payload       : std_logic_vector(31 downto 0) := (others => '0');
+    signal jtag_rel_valid         : std_logic := '0';
     signal jtag_rel_req           : std_logic := '0';
     signal rel_write              : std_logic := '0';
     signal jtag_rel_ack_sync1     : std_logic := '0';
@@ -943,6 +949,7 @@ begin
     rb_meta_event_sample <= '1' when (done = '1' and rb_done_d = '0') or
                                      (NUM_SEGMENTS > 1 and seg_count /= rb_seg_count_d) or
                                      (NUM_SEGMENTS > 1 and done = '0' and rb_done_d = '1') or
+                                     (NUM_SEGMENTS > 1 and cmd_dropped_q = '1') or
                                      stream_event_sample = '1' else '0';
     -- The ring publishes its counters with the segment descriptors, so a
     -- window the host sees counted always has its descriptor in place.
@@ -1408,7 +1415,11 @@ begin
             sample_rst_guard <= sample_rst_guard(1 downto 0) & '0';
         end if;
     end process;
-    cmd_drop <= sample_rst_guard(2);
+    -- Dropped too: a command whose settings a reset of both domains cleared
+    -- before it got here (stage_valid clear; see rtl/fcapz_ela.v).
+    cmd_drop <= sample_rst_guard(2) or not stage_valid;
+    cmd_taken <= (arm_toggle_sync3 xor arm_toggle_sync4) or
+                 (reset_toggle_sync3 xor reset_toggle_sync4);
     arm_sync_pulse <= (arm_toggle_sync3 xor arm_toggle_sync4) and not cmd_drop;
 
     -- ARM / RESET in flight: set from the CTRL write until the sample side
@@ -1925,8 +1936,11 @@ begin
 
     -- Hold the multi-bit snapshot stable until jtag_clk has copied it.
     -- Nothing is sent while a startup arm is pending: a reset that re-arms
-    -- publishes the armed state, not the idle one between.
+    -- publishes the armed state, not the idle one between.  Nor is anything
+    -- sent during sample_rst or right after it, so no snapshot is taken as
+    -- rb_valid_sample leaves its reset.
     rb_meta_send <= '1' when rb_meta_sample_busy = '0' and startup_arm_pending = '0' and
+                             sample_rst_guard(2) = '0' and
                              (rb_meta_pending_sample = '1' or rb_meta_event_sample = '1')
                     else '0';
 
@@ -1950,10 +1964,14 @@ begin
             rb_done_d <= '0';
             rb_seg_count_d <= 0;
             stream_flags_d <= (others => '0');
+            cmd_dropped_q <= '0';
         elsif rising_edge(sample_clk) then
             rb_done_d <= done;
             rb_seg_count_d <= seg_count;
             stream_flags_d <= stream_flags;
+            -- A dropped command changes no state, but a snapshot has to carry
+            -- its toggle level (rb_gen_sample) for STREAM_STATUS[6] to set.
+            cmd_dropped_q <= bool_to_sl(NUM_SEGMENTS > 1) and cmd_taken and cmd_drop;
             if rb_meta_send = '1' then
                 rb_meta_pending_sample <= '0';
             elsif rb_meta_event_sample = '1' then
@@ -1993,16 +2011,33 @@ begin
 
     rb_window_len_jtag <= rb_seg_len_jtag(jtag_seg_sel) when HAS_RLE_SEG_LEN else rb_capture_len_jtag;
 
-    -- A snapshot is copied while its toggle differs from the acknowledgement,
-    -- so one that arrives while jtag_rst is asserted is copied after it.
-    rb_meta_copy <= '1' when rb_meta_toggle_sync2 /= rb_meta_ack_toggle_jtag and jtag_rst = '0'
+    -- A reset of both domains drops the snapshot it finds in flight: it
+    -- describes a capture from before the reset.  jtag_clk copies nothing
+    -- while jtag_rst is asserted, so clearing the bit then is safe.
+    p_rb_valid : process(sample_clk, hold_rst)
+    begin
+        if hold_rst = '1' then
+            rb_valid_sample <= '0';
+        elsif rising_edge(sample_clk) then
+            if rb_meta_send = '1' then
+                rb_valid_sample <= '1';
+            end if;
+        end if;
+    end process;
+
+    -- A snapshot is taken while its toggle differs from the acknowledgement,
+    -- so one that arrives while jtag_rst is asserted is copied after it.  One
+    -- that is no longer valid is acknowledged without being copied: the
+    -- reset has left rb_*_jtag at 0.
+    rb_meta_take <= '1' when rb_meta_toggle_sync2 /= rb_meta_ack_toggle_jtag and jtag_rst = '0'
                     else '0';
+    rb_meta_copy <= rb_meta_take and rb_valid_sample;
     p_rb_meta_ack : process(jtag_clk)
     begin
         if rising_edge(jtag_clk) then
             rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
             rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-            if rb_meta_copy = '1' then
+            if rb_meta_take = '1' then
                 rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
             end if;
         end if;
@@ -2024,7 +2059,7 @@ begin
             rb_stream_gap_jtag <= (others => '0');
             rb_stream_cur_jtag <= '0';
         elsif rising_edge(jtag_clk) then
-            -- Every snapshot is copied and acknowledged; a dropped ack would
+            -- Every snapshot is acknowledged (rb_meta_take); a dropped ack would
             -- leave the sample side busy and stop all later snapshots.
             if rb_meta_copy = '1' then
                 rb_capture_len_jtag <= rb_capture_len_sample;
@@ -2083,29 +2118,28 @@ begin
             rel_req_sync3 <= rel_req_sync2;
         end if;
     end process;
-    rel_strobe <= (rel_req_sync2 xor rel_req_sync3) and not sample_rst_guard(1);
+    rel_strobe <= (rel_req_sync2 xor rel_req_sync3) and not sample_rst_guard(1)
+                  and jtag_rel_valid;
 
     p_stream_jtag : process(jtag_clk, jtag_rst)
     begin
         if jtag_rst = '1' then
             jtag_stream_ctrl <= (others => '0');
-            jtag_rel_payload <= (others => '0');
         elsif rising_edge(jtag_clk) then
             if NUM_SEGMENTS > 1 and jtag_wr_en = '1' and
                to_integer(unsigned(jtag_addr)) = ADDR_STREAM_CTRL then
                 jtag_stream_ctrl <= jtag_wdata(5 downto 0);
             end if;
-            -- A release written while the previous one is in flight is
-            -- dropped: the host waits for STREAM_STATUS[0] to clear.
-            if rel_write = '1' then
-                jtag_rel_payload <= jtag_wdata;
-            end if;
         end if;
     end process;
+    -- Like *_hold, the payload outlives a reset of jtag_rst alone: a release
+    -- still crossing reads the session and sequence number it was sent with.
     p_stream_cfg_hold : process(jtag_clk, hold_rst)
     begin
         if hold_rst = '1' then
             stream_cfg_hold <= "00";
+            jtag_rel_payload <= (others => '0');
+            jtag_rel_valid <= '0';
         elsif rising_edge(jtag_clk) then
             if cfg_snapshot = '1' then
                 if NUM_SEGMENTS > 1 then
@@ -2113,6 +2147,10 @@ begin
                 else
                     stream_cfg_hold <= "00";
                 end if;
+            end if;
+            if rel_write = '1' then
+                jtag_rel_payload <= jtag_wdata;
+                jtag_rel_valid <= '1';
             end if;
         end if;
     end process;
@@ -2187,6 +2225,7 @@ begin
     p_config_hold : process(jtag_clk, hold_rst)
     begin
         if hold_rst = '1' then
+            hold_valid <= '0';
             pretrig_len_hold <= (others => '0');
             posttrig_len_hold <= (others => '0');
             trig_mode_hold <= (others => '0');
@@ -2211,6 +2250,7 @@ begin
             seq_mask_b_hold <= (others => (others => '0'));
         elsif rising_edge(jtag_clk) then
             if cfg_snapshot = '1' then
+                hold_valid <= '1';
                 pretrig_len_hold <= cfg_len(jtag_pretrig_len);
                 posttrig_len_hold <= cfg_len(jtag_posttrig_len);
                 trig_mode_hold <= jtag_trig_mode(1 downto 0);
@@ -2269,6 +2309,7 @@ begin
     p_config_stage : process(sample_clk, sample_rst)
     begin
         if sample_rst = '1' then
+            stage_valid <= '0';
             pretrig_len_stage <= (others => '0');
             posttrig_len_stage <= (others => '0');
             trig_mode_stage <= (others => '0');
@@ -2284,6 +2325,7 @@ begin
             sq_mode_stage <= (others => '0');
         elsif rising_edge(sample_clk) then
             if cfg_stage_en = '1' then
+                stage_valid <= hold_valid;
                 pretrig_len_stage <= pretrig_len_hold;
                 posttrig_len_stage <= posttrig_len_hold;
                 trig_mode_stage <= trig_mode_hold;

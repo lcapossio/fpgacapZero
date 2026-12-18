@@ -462,7 +462,11 @@ module fcapz_ela #(
     //
     // *_hold, the settings a command takes, resets only while both resets
     // are asserted, so a command crossing through a reset of one domain still
-    // reads the settings its CTRL write took.
+    // reads the settings its CTRL write took.  What a reset of both domains
+    // clears on the JTAG side while it is still crossing carries a valid bit
+    // that hold_rst clears with it (hold_valid, jtag_rel_valid,
+    // rb_valid_sample): the toggle still arrives, and the side that takes it
+    // ignores it.
     // hold_rst ANDs two asynchronous resets: if they overlap only briefly
     // (one released as the other is asserted) the AND can glitch.  The
     // supplied wrappers derive jtag_rst from sample_rst through reset_sync:
@@ -470,6 +474,7 @@ module fcapz_ela #(
     // sample_rst cleanly.  A custom wrapper with unrelated resets should
     // do the same.
     wire hold_rst = jtag_rst & sample_rst;
+    reg  hold_valid, stage_valid;  // *_hold / *_stage come from a CTRL write
 
     // Settings snapshot on ARM / RESET (*_hold, jtag_clk) and its sample_clk
     // copy (*_stage), narrowed to the bits used on the sample side.  The
@@ -641,6 +646,7 @@ module fcapz_ela #(
     // {arm, reset} toggles the sample domain had processed when the snapshot
     // was taken; see the jtag-side copy.
     reg [1:0]          rb_gen_sample;
+    reg                rb_valid_sample;  // sent since the last full reset
     reg [LEN_W-1:0]    rb_capture_len_jtag;
     reg [PTR_W-1:0]    rb_start_ptr_jtag;
     reg [PTR_W-1:0]    rb_seg_start_ptr_jtag [0:NUM_SEGMENTS-1];
@@ -672,6 +678,7 @@ module fcapz_ela #(
     // Release mailbox, jtag_clk -> sample_clk: the payload is held until the
     // sample side has taken it and its acknowledgement is back.
     reg [31:0] jtag_rel_payload;
+    reg        jtag_rel_valid;  // written since the last full reset
     reg        jtag_rel_req, jtag_rel_ack_sync1, jtag_rel_ack_sync2;
     reg        rel_req_sync1, rel_req_sync2, rel_req_sync3;
     reg        stream_rel_err;               // a release was refused since arm
@@ -699,6 +706,7 @@ module fcapz_ela #(
     // differs from its value a clock earlier (no 88-bit copy to compare).
     reg        stream_ev_q;
     reg [3:0]  stream_flags_d;
+    reg        cmd_dropped_q;
 
     // ---- Sample buffer (dual-port RAM) -------------------------------------
     localparam TS_DATA_W = (TIMESTAMP_W > 0) ? TIMESTAMP_W : 1;
@@ -836,8 +844,11 @@ module fcapz_ela #(
     // sample_rst is released was sent before or during the reset, and the
     // settings it was staged with may have been cleared: it is dropped.  A
     // toggle reaches its pulse at most three sample clocks after entering
-    // sync1, so the guard covers the first three clocks after the reset.  The
-    // acknowledgements follow the toggles regardless, so STATUS[4] clears.
+    // sync1, so the guard covers the first three clocks after the reset.  A
+    // toggle can also enter sync1 after that: if it brings no settings
+    // (stage_valid clear), a reset of both domains cleared them on the way,
+    // and the command is dropped too.  The acknowledgements follow the
+    // toggles regardless, so STATUS[4] clears.
     reg [2:0] sample_rst_guard;
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst)
@@ -845,9 +856,11 @@ module fcapz_ela #(
         else
             sample_rst_guard <= {sample_rst_guard[1:0], 1'b0};
     end
-    wire cmd_drop = sample_rst_guard[2];
+    wire cmd_drop = sample_rst_guard[2] | !stage_valid;
 
     // ---- Trigger logic (combinational) -------------------------------------
+    wire cmd_taken   = (arm_toggle_sync3 ^ arm_toggle_sync4) |
+                       (reset_toggle_sync3 ^ reset_toggle_sync4);
     wire arm_pulse   = (arm_toggle_sync3 ^ arm_toggle_sync4) & !cmd_drop;
     wire startup_arm_pulse = startup_arm_pending;
     wire any_arm_pulse = arm_pulse | startup_arm_pulse;
@@ -1316,13 +1329,17 @@ module fcapz_ela #(
     wire rb_meta_event_sample = (done && !rb_done_d) ||
                                 (HAS_SEGMENTS && (seg_count != rb_seg_count_d)) ||
                                 (HAS_SEGMENTS && !done && rb_done_d) ||
+                                (HAS_SEGMENTS && cmd_dropped_q) ||
                                 stream_event_sample;
     // Hold the multi-bit snapshot stable until jtag_clk has copied it.
     // Fast segment updates can otherwise overwrite the source while the
     // toggle synchronizer is still in flight.  Nothing is sent while a
     // startup arm is pending: a reset that re-arms (STARTUP_ARM, CTRL=3)
-    // publishes the armed state, not the idle one between.
+    // publishes the armed state, not the idle one between.  Nor is anything
+    // sent during sample_rst or right after it, so no snapshot is taken as
+    // rb_valid_sample leaves its reset.
     wire rb_meta_send = !rb_meta_sample_busy && !startup_arm_pending &&
+                        !sample_rst_guard[2] &&
                         (rb_meta_pending_sample || rb_meta_event_sample);
 
     always @(posedge sample_clk) begin
@@ -1348,10 +1365,14 @@ module fcapz_ela #(
             rb_done_d <= 1'b0;
             rb_seg_count_d <= {SEG_IDX_W{1'b0}};
             stream_flags_d   <= 4'd0;
+            cmd_dropped_q    <= 1'b0;
         end else begin
             rb_done_d <= done;
             rb_seg_count_d <= seg_count;
             stream_flags_d   <= stream_flags;
+            // A dropped command changes no state, but a snapshot has to carry
+            // its toggle level (rb_gen_sample) for STREAM_STATUS[6] to set.
+            cmd_dropped_q    <= HAS_SEGMENTS && cmd_taken && cmd_drop;
         end
     end
 
@@ -1379,13 +1400,26 @@ module fcapz_ela #(
         end
     end
 
-    // A snapshot is copied while its toggle differs from the acknowledgement,
-    // so one that arrives while jtag_rst is asserted is copied after it.
-    wire rb_meta_copy = (rb_meta_toggle_sync2 != rb_meta_ack_toggle_jtag) && !jtag_rst;
+    // A reset of both domains drops the snapshot it finds in flight: it
+    // describes a capture from before the reset.  jtag_clk copies nothing
+    // while jtag_rst is asserted, so clearing the bit then is safe.
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)
+            rb_valid_sample <= 1'b0;
+        else if (rb_meta_send)
+            rb_valid_sample <= 1'b1;
+    end
+
+    // A snapshot is taken while its toggle differs from the acknowledgement,
+    // so one that arrives while jtag_rst is asserted is copied after it.  One
+    // that is no longer valid is acknowledged without being copied: the
+    // reset has left rb_*_jtag at 0.
+    wire rb_meta_take = (rb_meta_toggle_sync2 != rb_meta_ack_toggle_jtag) && !jtag_rst;
+    wire rb_meta_copy = rb_meta_take && rb_valid_sample;
     always @(posedge jtag_clk) begin
         rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
         rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-        if (rb_meta_copy)
+        if (rb_meta_take)
             rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
     end
 
@@ -1406,7 +1440,7 @@ module fcapz_ela #(
                 rb_seg_len_jtag[rb_jtag_i]       <= {LEN_W{1'b0}};
             end
         end else begin
-            // Every snapshot is copied and acknowledged; a dropped ack would
+            // Every snapshot is acknowledged (rb_meta_take); a dropped ack would
             // leave the sample side busy and stop all later snapshots.
             if (rb_meta_copy) begin
                 rb_capture_len_jtag <= rb_capture_len_sample;
@@ -1512,6 +1546,7 @@ module fcapz_ela #(
     integer hi;
     always @(posedge jtag_clk or posedge hold_rst) begin
         if (hold_rst) begin
+            hold_valid        <= 1'b0;
             pretrig_len_hold  <= 0;
             posttrig_len_hold <= 0;
             trig_mode_hold    <= 0;
@@ -1537,6 +1572,7 @@ module fcapz_ela #(
                 seq_mask_b_hold[hi]  <= {SAMPLE_W{1'b0}};
             end
         end else if (cfg_snapshot) begin
+            hold_valid        <= 1'b1;
             pretrig_len_hold  <= jtag_pretrig_len[LEN_W-1:0];
             posttrig_len_hold <= jtag_posttrig_len[LEN_W-1:0];
             trig_mode_hold    <= jtag_trig_mode[1:0];
@@ -1587,6 +1623,7 @@ module fcapz_ela #(
     // its way reads the settings its CTRL write took.
     always @(posedge sample_clk or posedge sample_rst) begin : cdc_cfg
         if (sample_rst) begin
+            stage_valid        <= 1'b0;
             pretrig_len_stage  <= 0;
             posttrig_len_stage <= 0;
             trig_mode_stage    <= 0;
@@ -1601,6 +1638,7 @@ module fcapz_ela #(
             rle_post_clks_stage <= 0;
             sq_mode_stage     <= 0;
         end else if (cfg_stage_en) begin
+            stage_valid <= hold_valid;
             pretrig_len_stage <= pretrig_len_hold;
             posttrig_len_stage <= posttrig_len_hold;
             trig_mode_stage <= trig_mode_hold;
@@ -1633,20 +1671,27 @@ module fcapz_ela #(
     always @(posedge jtag_clk or posedge jtag_rst) begin
         if (jtag_rst) begin
             jtag_stream_ctrl   <= 6'h0;
-            jtag_rel_payload   <= 32'h0;
         end else begin
             if (HAS_SEGMENTS && jtag_wr_en && jtag_addr == ADDR_STREAM_CTRL)
                 jtag_stream_ctrl <= jtag_wdata[5:0];
-            if (rel_take)
-                jtag_rel_payload <= jtag_wdata;
         end
     end
 
+    // Like *_hold, the payload outlives a reset of jtag_rst alone: a release
+    // still crossing reads the session and sequence number it was sent with.
     always @(posedge jtag_clk or posedge hold_rst) begin
-        if (hold_rst)
-            stream_cfg_hold <= 2'b00;
-        else if (cfg_snapshot)
-            stream_cfg_hold <= HAS_SEGMENTS ? jtag_stream_ctrl[1:0] : 2'b00;
+        if (hold_rst) begin
+            stream_cfg_hold  <= 2'b00;
+            jtag_rel_payload <= 32'h0;
+            jtag_rel_valid   <= 1'b0;
+        end else begin
+            if (cfg_snapshot)
+                stream_cfg_hold <= HAS_SEGMENTS ? jtag_stream_ctrl[1:0] : 2'b00;
+            if (rel_take) begin
+                jtag_rel_payload <= jtag_wdata;
+                jtag_rel_valid   <= 1'b1;
+            end
+        end
     end
 
     // A release names the session it belongs to and the sequence number of
@@ -1659,8 +1704,10 @@ module fcapz_ela #(
     // sync3, which follows the request level, so the two sides agree again
     // within three clocks of any reset or power-up value.  A release inside
     // the synchronizer when sample_rst is released is dropped, as a command
-    // is (sample_rst_guard).
-    wire        rel_strobe   = (rel_req_sync2 ^ rel_req_sync3) & !sample_rst_guard[1];
+    // is (sample_rst_guard), and so is one whose payload a reset of both
+    // domains cleared before it got here (jtag_rel_valid).
+    wire        rel_strobe   = (rel_req_sync2 ^ rel_req_sync3) & !sample_rst_guard[1] &
+                               jtag_rel_valid;
     always @(posedge sample_clk) begin
         rel_req_sync1 <= jtag_rel_req;
         rel_req_sync2 <= rel_req_sync1;
@@ -2683,9 +2730,11 @@ module fcapz_ela #(
         rb_seg_count_d = {SEG_IDX_W{1'b0}};
         rb_done_sample = 1'b0;
         rb_gen_sample = 2'b00;
+        rb_valid_sample = 1'b0;
         rb_capture_len_sample = {LEN_W{1'b0}};
         rb_start_ptr_sample = {PTR_W{1'b0}};
         stream_flags_d   = 4'd0;
+        cmd_dropped_q    = 1'b0;
         rb_stream_w_sample       = 24'd0;
         rb_stream_r_sample       = 24'd0;
         rb_stream_session_sample = 8'd0;
@@ -2720,6 +2769,8 @@ module fcapz_ela #(
         reset_toggle_sync5 = 1'b0;
         arm_ack_sync1   = 1'b0; arm_ack_sync2   = 1'b0;
         reset_ack_sync1 = 1'b0; reset_ack_sync2 = 1'b0;
+        hold_valid        = 1'b0;
+        stage_valid       = 1'b0;
         pretrig_len_hold  = 0;
         posttrig_len_hold = 0;
         trig_mode_hold    = 0;
@@ -2763,6 +2814,7 @@ module fcapz_ela #(
         jtag_stream_ctrl   = 6'h0;
         stream_cfg_hold    = 2'b00;
         jtag_rel_payload   = 32'h0;
+        jtag_rel_valid     = 1'b0;
         rel_req_sync1  = 1'b0;
         rel_req_sync2  = 1'b0;
         rel_req_sync3  = 1'b0;

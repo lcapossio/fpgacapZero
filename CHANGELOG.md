@@ -80,7 +80,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   flow keeps initial values, `fcapz_ela` and `fcapz_ela_tiny` start every
   register at 0 except those set from parameters, in Verilog and VHDL
   alike: what iCE40 and Xilinx flops power up to.  The trigger masks start
-  at 0 instead of all ones and `TRIG_MODE` at 0, so on a VHDL build that
+  at 0 instead of all ones and `TRIG_MODE` at 0, so on a VHDL core that
   is never reset (it started at the reset values) a manual ARM before any
   configuration now fires on the first sample.  Verilog simulation no
   longer shows X there.  Configure or reset the core before the first ARM.
@@ -91,9 +91,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The ARM / RESET and stream-release toggles and their synchronizers no
   longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
   replay an ARM or release the other side had sent nor make one from reset
-  skew.  A `sample_rst` drops a command still crossing; a `jtag_rst` alone
-  lets it run with the settings its write took.  `DONE` / `CAPTURE_LEN` no
-  longer report the capture from before a sample reset.  The first arm
+  skew.  A reset of both drops a command, a stream release or a finished
+  capture's `DONE` still crossing, even when no clock edge falls in it; a
+  `jtag_rst` alone lets a command or release run as it was written.
+  `DONE` / `CAPTURE_LEN` no longer report the capture from before a sample
+  reset.  `STREAM_STATUS` bit 6 sets again after a reset that dropped an
+  ARM; it stayed clear, and a host waiting for it timed out.  The first arm
   after a reset uses the history stored since then, from when the probe
   pipeline has refilled, instead of refilling the pre-trigger window
   because the idle count stopped at the previous arm's length; an arm with

@@ -126,6 +126,7 @@ architecture rtl of fcapz_ela_tiny is
     signal trig_value_hold   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal trig_mask_hold    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
     signal startup_arm_hold  : std_logic := STARTUP_ARM_SL;
+    signal hold_valid        : std_logic := '0';
 
     signal ctrl_cmd_write : std_logic;
 
@@ -211,6 +212,7 @@ architecture rtl of fcapz_ela_tiny is
     signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
     signal rb_done_sample        : std_logic := '0';
     signal rb_gen_sample         : std_logic_vector(1 downto 0) := "00";
+    signal rb_valid_sample       : std_logic := '0';
     signal rb_capture_len_sample : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal rb_start_ptr_sample   : unsigned(PTR_W - 1 downto 0) := (others => '0');
 
@@ -224,6 +226,7 @@ architecture rtl of fcapz_ela_tiny is
     signal rb_meta_event : std_logic;
     signal rb_meta_send  : std_logic;
     signal rb_meta_copy   : std_logic;
+    signal rb_meta_take   : std_logic;
 
     signal burst_start_r     : std_logic := '0';
     signal burst_start_ptr_r : unsigned(PTR_W - 1 downto 0) := (others => '0');
@@ -255,6 +258,8 @@ begin
     -- As in fcapz_ela: the toggles and their synchronizers have no reset, so
     -- a reset of either domain neither makes nor replays an event in the
     -- other, and *_hold resets only while both resets are asserted.
+    -- hold_rst also clears the valid bits of what is still crossing
+    -- (hold_valid, rb_valid_sample), which is then ignored on arrival.
     -- The AND can glitch on unrelated resets; see fcapz_ela.
     hold_rst <= jtag_rst and sample_rst;
 
@@ -311,6 +316,7 @@ begin
     p_hold : process (jtag_clk, hold_rst)
     begin
         if hold_rst = '1' then
+            hold_valid        <= '0';
             pretrig_len_hold  <= (others => '0');
             posttrig_len_hold <= (others => '0');
             trig_mode_hold    <= "00";
@@ -319,6 +325,7 @@ begin
             startup_arm_hold  <= STARTUP_ARM_SL;
         elsif rising_edge(jtag_clk) then
             if ctrl_cmd_write = '1' then
+                hold_valid        <= '1';
                 pretrig_len_hold  <= jtag_pretrig_len;
                 posttrig_len_hold <= jtag_posttrig_len;
                 trig_mode_hold    <= jtag_trig_mode;
@@ -338,7 +345,9 @@ begin
             sample_rst_guard <= sample_rst_guard(1 downto 0) & '0';
         end if;
     end process;
-    cmd_drop <= sample_rst_guard(2);
+    -- A command that arrives with its settings gone (cfg_staged clear) was
+    -- sent before a reset of both domains: dropped too.
+    cmd_drop <= sample_rst_guard(2) or not cfg_staged;
 
     arm_pulse         <= (arm_toggle_sync3 xor arm_toggle_sync4) and not cmd_drop;
     startup_arm_pulse <= startup_arm_pending;
@@ -413,7 +422,7 @@ begin
             cfg_staged <= '0';
         elsif rising_edge(sample_clk) then
             if cfg_stage_en = '1' then
-                cfg_staged <= '1';
+                cfg_staged <= hold_valid;
             end if;
         end if;
     end process;
@@ -600,8 +609,10 @@ begin
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
     rb_meta_event <= done and not rb_done_d;
 
-    -- Nothing is sent while a startup arm is pending (see fcapz_ela_tiny.v).
+    -- Nothing is sent while a startup arm is pending, or during and right
+    -- after sample_rst (see fcapz_ela_tiny.v).
     rb_meta_send  <= '1' when rb_meta_busy = '0' and startup_arm_pending = '0'
+                              and sample_rst_guard(2) = '0'
                               and (rb_meta_pending = '1' or rb_meta_event = '1')
                      else '0';
 
@@ -645,16 +656,30 @@ begin
         end if;
     end process;
 
-    -- A snapshot that arrives while jtag_rst is asserted is copied after it.
-    rb_meta_copy <= '1' when rb_meta_toggle_sync2 /= rb_meta_ack_toggle_jtag and jtag_rst = '0'
+    -- A reset of both domains drops the snapshot in flight.
+    p_rb_valid : process (sample_clk, hold_rst)
+    begin
+        if hold_rst = '1' then
+            rb_valid_sample <= '0';
+        elsif rising_edge(sample_clk) then
+            if rb_meta_send = '1' then
+                rb_valid_sample <= '1';
+            end if;
+        end if;
+    end process;
+
+    -- A snapshot that arrives while jtag_rst is asserted is copied after it;
+    -- one that is no longer valid is acknowledged, not copied.
+    rb_meta_take <= '1' when rb_meta_toggle_sync2 /= rb_meta_ack_toggle_jtag and jtag_rst = '0'
                     else '0';
+    rb_meta_copy <= rb_meta_take and rb_valid_sample;
 
     p_rb_ack : process (jtag_clk)
     begin
         if rising_edge(jtag_clk) then
             rb_meta_toggle_sync1 <= rb_meta_toggle_sample;
             rb_meta_toggle_sync2 <= rb_meta_toggle_sync1;
-            if rb_meta_copy = '1' then
+            if rb_meta_take = '1' then
                 rb_meta_ack_toggle_jtag <= rb_meta_toggle_sync2;
             end if;
         end if;

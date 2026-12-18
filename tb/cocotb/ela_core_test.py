@@ -11,7 +11,7 @@ from pathlib import Path
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ReadOnly, RisingEdge, Timer
+from cocotb.triggers import First, ReadOnly, RisingEdge, Timer
 
 
 ADDR_CTRL = 0x0004
@@ -292,10 +292,12 @@ async def _stream_event_monitor(dut) -> None:
     regs = (dut.stream_w_pub, dut.stream_r, dut.stream_session, dut.stream_lost)
     prev = None
     while True:
-        await RisingEdge(dut.sample_clk)
+        # A reset changes the registers without an event, between two sample
+        # clock edges too.
+        await First(RisingEdge(dut.sample_clk), RisingEdge(dut.sample_rst))
         await ReadOnly()
         if int(dut.sample_rst.value):
-            prev = None  # a reset changes the registers without an event
+            prev = None
             continue
         cur = tuple(int(r.value) for r in regs)
         if prev is not None:
@@ -3172,8 +3174,8 @@ def _idle_inputs(dut, probe: int = 0) -> None:
 
 @cocotb.test()
 async def ctrl_write_right_after_reset_is_kept(dut):
-    """A CTRL=1 on the second JTAG clock after the reset arms: no reset of
-    the handshake outlasts the reset itself."""
+    """A CTRL=1 right after the reset, before any other write, arms: no
+    reset of the handshake outlasts the reset itself."""
     if env_int("ELA_PARAM_STARTUP_ARM", 0):
         return
     _idle_inputs(dut, 0)
@@ -3186,7 +3188,7 @@ async def ctrl_write_right_after_reset_is_kept(dut):
     dut.sample_rst.value = 0
     await RisingEdge(dut.jtag_clk)
     dut.jtag_rst.value = 0
-    await ela.configure_value_capture(pre=0, post=0, value=0, mask=0)
+    # The reset settings match a probe of 0 and store one sample.
     await ela.write(ADDR_CTRL, 0x1)
     status = await ela.wait_done()
     assert status & 0x4, f"ARM lost: 0x{status:x}"
@@ -3219,10 +3221,9 @@ async def jtag_reset_during_ctrl3_keeps_its_settings(dut):
 
 @cocotb.test()
 async def command_in_flight_at_sample_reset_is_dropped(dut):
-    """An ARM or CTRL=3 still crossing when sample_rst pulses, alone or with
-    jtag_rst, never runs with settings the reset cleared: with both resets
-    it is dropped, with sample_rst alone it either is dropped or arms with
-    its own settings (here a capture that never fires).  STATUS[4] clears."""
+    """An ARM or CTRL=3 still crossing when sample_rst pulses over sample
+    clock edges, alone or with jtag_rst, is dropped, and one already taken is
+    cleared: the core is idle afterwards either way.  STATUS[4] clears."""
     if env_int("ELA_PARAM_STARTUP_ARM", 0):
         return
     ela = await setup(dut)
@@ -3245,9 +3246,7 @@ async def command_in_flight_at_sample_reset_is_dropped(dut):
                 await ela.wait_sample(30)
                 status = await _cmd_settle(ela, f"STATUS[4], ctrl {ctrl} delay {delay}")
                 tag = (both, ctrl, delay, hex(status))
-                if status & 0x6 or int(dut.done.value):
-                    bad.append(tag)
-                elif both and status & 0x1:
+                if status & 0x7 or int(dut.done.value):
                     bad.append(tag)
                 await ela.write(ADDR_CTRL, 0x2)
                 await _cmd_settle(ela)
@@ -3280,6 +3279,364 @@ async def release_in_flight_at_sample_reset_is_dropped(dut):
         if int(dut.stream_rel_err.value):
             bad.append((delay, "release error"))
     assert not bad, bad
+
+
+async def _gated_clock(signal, gate: dict, half_ns: float) -> None:
+    """A clock that stops low while gate["run"] is false."""
+    signal.value = 0
+    while True:
+        await Timer(half_ns, unit="ns")
+        if gate["run"]:
+            signal.value = 1
+        await Timer(half_ns, unit="ns")
+        signal.value = 0
+
+
+async def _setup_gated(dut, *, sample_half_ns: float = 5, probe: int = 0):
+    """setup(), with each clock behind a gate the test opens and closes."""
+    _idle_inputs(dut, probe)
+    dut.sample_rst.value = 1
+    dut.jtag_rst.value = 1
+    sample, jtag = {"run": True}, {"run": True}
+    cocotb.start_soon(_gated_clock(dut.sample_clk, sample, sample_half_ns))
+    cocotb.start_soon(_gated_clock(dut.jtag_clk, jtag, 7))
+    ela = ElaDriver(dut)
+    await ela.wait_sample(4)
+    dut.sample_rst.value = 0
+    await ela.wait_jtag(2)
+    dut.jtag_rst.value = 0
+    await ela.wait_jtag(4)
+    if NUM_SEGMENTS > 1:
+        cocotb.start_soon(_stream_event_monitor(dut))
+    return ela, sample, jtag
+
+
+async def _stop(clk, gate: dict) -> None:
+    await RisingEdge(clk)
+    gate["run"] = False
+    await Timer(20, unit="ns")
+
+
+@cocotb.test()
+async def full_reset_between_sample_edges_drops_the_command(dut):
+    """A full reset that no sample clock edge falls in still drops an ARM or
+    CTRL=3 on its way: its settings are gone, so running it would capture
+    with zeroed ones.  A segmented build still reports a current session
+    afterwards, and no release error."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela, sample, _ = await _setup_gated(dut)
+    arms = [0]
+    cocotb.start_soon(_count_arms(dut, arms))
+    bad = []
+    for ctrl in (0x1, 0x3):
+        for edges in range(4):  # sample edges between the write and the reset
+            await _configure_never_fires(ela)
+            await _stop(dut.sample_clk, sample)
+            arms[0] = 0
+            await ela.write(ADDR_CTRL, ctrl)
+            await ela.wait_jtag(1)
+            for _ in range(edges):
+                sample["run"] = True
+                await _stop(dut.sample_clk, sample)
+            dut.sample_rst.value = 1
+            dut.jtag_rst.value = 1
+            await Timer(30, unit="ns")
+            dut.sample_rst.value = 0
+            await ela.wait_jtag(2)
+            dut.jtag_rst.value = 0
+            await ela.wait_jtag(4)
+            sample["run"] = True
+            await ela.wait_sample(40)
+            status = await _cmd_settle(ela, f"STATUS[4], CTRL {ctrl}, {edges} edges")
+            if arms[0] or status & 0x7 or await ela.read(ADDR_CAPTURE_LEN):
+                bad.append((ctrl, edges, arms[0], hex(status)))
+            if NUM_SEGMENTS > 1:
+                stream = await ela.read(ADDR_STREAM_STATUS)
+                if stream & 0x51 != 0x40:
+                    bad.append((ctrl, edges, "STREAM_STATUS", hex(stream)))
+            # The next command is taken.
+            await _configure_never_fires(ela)
+            await ela.write(ADDR_CTRL, 0x1)
+            status = await _cmd_settle(ela)
+            if not status & 0x1:
+                bad.append((ctrl, edges, "next ARM lost", hex(status)))
+            await ela.write(ADDR_CTRL, 0x2)
+            await _cmd_settle(ela)
+    assert not bad, f"(CTRL, sample edges, arms, STATUS): {bad}"
+
+
+@cocotb.test()
+async def sample_reset_between_edges_keeps_a_later_command(dut):
+    """An ARM or CTRL=3 that reaches the sample side only after a reset of
+    sample_rst alone runs once, with the settings its write took."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela, sample, _ = await _setup_gated(dut)
+    arms = [0]
+    cocotb.start_soon(_count_arms(dut, arms))
+    for ctrl in (0x1, 0x3):
+        await _configure_never_fires(ela)
+        await _stop(dut.sample_clk, sample)
+        arms[0] = 0
+        await ela.write(ADDR_CTRL, ctrl)
+        await ela.wait_jtag(1)
+        dut.sample_rst.value = 1
+        await Timer(30, unit="ns")
+        dut.sample_rst.value = 0
+        await Timer(30, unit="ns")
+        sample["run"] = True
+        await ela.wait_sample(40)
+        status = await _cmd_settle(ela)
+        assert arms[0] == 1 and status & 0x7 == 0x1, (
+            f"CTRL {ctrl}: {arms[0]} arms, STATUS=0x{status:x}"
+        )
+        await ela.write(ADDR_CTRL, 0x2)
+        await _cmd_settle(ela)
+
+
+@cocotb.test()
+async def no_snapshot_is_sent_during_a_sample_reset(dut):
+    """The readback snapshot's valid bit leaves its reset with hold_rst, so
+    no snapshot may be sent while sample_rst is asserted or on the first
+    clock after it; the reset state is sent once after that."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut)
+    await ela.wait_sample(20)
+    for both in (True, False):
+        level = int(dut.rb_meta_toggle_sample.value)
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = int(both)
+        await ela.wait_sample(6)
+        dut.jtag_rst.value = 0  # released first: hold_rst ends under sample_rst
+        for _ in range(12):
+            await RisingEdge(dut.sample_clk)
+            await ReadOnly()
+            assert int(dut.rb_meta_toggle_sample.value) == level, "sent during sample_rst"
+        await Timer(1, unit="ns")
+        dut.sample_rst.value = 0
+        await RisingEdge(dut.sample_clk)
+        await ReadOnly()
+        assert int(dut.rb_meta_toggle_sample.value) == level, "sent right after sample_rst"
+        await ela.wait_sample(30)
+        assert int(dut.rb_meta_toggle_sample.value) != level, "the reset state was not sent"
+
+
+@cocotb.test()
+async def full_reset_drops_the_snapshot_in_flight(dut):
+    """A capture that completes while TCK is idle leaves its snapshot
+    waiting.  After a full reset the host never sees that DONE or
+    CAPTURE_LEN, with the sample clock running or stopped, and the next
+    capture is reported."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela, sample, jtag = await _setup_gated(dut, sample_half_ns=100, probe=0x5A)
+    for stop_sample in (False, True):
+        await ela.configure_value_capture(pre=0, post=4, value=0, mask=0)
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_jtag(2)
+        await _stop(dut.jtag_clk, jtag)
+        await ela.wait_sample(30)
+        assert int(dut.done.value), "the capture did not complete"
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = 1
+        await ela.wait_sample(3)
+        dut.sample_rst.value = 0
+        if stop_sample:
+            await _stop(dut.sample_clk, sample)
+        else:
+            await ela.wait_sample(3)
+        jtag["run"] = True
+        await ela.wait_jtag(2)
+        dut.jtag_rst.value = 0
+        for _ in range(20):
+            seen = (await ela.read(ADDR_STATUS), await ela.read(ADDR_CAPTURE_LEN))
+            assert not seen[0] & 0x4 and seen[1] == 0, (
+                f"the capture before the reset shows: STATUS=0x{seen[0]:x} "
+                f"LEN={seen[1]}, sample clock {'stopped' if stop_sample else 'running'}"
+            )
+            if NUM_SEGMENTS > 1 and stop_sample:
+                stream = await ela.read(ADDR_STREAM_STATUS)
+                assert not stream & 0x40, f"stale snapshot is current: 0x{stream:x}"
+        sample["run"] = True
+        await _cmd_settle(ela)
+        await ela.configure_value_capture(pre=0, post=2, value=0, mask=0)
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_done()
+        if NUM_SEGMENTS == 1:
+            assert await ela.read(ADDR_CAPTURE_LEN) == 3
+
+
+@cocotb.test()
+async def boot_done_survives_a_dropped_snapshot(dut):
+    """STARTUP_ARM=1: the capture that follows a full reset is reported even
+    when the snapshot from before the reset was still waiting for TCK."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    ela, _, jtag = await _setup_gated(dut, probe=0x5A)
+    await ela.wait_done()  # the first boot capture
+    await ela.configure_value_capture(pre=0, post=4, value=0, mask=0)
+    await ela.write(ADDR_CTRL, 0x1)
+    await ela.wait_jtag(2)
+    await _stop(dut.jtag_clk, jtag)
+    await ela.wait_sample(40)
+    dut.sample_rst.value = 1
+    dut.jtag_rst.value = 1
+    await ela.wait_sample(3)
+    dut.sample_rst.value = 0
+    await ela.wait_sample(40)  # the second boot capture completes, unreported
+    jtag["run"] = True
+    await ela.wait_jtag(2)
+    dut.jtag_rst.value = 0
+    lengths = set()
+    for _ in range(20):
+        status = await ela.read(ADDR_STATUS)
+        lengths.add((status >> 2 & 1, await ela.read(ADDR_CAPTURE_LEN)))
+    assert (1, 1) in lengths, f"the boot capture is not reported: {lengths}"
+    assert all(length != 5 for _, length in lengths), f"stale capture: {lengths}"
+
+
+@cocotb.test()
+async def jtag_reset_lets_a_crossing_arm_run(dut):
+    """A reset of jtag_rst alone loses no ARM: one still crossing runs once,
+    with the settings its write took."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0):
+        return
+    ela = await setup(dut, sample_period_ns=60)
+    dut.probe_in.value = 0
+    arms = [0]
+    cocotb.start_soon(_count_arms(dut, arms))
+    bad = []
+    for delay in range(6):
+        await _configure_never_fires(ela)
+        arms[0] = 0
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_jtag(1 + 3 * delay)
+        await _pulse_jtag_rst(ela)
+        await ela.wait_sample(30)
+        status = await _cmd_settle(ela)
+        if arms[0] != 1 or status & 0x7 != 0x1:
+            bad.append((delay, arms[0], hex(status)))
+        await ela.write(ADDR_CTRL, 0x2)
+        await _cmd_settle(ela)
+    assert not bad, f"(delay, arms, STATUS): {bad}"
+
+
+@cocotb.test()
+async def jtag_reset_lets_a_crossing_release_run(dut):
+    """A reset of jtag_rst alone keeps the stream release it finds in
+    flight, session and sequence number included."""
+    if NUM_SEGMENTS < 2:
+        return
+    ela = await setup(dut, sample_period_ns=200)
+    stream = StreamHost(ela)
+    bad = []
+    for delay in range(4):
+        await stream.start(raw=False)
+        session = await _current_session(stream)
+        for _ in range(200):
+            if int(dut.stream_w_pub.value) >= 1:
+                break
+            await ela.wait_sample(1)
+        await ela.write(ADDR_STREAM_RELEASE, (session << 24) | 1)
+        await ela.wait_jtag(1 + 8 * delay)
+        await _pulse_jtag_rst(ela)
+        await ela.wait_sample(20)
+        taken, refused = int(dut.stream_r.value), int(dut.stream_rel_err.value)
+        if taken != 1 or refused:
+            bad.append((delay, taken, refused))
+        await ela.write(ADDR_CTRL, 0x2)
+        await _cmd_settle(ela)
+    assert not bad, f"(delay, released through, error): {bad}"
+
+
+@cocotb.test()
+async def release_after_a_sample_reset_is_refused(dut):
+    """A stream release that reaches the sample side only after a reset of
+    sample_rst alone is refused: the reset ended the session it names."""
+    if NUM_SEGMENTS < 2:
+        return
+    ela, sample, _ = await _setup_gated(dut)
+    stream = StreamHost(ela)
+    await stream.start(raw=False)
+    session = await _current_session(stream)
+    await _stop(dut.sample_clk, sample)
+    await ela.write(ADDR_STREAM_RELEASE, (session << 24) | 0)
+    await ela.wait_jtag(1)
+    dut.sample_rst.value = 1
+    await Timer(30, unit="ns")
+    dut.sample_rst.value = 0
+    await Timer(30, unit="ns")
+    sample["run"] = True
+    await ela.wait_sample(60)
+    status = await ela.read(ADDR_STREAM_STATUS)
+    assert status & 0x13 == 0x10, f"STREAM_STATUS=0x{status:x}"
+
+
+@cocotb.test()
+async def full_reset_drops_a_crossing_release(dut):
+    """A stream release on its way through a full reset is dropped, not
+    refused, however few sample edges the reset lasts."""
+    if NUM_SEGMENTS < 2:
+        return
+    ela, sample, _ = await _setup_gated(dut)
+    stream = StreamHost(ela)
+    bad = []
+    for edges in range(4):  # between the write and the reset
+        await stream.start(raw=False)
+        session = await _current_session(stream)
+        await _stop(dut.sample_clk, sample)
+        await ela.write(ADDR_STREAM_RELEASE, (session << 24) | 0)
+        await ela.wait_jtag(1)
+        for _ in range(edges):
+            sample["run"] = True
+            await _stop(dut.sample_clk, sample)
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = 1
+        await Timer(30, unit="ns")
+        dut.sample_rst.value = 0
+        await ela.wait_jtag(2)
+        dut.jtag_rst.value = 0
+        await ela.wait_jtag(4)
+        sample["run"] = True
+        await ela.wait_sample(40)
+        status = await ela.read(ADDR_STREAM_STATUS)
+        if status & 0x5F != 0x40 or int(dut.stream_rel_err.value):
+            bad.append((edges, hex(status)))
+    assert not bad, f"(sample edges, STREAM_STATUS): {bad}"
+
+
+@cocotb.test()
+async def dropped_arm_leaves_a_current_stream_status(dut):
+    """STREAM_STATUS[6] comes back after a reset that drops an ARM, at every
+    point of its crossing: a host waiting for it must not time out."""
+    if NUM_SEGMENTS < 2:
+        return
+    ela = await setup(dut, sample_period_ns=200)
+    dut.probe_in.value = 0
+    bad = []
+    for both in (True, False):
+        for delay in range(6):
+            await _configure_never_fires(ela)
+            await ela.write(ADDR_CTRL, 0x1)
+            await ela.wait_sample(delay)
+            dut.sample_rst.value = 1
+            if both:
+                dut.jtag_rst.value = 1
+            await ela.wait_sample(1)
+            dut.sample_rst.value = 0
+            if both:
+                await ela.wait_jtag(2)
+                dut.jtag_rst.value = 0
+            await ela.wait_sample(30)
+            await _cmd_settle(ela)
+            status = await ela.read(ADDR_STREAM_STATUS)
+            if not status & 0x40:
+                bad.append((both, delay, hex(status)))
+            await ela.write(ADDR_CTRL, 0x2)
+            await _cmd_settle(ela)
+    assert not bad, f"(both resets, delay, STREAM_STATUS): {bad}"
 
 
 @cocotb.test()
