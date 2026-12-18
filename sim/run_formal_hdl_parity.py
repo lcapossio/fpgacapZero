@@ -35,12 +35,16 @@ This is the repo-local Layer 0/Layer 2 slice of the translateHDL parity ladder:
   what they prove.  What a structural check can cover is checked instead:
   every register that can change and reaches an output must have a namesake
   on the other side with the same clock, edge and asynchronous controls (see
-  ``check_registers``).  A register held to a constant namesake by an
-  equivalence point is the exception: that point holds in the one-clock
-  model only.  So logic that is equal only because two clocks step together
-  (``a ^ b`` with ``a`` and ``b`` on different clocks, against a constant)
-  still passes.  A register on one side only that never changes or reaches
-  no output is not reported.  Other limits:
+  ``check_registers``).  That leaves logic that is equal only because all
+  clocks step together, which still passes.  Two known forms: a register
+  held by an equivalence point to a namesake that never changes (``a ^ b``
+  with ``a`` and ``b`` on different clocks, against a constant), and an
+  output that reads another register than on the other side (``q1`` and
+  ``q2`` load the same data on different clocks, and one side reads ``q1``
+  where the other reads ``q2``).  A register on one side only that never
+  changes or reaches no output is not reported.  Other limits:
+  a derived clock, latch enable or asynchronous control must come from a net
+  that both sides name alike, or identical registers fail;
   a manifest can set integer and bit-vector generics only (no ``std_logic``,
   ``boolean``, ``string`` or enumeration);
   the loop checks work per cell, so logic that is loop-free only bit by bit
@@ -1689,19 +1693,32 @@ def _show_controls(controls: tuple) -> str:
     ) or "no clock"
 
 
-def _same_controls(gold: tuple, gate: tuple) -> bool:
+def _same_controls(gold: tuple, gate: tuple, points: set[tuple[str, int]]) -> bool:
     if len(gold) != len(gate):
         return False
     for (role_a, src_a, level_a), (role_b, src_b, level_b) in zip(gold, gate):
         if role_a != role_b or level_a != level_b:
             return False
         if isinstance(src_a, frozenset) and isinstance(src_b, frozenset):
-            # Internal nets match by a name the two sides share.
-            if not src_a & src_b:
+            # Internal nets match by a name the two sides share, if the proof
+            # compares what they carry.  A name alone says nothing: nets of
+            # unequal width get no equivalence point.
+            if not src_a & src_b & points:
                 return False
         elif src_a != src_b:
             return False
     return True
+
+
+def _unproven_nets(gold: tuple, gate: tuple, points: set[tuple[str, int]]) -> str:
+    """The control nets two registers share by name only, for a message."""
+    nets = sorted(
+        min(src_a & src_b)
+        for (_, src_a, _), (_, src_b, _) in zip(gold, gate)
+        if isinstance(src_a, frozenset) and isinstance(src_b, frozenset)
+        and src_a & src_b and not src_a & src_b & points
+    )
+    return "".join(f"; net {_bit_name(net)} has no equivalence point" for net in nets)
 
 
 def _first(items: list[str]) -> str:
@@ -1720,12 +1737,21 @@ def check_registers(
     must have the same clock, edge, latch enable and asynchronous controls.
     Every live register, on either side, must have such a namesake.
 
+    Two controls are the same if they come from the same input port, or from
+    internal nets with a name in common that is one of the proof's
+    equivalence ``points``.  (``equiv_make`` makes no point for nets of
+    unequal width.)  So identical registers fail if the two sides have no
+    common name for the net of a derived clock, latch enable or reset.
+
     One case has no second clock to compare: the namesake never changes.  It
-    is accepted only if the pair is one of the proof's equivalence
-    ``points``, which then holds the live side to that constant, as far as
-    the one-clock model goes.  (``equiv_make`` makes no point for nets of
-    unequal width.)  Two namesakes that never change must have the same
-    value.  Returns a summary; raises ValueError on a mismatch."""
+    is accepted only if the pair is an equivalence point, which then holds
+    the live side to that constant, as far as the one-clock model goes.  Two
+    namesakes that never change must have the same value.
+
+    This compares registers, not their readers.  With ``q1 <= d`` on one
+    clock and ``q2 <= d`` on another on both sides, an output that reads
+    ``q1`` on one side and ``q2`` on the other passes: the proof sees two
+    equal registers.  Returns a summary; raises ValueError on a mismatch."""
     by_name = [{name: reg for reg in side for name in reg.names} for side in (gold, gate)]
     shared = sorted(by_name[0].keys() & by_name[1].keys())
     compared: set[tuple[str, int]] = set()
@@ -1740,11 +1766,12 @@ def check_registers(
                 differ.append(f"{_bit_name(key)} is always {a.value} (Verilog) vs {b.value} (VHDL)")
         elif a.value is None and b.value is None:
             compared.add(key)
-            if not _same_controls(a.controls, b.controls):
+            if not _same_controls(a.controls, b.controls, points):
                 unlike.append(
                     f"{_bit_name(key)} is clocked differently: "
                     f"{_show_controls(a.controls)} (Verilog) vs "
                     f"{_show_controls(b.controls)} (VHDL)"
+                    + _unproven_nets(a.controls, b.controls, points)
                 )
     if unlike:
         raise ValueError("register " + _first(unlike))

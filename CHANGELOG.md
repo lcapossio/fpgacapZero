@@ -135,13 +135,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Every register that can change and reaches an output must have a
   namesake on the other side with the same clock, edge, latch enable and
   asynchronous controls: the proofs step every register once per step, so
-  they cannot see a register moved to another clock or edge.  A namesake
-  that never changes is accepted only where the proof has an equivalence
-  point for the pair.  That point holds only while all clocks step
-  together, so logic that is equal only for that reason (`a ^ b` with `a`
-  and `b` on different clocks, against a constant) still passes.  A
-  register on one side only that never changes, or that reaches no output,
-  is not reported.  A manifest can set integer and bit-vector generics
+  they cannot see a register moved to another clock or edge.  A derived
+  clock, latch enable or reset must come from a net that both sides name
+  alike and that is one of the proof's equivalence points, so identical
+  registers fail if that net has no common name.  A namesake that never
+  changes is accepted only where the proof has an equivalence point for
+  the pair.  Logic that is equal only because all clocks step together
+  still passes: `a ^ b` with `a` and `b` on different clocks, against a
+  constant, or an output that reads `q1` on one side and `q2` on the other
+  when both load the same data on different clocks.  A register on one
+  side only that never changes, or that reaches no output, is not
+  reported.  A manifest can set integer and bit-vector generics
   only, not `std_logic`, `boolean`, `string` or enumeration ones.  An
   undeclared name in either side's Verilog is an error, and GHDL's hidden
   register names are restored one module at a time.
