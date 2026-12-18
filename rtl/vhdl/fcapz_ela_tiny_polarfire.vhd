@@ -58,6 +58,97 @@ architecture rtl of fcapz_ela_tiny_polarfire is
     signal burst_start_ptr  : std_logic_vector(PTR_W - 1 downto 0);
     signal jtag_rst_ctrl    : std_logic;
     signal jtag_rst_data    : std_logic;
+
+    -- These sit in generate branches that may be off. Libero leaves the files of
+    -- unused entities out of synthesis, and Synplify rejects a direct entity
+    -- instantiation of an entity it has not read, even in an off branch. Keep
+    -- the declarations in step with the entities.
+    component jtag_pipe_iface is
+        generic (
+            SAMPLE_W       : positive := 8;
+            TIMESTAMP_W    : natural := 0;
+            DEPTH          : positive := 1024;
+            BURST_W        : integer range 50 to integer'high := 256;
+            SEG_DEPTH      : positive := 1024;
+            BURST_PTR_ADDR : natural := 16#002C#;
+            HEADER_EN      : natural := 0
+        );
+        port (
+            arst            : in  std_logic;
+            tck             : in  std_logic;
+            tdi             : in  std_logic;
+            tdo             : out std_logic;
+            tdo_next        : out std_logic;
+            capture         : in  std_logic;
+            shift_en        : in  std_logic;
+            update          : in  std_logic;
+            sel             : in  std_logic;
+            reg_clk         : out std_logic;
+            reg_rst         : out std_logic;
+            reg_wr_en       : out std_logic;
+            reg_rd_en       : out std_logic;
+            reg_addr        : out std_logic_vector(15 downto 0);
+            reg_wdata       : out std_logic_vector(31 downto 0);
+            reg_rdata       : in  std_logic_vector(31 downto 0);
+            mem_addr        : out std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0);
+            mem_active      : out std_logic;
+            sample_data     : in  std_logic_vector(SAMPLE_W - 1 downto 0);
+            timestamp_data  : in  std_logic_vector(fcapz_nonzero_width(TIMESTAMP_W) - 1 downto 0);
+            burst_start     : in  std_logic;
+            burst_timestamp : in  std_logic;
+            burst_ptr_in    : in  std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0);
+            burst_header    : in  std_logic_vector(BURST_W - 1 downto 0) := (others => '0')
+        );
+    end component;
+
+    component jtag_reg_iface is
+        port (
+            arst      : in  std_logic;
+            tck       : in  std_logic;
+            tdi       : in  std_logic;
+            tdo       : out std_logic;
+            tdo_next  : out std_logic;
+            capture   : in  std_logic;
+            shift_en  : in  std_logic;
+            update    : in  std_logic;
+            sel       : in  std_logic;
+            reg_clk   : out std_logic;
+            reg_rst   : out std_logic;
+            reg_wr_en : out std_logic;
+            reg_rd_en : out std_logic;
+            reg_addr  : out std_logic_vector(15 downto 0);
+            reg_wdata : out std_logic_vector(31 downto 0);
+            reg_rdata : in  std_logic_vector(31 downto 0)
+        );
+    end component;
+
+    component jtag_burst_read is
+        generic (
+            SAMPLE_W    : positive := 8;
+            TIMESTAMP_W : natural := 0;
+            DEPTH       : positive := 1024;
+            BURST_W     : positive := 256;
+            SEG_DEPTH   : positive := 1024
+        );
+        port (
+            arst            : in  std_logic;
+            tck             : in  std_logic;
+            tdi             : in  std_logic;
+            tdo             : out std_logic;
+            tdo_next        : out std_logic;
+            capture         : in  std_logic;
+            shift_en        : in  std_logic;
+            update          : in  std_logic;
+            sel             : in  std_logic;
+            mem_addr        : out std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0);
+            mem_active      : out std_logic;
+            sample_data     : in  std_logic_vector(SAMPLE_W - 1 downto 0);
+            timestamp_data  : in  std_logic_vector(fcapz_nonzero_width(TIMESTAMP_W) - 1 downto 0);
+            burst_start     : in  std_logic;
+            burst_timestamp : in  std_logic;
+            burst_ptr_in    : in  std_logic_vector(fcapz_clog2(DEPTH) - 1 downto 0)
+        );
+    end component;
 begin
     u_tap : entity work.jtag_tap_polarfire
         generic map (
@@ -81,7 +172,7 @@ begin
 
     g_pipe_iface : if SINGLE_CHAIN_BURST /= 0 generate
     begin
-        u_pipe : entity work.jtag_pipe_iface
+        u_pipe : jtag_pipe_iface
             generic map (
                 SAMPLE_W => SAMPLE_W, TIMESTAMP_W => 0,
                 DEPTH => DEPTH, BURST_W => BURST_W, SEG_DEPTH => DEPTH,
@@ -105,7 +196,7 @@ begin
 
     g_reg_iface : if SINGLE_CHAIN_BURST = 0 generate
     begin
-        u_reg : entity work.jtag_reg_iface
+        u_reg : jtag_reg_iface
             port map (
                 arst => jtag_rst_ctrl,
                 tck => tap1_tck, tdi => tap1_tdi, tdo => tap1_tdo,
@@ -139,7 +230,7 @@ begin
         u_rst_sync_data : entity work.reset_sync
             port map (clk => tap2_tck, arst => sample_rst, srst => jtag_rst_data);
 
-        u_burst : entity work.jtag_burst_read
+        u_burst : jtag_burst_read
             generic map (
                 SAMPLE_W => SAMPLE_W, TIMESTAMP_W => 0,
                 DEPTH => DEPTH, BURST_W => BURST_W, SEG_DEPTH => DEPTH
