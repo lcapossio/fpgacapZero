@@ -600,7 +600,7 @@ architecture rtl of fcapz_ela is
     signal comb_seq_a        : std_logic_vector(TRIG_STAGES - 1 downto 0) := (others => '0');
     signal comb_seq_b        : std_logic_vector(TRIG_STAGES - 1 downto 0) := (others => '0');
     signal comb_hit_eff      : std_logic := '0';
-    signal comb_sq_ok        : std_logic := '1';
+    signal comb_sq_hit       : std_logic := '1';
     signal comb_store_ok     : std_logic := '0';
     signal comb_trigger_commit_now : std_logic := '0';
     signal comb_seq_stage_hit : std_logic := '0';
@@ -798,9 +798,18 @@ architecture rtl of fcapz_ela is
         return unsigned(v(LEN_W - 1 downto 0));
     end function;
 
+    -- The write pointer's next step wraps to the segment base.  As
+    -- rtl/fcapz_ela.v's wr_seg_off >= SEG_DEPTH_LAST, this also holds for a
+    -- pointer outside the segment, so both HDLs mark the segment wrapped on
+    -- the same steps (formal parity pairs segment_wrapped).
+    function ptr_wraps(ptr : natural; base : natural) return boolean is
+    begin
+        return ptr < base or ptr >= base + SEG_DEPTH - 1;
+    end function;
+
     function next_ptr(ptr : natural; base : natural) return natural is
     begin
-        if ptr < base or ptr >= base + SEG_DEPTH - 1 then
+        if ptr_wraps(ptr, base) then
             return base;
         end if;
         return ptr + 1;
@@ -820,10 +829,10 @@ architecture rtl of fcapz_ela is
     ) return natural is
         variable off : natural;
     begin
-        if trig < base or trig >= base + SEG_DEPTH then
-            return base;
-        end if;
-        off := trig - base;
+        -- Offset modulo DEPTH, as rtl/fcapz_ela.v's trig_seg_off: both HDLs
+        -- then agree even for a trigger outside the segment (formal parity
+        -- pairs seg_start_ptr).
+        off := (trig + DEPTH - base) mod DEPTH;
         if NUM_SEGMENTS > 1 and wrapped = '0' and off < pre_len then
             return base;
         end if;
@@ -1105,7 +1114,7 @@ begin
         variable seq_bank_b : std_logic_vector(TRIG_STAGES - 1 downto 0);
         variable seq_stage_hit : std_logic;
         variable hit_eff : std_logic;
-        variable sq_ok : boolean;
+        variable sq_hit : std_logic;
         variable sq_eff : boolean;
         variable store_tick : boolean;
         variable store_ok : boolean;
@@ -1234,21 +1243,23 @@ begin
             when others => hit_eff := hit_internal;
         end case;
 
-        sq_ok := true;
-        if STOR_QUAL /= 0 and sq_enable = '1' then
-            sq_ok := cmp_hit(
+        -- The raw qualifier compare, as sq_hit_raw in rtl/fcapz_ela.v; the
+        -- sq_enable bypass applies below, after the optional register.
+        sq_hit := '1';
+        if STOR_QUAL /= 0 then
+            sq_hit := cmp_hit(
                 compare_probe,
                 probe_prev,
                 sq_value,
                 sq_mask,
                 sq_cmp_mode
-            ) = '1';
+            );
         end if;
 
         if PROBE_PIPE > 0 then
             sq_eff := (STOR_QUAL = 0) or (sq_enable = '0') or (sq_pipe = '1');
         else
-            sq_eff := sq_ok;
+            sq_eff := (STOR_QUAL = 0) or (sq_enable = '0') or (sq_hit = '1');
         end if;
         store_eligible := store_tick and sq_eff and sel_flush_active = '0';
         store_base := store_eligible and stream_hold = '0';
@@ -1278,7 +1289,7 @@ begin
                               ((trig_delay_pending = '1' and trig_delay_count = 0) or
                                (trig_delay_pending = '0' and hit_eff = '1' and trig_delay = 0));
         comb_hit_eff <= hit_eff;
-        comb_sq_ok <= bool_to_sl(sq_ok);
+        comb_sq_hit <= sq_hit;
         comb_store_ok <= bool_to_sl(store_ok);
         comb_store_base <= bool_to_sl(store_base);
         comb_store_eligible <= bool_to_sl(store_eligible);
@@ -2183,7 +2194,6 @@ begin
         variable active_probe : std_logic_vector(SAMPLE_W - 1 downto 0);
         variable compare_probe : std_logic_vector(SAMPLE_W - 1 downto 0);
         variable hit_eff : std_logic;
-        variable sq_eff : boolean;
         variable store_ok : boolean;
         variable base : natural;
         variable start_calc : natural;
@@ -2277,14 +2287,13 @@ begin
             end if;
 
             hit_eff := comb_hit_eff;
-            sq_eff := comb_sq_ok = '1';
             store_ok := comb_store_ok = '1';
             seg_start_next := seg_start_ptr;
             hit_a_pipe <= comb_hit_a;
             hit_b_pipe <= comb_hit_b;
             seq_pipe_a <= comb_seq_a;
             seq_pipe_b <= comb_seq_b;
-            sq_pipe <= comb_sq_ok;
+            sq_pipe <= comb_sq_hit;
             reset_pulse_now := reset_sync_pulse = '1';
             arm_pulse_now := arm_sync_pulse = '1';
             any_arm_pulse_now := arm_pulse_now or startup_arm_pending = '1';
@@ -2341,8 +2350,9 @@ begin
                 trig_delay_count <= (others => '0');
                 trig_holdoff_active <= '0';
                 trig_holdoff_count <= (others => '0');
-                seq_state <= 0;
-                seq_counter <= (others => '0');
+                -- seq_state and seq_counter keep their values, as in
+                -- rtl/fcapz_ela.v: nothing reads them while disarmed, and the
+                -- next arm clears them (formal parity pairs them).
                 hit_a_pipe <= '0';
                 hit_b_pipe <= '0';
                 seq_pipe_a <= (others => '0');
@@ -2524,7 +2534,7 @@ begin
                     -- segment_wrapped only matters with segments (as in
                     -- rtl/fcapz_ela.v); capture_start_ptr ignores it otherwise.
                     if NUM_SEGMENTS > 1 and store_now then
-                        if wr_ptr = base + SEG_DEPTH - 1 then
+                        if ptr_wraps(wr_ptr, base) then
                             segment_wrapped <= '1';
                         end if;
                     end if;
@@ -2550,7 +2560,7 @@ begin
                     -- With RLE a clock limit can end the window first.
                     if store_ok and post_left_zero = '0' then
                         if NUM_SEGMENTS > 1 then
-                            if wr_ptr = base + SEG_DEPTH - 1 then
+                            if ptr_wraps(wr_ptr, base) then
                                 segment_wrapped <= '1';
                             end if;
                         end if;
@@ -2586,7 +2596,9 @@ begin
                                 armed <= '0';
                                 all_seg_done <= '1';
                                 start_ptr <= seg_start_ptr(0);
-                                seg_count <= NUM_SEGMENTS mod 2 ** SEG_IDX_W;
+                                -- seg_count = NUM_SEGMENTS - 1 here; count up
+                                -- as rtl/fcapz_ela.v does (formal parity).
+                                seg_count <= (seg_count + 1) mod 2 ** SEG_IDX_W;
                             else
                                 -- Auto-rearm for the next segment (the ring
                                 -- wraps from the last to segment 0).
