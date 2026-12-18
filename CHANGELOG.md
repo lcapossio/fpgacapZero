@@ -131,11 +131,20 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   values the induction only assumes equal, and every equivalence point
   `equiv_make` creates is kept through the cleanup (`equiv_struct` may
   still merge duplicates).  A net with two drivers on either side fails,
-  and so does a register whose clock, edge, latch enable or asynchronous
-  controls differ from its namesake's (a register that can never change
-  is left to the proof, which holds its namesake to that value): the proofs step every register once per step, so
-  they cannot see a register moved to another clock or edge.  An undeclared name in either side's Verilog is an error, and
-  GHDL's hidden register names are restored one module at a time.
+  contradictory constants (`assign w = 0; assign w = 1;`) included.
+  Every register that can change and reaches an output must have a
+  namesake on the other side with the same clock, edge, latch enable and
+  asynchronous controls: the proofs step every register once per step, so
+  they cannot see a register moved to another clock or edge.  A namesake
+  that never changes is accepted only where the proof has an equivalence
+  point for the pair.  That point holds only while all clocks step
+  together, so logic that is equal only for that reason (`a ^ b` with `a`
+  and `b` on different clocks, against a constant) still passes.  A
+  register on one side only that never changes, or that reaches no output,
+  is not reported.  A manifest can set integer and bit-vector generics
+  only, not `std_logic`, `boolean`, `string` or enumeration ones.  An
+  undeclared name in either side's Verilog is an error, and GHDL's hidden
+  register names are restored one module at a time.
   `require_explicit_init` works without `raw_init_check`, and a bounded
   check that exits with an error fails.
 - **GUI worker threads are torn down deterministically.**  Connect and

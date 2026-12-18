@@ -31,6 +31,8 @@
       "trigger_out_i": "trigger_out_r",
       "seq_pipe_a": "seq_hit_a_q",
       "seq_pipe_b": "seq_hit_b_q",
+      "hit_a_pipe": "simple_hit_a_q",
+      "hit_b_pipe": "simple_hit_b_q",
       "sq_pipe": "sq_hit_q",
       "sample_mem_din_ram": "mem_din_a_ram",
       "sample_mem_dout_b": "mem_dout_b",
