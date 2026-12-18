@@ -79,6 +79,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Verilog capture memories deeper than 2000 words build in more tools.**
+  `dpram` cleared its memory in one long loop, which tools reject above a
+  limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000
+  in Quartus Prime Pro.  It now clears in blocks of 1024 words.  The
+  power-up contents are still zero.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

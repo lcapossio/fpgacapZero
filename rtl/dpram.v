@@ -29,11 +29,14 @@ module dpram #(
 
     (* ram_style = "auto" *)
     reg [WIDTH-1:0] mem [0:DEPTH-1];
-    integer i;
+    integer blk, i;
 
+    // Cleared in blocks of 1024 words, because tools limit the iterations of a
+    // loop: Gowin to 2000, yosys 0.72 to 4000 and Quartus to 5000.
     initial begin
-        for (i = 0; i < DEPTH; i = i + 1)
-            mem[i] = {WIDTH{1'b0}};
+        for (blk = 0; blk * 1024 < DEPTH; blk = blk + 1)
+            for (i = 0; i < 1024 && blk * 1024 + i < DEPTH; i = i + 1)
+                mem[blk * 1024 + i] = {WIDTH{1'b0}};
     end
 
     // Port A: write-first read
