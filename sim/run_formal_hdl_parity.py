@@ -530,8 +530,9 @@ def check_formal_inputs(manifest: dict[str, Any], ports: dict[str, Port]) -> boo
             print(f"  FAIL {key} {formal[key]!r}: must be true or false")
             ok = False
     modules = formal.get("modules")
-    if not isinstance(modules, list):
-        print("  FAIL modules: must be a list")
+    if not isinstance(modules, list) or not modules:
+        # An empty list would prove nothing and still pass.
+        print("  FAIL modules: must be a non-empty list (leave out formal for interface only)")
         return False
     for module in modules:
         ok = check_module_entry(module) and ok

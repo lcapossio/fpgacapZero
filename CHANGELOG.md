@@ -145,7 +145,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   constant, or an output that reads `q1` on one side and `q2` on the other
   when both load the same data on different clocks.  A register on one
   side only that never changes, or that reaches no output, is not
-  reported.  A manifest can set integer and bit-vector generics
+  reported.  An empty `modules` list is refused: `fcapz_axi_mon.yml` had
+  one and passed without a proof or a note, so it now reports interface
+  only, and the header of `fcapz_axi_mon.vhd` no longer claims a formal
+  proof.  A manifest can set integer and bit-vector generics
   only, not `std_logic`, `boolean`, `string` or enumeration ones.  An
   undeclared name in either side's Verilog is an error, and GHDL's hidden
   register names are restored one module at a time.
