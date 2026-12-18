@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from run_verilator_lint import RTL, ROOT, SIM, STUBS
@@ -43,6 +43,7 @@ class Flow:
     tap: Path
     synth: str
     buffers: tuple[str, ...]
+    input_buffers: tuple[str, ...]
     # Cell outputs that all carry the one JTAG clock, as (cell type, pin).
     tck: tuple[str, str] | None = None
     # Vendor primitives from sim/ that the flow's own library lacks.
@@ -58,26 +59,36 @@ XILINX = Flow(
     TAPS / "jtag_tap_xilinx7.v",
     "synth_xilinx -arch xc7",
     ("BUFG", "BUFGCTRL", "BUFGCE", "BUFH", "BUFHCE", "BUFR"),
+    ("IBUF",),
     ("BSCANE2", "TCK"),
     (SIM / "xpm_fifo_async_stub.v",),
 )
 FLOWS = (
     XILINX,
-    Flow("efinix", TAPS / "jtag_tap_efinix.v", "synth_efinix -noflatten", ("EFX_GBUFCE",)),
+    Flow(
+        "efinix",
+        TAPS / "jtag_tap_efinix.v",
+        "synth_efinix -noflatten",
+        ("EFX_GBUFCE",),
+        ("EFX_IBUF",),
+    ),
     Flow(
         "intel",
         TAPS / "jtag_tap_intel.v",
         "synth_intel_alm -noflatten -family cyclonev",
         ("MISTRAL_CLKBUF",),
+        ("MISTRAL_IB",),
         ("sld_virtual_jtag", "tck"),
         (SIM / "sld_virtual_jtag_stub.v",),
         drop_init=True,
         depth=64,
     ),
 )
-# These have no vendor TAP; any flow that inserts buffers will do.
+# These make TCK in a register instead of a vendor TAP; any flow that inserts buffers will do.
+UART = replace(XILINX, name="uart", tck=None)
 UART_TOPS = ("fcapz_ela_uart", "fcapz_ela_tiny_uart")
-CLOCK_PIN = re.compile(r"clk\d?$|^[CG]$", re.IGNORECASE)
+# "Cell type.pin" of clock inputs. C and G are data pins outside Xilinx registers and latches.
+CLOCK_PIN = re.compile(r"clk\d?$|^(FD|LD)\w*\.[CG]$", re.IGNORECASE)
 # Yosys constant bits in a JSON netlist.
 CONSTANTS = ("0", "1", "x", "z")
 
@@ -88,12 +99,12 @@ def clock_runs() -> list[tuple[Flow, CheckRun]]:
     ela = next(run for run in lint if run.name == "fcapz_ela_xilinx7")
     params = {**ela.params, "SINGLE_CHAIN_BURST": 0}
     lint.append(CheckRun("fcapz_ela_xilinx7_two_chain", ela.top, ela.sources, params))
-    return [
+    uart = [(UART, run) for run in lint if run.top in UART_TOPS]
+    return uart + [
         (flow, run)
         for flow in FLOWS
         for run in lint
-        if (flow.tap in run.sources and run.top != flow.tap.stem)
-        or (flow is XILINX and run.top in UART_TOPS)
+        if flow.tap in run.sources and run.top != flow.tap.stem
     ]
 
 
@@ -119,6 +130,9 @@ def yosys_script(flow: Flow, run: CheckRun, netlist: Path) -> str:
         *(("proc", "setattr -unset init w:*") if flow.drop_init else ()),
         f"{flow.synth} -top {run.top}",
         # Only now, after the buffers are in: one module is easier to trace.
+        # flatten would skip a kept module and hide the clocks inside it.
+        "setattr -unset keep_hierarchy",
+        "setattr -mod -unset keep_hierarchy",
         "flatten",
         "clean",
         f"write_json {quoted(netlist)}",
@@ -127,7 +141,7 @@ def yosys_script(flow: Flow, run: CheckRun, netlist: Path) -> str:
 
 
 def clock_tree_problems(flow: Flow, netlist: dict, top: str) -> list[str]:
-    """Clocks of a flat netlist that reach their loads through different buffers."""
+    """Clocks of a flat netlist that come from logic or have more than one buffer path."""
     module = netlist["modules"][top]
     names: dict[object, str] = {}
     for name, net in module["netnames"].items():
@@ -137,8 +151,15 @@ def clock_tree_problems(flow: Flow, netlist: dict, top: str) -> list[str]:
     buffered: dict[object, object] = {}  # buffer output -> input
     jtag_clocks = set()
     loads: dict[object, int] = {}
+    # A clock may start at a port, an input buffer, a TAP or a register.
+    sources = {bit for port in module["ports"].values() for bit in port["bits"]}
     for cell in module["cells"].values():
         pins = cell["connections"]
+        clocked = any(CLOCK_PIN.search(f"{cell['type']}.{pin}") for pin in pins)
+        if clocked or cell["type"] in flow.input_buffers:
+            for pin, bits in pins.items():
+                if cell["port_directions"][pin] == "output":
+                    sources.update(bits)
         if cell["type"] in flow.buffers:
             source = next(pins[p] for p in ("I", "I0", "A") if p in pins)
             output = next(pins[p] for p in ("O", "Q") if p in pins)
@@ -146,9 +167,10 @@ def clock_tree_problems(flow: Flow, netlist: dict, top: str) -> list[str]:
             continue
         if flow.tck and cell["type"] == flow.tck[0]:
             jtag_clocks.update(pins.get(flow.tck[1], []))
+            sources.update(jtag_clocks)
             continue
         for pin, bits in pins.items():
-            for bit in bits if CLOCK_PIN.search(pin) else ():
+            for bit in bits if CLOCK_PIN.search(f"{cell['type']}.{pin}") else ():
                 if bit not in CONSTANTS:
                     loads[bit] = loads.get(bit, 0) + 1
 
@@ -160,12 +182,14 @@ def clock_tree_problems(flow: Flow, netlist: dict, top: str) -> list[str]:
         # Every TAP cell outputs the same TCK.
         trees.setdefault("TCK" if root in jtag_clocks else root, []).append((net, depth, count))
 
-    if jtag_clocks and "TCK" not in trees:
+    if flow.tck and "TCK" not in trees:
         return ["no register is clocked from the TAP's TCK: the check saw nothing"]
     if not trees:
         return ["no clocked cell found: the check saw nothing"]
     problems = []
     for root, branches in trees.items():
+        if root != "TCK" and root not in sources:
+            problems.append(f"clock {names.get(root, root)} comes from logic")
         if len(branches) > 1:
             detail = ", ".join(
                 f"{count} loads on {names.get(net, net)} behind {depth} buffer(s)"
@@ -190,16 +214,21 @@ def check_run(yosys: str, flow: Flow, run: CheckRun, workdir: Path) -> tuple[boo
 
 
 def run_self_test(yosys: str, workdir: Path) -> bool:
-    top = "yosys_forwarded_clock_bad"
-    synthesized, lines = check_run(
-        yosys, XILINX, CheckRun(top, top, (SIM / f"{top}.v",)), workdir
-    )
-    if synthesized and any(line.startswith("clock TCK is split") for line in lines):
-        print(f"[clock-tree] self-test ok: {lines[0]}")
-        return True
-    print("[clock-tree] FAILED: self-test did not report the split clock")
-    print("\n".join(lines))
-    return False
+    source = SIM / "yosys_forwarded_clock_bad.v"
+    ok = True
+    for top, expected in (
+        ("yosys_forwarded_clock_bad", r"clock TCK is split"),
+        ("yosys_derived_clock_bad", r"clock .+ comes from logic"),
+        ("yosys_no_tap_bad", r"no register is clocked from the TAP's TCK"),
+    ):
+        synthesized, lines = check_run(yosys, XILINX, CheckRun(top, top, (source,)), workdir)
+        if synthesized and any(re.match(expected, line) for line in lines):
+            print(f"[clock-tree] self-test ok: {lines[0]}")
+            continue
+        print(f"[clock-tree] FAILED: self-test did not reject {top}")
+        print("\n".join(lines))
+        ok = False
+    return ok
 
 
 def main() -> None:
@@ -207,7 +236,7 @@ def main() -> None:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="also prove the gate rejects a clock passed back out of a module",
+        help="also prove the gate rejects known bad clock trees",
     )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="parallel yosys runs")
     parser.add_argument("names", nargs="*", help="targets to check (default: all)")
