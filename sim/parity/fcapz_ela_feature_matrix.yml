@@ -18,6 +18,28 @@
     "synth_options": [
       "--latches"
     ],
+    "state_renames": {
+      "active_probe": "probe_muxed",
+      "pipe_probe": "g_pipe.pipe",
+      "cfg_hi_mem[*": "g_cfg_hi.cfg_hi_mem[*",
+      "cfg_hi_set": "g_cfg_hi.cfg_hi_set",
+      "g_ts_mem_u_tsbuf.*": "g_ts.u_tsbuf.*",
+      "timestamp_counter": "g_ts.ts_counter",
+      "trigger_in_sync1": "trig_in_sync1",
+      "trigger_in_sync2": "trig_in_sync2",
+      "trigger_in_aligned": "trig_in_aligned",
+      "trigger_out_i": "trigger_out_r",
+      "seq_pipe_a": "seq_hit_a_q",
+      "seq_pipe_b": "seq_hit_b_q",
+      "hit_a_pipe": "simple_hit_a_q",
+      "hit_b_pipe": "simple_hit_b_q",
+      "sq_pipe": "sq_hit_q",
+      "sample_mem_din_ram": "mem_din_a_ram",
+      "sample_mem_dout_b": "mem_dout_b",
+      "ts_mem_din_ram": "mem_ts_din_a_ram",
+      "ts_mem_dout_b": "ts_dout_b"
+    },
+    "split_arrays": "ascending",
     "sources": [
       "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
       "../../rtl/vhdl/pkg/fcapz_util_pkg.vhd",

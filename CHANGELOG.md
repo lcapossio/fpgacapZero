@@ -79,6 +79,82 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`fcapz_ela`'s all-features formal parity set closes by induction.**
+  Its Verilog and VHDL state didn't line up, so induction left over a
+  hundred points open and the bounded fallback ran for hours.  The runner
+  gains a manifest `state_renames` map for the candidate, and
+  `split_arrays` pairs a GHDL flat vector with the Verilog array it
+  stands for.  It also keeps each paired name as its signal's canonical
+  name, so the VHDL's readers see the proof's equivalence point instead of
+  a GHDL `nNNN` copy.  Small VHDL changes align internal state the proof
+  pairs, with no readback change.  At done, `seg_count` counts up.  The
+  segment-wrapped flag and the segment start pointer use the Verilog's
+  modular pointer arithmetic.  A soft reset no longer clears the
+  sequencer state, which the next arm clears in both HDLs.  The
+  storage-qualifier register, which is read when the probe path is
+  pipelined (`INPUT_PIPE` of 1 or more, or `EXT_TRIG_EN` with
+  `INPUT_PIPE=0`), holds the raw compare hit, as in the Verilog; the
+  enable bypass was already applied where it is read.  The ELA
+  feature-matrix manifest gets the same state map, so its timestamp,
+  segment, trigger-stage and combined sets close too.
+- **Formal parity checks the induction's base case.**  `equiv_induct`
+  only proves that sides which agree for N cycles keep agreeing, so a
+  difference from power-up, such as an unpaired startup register, could
+  still pass.  After induction closes, the runner now runs a bounded check
+  from both sides' real power-up state through the manifest's reset.  It
+  compares every signal of equal width the two sides share by name, which
+  covers every equivalence point, for as many cycles as the induction
+  needed.  The runner also refuses `state_renames` on
+  ports and names it can't pass to yosys.  It refuses a `split_arrays`
+  alias that collides with an existing wire.  It gives each parameter set
+  its own temporary files and checks yosys's exit code before reading
+  them.  The base case reads the same prepared netlist as the induction
+  and must compare each of its equivalence points by name, `$`-named
+  signals included.  A flip-flop without a power-up value now powers up
+  at 0 before `opt` runs, in every proof: `opt` could otherwise replace
+  it with a constant.  The result comes from `equiv_status -assert`, not
+  log text that a source could print.  A manifest with
+  `"init_after_reset": false` also gets a base case from power-up with
+  no reset held.  The `state_renames` and `split_arrays` names it passes
+  to yosys may not contain a backslash or a comma.  It also refuses a
+  source attribute named `fcapz_init` on a wire, cell or process, and a
+  reset that is also a zero input.  The manifest's `formal` block, its
+  `modules` entries and their parameter sets must have the right types
+  and no unknown fields, as must the `golden` and `candidate` fields.
+  Repeated JSON keys are refused and the depths are bounded.  A parameter
+  must suit the VHDL generic of that name: a whole number for an integer
+  generic, a bit string for a vector.  Negative values, names VHDL cannot
+  use and names that differ only in case are refused.  No
+  port may sit in two of the clock, reset and zero lists.  A manifest
+  whose Layer 0 check fails is not proven.  A combinational loop on either
+  prepared side, or one left by `equiv_make`, fails the proof.  The paired
+  netlist is no longer optimised, so no register is folded or merged on
+  values the induction only assumes equal, and every equivalence point
+  `equiv_make` creates is kept through the cleanup (`equiv_struct` may
+  still merge duplicates).  A net with two drivers on either side fails,
+  contradictory constants (`assign w = 0; assign w = 1;`) included.
+  Every register that can change and reaches an output must have a
+  namesake on the other side with the same clock, edge, latch enable and
+  asynchronous controls: the proofs step every register once per step, so
+  they cannot see a register moved to another clock or edge.  A derived
+  clock, latch enable or reset must come from a net that both sides name
+  alike and that is one of the proof's equivalence points, so identical
+  registers fail if that net has no common name.  A namesake that never
+  changes is accepted only where the proof has an equivalence point for
+  the pair.  Logic that is equal only because all clocks step together
+  still passes: `a ^ b` with `a` and `b` on different clocks, against a
+  constant, or an output that reads `q1` on one side and `q2` on the other
+  when both load the same data on different clocks.  A register on one
+  side only that never changes, or that reaches no output, is not
+  reported.  An empty `modules` list is refused: `fcapz_axi_mon.yml` had
+  one and passed without a proof or a note, so it now reports interface
+  only, and the header of `fcapz_axi_mon.vhd` no longer claims a formal
+  proof.  A manifest can set integer and bit-vector generics
+  only, not `std_logic`, `boolean`, `string` or enumeration ones.  An
+  undeclared name in either side's Verilog is an error, and GHDL's hidden
+  register names are restored one module at a time.
+  `require_explicit_init` works without `raw_init_check`, and a bounded
+  check that exits with an error fails.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

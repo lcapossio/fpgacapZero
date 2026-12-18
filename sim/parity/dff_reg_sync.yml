@@ -14,6 +14,16 @@
     "language": "vhdl",
     "std": "08",
     "top": "dff_reg_sync",
+    "state_renames": {
+      "g_bits[0]_u_sync.sync_stages": "genblk1[0].sync_i_clk_reg.sync_stages",
+      "g_bits[1]_u_sync.sync_stages": "genblk1[1].sync_i_clk_reg.sync_stages",
+      "g_bits[2]_u_sync.sync_stages": "genblk1[2].sync_i_clk_reg.sync_stages",
+      "g_bits[3]_u_sync.sync_stages": "genblk1[3].sync_i_clk_reg.sync_stages",
+      "g_bits[4]_u_sync.sync_stages": "genblk1[4].sync_i_clk_reg.sync_stages",
+      "g_bits[5]_u_sync.sync_stages": "genblk1[5].sync_i_clk_reg.sync_stages",
+      "g_bits[6]_u_sync.sync_stages": "genblk1[6].sync_i_clk_reg.sync_stages",
+      "g_bits[7]_u_sync.sync_stages": "genblk1[7].sync_i_clk_reg.sync_stages"
+    },
     "sources": [
       "../../rtl/vhdl/core/dff_sync.vhd",
       "../../rtl/vhdl/core/dff_reg_sync.vhd"
