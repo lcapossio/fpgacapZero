@@ -90,9 +90,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   pairs, with no readback change.  At done, `seg_count` counts up.  The
   segment-wrapped flag and the segment start pointer use the Verilog's
   modular pointer arithmetic.  A soft reset no longer clears the
-  sequencer state, which the next arm clears in both HDLs.  The ELA
-  feature-matrix manifest gets the same state map, so its timestamp,
-  segment, trigger-stage and combined sets close too.
+  sequencer state, which the next arm clears in both HDLs.  With
+  `INPUT_PIPE=1`, the storage-qualifier register holds the raw compare
+  hit, as in the Verilog; the enable bypass was already applied where the
+  register is read.  The ELA feature-matrix manifest gets the same state
+  map, so its timestamp, segment, trigger-stage and combined sets close
+  too.
 - **Formal parity checks the induction's base case.**  `equiv_induct`
   only proves that sides which agree for N cycles keep agreeing, so a
   difference from power-up, such as an unpaired startup register, could
