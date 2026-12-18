@@ -949,7 +949,7 @@ begin
     rb_meta_event_sample <= '1' when (done = '1' and rb_done_d = '0') or
                                      (NUM_SEGMENTS > 1 and seg_count /= rb_seg_count_d) or
                                      (NUM_SEGMENTS > 1 and done = '0' and rb_done_d = '1') or
-                                     (NUM_SEGMENTS > 1 and cmd_dropped_q = '1') or
+                                     cmd_dropped_q = '1' or
                                      stream_event_sample = '1' else '0';
     -- The ring publishes its counters with the segment descriptors, so a
     -- window the host sees counted always has its descriptor in place.
@@ -1970,8 +1970,10 @@ begin
             rb_seg_count_d <= seg_count;
             stream_flags_d <= stream_flags;
             -- A dropped command changes no state, but a snapshot has to carry
-            -- its toggle level (rb_gen_sample) for STREAM_STATUS[6] to set.
-            cmd_dropped_q <= bool_to_sl(NUM_SEGMENTS > 1) and cmd_taken and cmd_drop;
+            -- its toggle level (rb_gen_sample): without it STREAM_STATUS[6]
+            -- stays clear, and so does the DONE of a boot capture whose
+            -- snapshot left before the toggle arrived.
+            cmd_dropped_q <= cmd_taken and cmd_drop;
             if rb_meta_send = '1' then
                 rb_meta_pending_sample <= '0';
             elsif rb_meta_event_sample = '1' then

@@ -3498,6 +3498,41 @@ async def boot_done_survives_a_dropped_snapshot(dut):
 
 
 @cocotb.test()
+async def boot_done_survives_a_dropped_command(dut):
+    """STARTUP_ARM=1: the boot capture after a full reset is reported even
+    when the reset drops a command whose toggle arrives as that capture
+    completes: the snapshot then has to carry the new toggle level."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    ela, sample, _ = await _setup_gated(dut, probe=0x5A)
+    await ela.wait_done()  # the first boot capture
+    bad = []
+    for ctrl in (0x1, 0x2, 0x3):
+        for edges in range(4):  # between the write and the reset
+            await ela.configure_value_capture(pre=0, post=4, value=0, mask=0)
+            await _stop(dut.sample_clk, sample)
+            await ela.write(ADDR_CTRL, ctrl)
+            await ela.wait_jtag(1)
+            for _ in range(edges):
+                sample["run"] = True
+                await _stop(dut.sample_clk, sample)
+            dut.sample_rst.value = 1
+            dut.jtag_rst.value = 1
+            await Timer(30, unit="ns")
+            dut.sample_rst.value = 0
+            await ela.wait_jtag(2)
+            dut.jtag_rst.value = 0
+            await ela.wait_jtag(4)
+            sample["run"] = True
+            await ela.wait_sample(60)
+            status = await _cmd_settle(ela)
+            length = await ela.read(ADDR_CAPTURE_LEN)
+            if not status & 0x4 or length != 1:
+                bad.append((ctrl, edges, hex(status), length))
+    assert not bad, f"(CTRL, sample edges, STATUS, CAPTURE_LEN): {bad}"
+
+
+@cocotb.test()
 async def jtag_reset_lets_a_crossing_arm_run(dut):
     """A reset of jtag_rst alone loses no ARM: one still crossing runs once,
     with the settings its write took."""

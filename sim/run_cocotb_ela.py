@@ -222,6 +222,7 @@ TARGETS: tuple[CocotbTarget, ...] = (
     CocotbTarget("full_depth", {"DEPTH": 8}, ("full_depth_capture",)),
     CocotbTarget("startup_arm_boot", {"STARTUP_ARM": 1},
                  ("boot_startup_arm_holds_status4", "boot_done_survives_a_late_jtag_reset",
+                  "boot_done_survives_a_dropped_command",
                   "boot_done_survives_a_dropped_snapshot")),
     # The startup arm of a sequencer build fires from the reset values.
     CocotbTarget("startup_arm_boot_seq2", {"STARTUP_ARM": 1, "TRIG_STAGES": 2},
@@ -396,6 +397,7 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_startup_arm_boot", {"STARTUP_ARM": 1},
                  ("boot_startup_arm_holds_status4", "boot_done_survives_a_late_jtag_reset",
+                  "boot_done_survives_a_dropped_command",
                   "boot_done_survives_a_dropped_snapshot",
                   "tiny_identity_and_caps",
                   "tiny_sample_reset_startup_arms_from_reset_values"),

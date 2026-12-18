@@ -1329,7 +1329,7 @@ module fcapz_ela #(
     wire rb_meta_event_sample = (done && !rb_done_d) ||
                                 (HAS_SEGMENTS && (seg_count != rb_seg_count_d)) ||
                                 (HAS_SEGMENTS && !done && rb_done_d) ||
-                                (HAS_SEGMENTS && cmd_dropped_q) ||
+                                cmd_dropped_q ||
                                 stream_event_sample;
     // Hold the multi-bit snapshot stable until jtag_clk has copied it.
     // Fast segment updates can otherwise overwrite the source while the
@@ -1371,8 +1371,10 @@ module fcapz_ela #(
             rb_seg_count_d <= seg_count;
             stream_flags_d   <= stream_flags;
             // A dropped command changes no state, but a snapshot has to carry
-            // its toggle level (rb_gen_sample) for STREAM_STATUS[6] to set.
-            cmd_dropped_q    <= HAS_SEGMENTS && cmd_taken && cmd_drop;
+            // its toggle level (rb_gen_sample): without it STREAM_STATUS[6]
+            // stays clear, and so does the DONE of a boot capture whose
+            // snapshot left before the toggle arrived.
+            cmd_dropped_q    <= cmd_taken && cmd_drop;
         end
     end
 

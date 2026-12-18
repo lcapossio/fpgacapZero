@@ -218,7 +218,9 @@ A write with `arm` or `reset` set snapshots the capture settings for that
 capture (and, for `reset`, `STARTUP_ARM` for the re-arm). Settings written
 after it apply from the next arm or reset.
 
-Wait for `STATUS[4]` to clear before the next `ARM` or `RESET` write.
+Wait for `STATUS[4]` to clear before the next `ARM` or `RESET` write, also
+after a reset of the core: a write made while a dropped command is still
+crossing can be lost, or run the dropped one.
 A `STARTUP_ARM` arm after a reset of the sample clock domain alone (the
 JTAG side not reset) takes the trigger values and masks, the sequencer
 stages and the storage qualifier's value and mask from the last `ARM` or

@@ -145,6 +145,7 @@ architecture rtl of fcapz_ela_tiny is
     -- dropped (see fcapz_ela_tiny.v).
     signal sample_rst_guard  : std_logic_vector(2 downto 0) := "000";
     signal cmd_drop          : std_logic;
+    signal cmd_taken         : std_logic;
     signal startup_arm_pulse : std_logic;
     signal any_arm_pulse     : std_logic;
     signal reset_pulse       : std_logic;
@@ -207,6 +208,7 @@ architecture rtl of fcapz_ela_tiny is
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
     signal rb_done_d             : std_logic := '0';
+    signal cmd_dropped_q         : std_logic := '0';  -- see fcapz_ela
     signal rb_meta_pending       : std_logic := '0';
     signal rb_meta_toggle_sample : std_logic := '0';
     signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
@@ -349,6 +351,8 @@ begin
     -- sent before a reset of both domains: dropped too.
     cmd_drop <= sample_rst_guard(2) or not cfg_staged;
 
+    cmd_taken         <= (arm_toggle_sync3 xor arm_toggle_sync4) or
+                         (reset_toggle_sync3 xor reset_toggle_sync4);
     arm_pulse         <= (arm_toggle_sync3 xor arm_toggle_sync4) and not cmd_drop;
     startup_arm_pulse <= startup_arm_pending;
     any_arm_pulse     <= arm_pulse or startup_arm_pulse;
@@ -607,7 +611,7 @@ begin
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
-    rb_meta_event <= done and not rb_done_d;
+    rb_meta_event <= (done and not rb_done_d) or cmd_dropped_q;
 
     -- Nothing is sent while a startup arm is pending, or during and right
     -- after sample_rst (see fcapz_ela_tiny.v).
@@ -633,8 +637,10 @@ begin
         if sample_rst = '1' then
             rb_meta_pending <= '1';
             rb_done_d       <= '0';
+            cmd_dropped_q   <= '0';
         elsif rising_edge(sample_clk) then
-            rb_done_d <= done;
+            rb_done_d     <= done;
+            cmd_dropped_q <= cmd_taken and cmd_drop;
             if rb_meta_send = '1' then
                 rb_meta_pending <= '0';
             elsif rb_meta_event = '1' then

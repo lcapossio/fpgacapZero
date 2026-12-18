@@ -46,9 +46,10 @@ appear in the pre-trigger window — but only while they form one
 unbroken run with the samples after it.  The history counts every sample
 stored since the last reset or completed capture, up to the whole buffer,
 so the first arm after either finds it whatever pre-trigger length the
-previous arm used.  While a capture waits for its trigger, the count stops
-at that capture's pre-trigger length: arming again with a longer one waits
-for the difference.
+previous arm used.  While a capture waits for its trigger, the count grows
+only up to that capture's pre-trigger length: arming again with a longer
+one waits for the difference, unless the history was already that long
+before the first of the two arms.
 After a reset it starts once the probe pipeline (`INPUT_PIPE`) has
 refilled, so it never holds the pipeline's reset value.
 Arms that break that run start the pre-trigger window afresh: one that
