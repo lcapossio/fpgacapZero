@@ -79,6 +79,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
+  ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
+  clock from the register interface's `reg_clk` output.  A non-flattened
+  yosys build for Xilinx, Intel or Efinix then put two clock buffers in
+  series on TCK.  On an Arty A7, register reads returned old or mixed data
+  at any JTAG rate, and `fcapz probe` failed with VERSION 0x0000.  All
+  Verilog and VHDL wrappers now clock the core from the TAP's TCK (Gowin:
+  from the system clock).  On Xilinx and Intel, so does the burst engine of
+  `SINGLE_CHAIN_BURST=0` builds.  CI checks the mapped clock trees of the
+  Verilog wrappers with `sim/run_yosys_clock_tree.py`.  On older versions,
+  pass `-flatten`.
 - **Verilog capture memories deeper than 2000 words build in more tools.**
   `dpram` cleared its memory in one long loop, which tools reject above a
   limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000

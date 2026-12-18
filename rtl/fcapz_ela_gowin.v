@@ -71,7 +71,9 @@ module fcapz_ela_gowin #(
     wire [1:0] tap_shift_in, tap_shift_out;
 
     // Register bus
-    wire        jtag_clk, jtag_rst;
+    // Do not clock the core from the interface's reg_clk output: without flattening,
+    // yosys can chain two clock buffers, and reads fail (issue 108).
+    wire        jtag_rst;
     wire        jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -147,7 +149,7 @@ module fcapz_ela_gowin #(
         .update         (tap_update[CHAIN_IDX]),
         .sel            (tap_sel[CHAIN_IDX]),
 
-        .reg_clk        (jtag_clk),
+        .reg_clk        (),
         .reg_rst        (jtag_rst),
         .reg_wr_en      (jtag_wr_en),
         .reg_rd_en      (jtag_rd_en),
@@ -191,7 +193,7 @@ module fcapz_ela_gowin #(
                 .probe_in(probe_in), .trigger_in(1'b0),
                 .trigger_out(ela_trigger_out_unused),
                 .armed_out(ela_armed_out_unused),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(clk), .jtag_rst(jtag_rst),
                 .jtag_wr_en(ela_wr_en), .jtag_rd_en(ela_rd_en),
                 .jtag_addr(ela_addr), .jtag_wdata(ela_wdata),
                 .jtag_rdata(ela_rdata),
@@ -206,7 +208,7 @@ module fcapz_ela_gowin #(
 
             fcapz_eio #(.IN_W(EIO_IN_W), .OUT_W(EIO_OUT_W)) u_eio (
                 .probe_in(eio_probe_in), .probe_out(eio_probe_out),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(clk), .jtag_rst(jtag_rst),
                 .jtag_wr_en(eio_wr_en_i),
                 .jtag_addr(eio_addr_i), .jtag_wdata(eio_wdata_i),
                 .jtag_rdata(eio_rdata_i)
@@ -226,7 +228,7 @@ module fcapz_ela_gowin #(
                 .probe_in(probe_in), .trigger_in(1'b0),
                 .trigger_out(ela_trigger_out_unused),
                 .armed_out(ela_armed_out_unused),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(clk), .jtag_rst(jtag_rst),
                 .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
                 .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
                 .jtag_rdata(jtag_rdata),

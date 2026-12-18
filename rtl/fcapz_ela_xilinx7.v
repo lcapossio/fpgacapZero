@@ -82,11 +82,13 @@ module fcapz_ela_xilinx7 #(
     wire tap1_capture, tap1_shift, tap1_update, tap1_sel;
 
     // TAP signals -- burst data (USER2)
-    wire tap2_tck, tap2_tdi, tap2_tdo;
+    wire tap2_tdi, tap2_tdo;
     wire tap2_capture, tap2_shift, tap2_update, tap2_sel;
 
     // Register bus
-    wire        jtag_clk, jtag_rst;
+    // Do not clock the core from the interface's reg_clk output: without -flatten,
+    // yosys then chains two clock buffers on TCK and reads fail (issue 108).
+    wire        jtag_rst;
     wire        jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -130,7 +132,7 @@ module fcapz_ela_xilinx7 #(
                 .tck(tap1_tck), .tdi(tap1_tdi), .tdo(tap1_tdo), .tdo_next(),
                 .capture(tap1_capture), .shift_en(tap1_shift),
                 .update(tap1_update), .sel(tap1_sel),
-                .reg_clk(jtag_clk), .reg_rst(jtag_rst),
+                .reg_clk(), .reg_rst(jtag_rst),
                 .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
                 .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
                 .reg_rdata(jtag_rdata),
@@ -147,7 +149,7 @@ module fcapz_ela_xilinx7 #(
                 .tck(tap1_tck), .tdi(tap1_tdi), .tdo(tap1_tdo), .tdo_next(),
                 .capture(tap1_capture), .shift_en(tap1_shift),
                 .update(tap1_update), .sel(tap1_sel),
-                .reg_clk(jtag_clk), .reg_rst(jtag_rst),
+                .reg_clk(), .reg_rst(jtag_rst),
                 .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
                 .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
                 .reg_rdata(jtag_rdata)
@@ -188,7 +190,7 @@ module fcapz_ela_xilinx7 #(
                 .sample_clk(sample_clk), .sample_rst(sample_rst),
                 .probe_in(probe_in),
                 .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(ela_wr_en), .jtag_rd_en(ela_rd_en),
                 .jtag_addr(ela_addr), .jtag_wdata(ela_wdata),
                 .jtag_rdata(ela_rdata),
@@ -201,7 +203,7 @@ module fcapz_ela_xilinx7 #(
 
             fcapz_eio #(.IN_W(EIO_IN_W), .OUT_W(EIO_OUT_W)) u_eio (
                 .probe_in(eio_probe_in), .probe_out(eio_probe_out),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(eio_wr_en_i),
                 .jtag_addr(eio_addr_i), .jtag_wdata(eio_wdata_i),
                 .jtag_rdata(eio_rdata_i)
@@ -221,7 +223,7 @@ module fcapz_ela_xilinx7 #(
                 .sample_clk(sample_clk), .sample_rst(sample_rst),
                 .probe_in(probe_in),
                 .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
-                .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
                 .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
                 .jtag_rdata(jtag_rdata),
@@ -239,15 +241,17 @@ module fcapz_ela_xilinx7 #(
     // ---- Optional USER2 burst read engine ----
     generate
         if (BURST_EN != 0 && SINGLE_CHAIN_BURST == 0) begin : g_burst
+            // Every BSCANE2 outputs the same TCK. Use the control chain's copy, so
+            // the burst engine and the ELA's read port share one clock buffer.
             jtag_tap_xilinx7 #(.CHAIN(DATA_CHAIN)) u_tap_data (
-                .tck(tap2_tck), .tdi(tap2_tdi), .tdo(tap2_tdo),
+                .tck(), .tdi(tap2_tdi), .tdo(tap2_tdo),
                 .capture(tap2_capture), .shift(tap2_shift),
                 .update(tap2_update), .sel(tap2_sel),
                 .tlr()
             );
 
             reset_sync u_rst_sync_data (
-                .clk(tap2_tck),
+                .clk(tap1_tck),
                 .arst(sample_rst),
                 .srst(jtag_rst_data)
             );
@@ -257,7 +261,7 @@ module fcapz_ela_xilinx7 #(
                 .DEPTH(DEPTH), .BURST_W(BURST_W), .SEG_DEPTH(BURST_SEG_DEPTH)
             ) u_burst (
                 .arst(jtag_rst_data),
-                .tck(tap2_tck), .tdi(tap2_tdi), .tdo(tap2_tdo), .tdo_next(),
+                .tck(tap1_tck), .tdi(tap2_tdi), .tdo(tap2_tdo), .tdo_next(),
                 .capture(tap2_capture), .shift_en(tap2_shift),
                 .update(tap2_update), .sel(tap2_sel),
                 .mem_addr(burst_rd_addr),
