@@ -214,6 +214,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Libero leaves out the files of blocks that the chosen generics switch
   off, while the wrappers named those entities directly.  The wrappers now
   use component declarations for these blocks.  Source lists stay the same.
+  CI elaborates both wrappers in every configuration with
+  `sim/run_vhdl_elab.py`.
 
 ## [0.5.2] — 2026-11-24
 
