@@ -102,6 +102,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
   `burst_start` and `burst_timestamp` had no initial value.  In simulation
   without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.
+- **The Arty A7 builds place with `ExtraNetDelay_high`.**  With the default
+  setting the full VHDL build could miss timing at 150 MHz by 0.08 ns, on the
+  ELA's stream release check.
 - **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
   `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The

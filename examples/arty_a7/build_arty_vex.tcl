@@ -118,6 +118,9 @@ if {[file exists $project_xpr]} {
 set_property top arty_a7_vex_top [current_fileset]
 
 # ── Synthesise + implement + write bitstream ──────────────────
+# The ELA's stream release check is tight at 150 MHz: with the default
+# placement it can miss timing.
+set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraNetDelay_high [get_runs impl_1]
 launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 
