@@ -170,6 +170,8 @@ jobs:
         run: python sim/run_verilator_lint.py --self-test
       - name: Run yosys pre-synthesis check (LibreLane's pre_synth_chk)
         run: python sim/run_yosys_check.py --self-test
+      - name: Check the clock trees without flattening (issue 108)
+        run: python sim/run_yosys_clock_tree.py --self-test
       # The suite's Icarus is newer than apt's (used by the sim jobs) and
       # rejects a signal used before its declaration.
       - name: Elaborate the RTL with the suite's Icarus

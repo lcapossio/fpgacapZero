@@ -82,7 +82,8 @@ architecture rtl of fcapz_ela_polarfire is
     signal tap2_update  : std_logic;
     signal tap2_sel     : std_logic;
 
-    signal jtag_clk   : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers on TCK, and reads fail (issue 108).
     signal jtag_rst   : std_logic;
     signal jtag_wr_en : std_logic;
     signal jtag_rd_en : std_logic;
@@ -155,7 +156,7 @@ begin
                 shift_en => tap1_shift,
                 update => tap1_update,
                 sel => tap1_sel,
-                reg_clk => jtag_clk,
+                reg_clk => open,
                 reg_rst => jtag_rst,
                 reg_wr_en => jtag_wr_en,
                 reg_rd_en => jtag_rd_en,
@@ -184,7 +185,7 @@ begin
                 shift_en => tap1_shift,
                 update => tap1_update,
                 sel => tap1_sel,
-                reg_clk => jtag_clk,
+                reg_clk => open,
                 reg_rst => jtag_rst,
                 reg_wr_en => jtag_wr_en,
                 reg_rd_en => jtag_rd_en,
@@ -253,7 +254,7 @@ begin
                 trigger_in => trigger_in,
                 trigger_out => trigger_out,
                 armed_out => armed_out,
-                jtag_clk => jtag_clk,
+                jtag_clk => tap1_tck,
                 jtag_rst => jtag_rst,
                 jtag_wr_en => ela_wr_en,
                 jtag_rd_en => ela_rd_en,
@@ -277,7 +278,7 @@ begin
             port map (
                 probe_in => eio_probe_in,
                 probe_out => eio_probe_out,
-                jtag_clk => jtag_clk,
+                jtag_clk => tap1_tck,
                 jtag_rst => jtag_rst,
                 jtag_wr_en => eio_wr_en_i,
                 jtag_addr => eio_addr_i,
@@ -316,7 +317,7 @@ begin
                 trigger_in => trigger_in,
                 trigger_out => trigger_out,
                 armed_out => armed_out,
-                jtag_clk => jtag_clk,
+                jtag_clk => tap1_tck,
                 jtag_rst => jtag_rst,
                 jtag_wr_en => jtag_wr_en,
                 jtag_rd_en => jtag_rd_en,

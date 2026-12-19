@@ -135,7 +135,9 @@ architecture rtl of fcapz_debug_multi_gowin is
 
     signal any_sample_rst : std_logic;
     signal por_rst, proto_rst, tlr_sync : std_logic;
-    signal jtag_clk, reg_rst_unused, jtag_wr_en, jtag_rd_en : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers, and reads fail (issue 108).
+    signal reg_rst_unused, jtag_wr_en, jtag_rd_en : std_logic;
     signal jtag_addr : std_logic_vector(15 downto 0);
     signal jtag_wdata, jtag_rdata : std_logic_vector(31 downto 0);
 
@@ -189,7 +191,7 @@ begin
             shift_out_en => tap_shift_out(CHAIN_IDX),
             update => tap_update(CHAIN_IDX),
             sel => tap_sel(CHAIN_IDX),
-            reg_clk => jtag_clk,
+            reg_clk => open,
             reg_rst => reg_rst_unused,
             reg_wr_en => jtag_wr_en,
             reg_rd_en => jtag_rd_en,
@@ -235,7 +237,7 @@ begin
             ela_probe_in => ela_probe_in, ela_trigger_in => ela_trigger_in,
             ela_trigger_out => ela_trigger_out, ela_armed_out => ela_armed_out,
             eio_probe_in => eio_probe_in, eio_probe_out => eio_probe_out,
-            jtag_clk => jtag_clk, jtag_rst => por_rst,
+            jtag_clk => clk, jtag_rst => por_rst,
             proto_rst => proto_rst, tlr => tlr_sync,
             jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
             jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,
