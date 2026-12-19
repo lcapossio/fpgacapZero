@@ -367,8 +367,11 @@ def run_rtl_lint() -> bool:
     ]
 
     ok = True
+    ram_source = RTL / "dpram.v"
     for src in LINT_TARGETS:
-        cmd = [*common, *[str(s) for s in LINT_STUBS], str(src)]
+        # The private module name differs from its existing source filename.
+        library = ["-l", str(ram_source)] if src != ram_source else []
+        cmd = [*common, *library, *[str(s) for s in LINT_STUBS], str(src)]
         if not run_cmd(cmd, f"lint {src.relative_to(ROOT)}"):
             ok = False
     return ok

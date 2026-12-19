@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Verilog embedded logic analyzer and Virtual JTAG for Intel/Altera FPGAs.
+set_global_assignment -name SEARCH_PATH $::quartus(qip_path)
+foreach fcapz_source {
+    reset_sync.v
+    dpram.v
+    trig_compare.v
+    fcapz_ela.v
+    fcapz_ela_intel.v
+    jtag_reg_iface.v
+    jtag_burst_read.v
+    jtag_tap/jtag_tap_intel.v
+} {
+    set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) $fcapz_source]
+}
+unset fcapz_source
