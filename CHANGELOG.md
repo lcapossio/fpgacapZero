@@ -53,10 +53,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `fcapz_ela`: same TAP primitive, chains and readout path, so the host
   drives them as it drives the full wrappers. They drop the core options
   and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
-  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`),
-  where `fcapz_ela_ecp5` instantiates it twice and does not place.
-  Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
-  `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
+  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`).
+  Lint- and simulation-checked; `_xilinx7` also tested on an Arty A7, the
+  others not yet run on hardware.
 - **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
   `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
   non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
@@ -87,6 +86,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`fcapz_ela_ecp5` can be placed.**  It instantiated `JTAGG` twice, one per
+  user chain, but an ECP5 has a single `JTAGG` site, so place and route
+  stopped in Verilog and VHDL alike.  Registers and burst readout now share
+  one `JTAGG` on `CTRL_CHAIN`, as in `fcapz_ela_tiny_ecp5`, and the
+  `DATA_CHAIN` parameter is gone.  The host's default single-chain burst
+  reads it; `--two-chain-burst` does not.  `sim/run_yosys_check.py` now
+  rejects a wrapper with more JTAG primitives than the device has sites.
+  Simulated through the `JTAGG` model; not yet run on ECP5 hardware.  yosys
+  `synth_ecp5` still stops on the ELA cores' power-up values; with those
+  removed, nextpnr-ecp5 places and routes the wrapper.
 - **ELA resets of one clock domain, and the first arm after a reset.**
   The ARM / RESET and stream-release toggles and their synchronizers no
   longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither

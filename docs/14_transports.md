@@ -346,10 +346,11 @@ depends mostly on the adapter path.
   RPC and GUI turn it on for the PolarFire preset
   (`openocd_burst_default()`) and leave it off otherwise.  The CLI's
   `--burst` / `--no-burst` and the RPC's `"burst"` override that.  Gowin
-  wrappers have no burst engine.  The ECP5 and Intel
-  wrappers burst on a second chain only (`single_chain_burst=False`, CLI
-  `--two-chain-burst`).  Burst over OpenOCD is hardware-validated on
-  PolarFire only.
+  wrappers have no burst engine.  The Intel wrapper
+  bursts on a second chain only (`single_chain_burst=False`, CLI
+  `--two-chain-burst`); the ECP5 wrapper bursts on its control chain, like
+  the PolarFire one (the default `single_chain_burst=True`).  Burst over
+  OpenOCD is hardware-validated on PolarFire only.
 - `read_block` bursts only for cores with `SAMPLE_W <= 32`.  Wider samples
   and timestamps go through `read_sample_block` / `read_timestamp_block`, as
   on hw_server.
