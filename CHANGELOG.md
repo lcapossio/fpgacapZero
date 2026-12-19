@@ -9,6 +9,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Olimex GateMateA1-EVB example** (`examples/gatemate_evb/`, #89).  The
+  UART ELA (`fcapz_ela_uart`, 16 bits x 1024) on a Cologne Chip GateMate
+  `CCGM1A1`, built with Yosys, nextpnr-himbaechel and gmpack.  The host link
+  is the board's RP2040 (pico-dirtyJtag), which bridges the FPGA's debug UART
+  to USB, so the cable that programs the board also carries the capture.
+  `build.py` sets `ADDR_BUILD_ID` from the stamped probe map.  The hardware
+  tests run over `SerialTapTransport`; they pass in simulation, not yet on a
+  board.
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.

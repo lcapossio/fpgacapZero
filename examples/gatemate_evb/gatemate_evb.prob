@@ -1,0 +1,10 @@
+{
+  "format": "fpgacapzero.probes.v1",
+  "core": "ela",
+  "sample_width": 16,
+  "sample_clock_hz": 10000000,
+  "probes": [
+    {"name": "counter", "width": 15, "lsb": 0},
+    {"name": "button", "width": 1, "lsb": 15}
+  ]
+}
