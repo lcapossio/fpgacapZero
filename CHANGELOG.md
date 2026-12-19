@@ -87,6 +87,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **EIO discovery no longer takes a deep ELA's samples for an EIO.**  The
+  DATA window of a deep ELA reaches `0x8000`, where `discover_eio()`,
+  `discover_cores()` (`fcapz discover`, RPC, GUI) look for an EIO behind the
+  register mux, so captured samples that looked like its identity attached
+  one that does not exist.  An identity found there is now checked: on cores
+  with `DATA_OFFSET` by paging the window away for one read, which leaves a
+  real EIO readable, and on `fcapz_ela_tiny` by its window size.  Cores older
+  than `DATA_OFFSET` cannot be checked and behave as before.
 - **ELA resets of one clock domain, and the first arm after a reset.**
   The ARM / RESET and stream-release toggles and their synchronizers no
   longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither

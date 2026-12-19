@@ -16,7 +16,7 @@ from fcapz import _version_tuple
 from fcapz.analyzer import CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analyzer, CoreManager
 from fcapz.axi_monitor import AXI_MON_MAGIC
 from fcapz.discovery import discover_cores
-from fcapz.eio import EIO_CORE_ID, discover_eio
+from fcapz.eio import EIO_CORE_ID, EioController, discover_eio
 from fcapz.rpc import RpcServer
 from fcapz.transport import Transport
 
@@ -337,6 +337,116 @@ class DiscoverEioSafetyTests(unittest.TestCase):
         eio = discover_eio(t, chains=(2,))
         self.assertIsNotNone(eio)
         self.assertEqual((eio.bscan_chain, eio._base_addr), (2, 0x8000))  # noqa: SLF001
+
+
+_CAPS_FULL = 0x007A_01FF        # fcapz_ela with the DATA window: bits 20-22
+_CAPS_WINDOWLESS = 0x006A_01FF  # USER1_DATA_EN=0: bit 21 without bit 20
+_CAPS_TINY = 0x004A_01C3        # fcapz_ela_tiny: bit 22 without bits 20, 21
+_CAPS_OLD = 0x0003_01FF         # older than DATA_OFFSET and CAPTURE_GEN
+
+
+class _DeepEla(_Plain):
+    """An ELA whose buffer holds an EIO identity at window address 0x8000.
+
+    With *eio*, a register mux routes 0x8000 up to that EIO instead, as a
+    wrapper built with EIO_EN=1 does.
+    """
+
+    def __init__(self, caps: int, *, depth: int = 8192, sample_w: int = 32,
+                 eio: dict[int, int] | None = None, offset: int = 0):
+        super().__init__({**_ela_regs(), 0x000C: sample_w, 0x0010: depth, 0x00E0: caps})
+        self.words = depth * ((sample_w + 31) // 32)
+        self.eio = eio
+        self.paged = bool(caps & 1 << 20)
+        self.has_window = self.paged or not caps & 1 << 21 or caps == _CAPS_TINY
+        if self.paged:
+            self.regs[0x00F4] = offset
+        # Where 0x8000 reads, whatever offset was left behind.
+        first = (0x8000 - 0x0100) // 4 + offset
+        self.samples = {first + a // 4: v for a, v in _eio_regs(8, 8).items()}
+
+    def read(self, addr: int) -> int:
+        if addr >= 0x8000 and self.eio is not None:
+            return self.eio.get(addr & 0x7FFF, 0)
+        if addr >= 0x0100:
+            word = (addr - 0x0100) // 4 + self.regs.get(0x00F4, 0)
+            if not self.has_window or word >= self.words:
+                return 0
+            return self.samples.get(word, 0)
+        return super().read(addr)
+
+    def write(self, addr: int, value: int) -> None:
+        if addr == 0x00F4 and not self.paged:
+            return
+        super().write(addr, value)
+
+
+class PhantomEioTests(unittest.TestCase):
+    """Samples in a deep ELA's DATA window that read as an EIO at 0x8000."""
+
+    def _found(self, dev: _DeepEla) -> tuple[bool, bool]:
+        """Whether (discover_eio, discover_cores) report an EIO."""
+        t = MultiChainTransport({2: dev, 1: _Plain(_ela_regs())})
+        eio = discover_eio(t, chains=(2,))
+        self.assertEqual(t._active_chain, 1)
+        cores = discover_cores(t, chains=(2,), bridges=False)
+        self.assertEqual(t._active_chain, 1)
+        self.assertEqual(cores[0]["type"], "ela")
+        return eio is not None, "eio" in [c["type"] for c in cores]
+
+    def test_samples_are_not_an_eio(self):
+        for name, dev in {
+            "full": _DeepEla(_CAPS_FULL, depth=16384),
+            "full, offset left behind": _DeepEla(_CAPS_FULL, depth=16384, offset=64),
+            "tiny": _DeepEla(_CAPS_TINY),
+            "tiny, two words per sample": _DeepEla(_CAPS_TINY, depth=4096, sample_w=64),
+        }.items():
+            with self.subTest(name):
+                # Without the check these samples do pass for an EIO.
+                t = MultiChainTransport({1: dev})
+                EioController(t, chain=1, base_addr=0x8000).attach()
+                self.assertEqual(self._found(dev), (False, False))
+
+    def test_a_real_eio_is_still_found(self):
+        eio = _eio_regs(2, 6)
+        for name, dev in {
+            "full, deep": _DeepEla(_CAPS_FULL, depth=16384, eio=eio),
+            "full, shallow": _DeepEla(_CAPS_FULL, depth=1024, eio=eio),
+            "no DATA window": _DeepEla(_CAPS_WINDOWLESS, depth=16384, eio=eio),
+            "older core, deep": _DeepEla(_CAPS_OLD, depth=16384, eio=eio),
+            "tiny, window ends below": _DeepEla(_CAPS_TINY, depth=4096, eio=eio),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self._found(dev), (True, True))
+
+    def test_data_offset_is_put_back(self):
+        for offset in (0, 64):
+            for eio in (None, _eio_regs()):
+                with self.subTest(offset=offset, eio=eio is not None):
+                    dev = _DeepEla(_CAPS_FULL, depth=16384, eio=eio, offset=offset)
+                    self._found(dev)
+                    self.assertEqual(dev.regs[0x00F4], offset)
+
+    def test_data_offset_is_put_back_after_a_failed_read(self):
+        dev = _DeepEla(_CAPS_FULL, depth=16384, offset=64)
+        t = MultiChainTransport({1: dev})
+        read = dev.read
+
+        def failing(addr: int) -> int:
+            if addr == 0x8000 and dev.regs[0x00F4] != 64:
+                raise RuntimeError("scan failed")
+            return read(addr)
+
+        with patch.object(dev, "read", failing):
+            self.assertIsNone(discover_eio(t, chains=(1,)))
+        self.assertEqual(dev.regs[0x00F4], 64)
+
+    def test_no_write_unless_an_eio_identity_was_read(self):
+        dev = _DeepEla(_CAPS_FULL, depth=16384)
+        dev.samples = {}
+        t = MultiChainTransport({1: dev})
+        self.assertIsNone(discover_eio(t, chains=(1,)))
+        self.assertFalse([a for op, a in t.accesses(1) if op == "w"])
 
 
 class RpcDiscoverTests(unittest.TestCase):

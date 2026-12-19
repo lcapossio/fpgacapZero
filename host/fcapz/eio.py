@@ -315,6 +315,56 @@ def default_eio_chains(transport: Transport) -> list[int]:
     return sorted(table) if table else list(_INSTANCE_SCAN)
 
 
+def is_ela_data_window(transport: Transport, chain: int, base_addr: int) -> bool:
+    """Whether *base_addr* on *chain* is an ELA's DATA window, not an EIO.
+
+    For an EIO identity just read at *base_addr* behind a register core at
+    ``0x0000``.  A deep ELA's DATA window (``0x0100`` up) reaches ``0x8000``,
+    where captured samples can look like that identity, while an ELA wrapper
+    with ``EIO_EN=1`` routes the same addresses to its EIO.  Told apart by:
+
+    - a core with ``DATA_OFFSET`` (``COMPARE_CAPS`` bit 20): an offset past
+      the windows makes every window read return 0 and leaves an EIO's
+      registers alone.  The offset is written for one read, then put back; it
+      moves host reads only, not a capture in progress.
+    - ``fcapz_ela_tiny`` (bit 22 without 21): no ``DATA_OFFSET``, and no
+      wrapper of it has an EIO, so an address inside its window is the window.
+
+    Returns ``False`` for any other core.  A build with no DATA window (bit 21
+    without 20) has nothing to mistake; an ELA older than bit 21 cannot be
+    told apart, and its EIO must stay discoverable.
+    """
+    from .analyzer import (  # analyzer imports nothing from here
+        _ADDR_COMPARE_CAPS,
+        _ADDR_DATA_BASE,
+        _ADDR_DATA_OFFSET,
+        _ADDR_DEPTH,
+        _ADDR_SAMPLE_W,
+        _COMPARE_CAPS_CAPTURE_GEN,
+        _COMPARE_CAPS_DATA_OFFSET,
+        _COMPARE_CAPS_SQ_MODE_PLUS1,
+        ELA_CORE_ID,
+    )
+
+    with transport.slot_scope(None, chain=chain):
+        if int(transport.read_reg(_ADDR_VERSION)) & 0xFFFF != ELA_CORE_ID:
+            return False
+        caps = int(transport.read_reg(_ADDR_COMPARE_CAPS))
+        if caps & _COMPARE_CAPS_DATA_OFFSET:
+            previous = int(transport.read_reg(_ADDR_DATA_OFFSET))
+            try:
+                transport.write_reg(_ADDR_DATA_OFFSET, 0xFFFF_FFFF)
+                core_id = int(transport.read_reg(base_addr)) & 0xFFFF
+            finally:
+                transport.write_reg(_ADDR_DATA_OFFSET, previous)
+            return core_id != EIO_CORE_ID
+        if caps & _COMPARE_CAPS_SQ_MODE_PLUS1 and not caps & _COMPARE_CAPS_CAPTURE_GEN:
+            words = (int(transport.read_reg(_ADDR_SAMPLE_W)) + 31) // 32
+            depth = int(transport.read_reg(_ADDR_DEPTH))
+            return _ADDR_DATA_BASE <= base_addr < _ADDR_DATA_BASE + 4 * words * depth
+    return False
+
+
 def discover_eio(
     transport: Transport,
     *,
@@ -336,8 +386,11 @@ def discover_eio(
     skipped.  A base other than ``0x0000`` is read only on a chain whose
     ``0x0000`` answered as an fcapz register core: on an EJTAG-AXI bridge a
     read of ``0x8000`` is an AXI read command (see
-    :func:`~fcapz.transport.register_pipe_identity`).  Returns the attached
-    controller, or ``None`` if no EIO core responds anywhere.
+    :func:`~fcapz.transport.register_pipe_identity`).  An EIO identity found
+    there is skipped when it is sample data in a deep ELA's DATA window (see
+    :func:`is_ela_data_window`, which may write the ELA's ``DATA_OFFSET`` for
+    one read).  Returns the attached controller, or ``None`` if no EIO core
+    responds anywhere.
     """
     candidates: list[dict[str, int]] = []
     if instances:
@@ -371,6 +424,15 @@ def discover_eio(
         eio = EioController(transport, **kw)
         try:
             eio.attach()
+            if kw.get("base_addr", 0) != 0:
+                try:
+                    if is_ela_data_window(transport, chain, kw["base_addr"]):
+                        continue
+                finally:
+                    try:
+                        transport.select_chain(1)
+                    except (NotImplementedError, ValueError):
+                        pass
         except (OSError, RuntimeError, ValueError, NotImplementedError):
             continue
         return eio

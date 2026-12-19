@@ -22,7 +22,7 @@ from .analyzer import CAPTURE_CORE_IDS, CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analy
 from .axi_monitor import AXI_MON_MAGIC, AxiGeometry, AxiMonitor
 from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
-from .eio import EIO_CORE_ID, EioController
+from .eio import EIO_CORE_ID, EioController, is_ela_data_window
 from .registers import ADDR_MGR_ACTIVE
 from .transport import Transport, register_pipe_identity
 
@@ -139,10 +139,13 @@ def _register_core_entries(transport: Transport, chain: int,
     eio = EioController(transport, chain=chain, base_addr=_EIO_MUX_BASE)
     try:
         eio.attach()
+        # A deep ELA's sample data can read as an EIO identity here.
+        phantom = is_ela_data_window(transport, chain, _EIO_MUX_BASE)
     except _SKIP:
         pass
     else:
-        entries.append(_eio_entry(eio, chain, _EIO_MUX_BASE, None))
+        if not phantom:
+            entries.append(_eio_entry(eio, chain, _EIO_MUX_BASE, None))
     return entries
 
 
