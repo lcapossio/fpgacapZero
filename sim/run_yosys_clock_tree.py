@@ -40,12 +40,15 @@ class Flow:
     """A yosys flow that inserts clock buffers, and the wrappers it is run on."""
 
     name: str
-    tap: Path
+    taps: tuple[Path, ...]
     synth: str
+    # Clock buffers with one input. A clock mux is none: its output has no one source.
     buffers: tuple[str, ...]
     input_buffers: tuple[str, ...]
-    # Cell outputs that all carry the one JTAG clock, as (cell type, pin).
-    tck: tuple[str, str] | None = None
+    # "Cell type.pin" of the outputs that carry the JTAG clock: one clock for all cells.
+    tck_pin: str | None = None
+    # Input ports that carry the JTAG clock, for a TAP outside the RTL: one clock each.
+    tck_port: str | None = None
     # Vendor primitives from sim/ that the flow's own library lacks.
     stubs: tuple[Path, ...] = ()
     # The flow cannot map some initial values; they do not affect the clocks.
@@ -56,39 +59,44 @@ class Flow:
 
 XILINX = Flow(
     "xilinx",
-    TAPS / "jtag_tap_xilinx7.v",
+    # The UltraScale wrappers use the 7-series TAP underneath.
+    (TAPS / "jtag_tap_xilinx7.v", TAPS / "jtag_tap_xilinxus.v"),
     "synth_xilinx -arch xc7",
-    ("BUFG", "BUFGCTRL", "BUFGCE", "BUFH", "BUFHCE", "BUFR"),
+    ("BUFG", "BUFGCE", "BUFH", "BUFHCE", "BUFR"),
     ("IBUF",),
-    ("BSCANE2", "TCK"),
-    (SIM / "xpm_fifo_async_stub.v",),
+    tck_pin=r"BSCANE2\.TCK",
+    stubs=(SIM / "xpm_fifo_async_stub.v",),
+)
+EFINIX = Flow(
+    "efinix",
+    (TAPS / "jtag_tap_efinix.v",),
+    "synth_efinix -noflatten",
+    ("EFX_GBUFCE",),
+    ("EFX_IBUF",),
+    tck_port=r"jtag\d_tck",
 )
 FLOWS = (
     XILINX,
-    Flow(
-        "efinix",
-        TAPS / "jtag_tap_efinix.v",
-        "synth_efinix -noflatten",
-        ("EFX_GBUFCE",),
-        ("EFX_IBUF",),
-    ),
+    EFINIX,
     Flow(
         "intel",
-        TAPS / "jtag_tap_intel.v",
+        (TAPS / "jtag_tap_intel.v",),
         "synth_intel_alm -noflatten -family cyclonev",
         ("MISTRAL_CLKBUF",),
         ("MISTRAL_IB",),
-        ("sld_virtual_jtag", "tck"),
-        (SIM / "sld_virtual_jtag_stub.v",),
+        tck_pin=r"sld_virtual_jtag\.tck",
+        stubs=(SIM / "sld_virtual_jtag_stub.v",),
         drop_init=True,
         depth=64,
     ),
 )
 # These make TCK in a register instead of a vendor TAP; any flow that inserts buffers will do.
-UART = replace(XILINX, name="uart", tck=None)
+# Nowhere else may a clock come from a register.
+UART = replace(XILINX, name="uart", taps=(), tck_pin=r"FD[RCPS]E\.Q")
 UART_TOPS = ("fcapz_ela_uart", "fcapz_ela_tiny_uart")
-# "Cell type.pin" of clock inputs. C and G are data pins outside Xilinx registers and latches.
-CLOCK_PIN = re.compile(r"clk\d?$|^(FD|LD)\w*\.[CG]$", re.IGNORECASE)
+# "Cell type.pin" of the clock inputs that the cell library does not mark: those of
+# the vendor stubs, and latch gates.
+CLOCK_PIN = re.compile(r"clk\d?$|^LD\w*\.G$", re.IGNORECASE)
 # Yosys constant bits in a JSON netlist.
 CONSTANTS = ("0", "1", "x", "z")
 
@@ -104,7 +112,7 @@ def clock_runs() -> list[tuple[Flow, CheckRun]]:
         (flow, run)
         for flow in FLOWS
         for run in lint
-        if flow.tap in run.sources and run.top != flow.tap.stem
+        if set(flow.taps) & set(run.sources) and run.top not in {tap.stem for tap in flow.taps}
     ]
 
 
@@ -140,62 +148,83 @@ def yosys_script(flow: Flow, run: CheckRun, netlist: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def clock_pins(netlist: dict) -> set[tuple[str, str]]:
+    """(Cell type, pin) of the clock inputs, as marked in the flow's cell library."""
+    return {
+        (cell, pin)
+        for cell, module in netlist["modules"].items()
+        for pin, net in module["netnames"].items()
+        if "clkbuf_sink" in net["attributes"]
+    }
+
+
 def clock_tree_problems(flow: Flow, netlist: dict, top: str) -> list[str]:
-    """Clocks of a flat netlist that come from logic or have more than one buffer path."""
+    """Clocks of a flat netlist with a wrong source or more than one buffer to a load."""
     module = netlist["modules"][top]
+    marked = clock_pins(netlist)
     names: dict[object, str] = {}
-    for name, net in module["netnames"].items():
+    # Names from the RTL first, those that yosys made up ("$...") last.
+    for name, net in sorted(module["netnames"].items(), key=lambda n: n[0].startswith("$")):
         for bit in net["bits"]:
             names.setdefault(bit, name)
 
-    buffered: dict[object, object] = {}  # buffer output -> input
-    jtag_clocks = set()
+    # A clock may start at an input port or where the flow says TCK does.
+    sources = set()
+    tck_ports = set()
+    for name, port in module["ports"].items():
+        if port["direction"] == "input":
+            sources.update(port["bits"])
+            if flow.tck_port and re.fullmatch(flow.tck_port, name):
+                tck_ports.update(port["bits"])
+
+    driver: dict[object, tuple[object, int]] = {}  # buffer output -> input, clock buffers
+    tck_pins = set()
     loads: dict[object, int] = {}
-    # A clock may start at a port, an input buffer, a TAP or a register.
-    sources = {bit for port in module["ports"].values() for bit in port["bits"]}
     for cell in module["cells"].values():
-        pins = cell["connections"]
-        clocked = any(CLOCK_PIN.search(f"{cell['type']}.{pin}") for pin in pins)
-        if clocked or cell["type"] in flow.input_buffers:
-            for pin, bits in pins.items():
-                if cell["port_directions"][pin] == "output":
-                    sources.update(bits)
-        if cell["type"] in flow.buffers:
-            source = next(pins[p] for p in ("I", "I0", "A") if p in pins)
+        kind, pins = cell["type"], cell["connections"]
+        if kind in flow.buffers or kind in flow.input_buffers:
+            source = next(pins[p] for p in ("I", "A", "PAD") if p in pins)
             output = next(pins[p] for p in ("O", "Q") if p in pins)
-            buffered[output[0]] = source[0]
-            continue
-        if flow.tck and cell["type"] == flow.tck[0]:
-            jtag_clocks.update(pins.get(flow.tck[1], []))
-            sources.update(jtag_clocks)
+            driver[output[0]] = source[0], int(kind in flow.buffers)
             continue
         for pin, bits in pins.items():
-            for bit in bits if CLOCK_PIN.search(f"{cell['type']}.{pin}") else ():
-                if bit not in CONSTANTS:
-                    loads[bit] = loads.get(bit, 0) + 1
+            if flow.tck_pin and re.fullmatch(flow.tck_pin, f"{kind}.{pin}"):
+                tck_pins.update(bits)
+            if (kind, pin) in marked or CLOCK_PIN.search(f"{kind}.{pin}"):
+                for bit in bits:
+                    if bit not in CONSTANTS:
+                        loads[bit] = loads.get(bit, 0) + 1
 
+    if not loads:
+        return ["no clocked cell found: the check saw nothing"]
     trees: dict[object, list[tuple[object, int, int]]] = {}
     for net, count in loads.items():
         root, depth = net, 0
-        while root in buffered:
-            root, depth = buffered[root], depth + 1
+        while root in driver:
+            root, buffers = driver[root]
+            depth += buffers
         # Every TAP cell outputs the same TCK.
-        trees.setdefault("TCK" if root in jtag_clocks else root, []).append((net, depth, count))
+        trees.setdefault("TCK" if root in tck_pins else root, []).append((net, depth, count))
 
-    if flow.tck and "TCK" not in trees:
-        return ["no register is clocked from the TAP's TCK: the check saw nothing"]
-    if not trees:
-        return ["no clocked cell found: the check saw nothing"]
     problems = []
+    if "TCK" not in trees and not tck_ports & trees.keys():
+        problems.append("no register is clocked from TCK: the check saw nothing")
     for root, branches in trees.items():
+        # The net before a buffer may have only a made-up name: use the one behind it.
+        aliases = [names[net] for net in (root, *(b[0] for b in branches)) if net in names]
+        name = next((n for n in aliases if not n.startswith("$")), aliases[0])
+        if root == "TCK":
+            name = root
         if root != "TCK" and root not in sources:
-            problems.append(f"clock {names.get(root, root)} comes from logic")
+            problems.append(f"clock {name} comes from logic or a clock mux")
+        detail = ", ".join(
+            f"{count} loads on {names.get(net, net)} behind {depth} buffer(s)"
+            for net, depth, count in sorted(branches, key=lambda b: b[1])
+        )
         if len(branches) > 1:
-            detail = ", ".join(
-                f"{count} loads on {names.get(net, net)} behind {depth} buffer(s)"
-                for net, depth, count in sorted(branches, key=lambda b: b[1])
-            )
-            problems.append(f"clock {names.get(root, root)} is split: {detail}")
+            problems.append(f"clock {name} is split: {detail}")
+        elif branches[0][1] > 1:
+            problems.append(f"clock {name} has buffers in series: {detail}")
     return problems
 
 
@@ -216,16 +245,24 @@ def check_run(yosys: str, flow: Flow, run: CheckRun, workdir: Path) -> tuple[boo
 def run_self_test(yosys: str, workdir: Path) -> bool:
     source = SIM / "yosys_forwarded_clock_bad.v"
     ok = True
-    for top, expected in (
-        ("yosys_forwarded_clock_bad", r"clock TCK is split"),
-        ("yosys_derived_clock_bad", r"clock .+ comes from logic"),
-        ("yosys_no_tap_bad", r"no register is clocked from the TAP's TCK"),
+    no_tck = "no register is clocked from TCK"
+    for flow, top, expected in (
+        (XILINX, "yosys_forwarded_clock_bad", "clock TCK is split"),
+        (XILINX, "yosys_forwarded_ddr_clock_bad", "clock TCK is split"),
+        (XILINX, "yosys_series_buffers_bad", "clock TCK has buffers in series"),
+        (XILINX, "yosys_derived_clock_bad", "clock .+ comes from logic"),
+        (XILINX, "yosys_divided_clock_bad", "clock .+ comes from logic"),
+        (XILINX, "yosys_lutram_clock_bad", "clock .+ comes from logic"),
+        (XILINX, "yosys_muxed_clock_bad", "clock .+ comes from logic"),
+        (XILINX, "yosys_no_tap_bad", no_tck),
+        (EFINIX, "yosys_no_tap_bad", no_tck),
+        (UART, "yosys_no_tap_bad", no_tck),
     ):
-        synthesized, lines = check_run(yosys, XILINX, CheckRun(top, top, (source,)), workdir)
+        synthesized, lines = check_run(yosys, flow, CheckRun(top, top, (source,)), workdir)
         if synthesized and any(re.match(expected, line) for line in lines):
-            print(f"[clock-tree] self-test ok: {lines[0]}")
+            print(f"[clock-tree] self-test ok ({flow.name}): {lines[0]}")
             continue
-        print(f"[clock-tree] FAILED: self-test did not reject {top}")
+        print(f"[clock-tree] FAILED: self-test did not reject {top} ({flow.name})")
         print("\n".join(lines))
         ok = False
     return ok
@@ -265,7 +302,7 @@ def main() -> None:
                 if synthesized and not lines:
                     print(f"[clock-tree] ok {run.name} ({flow.name})", flush=True)
                     continue
-                reason = "split clock" if synthesized else f"yosys could not synthesize {run.top}"
+                reason = "bad clocks" if synthesized else f"yosys could not synthesize {run.top}"
                 print(f"[clock-tree] FAILED {run.name} ({flow.name}): {reason}")
                 print("\n".join(f"  {line}" for line in lines), flush=True)
                 ok = False
