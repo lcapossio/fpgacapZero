@@ -11,6 +11,7 @@ from pathlib import Path
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import IntegerObject
 from cocotb.triggers import First, ReadOnly, RisingEdge, Timer
 
 
@@ -3854,20 +3855,70 @@ async def boot_capture_without_reset_reads_back(dut):
     assert not status & 0x10, f"boot capture: 0x{status:x}"
     assert await ela.read(ADDR_CAPTURE_LEN) == 1
     assert await ela.read(ADDR_DATA_BASE) & 0xFF == 0x5A
-    # A manual ARM before any reset takes the power-up settings, the ones a
-    # synthesized core starts from: lengths 0, EQ with mask 0, so it fires
-    # on the first sample (the reset values would wait for a 0).  The
-    # sequencer's value / mask tables have no power-up value (RAM-inferred):
-    # with TRIG_STAGES > 1 they need a write or a reset first.
+    # A manual ARM before any reset takes the power-up settings, which are
+    # the reset ones: lengths 0, EQ 0 with the mask all ones, so it waits
+    # for a 0.  The sequencer's value / mask tables have no power-up value
+    # (RAM-inferred): with TRIG_STAGES > 1 they need a write or a reset first.
     if env_int("ELA_PARAM_TRIG_STAGES", 1) > 1:
         # Stage 0 starts final, as after a reset.
         assert await ela.read(ADDR_SEQ_BASE) == 0x0000_1000
         return
     await ela.write(ADDR_CTRL, 0x1)
     await _cmd_settle(ela, "STATUS[4] after the manual ARM")
+    await ela.wait_sample(40)
+    status = await ela.read(ADDR_STATUS)
+    assert status & 0x5 == 0x1, f"manual ARM at 0x5A: 0x{status:x}"
+    dut.probe_in.value = 0
     status = await ela.wait_done()
     assert await ela.read(ADDR_CAPTURE_LEN) == 1, f"manual ARM: 0x{status:x}"
-    assert await ela.read(ADDR_DATA_BASE) & 0xFF == 0x5A
+    assert await ela.read(ADDR_DATA_BASE) == 0
+
+
+def _defined_signals(handle) -> dict[str, str]:
+    """Every signal under handle whose value holds no X, by path."""
+    values = {}
+    for child in handle:
+        try:
+            if not hasattr(child, "value"):  # a generate block or instance
+                values.update(_defined_signals(child))
+                continue
+            if isinstance(child, IntegerObject) and "GHDL" not in cocotb.SIM_NAME:
+                continue  # a loop variable
+            value = str(child.value)
+        except Exception:  # noqa: BLE001 - not readable in this simulator
+            continue
+        if not set(value.upper()) & set("XUZW-"):
+            values[child._path] = value
+    return values
+
+
+@cocotb.test()
+async def power_up_state_is_the_reset_state(dut):
+    """A reset of both domains with no clock running changes no signal that
+    has a power-up value.  ECP5, Gowin, Nexus and Cyclone V flip-flops cannot
+    power up to one value and reset asynchronously to the other."""
+    for name in ("sample_clk", "jtag_clk", "sample_rst", "jtag_rst", "probe_in",
+                 "trigger_in", "jtag_wr_en", "jtag_rd_en", "jtag_addr", "jtag_wdata",
+                 "burst_rd_addr", "burst_rd_active"):
+        if hasattr(dut, name):
+            getattr(dut, name).value = 0
+    await Timer(1, "ns")
+    before = _defined_signals(dut)
+    # Not an empty comparison: these differed once.
+    for name in ("jtag_trig_mode", "jtag_trig_mask", "trig_mask", "sample_rst_guard",
+                 "post_left_zero"):
+        assert any(path.split(".")[-1].lower() == name for path in before), name
+    dut.sample_rst.value = 1
+    dut.jtag_rst.value = 1
+    await Timer(1, "ns")
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    await Timer(1, "ns")
+    after = _defined_signals(dut)
+    changed = {path: (value, after.get(path)) for path, value in before.items()
+               if after.get(path) != value}
+    dut._log.info("compared %d signals", len(before))
+    assert not changed, f"power-up value, value after a reset: {changed}"
 
 
 # -- fcapz_ela_tiny -----------------------------------------------------------

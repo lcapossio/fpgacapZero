@@ -239,6 +239,16 @@ TARGETS: tuple[CocotbTarget, ...] = (
         )
     ),
     *(
+        CocotbTarget(name, params, ("power_up_state_is_the_reset_state",))
+        for name, params in (
+            ("power_up_is_reset", {}),
+            ("power_up_is_reset_features",
+             {"SAMPLE_W": 40, "WIDE_TRIG": 1, "TRIG_STAGES": 2, "INPUT_PIPE": 2,
+              "STARTUP_ARM": 1, "STOR_QUAL": 1, "DECIM_EN": 1, "EXT_TRIG_EN": 1,
+              "TIMESTAMP_W": 32, "NUM_SEGMENTS": 2, "DEFAULT_TRIG_EXT": 1}),
+        )
+    ),
+    *(
         CocotbTarget(f"reset_flush_pipe{pipe}", {"INPUT_PIPE": pipe},
                      ("first_arm_history_has_no_reset_padding",))
         for pipe in (1, 3)
@@ -404,8 +414,10 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
                  top="fcapz_ela_tiny"),
     # Alone in their simulation: they read the state before any reset.
     *(
-        CocotbTarget(f"tiny_power_up_sa{sa}", {"STARTUP_ARM": sa}, ("tiny_power_up_values",),
+        CocotbTarget(f"tiny_power_up_{name}_sa{sa}", {"STARTUP_ARM": sa}, (test,),
                      top="fcapz_ela_tiny")
+        for name, test in (("values", "tiny_power_up_values"),
+                           ("is_reset", "power_up_state_is_the_reset_state"))
         for sa in (0, 1)
     ),
     CocotbTarget("tiny_w1_d4", {"SAMPLE_W": 1, "DEPTH": 4},

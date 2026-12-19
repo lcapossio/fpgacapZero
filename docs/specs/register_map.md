@@ -251,13 +251,11 @@ or a stream release still crossing to the sample side, and to `DONE`:
   its `DONE` and `CAPTURE_LEN` again, with its samples.
 
 Before the first reset, where the flow keeps initial values, every register
-starts at 0, not at its reset value, except those a parameter sets
-(`STARTUP_ARM`, `DEFAULT_TRIG_EXT`) and sequencer stage 0's final bit, which
-starts set: `TRIG_MODE` starts at 0 (value match) and the trigger masks at 0
-instead of all ones.  The sequencer's value and mask tables have no
-power-up value.  A `STARTUP_ARM` capture at power-up runs from these values.
-Write the settings, or reset the core, before the first `ARM`.  A flow that
-drops initial values (Libero on PolarFire) needs a reset before use.
+starts at its reset value, except the sequencer's value and mask tables,
+which have no power-up value: with `TRIG_STAGES` > 1, write them or reset
+the core before the first `ARM`.  A `STARTUP_ARM` capture at power-up is the
+one that follows a reset.  A flow that drops initial values (Libero on
+PolarFire) needs a reset before use.
 
 <a id="regmap-status"></a>
 ### STATUS

@@ -324,17 +324,6 @@ architecture rtl of fcapz_ela is
 
     constant TRIG_MASK_ONES : std_logic_vector(SAMPLE_W - 1 downto 0) := trig_mask_reset;
 
-    -- Power-up value of a comparator mask: all ones for a comparator the
-    -- build leaves out (every ARM and reset loads ones, so it synthesizes
-    -- to a constant), zero otherwise.  Mirrors rtl/fcapz_ela.v.
-    function unused_mask_init(unused : boolean) return std_logic_vector is
-    begin
-        if unused then
-            return NARROW_MASK_ONES;
-        end if;
-        return (SAMPLE_W - 1 downto 0 => '0');
-    end function;
-
     type reg32_array_t is array (natural range <>) of std_logic_vector(31 downto 0);
     type sample_array_t is array (natural range <>) of std_logic_vector(SAMPLE_W - 1 downto 0);
     type seq_mode_array_t is array (natural range <>) of std_logic_vector(3 downto 0);
@@ -355,24 +344,25 @@ architecture rtl of fcapz_ela is
     signal jtag_ctrl         : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_pretrig_len  : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_posttrig_len : std_logic_vector(31 downto 0) := (others => '0');
-    signal jtag_trig_mode    : std_logic_vector(31 downto 0) := (others => '0');
+    signal jtag_trig_mode    : std_logic_vector(31 downto 0) := x"00000001";
     signal jtag_trig_value   : std_logic_vector(31 downto 0) := (others => '0');
-    signal jtag_trig_mask    : std_logic_vector(31 downto 0) := (others => '0');
+    signal jtag_trig_mask    : std_logic_vector(31 downto 0) := (others => '1');
     -- Wide comparator-A words (WIDE_TRIG).  Word 0 mirrors the 32-bit
     -- TRIG_VALUE/MASK registers; higher words come from the WIDE_SEL/WIDE_DATA
     -- window.  jtag_trig_value_w/mask_w assemble the full-width value/mask fed
     -- across the CDC.
     signal jtag_wide_sel     : std_logic_vector(7 downto 0) := (others => '0');
     signal wide_va           : reg32_array_t(0 to WORDS_PER_SAMPLE - 1) := (others => (others => '0'));
-    signal wide_ma           : reg32_array_t(0 to WORDS_PER_SAMPLE - 1) := (others => (others => '0'));
+    signal wide_ma           : reg32_array_t(0 to WORDS_PER_SAMPLE - 1) :=
+        (0 => x"FFFFFFFF", others => (others => '0'));
     signal jtag_trig_value_w : std_logic_vector(SAMPLE_W - 1 downto 0);
     signal jtag_trig_mask_w  : std_logic_vector(SAMPLE_W - 1 downto 0);
     signal jtag_sq_mode      : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_sq_value     : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_sq_mask      : std_logic_vector(31 downto 0) := (others => '0');
     -- Stage 0's FINAL bit (12) is stored inverted, here and in
-    -- seq_cfg_hold: its reset value 1 is then a stored 0, the value every
-    -- register holds at power-up, and the one seq_cfg_hold resets to.
+    -- seq_cfg_hold: its reset value 1 is then a stored 0, the one
+    -- seq_cfg_hold resets to.
     constant SEQ0_CFG_FLIP   : std_logic_vector(31 downto 0) := x"00001000";
     function seq0_flip(stage : natural) return std_logic_vector is
     begin
@@ -414,16 +404,15 @@ architecture rtl of fcapz_ela is
     signal pretrig_len            : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal posttrig_len           : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal cap_trig_value         : std_logic_vector(31 downto 0) := (others => '0');
-    signal cap_trig_mask          : std_logic_vector(31 downto 0) := (others => '0');
+    signal cap_trig_mask          : std_logic_vector(31 downto 0) := (others => '1');
     signal trig_delay             : unsigned(15 downto 0) := (others => '0');
     signal trig_cmp_mode_a        : std_logic_vector(3 downto 0) := (others => '0');
     signal trig_cmp_mode_b        : std_logic_vector(3 downto 0) := (others => '0');
     signal trig_combine           : std_logic_vector(1 downto 0) := (others => '0');
     signal trig_value             : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
-    signal trig_mask              : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask              : std_logic_vector(SAMPLE_W - 1 downto 0) := TRIG_MASK_ONES;
     signal trig_value_b           : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
-    signal trig_mask_b            : std_logic_vector(SAMPLE_W - 1 downto 0) :=
-        unused_mask_init(not (TRIG_STAGES > 1 and DUAL_COMPARE /= 0));
+    signal trig_mask_b            : std_logic_vector(SAMPLE_W - 1 downto 0) := NARROW_MASK_ONES;
     signal chan_sel               : natural range 0 to 255 := 0;
     signal probe_sel              : natural range 0 to 255 := 0;
     signal decim_ratio            : unsigned(23 downto 0) := (others => '0');
@@ -436,11 +425,9 @@ architecture rtl of fcapz_ela is
     signal seq_mode_b             : seq_mode_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_combine            : seq_combine_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_value_a            : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
-    signal seq_mask_a             : sample_array_t(0 to TRIG_STAGES - 1) :=
-        (others => unused_mask_init(TRIG_STAGES <= 1));
+    signal seq_mask_a             : sample_array_t(0 to TRIG_STAGES - 1) := (others => NARROW_MASK_ONES);
     signal seq_value_b            : sample_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
-    signal seq_mask_b             : sample_array_t(0 to TRIG_STAGES - 1) :=
-        (others => unused_mask_init(not (TRIG_STAGES > 1 and DUAL_COMPARE /= 0)));
+    signal seq_mask_b             : sample_array_t(0 to TRIG_STAGES - 1) := (others => NARROW_MASK_ONES);
     signal seq_count_target       : seq_count_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_next_state         : seq_next_array_t(0 to TRIG_STAGES - 1) := (others => (others => '0'));
     signal seq_is_final           : seq_flag_array_t(0 to TRIG_STAGES - 1) := (others => '0');
@@ -452,8 +439,8 @@ architecture rtl of fcapz_ela is
     signal probe_sel_stage        : natural range 0 to 255 := 0;
     signal chan_sel_hold         : natural range 0 to 255 := 0;
     signal chan_sel_stage         : natural range 0 to 255 := 0;
-    signal startup_arm_hold      : std_logic := '0';
-    signal startup_arm_stage      : std_logic := '0';
+    signal startup_arm_hold      : std_logic := bool_to_sl(STARTUP_ARM /= 0);
+    signal startup_arm_stage      : std_logic := bool_to_sl(STARTUP_ARM /= 0);
     signal trig_delay_hold       : unsigned(15 downto 0) := (others => '0');
     signal trig_delay_stage       : unsigned(15 downto 0) := (others => '0');
     signal trig_holdoff_hold     : unsigned(15 downto 0) := (others => '0');
@@ -475,7 +462,7 @@ architecture rtl of fcapz_ela is
     signal cfg_snapshot      : std_logic;
     -- Commands inside their synchronizer when sample_rst is released are
     -- dropped (see rtl/fcapz_ela.v).
-    signal sample_rst_guard  : std_logic_vector(2 downto 0) := "000";
+    signal sample_rst_guard  : std_logic_vector(2 downto 0) := "111";
     signal cmd_drop          : std_logic;
     signal cmd_taken         : std_logic;
     signal cmd_dropped_q     : std_logic := '0';
@@ -523,7 +510,7 @@ architecture rtl of fcapz_ela is
     -- registered (post_left = 0) / (post_left = 1), so the segment-complete
     -- decision starts at a flop, not a counter compare.
     signal post_left         : unsigned(LEN_W - 1 downto 0) := (others => '0');
-    signal post_left_zero    : std_logic := '0';
+    signal post_left_zero    : std_logic := '1';
     signal post_left_one     : std_logic := '0';
     signal capture_len       : unsigned(PTR_W downto 0) := (others => '0');
     -- RLE clock limit on the post-trigger window, latched on arm.  The
@@ -669,7 +656,7 @@ architecture rtl of fcapz_ela is
     signal rb_meta_ack_toggle_jtag : std_logic := '0';
     signal rb_meta_ack_sync1      : std_logic := '0';
     signal rb_meta_ack_sync2      : std_logic := '0';
-    signal rb_meta_pending_sample : std_logic := '0';
+    signal rb_meta_pending_sample : std_logic := '1';
     signal rb_done_sample         : std_logic := '0';
     -- {arm, reset} toggles the sample domain had processed when the snapshot
     -- was taken; see p_rb_meta_jtag.
