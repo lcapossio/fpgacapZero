@@ -79,15 +79,31 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **The ELA powers up in its reset state.**  Before its first reset, where
   the flow keeps initial values, every register of `fcapz_ela` and
   `fcapz_ela_tiny` with a reset starts at its reset value, in Verilog and
-  VHDL alike, except the sequencer's value and mask tables, which have
-  none.  Verilog simulation no longer shows X there.  The values must match
-  for ECP5, Gowin, Nexus and Cyclone V, whose flip-flops cannot power up to
-  one value and reset asynchronously to the other: yosys stops on such a
-  register.  `sim/run_yosys_synth.py`, also run in CI, checks every core
-  for one and runs yosys' ECP5, Gowin, Nexus and Cyclone V synthesis.
+  VHDL alike, except the sequencer's value and mask tables, which have no
+  power-up value and still read X in simulation until a reset or a write.
+  On a core that was never reset, an `ARM` with no trigger register written
+  now waits for the default trigger (probe bits 31:0 equal to 0, combined
+  with `trigger_in` if `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` is 1 or 2)
+  instead of firing at once, and so does the arm after a soft reset with
+  `STARTUP_ARM`; the `STARTUP_ARM` capture at power-up still fires at once
+  (with `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` = 2, once `trigger_in` is
+  high).  With `TRIG_STAGES` > 1, write the sequencer tables or reset the
+  core before the first `ARM` or soft reset.
+  The values must match for ECP5, Gowin, Nexus and Cyclone V, whose
+  flip-flops cannot power up to one value and reset asynchronously to the
+  other: yosys stops on such a register.  CI runs `sim/run_yosys_synth.py`,
+  which compares the two values in the Verilog cores and wrappers and in
+  the VHDL ELA cores, and runs yosys' synthesis for those families
+  on both ELA cores (ECP5 and Gowin in VHDL too), the ECP5 wrappers and
+  the Gowin example.
 
 ### Fixed
 
+- **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
+  `burst_start` and `burst_timestamp` had no initial value.  In simulation
+  without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.
+- **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
+  `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened
@@ -112,8 +128,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   skew.  A reset of both drops a command, a stream release or a finished
   capture's `DONE` still crossing, even when no clock edge falls in it; a
   `jtag_rst` alone lets a command or release run as it was written.
-  `DONE` / `CAPTURE_LEN` no longer report the capture from before a sample
-  reset.  `STREAM_STATUS` bit 6 sets again after a reset that dropped an
+  `DONE` / `CAPTURE_LEN` no longer keep reporting the capture from before a
+  sample reset once both clocks run.  `STREAM_STATUS` bit 6 sets again after a reset that dropped an
   ARM; it stayed clear, and a host waiting for it timed out.  The first arm
   after a reset uses the history stored since then, from when the probe
   pipeline has refilled, instead of refilling the pre-trigger window

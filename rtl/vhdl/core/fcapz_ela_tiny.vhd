@@ -210,6 +210,7 @@ architecture rtl of fcapz_ela_tiny is
     signal rb_done_d             : std_logic := '0';
     signal cmd_dropped_q         : std_logic := '0';  -- see fcapz_ela
     signal rb_meta_pending       : std_logic := '1';
+    signal rb_meta_used          : std_logic := '0';  -- an event since the last full reset
     signal rb_meta_toggle_sample : std_logic := '0';
     signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
     signal rb_done_sample        : std_logic := '0';
@@ -611,13 +612,14 @@ begin
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
-    rb_meta_event <= (done and not rb_done_d) or cmd_dropped_q;
+    rb_meta_event <= (done and not rb_done_d) or (cmd_dropped_q and done);
 
     -- Nothing is sent while a startup arm is pending, or during and right
     -- after sample_rst (see fcapz_ela_tiny.v).
     rb_meta_send  <= '1' when rb_meta_busy = '0' and startup_arm_pending = '0'
                               and sample_rst_guard(2) = '0'
-                              and (rb_meta_pending = '1' or rb_meta_event = '1')
+                              and ((rb_meta_pending = '1' and (rb_meta_used = '1' or rb_valid_sample = '1'))
+                                   or rb_meta_event = '1')
                      else '0';
 
     p_rb_hs : process (sample_clk)
@@ -631,7 +633,8 @@ begin
         end if;
     end process;
 
-    -- A sample-side reset sends a snapshot of the reset state.
+    -- A sample-side reset sends a snapshot of the reset state, unless jtag_clk
+    -- holds it already (rb_meta_used, see fcapz_ela).
     p_rb_pending : process (sample_clk, sample_rst)
     begin
         if sample_rst = '1' then
@@ -645,6 +648,17 @@ begin
                 rb_meta_pending <= '0';
             elsif rb_meta_event = '1' then
                 rb_meta_pending <= '1';
+            end if;
+        end if;
+    end process;
+
+    p_rb_used : process (sample_clk, hold_rst)
+    begin
+        if hold_rst = '1' then
+            rb_meta_used <= '0';
+        elsif rising_edge(sample_clk) then
+            if rb_meta_event = '1' then
+                rb_meta_used <= '1';
             end if;
         end if;
     end process;

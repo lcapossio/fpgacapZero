@@ -13,6 +13,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import IntegerObject
 from cocotb.triggers import First, ReadOnly, RisingEdge, Timer
+from cocotb.types import Array
 
 
 ADDR_CTRL = 0x0004
@@ -3400,12 +3401,18 @@ async def sample_reset_between_edges_keeps_a_later_command(dut):
 async def no_snapshot_is_sent_during_a_sample_reset(dut):
     """The readback snapshot's valid bit leaves its reset with hold_rst, so
     no snapshot may be sent while sample_rst is asserted or on the first
-    clock after it; the reset state is sent once after that."""
+    clock after it.  After that the reset state is sent if only the sample
+    side was reset, since jtag_clk still shows the capture before it, and not
+    after a reset of both domains, except on a segmented core
+    (STREAM_STATUS[6])."""
     if env_int("ELA_PARAM_STARTUP_ARM", 0):
         return
     ela = await setup(dut)
-    await ela.wait_sample(20)
-    for both in (True, False):
+    for both in (False, True):
+        await ela.configure_value_capture(pre=0, post=4, value=0, mask=0)
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_done()
+        await ela.wait_sample(20)  # the handshake is over
         level = int(dut.rb_meta_toggle_sample.value)
         dut.sample_rst.value = 1
         dut.jtag_rst.value = int(both)
@@ -3421,7 +3428,12 @@ async def no_snapshot_is_sent_during_a_sample_reset(dut):
         await ReadOnly()
         assert int(dut.rb_meta_toggle_sample.value) == level, "sent right after sample_rst"
         await ela.wait_sample(30)
-        assert int(dut.rb_meta_toggle_sample.value) != level, "the reset state was not sent"
+        sent = int(dut.rb_meta_toggle_sample.value) != level
+        expected = not both or NUM_SEGMENTS > 1
+        assert sent == expected, f"both resets: {both}, reset state sent: {sent}"
+        await ela.wait_jtag(10)
+        assert await ela.read(ADDR_STATUS) & 0x4 == 0
+        assert await ela.read(ADDR_CAPTURE_LEN) == 0
 
 
 @cocotb.test()
@@ -3872,53 +3884,258 @@ async def boot_capture_without_reset_reads_back(dut):
     status = await ela.wait_done()
     assert await ela.read(ADDR_CAPTURE_LEN) == 1, f"manual ARM: 0x{status:x}"
     assert await ela.read(ADDR_DATA_BASE) == 0
+    # So does the arm that follows a soft reset (STARTUP_ARM=1).
+    dut.probe_in.value = 0x5A
+    await ela.wait_sample(10)
+    await ela.write(ADDR_CTRL, 0x2)
+    await _cmd_settle(ela, "STATUS[4] after the soft reset")
+    await ela.wait_sample(40)
+    status = await ela.read(ADDR_STATUS)
+    assert status & 0x5 == 0x1, f"soft reset at 0x5A: 0x{status:x}"
+    dut.probe_in.value = 0
+    await ela.wait_done()
 
 
-def _defined_signals(handle) -> dict[str, str]:
-    """Every signal under handle whose value holds no X, by path."""
+@cocotb.test()
+async def boot_capture_outlives_sample_clk(dut):
+    """STARTUP_ARM=1: the boot capture reads back when sample_clk stops before
+    jtag_clk first runs, at power-up without a reset and after a full reset.
+    An earlier snapshot of the idle state would wait for both clocks.  Not for
+    segmented builds: they send one per segment."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    _idle_inputs(dut, 0x5A)
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    sample, jtag = {"run": False}, {"run": False}
+    cocotb.start_soon(_gated_clock(dut.sample_clk, sample, 5))
+    cocotb.start_soon(_gated_clock(dut.jtag_clk, jtag, 7))
+    ela = ElaDriver(dut)
+    await Timer(20, unit="ns")
+    for what in ("power-up", "full reset"):
+        sample["run"] = True
+        await ela.wait_sample(40)  # the boot capture completes here
+        await _stop(dut.sample_clk, sample)
+        jtag["run"] = True
+        await ela.wait_jtag(10)
+        status = await ela.read(ADDR_STATUS)
+        length = await ela.read(ADDR_CAPTURE_LEN)
+        assert status & 0x4 and length == 1, f"{what}: STATUS=0x{status:x} LEN={length}"
+        assert await ela.read(ADDR_DATA_BASE) & 0xFF == 0x5A, what
+        await _stop(dut.jtag_clk, jtag)
+        # Between clock edges, so only the asynchronous resets act.
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = 1
+        await Timer(20, unit="ns")
+        dut.sample_rst.value = 0
+        dut.jtag_rst.value = 0
+        await Timer(20, unit="ns")
+
+
+@cocotb.test()
+async def boot_capture_waits_for_the_external_trigger(dut):
+    """STARTUP_ARM=1 with DEFAULT_TRIG_EXT=2 (AND): the boot capture of a core
+    that was never reset stays armed until trigger_in goes high."""
+    _idle_inputs(dut, 0x5A)
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    cocotb.start_soon(Clock(dut.sample_clk, 10, unit="ns").start())
+    cocotb.start_soon(Clock(dut.jtag_clk, 14, unit="ns").start())
+    ela = ElaDriver(dut)
+    await ela.wait_sample(60)
+    status = await ela.read(ADDR_STATUS)
+    assert status & 0x7 == 0x1, f"trigger_in low: STATUS=0x{status:x}"
+    dut.trigger_in.value = 1
+    await ela.wait_done()
+    assert await ela.read(ADDR_CAPTURE_LEN) == 1
+    assert await ela.read(ADDR_DATA_BASE) & 0xFF == 0x5A
+
+
+@cocotb.test()
+async def boot_capture_needs_few_sample_clocks(dut):
+    """STARTUP_ARM=1: with jtag_clk running, the boot capture after a full
+    reset is reported even if sample_clk stops soon after it.  Neither the
+    idle state nor a command the reset dropped may take the handshake first."""
+    if env_int("ELA_PARAM_STARTUP_ARM", 0) == 0:
+        return
+    ela, sample, _ = await _setup_gated(dut, sample_half_ns=7, probe=0x5A)
+    await ela.wait_done()
+    # The command arrives with the capture itself unless the probe is
+    # registered; the level it leaves then takes a second snapshot.
+    clocks = 8 if env_int("ELA_PARAM_INPUT_PIPE", 0) else 11
+    bad = []
+    for ctrl in (None, 0x1, 0x2, 0x3):
+        await ela.wait_sample(20)  # the handshake is over
+        await _stop(dut.sample_clk, sample)
+        if ctrl is not None:
+            await ela.write(ADDR_CTRL, ctrl)
+            await ela.wait_jtag(4)
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = 1
+        await Timer(30, unit="ns")
+        dut.sample_rst.value = 0
+        dut.jtag_rst.value = 0
+        await ela.wait_jtag(4)
+        sample["run"] = True
+        await ela.wait_sample(clocks - 1)
+        await _stop(dut.sample_clk, sample)
+        await ela.wait_jtag(10)
+        status = await ela.read(ADDR_STATUS)
+        length = await ela.read(ADDR_CAPTURE_LEN)
+        if not status & 0x4 or length != 1:
+            bad.append((ctrl, hex(status), length))
+        sample["run"] = True
+    assert not bad, f"(CTRL, STATUS, CAPTURE_LEN): {bad}"
+
+
+@cocotb.test()
+async def first_segmented_arm_is_reported(dut):
+    """Segmented: the first ARM after power-up, with no reset, starts a
+    session and sets STREAM_STATUS[6] within the sample clocks it takes
+    after a full reset, with 0 to 4 of them before the write."""
+    _idle_inputs(dut, 0x5A)
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    sample = {"run": False}
+    cocotb.start_soon(_gated_clock(dut.sample_clk, sample, 7))
+    cocotb.start_soon(_gated_clock(dut.jtag_clk, {"run": True}, 7))
+    ela = ElaDriver(dut)
+    await ela.wait_jtag(2)
+    bad = []
+    for what, idle in (("power-up", 0), *(("full reset", n) for n in range(5))):
+        await ela.configure_value_capture(pre=0, post=4, value=0xFF, mask=0xFF)
+        for _ in range(idle):
+            sample["run"] = True
+            await _stop(dut.sample_clk, sample)
+        await ela.write(ADDR_CTRL, 0x1)
+        await ela.wait_jtag(4)
+        assert await ela.read(ADDR_STREAM_STATUS) & 0x40 == 0, what
+        sample["run"] = True
+        await ela.wait_sample(9)  # _stop() lets a tenth through
+        await _stop(dut.sample_clk, sample)
+        await ela.wait_jtag(10)
+        stream = await ela.read(ADDR_STREAM_STATUS)
+        status = await ela.read(ADDR_STATUS)
+        # Armed, not done, the command no longer crossing; session 1.
+        if not stream & 0x40 or stream >> 8 & 0xFF != 1 or status & 0x15 != 0x1:
+            bad.append((what, idle, hex(stream), hex(status)))
+        sample["run"] = True
+        await ela.wait_sample(20)
+        await _stop(dut.sample_clk, sample)
+        dut.sample_rst.value = 1
+        dut.jtag_rst.value = 1
+        await Timer(20, unit="ns")
+        dut.sample_rst.value = 0
+        dut.jtag_rst.value = 0
+        await ela.wait_jtag(2)
+    assert not bad, f"(after, idle clocks, STREAM_STATUS, STATUS): {bad}"
+
+
+@cocotb.test()
+async def burst_start_without_reset(dut):
+    """The burst outputs are defined from power-up: each BURST_PTR write
+    toggles burst_start, which a burst reader compares with the last one."""
+    _idle_inputs(dut)
+    dut.sample_rst.value = 0
+    dut.jtag_rst.value = 0
+    cocotb.start_soon(Clock(dut.sample_clk, 10, unit="ns").start())
+    cocotb.start_soon(Clock(dut.jtag_clk, 14, unit="ns").start())
+    ela = ElaDriver(dut)
+    await ela.wait_jtag(2)
+    assert str(dut.burst_start.value) == "0"
+    assert str(dut.burst_timestamp.value) == "0"
+    for expected in ("1", "0"):
+        await ela.write(ADDR_BURST_PTR, 0)
+        await ela.wait_jtag(2)
+        assert str(dut.burst_start.value) == expected
+
+
+def _leaves(path: str, value):
+    """(path, text) of every element of a value, through nested arrays."""
+    if isinstance(value, (Array, list, tuple)):
+        for i, element in enumerate(value):
+            yield from _leaves(f"{path}[{i}]", element)
+    else:
+        yield path, str(value)
+
+
+def _signal_values(handle) -> dict[str, str]:
+    """Every signal under handle, array elements apart, by path."""
     values = {}
     for child in handle:
         try:
             if not hasattr(child, "value"):  # a generate block or instance
-                values.update(_defined_signals(child))
+                values.update(_signal_values(child))
                 continue
             if isinstance(child, IntegerObject) and "GHDL" not in cocotb.SIM_NAME:
                 continue  # a loop variable
-            value = str(child.value)
+            values.update(_leaves(child._path.lower(), child.value))
         except Exception:  # noqa: BLE001 - not readable in this simulator
             continue
-        if not set(value.upper()) & set("XUZW-"):
-            values[child._path] = value
     return values
+
+
+def _is_defined(text: str) -> bool:
+    return not set(text.upper()) & set("XUZW-")
+
+
+# Written over JTAG, with a reset value and no power-up value: Libero maps
+# them to RAM and rejects one (MF682).  The rest only reads them.
+SEQ_TABLES = ("jtag_seq_value_a", "jtag_seq_mask_a", "jtag_seq_value_b", "jtag_seq_mask_b")
+POWER_UP_EXEMPT = (*SEQ_TABLES, *(f"{name}_w" for name in SEQ_TABLES),
+                   "seq_rd_word", "jtag_rdata_mux")
 
 
 @cocotb.test()
 async def power_up_state_is_the_reset_state(dut):
-    """A reset of both domains with no clock running changes no signal that
-    has a power-up value.  ECP5, Gowin, Nexus and Cyclone V flip-flops cannot
-    power up to one value and reset asynchronously to the other."""
+    """A reset of both domains with no clock running changes no signal, nor
+    gives a value to one that had none (POWER_UP_EXEMPT apart).  ECP5, Gowin,
+    Nexus and Cyclone V flip-flops cannot power up to one value and reset
+    asynchronously to the other.  GHDL does not list arrays of vectors;
+    sim/run_yosys_synth.py compares those in VHDL."""
     for name in ("sample_clk", "jtag_clk", "sample_rst", "jtag_rst", "probe_in",
                  "trigger_in", "jtag_wr_en", "jtag_rd_en", "jtag_addr", "jtag_wdata",
                  "burst_rd_addr", "burst_rd_active"):
         if hasattr(dut, name):
             getattr(dut, name).value = 0
     await Timer(1, "ns")
-    before = _defined_signals(dut)
+    before = _signal_values(dut)
     # Not an empty comparison: these differed once.
-    for name in ("jtag_trig_mode", "jtag_trig_mask", "trig_mask", "sample_rst_guard",
-                 "post_left_zero"):
-        assert any(path.split(".")[-1].lower() == name for path in before), name
+    compared = {path.split(".")[-1].split("[")[0] for path, text in before.items()
+                if _is_defined(text)}
+    expected = {"jtag_trig_mode", "jtag_trig_mask", "trig_mask", "sample_rst_guard",
+                "post_left_zero", "burst_start", "burst_timestamp"}
+    if cocotb.top._name.lower() == "fcapz_ela" and "GHDL" not in cocotb.SIM_NAME:
+        expected |= {"wide_ma", "seq_mask_a", "seq_mask_b"}  # arrays
+    assert expected <= compared, f"not compared: {expected - compared}"
+    if env_int("ELA_PARAM_EXT_TRIG_EN", 0):
+        mode = env_int("ELA_PARAM_DEFAULT_TRIG_EXT", 0)
+        for name in ("jtag_trig_ext", "trig_ext_stage"):
+            assert str(getattr(dut, name).value) == f"{mode:02b}", name
     dut.sample_rst.value = 1
     dut.jtag_rst.value = 1
     await Timer(1, "ns")
     dut.sample_rst.value = 0
     dut.jtag_rst.value = 0
     await Timer(1, "ns")
-    after = _defined_signals(dut)
-    changed = {path: (value, after.get(path)) for path, value in before.items()
-               if after.get(path) != value}
-    dut._log.info("compared %d signals", len(before))
+    after = _signal_values(dut)
+    assert before.keys() == after.keys()
+    exempt = {path for path in before
+              if path.split(".")[-1].split("[")[0] in POWER_UP_EXEMPT}
+    changed = {path: (value, after[path]) for path, value in before.items()
+               if path not in exempt and after[path] != value}
+    # The exempt tables have no power-up value, in either language.
+    tables = {path: before[path] for path in exempt
+              if path.split(".")[-1].split("[")[0] in SEQ_TABLES
+              and set(before[path]) & set("01")}
+    if env_int("ELA_PARAM_TRIG_STAGES", 1) > 1 and "GHDL" not in cocotb.SIM_NAME:
+        found = {path.split(".")[-1].split("[")[0] for path in exempt}
+        built = SEQ_TABLES if env_int("ELA_PARAM_DUAL_COMPARE", 1) else SEQ_TABLES[:2]
+        assert set(built) <= found, f"tables not found: {set(built) - found}"
+    dut._log.info("compared %d signals, %d of them undefined, %d exempt", len(before) - len(exempt),
+                  sum(not _is_defined(text) for text in before.values()), len(exempt))
     assert not changed, f"power-up value, value after a reset: {changed}"
+    assert not tables, f"has a power-up value: {tables}"
 
 
 # -- fcapz_ela_tiny -----------------------------------------------------------

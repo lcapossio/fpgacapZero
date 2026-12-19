@@ -516,13 +516,15 @@ module fcapz_ela_tiny #(
     // jtag_clk copies the snapshot on the toggle and acknowledges.  The copy is
     // held until the acknowledgement returns, and a new done while one is in
     // flight waits for it.  A sample-side reset sends one of the reset state,
-    // and a snapshot that arrives while jtag_rst is asserted is copied after
+    // unless jtag_clk holds it already (rb_meta_used, see fcapz_ela), and a
+    // snapshot that arrives while jtag_rst is asserted is copied after
     // it; nothing is sent while a startup arm is pending, or during and right
     // after sample_rst.  A reset of both domains drops the one in flight
     // (rb_valid_sample, see fcapz_ela): it is acknowledged, not copied.
     reg                 rb_done_d;
     reg                 cmd_dropped_q;  // see fcapz_ela
     reg                 rb_meta_pending;
+    reg                 rb_meta_used;   // an event since the last full reset
     reg                 rb_meta_toggle_sample;
     (* ASYNC_REG = "TRUE" *) reg rb_meta_ack_sync1, rb_meta_ack_sync2;
     reg                 rb_done_sample;
@@ -538,10 +540,10 @@ module fcapz_ela_tiny #(
     reg [PTR_W-1:0]     rb_start_ptr_jtag;
 
     wire rb_meta_busy  = rb_meta_toggle_sample ^ rb_meta_ack_sync2;
-    wire rb_meta_event = (done && !rb_done_d) || cmd_dropped_q;
+    wire rb_meta_event = (done && !rb_done_d) || (cmd_dropped_q && done);
     wire rb_meta_send  = !rb_meta_busy && !startup_arm_pending &&
                          !sample_rst_guard[2] &&
-                         (rb_meta_pending || rb_meta_event);
+                         ((rb_meta_pending && (rb_meta_used || rb_valid_sample)) || rb_meta_event);
 
     always @(posedge sample_clk) begin
         rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
@@ -563,6 +565,11 @@ module fcapz_ela_tiny #(
             else if (rb_meta_event)
                 rb_meta_pending <= 1'b1;
         end
+    end
+
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)           rb_meta_used <= 1'b0;
+        else if (rb_meta_event) rb_meta_used <= 1'b1;
     end
 
     // No reset: the snapshot must not change while it crosses.
@@ -729,6 +736,7 @@ module fcapz_ela_tiny #(
         pre_count      = {LEN_W{1'b0}};
         capture_len    = {LEN_W{1'b0}};
         rb_meta_pending       = 1'b1;
+        rb_meta_used          = 1'b0;
         rb_meta_toggle_sample = 1'b0;
         rb_meta_ack_sync1     = 1'b0;
         rb_meta_ack_sync2     = 1'b0;

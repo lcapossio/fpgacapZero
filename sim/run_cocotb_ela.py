@@ -168,7 +168,17 @@ TARGETS: tuple[CocotbTarget, ...] = (
                   "dropped_arm_leaves_a_current_stream_status",
                   "handshakes_realign_after_a_full_reset",
                   "jtag_reset_done_describes_the_buffer",
+                  "no_snapshot_is_sent_during_a_sample_reset",
                   "ctrl3_stream_session_is_the_armed_one")),
+    CocotbTarget("segments_first_arm_no_reset", {"NUM_SEGMENTS": 2},
+                 ("first_segmented_arm_is_reported",)),
+    *(
+        CocotbTarget(f"startup_arm_few_clocks_{name}", {"STARTUP_ARM": 1, **params},
+                     ("boot_capture_needs_few_sample_clocks",))
+        for name, params in (
+            ("pipe0", {}), ("pipe1", {"INPUT_PIPE": 1}), ("segments2", {"NUM_SEGMENTS": 2}),
+        )
+    ),
     *(
         CocotbTarget(name, params,
                      ("stream_caps_and_registers", "stream_raw_blocks_are_gapless",
@@ -229,12 +239,15 @@ TARGETS: tuple[CocotbTarget, ...] = (
                  ("boot_done_survives_a_late_jtag_reset",)),
     # Alone in their simulation: they need time 0 without a reset.
     *(
-        CocotbTarget(name, {"STARTUP_ARM": 1, **params},
-                     ("boot_capture_without_reset_reads_back",))
+        CocotbTarget(name + suffix, {"STARTUP_ARM": 1, **params},
+                     (test,))
+        for suffix, test in (("", "boot_capture_without_reset_reads_back"),
+                             ("_clk_stops", "boot_capture_outlives_sample_clk"))
         for name, params in (
             ("startup_arm_no_reset", {}),
             ("startup_arm_no_reset_wide64", {"SAMPLE_W": 64, "WIDE_TRIG": 1}),
             ("startup_arm_no_reset_seq2", {"TRIG_STAGES": 2}),
+            ("startup_arm_no_reset_pipe1", {"INPUT_PIPE": 1}),
             ("startup_arm_no_reset_pipe2", {"INPUT_PIPE": 2}),
         )
     ),
@@ -246,8 +259,17 @@ TARGETS: tuple[CocotbTarget, ...] = (
              {"SAMPLE_W": 40, "WIDE_TRIG": 1, "TRIG_STAGES": 2, "INPUT_PIPE": 2,
               "STARTUP_ARM": 1, "STOR_QUAL": 1, "DECIM_EN": 1, "EXT_TRIG_EN": 1,
               "TIMESTAMP_W": 32, "NUM_SEGMENTS": 2, "DEFAULT_TRIG_EXT": 1}),
+            ("power_up_is_reset_ext3",
+             {"SAMPLE_W": 64, "TRIG_STAGES": 3, "DUAL_COMPARE": 0, "EXT_TRIG_EN": 1,
+              "DEFAULT_TRIG_EXT": 3, "RLE_W": 8}),
+            ("power_up_is_reset_ext2_w1",
+             {"SAMPLE_W": 1, "TRIG_STAGES": 4, "EXT_TRIG_EN": 1, "DEFAULT_TRIG_EXT": 2}),
         )
     ),
+    CocotbTarget("startup_arm_ext_and_no_reset",
+                 {"STARTUP_ARM": 1, "EXT_TRIG_EN": 1, "DEFAULT_TRIG_EXT": 2},
+                 ("boot_capture_waits_for_the_external_trigger",)),
+    CocotbTarget("burst_start_no_reset", {}, ("burst_start_without_reset",)),
     *(
         CocotbTarget(f"reset_flush_pipe{pipe}", {"INPUT_PIPE": pipe},
                      ("first_arm_history_has_no_reset_padding",))
@@ -403,6 +425,14 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_startup_arm_no_reset", {"STARTUP_ARM": 1},
                  ("boot_capture_without_reset_reads_back",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_no_reset_clk_stops", {"STARTUP_ARM": 1},
+                 ("boot_capture_outlives_sample_clk",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_few_clocks", {"STARTUP_ARM": 1},
+                 ("boot_capture_needs_few_sample_clocks",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_burst_start_no_reset", {}, ("burst_start_without_reset",),
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_power_up_is_reset_w32_sa1", {"SAMPLE_W": 32, "STARTUP_ARM": 1},
+                 ("power_up_state_is_the_reset_state",), top="fcapz_ela_tiny"),
     CocotbTarget("tiny_full_depth", {"DEPTH": 8}, ("full_depth_capture",),
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_startup_arm_boot", {"STARTUP_ARM": 1},

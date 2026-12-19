@@ -130,7 +130,7 @@ describes the idle clocks between scans.
 | `0x00E4` | WIDE_SEL | RW | `WIDE_TRIG` only. Selects the target for the next `WIDE_DATA` write: `[0]` = mask (1) vs value (0), `[7:4]` = 32-bit word index. |
 | `0x00F0` | PROBE_LAYOUT_ID / WIDE_DATA | RO / WO | Reads return the 32-bit probe-layout fingerprint, or zero for an unstamped ELA. A write on a WIDE_TRIG core loads the 32-bit word selected by `WIDE_SEL` into comparator A's value/mask, letting the host program the comparator across the full `SAMPLE_W` (word 0 also aliases `TRIG_VALUE`/`TRIG_MASK`). |
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
-| `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset: each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the first follows a counted reset, and the second fill the segments of one capture. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
+| `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset that `jtag_clk` saw asserted (the supplied wrappers' resets last long enough): each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the second fill the segments of one capture, and the first follow a reset or power-up, so a capture that `sample_rst` alone, or a reset `jtag_clk` did not see, started does not show here. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
 | `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. After a reset with `STARTUP_ARM` set, or `CTRL = 3`, the core sends no state until its re-arm, so the first state with bit 6 set is from after the re-arm. |
 | `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). Cores without bit 21 cannot report a disabled window. |
 
@@ -234,8 +234,9 @@ after each once the sample clock runs.  What it does to an `ARM`, a `RESET`
 or a stream release still crossing to the sample side, and to `DONE`:
 
 - **Both resets together** (what the supplied wrappers produce: `jtag_rst`
-  asserts with `sample_rst` and releases after it) drop it, however short
-  the reset and even if no sample clock edge falls in it.  `DONE` and
+  asserts with `sample_rst` and releases after it) drop it, even if no
+  sample clock edge falls in the reset.  The two must overlap for at least
+  the device's minimum reset pulse width.  `DONE` and
   `CAPTURE_LEN` read 0 until the next capture completes; the state of a
   capture that finished before the reset is dropped with it.
 - **`sample_rst` alone** drops one that has entered the sample side's
@@ -243,7 +244,8 @@ or a stream release still crossing to the sample side, and to `DONE`:
   `ARM` or `RESET` runs with the settings its write took, and a release is
   refused (`STREAM_STATUS[4]`), since the reset ended its session.  The
   buffer starts over: `DONE` and `CAPTURE_LEN` read 0 once that state has
-  reached JTAG, which needs both clocks running.
+  reached JTAG, which needs both clocks running.  Until then they can still
+  describe the capture before the reset, whose samples may be overwritten.
 - **`jtag_rst` alone** drops nothing: a command still crossing runs with the
   settings its write took, and a release with its session and sequence
   number.  `DONE` and `CAPTURE_LEN` read 0 until the next state reaches
@@ -253,9 +255,23 @@ or a stream release still crossing to the sample side, and to `DONE`:
 Before the first reset, where the flow keeps initial values, every register
 starts at its reset value, except the sequencer's value and mask tables,
 which have no power-up value: with `TRIG_STAGES` > 1, write them or reset
-the core before the first `ARM`.  A `STARTUP_ARM` capture at power-up is the
-one that follows a reset.  A flow that drops initial values (Libero on
-PolarFire) needs a reset before use.
+the core before the first `ARM` or soft reset.  So with no reset and no
+trigger register written, the core does what it does after a reset:
+
+- The `STARTUP_ARM` capture at power-up compares with a mask of 0, not with
+  `TRIG_MASK`, so it fires on its first sample.  With `EXT_TRIG_EN` = 1 and
+  `DEFAULT_TRIG_EXT` = 2 (AND) it waits for `trigger_in`.
+- An `ARM` waits for the default trigger, `TRIG_MODE` = EQ with
+  `TRIG_VALUE` = 0 and `TRIG_MASK` all ones (0xFFFFFFFF, or `SAMPLE_W`
+  ones in `fcapz_ela_tiny`; with `WIDE_TRIG` the probe bits above 31 are
+  masked off), combined with `trigger_in` as `DEFAULT_TRIG_EXT` says if
+  `EXT_TRIG_EN` = 1.  With `TRIG_STAGES` > 1 the sequencer's tables
+  decide instead.
+- A soft reset (`CTRL` bit 1) keeps the trigger registers, so the arm that
+  follows it on a `STARTUP_ARM` core waits for that trigger too.
+
+A flow that drops initial values (Libero on PolarFire) needs a reset
+before use.
 
 <a id="regmap-status"></a>
 ### STATUS

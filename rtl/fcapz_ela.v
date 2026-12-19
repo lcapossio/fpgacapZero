@@ -173,7 +173,9 @@ module fcapz_ela #(
     localparam ADDR_STREAM_DATA    = 16'h009C;  // RO: field STREAM_CTRL[5:4] selects
     localparam ADDR_STREAM_STATUS  = 16'h00FC;  // RO: stream flags
     localparam ADDR_DATA_BASE   = 16'h0100;
-    localparam [1:0] DEFAULT_TRIG_EXT_MODE = DEFAULT_TRIG_EXT[1:0];
+    // Widened first: bit 1 of a one-bit override such as 1'b1 would be X.
+    localparam [31:0] DEFAULT_TRIG_EXT_W = DEFAULT_TRIG_EXT;
+    localparam [1:0] DEFAULT_TRIG_EXT_MODE = DEFAULT_TRIG_EXT_W[1:0];
 
     // ---- Parameter assertions (simulation) ------------------------------------
     initial begin
@@ -642,6 +644,7 @@ module fcapz_ela #(
     reg                rb_meta_ack_sync1;
     reg                rb_meta_ack_sync2;
     reg                rb_meta_pending_sample;
+    reg                rb_meta_used;     // an event since the last full reset
     reg                rb_done_sample;
     // {arm, reset} toggles the sample domain had processed when the snapshot
     // was taken; see the jtag-side copy.
@@ -821,9 +824,10 @@ module fcapz_ela #(
     // overwrites the buffer.  A host reads it before and after a readout, and
     // after its own arm, to tell that the samples it read are the capture it
     // armed.  Never reset; power-up value only.  STARTUP_ARM arms and segment
-    // re-arms are not counted: the first follows a counted reset, and the
-    // second fill the segments of one capture.  A release and a write in the
-    // same cycle count two.
+    // re-arms are not counted: the second fill the segments of one capture,
+    // and the first follow power-up or a reset, which shows here only if it
+    // is a register-side one that jtag_clk saw.  A release and a write in
+    // the same cycle count two.
     reg [15:0] capture_gen;
     reg        capture_gen_rst_d;
     initial begin
@@ -1329,7 +1333,7 @@ module fcapz_ela #(
     wire rb_meta_event_sample = (done && !rb_done_d) ||
                                 (HAS_SEGMENTS && (seg_count != rb_seg_count_d)) ||
                                 (HAS_SEGMENTS && !done && rb_done_d) ||
-                                cmd_dropped_q ||
+                                (cmd_dropped_q && (done || HAS_SEGMENTS)) ||
                                 stream_event_sample;
     // Hold the multi-bit snapshot stable until jtag_clk has copied it.
     // Fast segment updates can otherwise overwrite the source while the
@@ -1340,7 +1344,9 @@ module fcapz_ela #(
     // rb_valid_sample leaves its reset.
     wire rb_meta_send = !rb_meta_sample_busy && !startup_arm_pending &&
                         !sample_rst_guard[2] &&
-                        (rb_meta_pending_sample || rb_meta_event_sample);
+                        ((rb_meta_pending_sample &&
+                          (rb_meta_used || rb_valid_sample || HAS_SEGMENTS)) ||
+                         rb_meta_event_sample);
 
     always @(posedge sample_clk) begin
         rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
@@ -1350,7 +1356,13 @@ module fcapz_ela #(
     end
 
     // A reset of the sample side sends a snapshot of the reset state (DONE
-    // clear) after the one in flight, if any, has been copied.
+    // clear) after the one in flight, if any, has been copied.  After power-up
+    // or a reset of both domains jtag_clk holds that state already, so nothing
+    // is sent before the first event: a snapshot no one needs would keep the
+    // handshake busy, and the DONE of a boot capture would be lost if
+    // sample_clk stopped before jtag_clk started.  A segmented core always
+    // sends it: STREAM_STATUS[6] must come back when a full reset swallowed
+    // an ARM, and its startup arm takes the handshake anyway.
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst)
             rb_meta_pending_sample <= 1'b1;
@@ -1358,6 +1370,16 @@ module fcapz_ela #(
             rb_meta_pending_sample <= 1'b0;
         else if (rb_meta_event_sample)
             rb_meta_pending_sample <= 1'b1;
+    end
+
+    // Set by an event that has to wait too, so that it is sent later.
+    // rb_valid_sample says the same of one already sent: should a marginal
+    // hold_rst pulse clear only one of the two, the snapshot still goes.
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)
+            rb_meta_used <= 1'b0;
+        else if (rb_meta_event_sample)
+            rb_meta_used <= 1'b1;
     end
 
     always @(posedge sample_clk or posedge sample_rst) begin
@@ -1373,7 +1395,8 @@ module fcapz_ela #(
             // A dropped command changes no state, but a snapshot has to carry
             // its toggle level (rb_gen_sample): without it STREAM_STATUS[6]
             // stays clear, and so does the DONE of a boot capture whose
-            // snapshot left before the toggle arrived.
+            // snapshot left before the toggle arrived.  Without segments only
+            // DONE needs it, and one still to come brings the level along.
             cmd_dropped_q    <= cmd_taken && cmd_drop;
         end
     end
@@ -2724,6 +2747,7 @@ module fcapz_ela #(
         rb_meta_ack_sync1      = 1'b0;
         rb_meta_ack_sync2      = 1'b0;
         rb_meta_pending_sample = 1'b1;
+        rb_meta_used           = 1'b0;
         rb_done_d = 1'b0;
         rb_seg_count_d = {SEG_IDX_W{1'b0}};
         rb_done_sample = 1'b0;
