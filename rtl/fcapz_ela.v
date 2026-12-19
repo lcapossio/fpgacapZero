@@ -394,8 +394,8 @@ module fcapz_ela #(
 
     // Per-stage sequencer JTAG registers
     // Stage 0's FINAL bit (12) is stored inverted, here and in
-    // seq_cfg_hold: its reset value 1 is then a stored 0, the value every
-    // register holds at power-up, and the one seq_cfg_hold resets to.
+    // seq_cfg_hold: its reset value 1 is then a stored 0, the one
+    // seq_cfg_hold resets to.
     localparam [31:0] SEQ0_CFG_FLIP = 32'h0000_1000;
     reg [31:0] jtag_seq_cfg     [0:TRIG_STAGES-1];
     reg [31:0] jtag_seq_value_a [0:TRIG_STAGES-1];
@@ -2666,18 +2666,14 @@ module fcapz_ela #(
     end
 
     // ---- Power-up values ---------------------------------------------------
-    // Zero, except the values set by parameters (STARTUP_ARM,
-    // DEFAULT_TRIG_EXT, the selection flush for PROBE_PIPE, and the masks
-    // of a comparator the build leaves out, which stay all ones and so
-    // synthesize to constants): what an iCE40
-    // or Xilinx flop powers up to at no cost, and what the VHDL core's
-    // signal defaults give.  They are not the reset values (the trigger mask
-    // powers up 0, not all ones), so a build that is never reset
-    // (STARTUP_ARM=1, armed from configuration) captures with the mask clear
-    // until a reset.  Sequencer stage 0's FINAL bit is stored inverted
-    // (SEQ0_CFG_FLIP), so it powers up set, as it resets.  The comparator
-    // arrays written over JTAG have none: Libero maps them to RAM and
-    // rejects initial values (MF682).  A flow that drops initial values
+    // The reset values, and 0 for the registers without a reset, so a build
+    // that is never reset (STARTUP_ARM=1, armed from configuration) starts as
+    // after one.  They must stay equal: an ECP5, Gowin, Nexus or Cyclone V
+    // flop cannot power up to one value and reset asynchronously to the
+    // other, and yosys stops there (sim/run_yosys_synth.py checks it).
+    // Sequencer stage 0's FINAL bit is stored inverted (SEQ0_CFG_FLIP).  The
+    // comparator arrays written over JTAG have no power-up value: Libero maps
+    // them to RAM and rejects one (MF682).  A flow that drops initial values
     // (Libero) needs a reset.
     integer init_i;
     initial begin
@@ -2687,7 +2683,7 @@ module fcapz_ela #(
         // As after sample_rst: the probe pipe holds no sample yet.
         sel_flush_active = (PROBE_PIPE >= 1);
         sel_flush_count  = (PROBE_PIPE >= 1) ? SEL_FLUSH_LEN - 1 : 0;
-        sample_rst_guard = 3'b000;
+        sample_rst_guard = 3'b111;
         simple_hit_a_q = 1'b0;
         simple_hit_b_q = 1'b0;
         seq_hit_a_q    = {TRIG_STAGES{1'b0}};
@@ -2714,20 +2710,20 @@ module fcapz_ela #(
         burst_start        = 1'b0;
         burst_timestamp    = 1'b0;
         burst_start_ptr    = {PTR_W{1'b0}};
-        jtag_trig_mode     = 32'h0;
-        jtag_trig_mask     = 32'h0;
+        jtag_trig_mode     = 32'h1;
+        jtag_trig_mask     = 32'hFFFF_FFFF;
         for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1)
             jtag_seq_cfg[init_i] = 32'h0;
         jtag_wide_sel = 8'h0;
         jtag_data_offset = 32'h0;
         for (init_i = 0; init_i < WORDS_PER_SAMPLE; init_i = init_i + 1) begin
             wide_va[init_i] = 32'h0;
-            wide_ma[init_i] = 32'h0;
+            wide_ma[init_i] = (init_i == 0) ? 32'hFFFF_FFFF : 32'h0;
         end
         rb_meta_toggle_sample  = 1'b0;
         rb_meta_ack_sync1      = 1'b0;
         rb_meta_ack_sync2      = 1'b0;
-        rb_meta_pending_sample = 1'b0;
+        rb_meta_pending_sample = 1'b1;
         rb_done_d = 1'b0;
         rb_seg_count_d = {SEG_IDX_W{1'b0}};
         rb_done_sample = 1'b0;
@@ -2834,10 +2830,9 @@ module fcapz_ela #(
         trig_cmp_mode_b  = 4'd0;
         trig_combine     = 2'd0;  // A only
         trig_value       = {SAMPLE_W{1'b0}};
-        trig_mask        = {SAMPLE_W{1'b0}};
+        trig_mask        = TRIG_MASK_ONES;
         trig_value_b     = {SAMPLE_W{1'b0}};
-        trig_mask_b      = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
-                           ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
+        trig_mask_b      = NARROW_MASK_ONES;
         sq_enable        = 1'b0;
         sq_cmp_mode      = 4'd0;
         sq_value         = {SAMPLE_W{1'b0}};
@@ -2856,11 +2851,9 @@ module fcapz_ela #(
             seq_mode_b[init_i]       = 4'd0;
             seq_combine[init_i]      = 2'd0;
             seq_value_a[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_a[init_i]       = HAS_SEQUENCER ? {SAMPLE_W{1'b0}}
-                                                     : NARROW_MASK_ONES;
+            seq_mask_a[init_i]       = NARROW_MASK_ONES;
             seq_value_b[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_b[init_i]       = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
-                                       ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
+            seq_mask_b[init_i]       = NARROW_MASK_ONES;
             seq_count_target[init_i] = 16'h0;
             seq_next_state[init_i]   = {SEQ_STATE_W{1'b0}};
             seq_is_final[init_i]     = 1'b0;
@@ -2883,7 +2876,7 @@ module fcapz_ela #(
         trig_ptr    = {PTR_W{1'b0}};
         start_ptr   = {PTR_W{1'b0}};
         post_left   = {LEN_W{1'b0}};
-        post_left_zero = 1'b0;
+        post_left_zero = 1'b1;
         post_left_one  = 1'b0;
         pre_count   = {LEN_W{1'b0}};
         capture_len = {LEN_W{1'b0}};

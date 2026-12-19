@@ -76,14 +76,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ValueError` before any write.  The core dropped those settings and
   captured every sample, ignored `trigger_in`, kept the fixed probe or
   fired on `TRIG_VALUE` / `TRIG_MASK` instead.
-- **ELA power-up values are zero.**  Before its first reset, where the
-  flow keeps initial values, `fcapz_ela` and `fcapz_ela_tiny` start every
-  register at 0 except those set from parameters, in Verilog and VHDL
-  alike: what iCE40 and Xilinx flops power up to.  The trigger masks start
-  at 0 instead of all ones and `TRIG_MODE` at 0, so on a VHDL core that
-  is never reset (it started at the reset values) a manual ARM before any
-  configuration now fires on the first sample.  Verilog simulation no
-  longer shows X there.  Configure or reset the core before the first ARM.
+- **The ELA powers up in its reset state.**  Before its first reset, where
+  the flow keeps initial values, every register of `fcapz_ela` and
+  `fcapz_ela_tiny` with a reset starts at its reset value, in Verilog and
+  VHDL alike, except the sequencer's value and mask tables, which have
+  none.  Verilog simulation no longer shows X there.  The values must match
+  for ECP5, Gowin, Nexus and Cyclone V, whose flip-flops cannot power up to
+  one value and reset asynchronously to the other: yosys stops on such a
+  register.  `sim/run_yosys_synth.py`, also run in CI, checks every core
+  for one and runs yosys' ECP5, Gowin, Nexus and Cyclone V synthesis.
 
 ### Fixed
 
