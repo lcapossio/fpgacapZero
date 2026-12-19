@@ -237,6 +237,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   programming above are unreleased), copyable commands that no longer
   parsed, the waveform, register-map and transport specs, troubleshooting
   advice and the RPC, web, MCP and GUI references now match the code.
+- **The VHDL PolarFire ELA wrappers build in Libero.**
+  `fcapz_ela_polarfire.vhd` and `fcapz_ela_tiny_polarfire.vhd` stopped in
+  Synplify with `CD590 Instantiated entity ... has not been analyzed`.
+  Libero leaves out the files of blocks that the chosen generics switch
+  off, while the wrappers named those entities directly.  The wrappers now
+  use component declarations for these blocks.  Source lists stay the same.
+  CI elaborates both wrappers in every configuration with
+  `sim/run_vhdl_elab.py`.
 
 ## [0.5.2] — 2026-11-24
 
