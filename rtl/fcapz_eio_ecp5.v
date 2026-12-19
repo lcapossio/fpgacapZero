@@ -5,10 +5,10 @@
 
 // fpgacapZero EIO wrapper for Lattice ECP5 (standalone).
 //
-// WARNING: ECP5 has only 2 user chains (ER1 + ER2).  This standalone
-// EIO wrapper uses one chain and CANNOT coexist with fcapz_ela_ecp5
-// (which needs both chains).  To use ELA + EIO together on ECP5, set
-// EIO_EN=1 on the fcapz_ela_ecp5 wrapper instead.
+// WARNING: an ECP5 has only one JTAGG.  This standalone EIO wrapper
+// instantiates it and CANNOT coexist with fcapz_ela_ecp5 (which does
+// too).  To use ELA + EIO together on ECP5, set EIO_EN=1 on the
+// fcapz_ela_ecp5 wrapper instead.
 //
 // This wrapper is suitable for EIO-only designs (no ELA).
 //

@@ -785,7 +785,7 @@ Each ELA vendor wrapper has a tiny counterpart,
 `fcapz_ela_tiny_<vendor>` (`_xilinx7`, `_xilinxus`, `_intel`, `_ecp5`,
 `_gowin`, `_polarfire`, `_efinix`, Verilog and VHDL).  It is the vendor
 wrapper with `fcapz_ela_tiny` in place of `fcapz_ela`: the same TAP
-primitive, chains and readout path (ECP5 differs; see below), and the host
+primitive, chains and readout path, and the host
 drives it with the same transport settings as the full wrapper.  It drops the core options and the
 EIO (`EIO_EN`): the tiny core has no `DATA_OFFSET` paging, so EIO at
 `0x8000` would overlap the sample window of an 8192-deep capture.  It keeps
@@ -809,12 +809,12 @@ fcapz_ela_tiny_xilinx7 #(
 );
 ```
 
-ECP5 differs in its chains.  The chip has one `JTAGG` site, and
-`fcapz_ela_ecp5` instantiates the primitive twice (ER1 and ER2), which
-nextpnr cannot place.  `fcapz_ela_tiny_ecp5` instantiates it once: registers
-and burst readout share `CTRL_CHAIN` (ER1 by default) through
+An ECP5 has one `JTAGG` site, so `fcapz_ela_ecp5` and
+`fcapz_ela_tiny_ecp5` instantiate the primitive once: registers and burst
+readout share `CTRL_CHAIN` (1 = ER1, the default, or 2 = ER2) through
 `jtag_pipe_iface`, the single-chain burst `OpenOcdTransport` uses by
-default.  `BURST_EN=0` keeps registers only.  It has no `DATA_CHAIN`.
+default.  Neither has a `DATA_CHAIN`.  On the tiny wrapper `BURST_EN=0`
+keeps registers only.
 
 The saving is the core's: the readout engine (`jtag_pipe_iface` or
 `jtag_burst_read`) is the full wrapper's.  For the smallest JTAG build, set
@@ -1043,6 +1043,8 @@ across vendors:
   `fcapz_debug_multi_intel` hub).
 - `fcapz_ela_ecp5` has no external-trigger ports (`trigger_in` /
   `trigger_out` / `armed_out`); `fcapz_ela_tiny_ecp5` has `armed_out`.
+  `fcapz_ela_ecp5` also has no `DATA_CHAIN`, `BURST_EN` or `SINGLE_CHAIN_BURST`: registers
+  and burst share its one `JTAGG`, on `CTRL_CHAIN`.
 - `_gowin` and `_polarfire` need top-level JTAG pad connections
   (`*_pad_i` / `tdo_pad_o`); Gowin also takes a `clk` input and drives a
   `jtag_activity` output.

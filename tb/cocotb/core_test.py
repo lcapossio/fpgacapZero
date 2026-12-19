@@ -2472,6 +2472,85 @@ async def fcapz_axi_mon_vendor(dut):
 
 
 @cocotb.test()
+async def fcapz_ela_ecp5_wrapper(dut):
+    """fcapz_ela_ecp5 through the pins of its one JTAGG: registers, the DATA
+    window and the burst readout (samples, and timestamps in the *_timestamp
+    target) all on CTRL_CHAIN, with the EIO at 0x8000 in the *_eio target."""
+    target = os.environ.get("FCAPZ_COCOTB_TARGET", "")
+    tb = _Ecp5DebugMultiBench(dut)
+    tb._tap_init()
+    has_eio = target.endswith("_eio")
+    dut.sample_rst.value = 1
+    dut.probe_in.value = 0
+    if has_eio:
+        dut.eio_probe_in.value = 0xA6
+
+    async def count() -> None:
+        value = 0
+        while True:
+            dut.sample_clk.value = 1
+            await Timer(3, unit="ns")
+            dut.sample_clk.value = 0
+            value = 0 if int(dut.sample_rst.value) else (value + 1) & 0xFF
+            dut.probe_in.value = value
+            await Timer(3, unit="ns")
+
+    cocotb.start_soon(count())
+    await tb.idle(8)
+    dut.sample_rst.value = 0
+    await tb.idle(12)
+
+    assert await tb.read(0x0000) & 0xFFFF == 0x4C41
+    assert await tb.read(0x0010) == 64  # DEPTH
+
+    pretrig, posttrig = 8, 40
+    await tb.write(0x0014, pretrig)
+    await tb.write(0x0018, posttrig)
+    await tb.write(0x0020, 1)
+    await tb.write(0x0024, 0x80)
+    await tb.write(0x0028, 0xFF)
+    await tb.write(0x0004, 1)
+    status = 0
+    for _ in range(200):
+        await tb.idle(8)
+        status = await tb.read(0x0008)
+        if status & 0x4:
+            break
+    assert status & 0x4, f"capture never reached DONE (STATUS {status:#x})"
+    capture_len = pretrig + posttrig + 1
+    assert await tb.read(0x001C) == capture_len
+
+    expected = [0x80 - pretrig + i for i in range(capture_len)]
+    window = [await tb.read(0x0100 + 4 * i) & 0xFF for i in range(capture_len)]
+    assert window == expected
+
+    async def burst(width: int, select: int) -> list[int]:
+        # The scan after the pointer write primes the engine.
+        await tb.write(0x002C, select)
+        await tb.idle(160)
+        await tb.scan(256)
+        values: list[int] = []
+        while len(values) < capture_len:
+            packet = await tb.scan(256)
+            values += [(packet >> (i * width)) & width_mask(width) for i in range(256 // width)]
+        return values[:capture_len]
+
+    assert await burst(8, 0) == expected
+    # A register read between bursts, then the same burst again.
+    assert await tb.read(0x001C) == capture_len
+    assert await burst(8, 0) == expected
+
+    if target.endswith("_timestamp"):
+        stamps = await burst(32, 1 << 31)
+        assert [b - a for a, b in zip(stamps, stamps[1:])] == [1] * (capture_len - 1), stamps
+    if has_eio:
+        assert await tb.read(0x8000) & 0xFFFF == 0x494F
+        await tb.write(0x8100, 0x5C)
+        assert int(dut.eio_probe_out.value) == 0x5C
+        assert await tb.read(0x0000) & 0xFFFF == 0x4C41
+
+
+@cocotb.test()
 async def fcapz_async_fifo_equiv(dut):
     wr_clk_task = cocotb.start_soon(Clock(dut.wr_clk, 10, unit="ns").start())
     cocotb.start_soon(Clock(dut.rd_clk, 14, unit="ns").start())
