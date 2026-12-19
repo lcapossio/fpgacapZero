@@ -249,7 +249,9 @@ module fcapz_debug_multi_axi #(
 
     wire por_rst, proto_rst, tlr_sync;
     wire [ELA_PORT_COUNT-1:0] sample_rst = ela_sample_rst | {ELA_PORT_COUNT{hub_por}};
-    wire jtag_clk, pipe_reg_rst;
+    // Do not clock the core from the interface's reg_clk output: without -flatten,
+    // yosys then chains two clock buffers on TCK and reads fail (issue 108).
+    wire pipe_reg_rst;
     wire jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -298,7 +300,7 @@ module fcapz_debug_multi_axi #(
         .tck(tck), .tdi(tdi), .tdo(tdo), .tdo_next(tdo_next),
         .capture(capture), .shift_en(shift),
         .update(update), .sel(sel),
-        .reg_clk(jtag_clk), .reg_rst(pipe_reg_rst),
+        .reg_clk(), .reg_rst(pipe_reg_rst),
         .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
         .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
         .reg_rdata(jtag_rdata),
@@ -350,7 +352,7 @@ module fcapz_debug_multi_axi #(
         .ela_armed_out(ela_armed_out),
         .eio_probe_in(eio_probe_in),
         .eio_probe_out(eio_probe_out),
-        .jtag_clk(jtag_clk),
+        .jtag_clk(tck),
         .jtag_rst(por_rst),
         .proto_rst(proto_rst),
         .tlr(tlr_sync),

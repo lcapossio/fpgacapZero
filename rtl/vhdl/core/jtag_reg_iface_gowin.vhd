@@ -18,6 +18,9 @@ entity jtag_reg_iface_gowin is
         update       : in  std_logic;
         sel          : in  std_logic;
 
+        -- Same net as the tck input, which the Gowin wrappers drive with the system
+        -- clock, not raw TCK. Clock the logic behind this interface from that net:
+        -- using this output can put a second clock buffer in series (issue 108).
         reg_clk   : out std_logic;
         reg_rst   : out std_logic;
         reg_wr_en : out std_logic;

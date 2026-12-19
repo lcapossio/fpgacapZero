@@ -53,6 +53,8 @@ module jtag_pipe_iface #(
     input  wire        sel,
 
     // Register bus
+    // Same net as tck. Clock the logic behind this interface from tck itself:
+    // using this output can put a second clock buffer in series (issue 108).
     output wire        reg_clk,
     output wire        reg_rst,
     output reg         reg_wr_en,

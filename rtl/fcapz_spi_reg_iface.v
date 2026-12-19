@@ -30,6 +30,8 @@ module fcapz_spi_reg_iface #(
     input  wire        spi_mosi,
     output reg         spi_miso,
     output reg         spi_miso_oe,
+    // Same net as spi_sck. Clock the target from spi_sck itself: using this
+    // output can put a second clock buffer in series (issue 108).
     output wire        reg_clk,
     output wire        reg_wr_en,
     output wire        reg_rd_en,
