@@ -54,8 +54,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   drives them as it drives the full wrappers. They drop the core options
   and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
   and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`).
-  Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
-  `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
+  Lint- and simulation-checked; `_xilinx7` also tested on an Arty A7, the
+  others not yet run on hardware.
 - **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
   `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
   non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
@@ -93,8 +93,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `DATA_CHAIN` parameter is gone.  The host's default single-chain burst
   reads it; `--two-chain-burst` does not.  `sim/run_yosys_check.py` now
   rejects a wrapper with more JTAG primitives than the device has sites.
-  Simulated through the `JTAGG` model and placed with nextpnr-ecp5; not yet
-  run on ECP5 hardware.
+  Simulated through the `JTAGG` model; not yet run on ECP5 hardware.  yosys
+  `synth_ecp5` still stops on the ELA cores' power-up values; with those
+  removed, nextpnr-ecp5 places and routes the wrapper.
 - **ELA resets of one clock domain, and the first arm after a reset.**
   The ARM / RESET and stream-release toggles and their synchronizers no
   longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
