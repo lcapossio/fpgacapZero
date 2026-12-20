@@ -13,7 +13,7 @@ Every fcapz core ships in two flavors:
 | Flavor | Files | Use when |
 |---|---|---|
 | **Vendor wrapper** | `rtl/fcapz_*_xilinx7.v`, `_xilinxus.v`, `_ecp5.v`, `_intel.v`, `_gowin.v`, `_polarfire.v`, `_efinix.v` (not every core exists for every vendor; Efinix has the ELA, the core-manager hub and the AXI monitor) | **Almost always.** Single instantiation, bundles the TAP primitive + register interface + core internally.  No JTAG knowledge required. |
-| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela`, `fcapz_ela_tiny` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. [The SPI register adapter](#using-an-spi-register-bus) also connects to the decoded register ports. |
+| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela`, `fcapz_ela_tiny` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. [The SPI register adapter](#using-an-spi-register-bus) and [the SWD port](#using-a-two-wire-swd-port) also connect to the decoded register ports. |
 
 **99% of users want the wrappers.**  This chapter is about wrappers.
 The agnostic cores are documented in chapters 05-08 alongside the
@@ -301,6 +301,59 @@ and managed-core wiring examples. Run the SPI regression with
 `python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
 Run the shared cocotb protocol test against both languages with
 `python sim/run_cocotb.py --hdl both fcapz_spi_reg_iface fcapz_spi_reg_iface_custom`.
+
+## Using a two-wire SWD port
+
+[`fcapz_swd_reg_iface`](../rtl/fcapz_swd_reg_iface.v) puts the same register
+bus behind Arm's two-wire SWD protocol. It is an ADIv5 debug port (DPv1) with
+one memory access port at APSEL 0. A 32-bit memory access at address `A` is a
+register access at `A`. It uses two ordinary FPGA pins, not the JTAG header.
+
+There is no fpgacapZero host backend for it yet, and it has not been tried on
+hardware. It is available in Verilog only.
+
+**Pins.** The top level drives the SWDIO pad through a tri-state buffer, with
+`swdio_o` as data and `swdio_oe` as active-high output enable. SWDIO needs a
+pull-up. Route SWCLK through a clock-capable input and constrain it with
+`create_clock` at the fastest rate the probe will use. SWDIO is sampled and
+changed on rising edges of SWCLK, so constrain both directions against that
+edge.
+
+**Target.** Wire the core as for the
+[SPI adapter](#wiring-the-target-core), with the `swclk` net in place of
+`spi_sck` and the same readout settings: `USER1_DATA_EN=1`, no burst path. The
+adapter has no `reg_clk` output. Give the target its own reset. `arst` on the
+adapter is a power-on reset for flows that drop register initial values; tie it
+to 0 elsewhere.
+
+| Access | Register timing |
+| --- | --- |
+| Read | `reg_rdata` must be valid 31 SWCLK edges after the edge that samples `reg_rd_en`. The host collects the word with its next AP read or from RDBUFF. |
+| Write | `reg_wr_en` is sampled at the first SWCLK edge after the parity bit, so the host must follow its last write with another transfer or idle clocks. |
+
+`reg_addr` holds between accesses. `reg_wdata` is valid only with `reg_wr_en`.
+
+**What it covers.** Anything on the register bus: ELA, EIO, and the managed
+core. EJTAG-AXI and EJTAG-UART need raw DR scans, so they cannot sit behind it.
+
+**Limits.**
+
+- Word accesses only. The address increments over the whole register space, not
+  just within 1 KB.
+- An access above `0xFFFF` is refused with `STICKYERR` and does not reach the bus.
+- No multi-drop (SWD version 2), no dormant state, and a fixed one-clock
+  turnaround. Keep the port on its own SWD lines.
+- RESEND repeats the last word only right after an AP or RDBUFF read.
+- A probe that always clocks the data phase, even after a FAULT, must set
+  `ORUNDETECT` in CTRL/STAT. Otherwise the port takes those clocks for the next
+  request and ignores the line until a line reset.
+- The default `DPIDR` and `AP_IDR` carry designer code 0, which belongs to no
+  manufacturer. Set the parameters if you have a JEP106 code. pyOCD uses the
+  designer to recognize a memory access port, so with the default it offers
+  only generic AP access.
+
+Run the testbench with
+`python sim/run_sim.py --skip-lint fcapz_swd_reg_iface`.
 
 ## LiteX integration
 

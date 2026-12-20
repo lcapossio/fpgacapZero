@@ -661,6 +661,17 @@ Capture readout uses the ELA's DATA register window. Use
 `TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
 TAP commands over SPI.
 
+### Two-wire SWD register access
+
+[`fcapz_swd_reg_iface`](../rtl/fcapz_swd_reg_iface.v) exposes the decoded
+register bus as the memory behind an
+[Arm SWD port](04_rtl_integration.md#using-a-two-wire-swd-port). The built-in
+CLI and GUI have no backend for it. From Python, provide a
+[custom `Transport`](#adding-a-new-transport) on top of a tool that drives a
+memory access port: `read_reg()` and `write_reg()` are 32-bit memory accesses
+at the register address, and `read_block()` is an incrementing 32-bit block
+read. Capture readout uses the ELA's DATA register window.
+
 ### `QuartusStpTransport`
 
 Talks to Quartus Prime's `quartus_stp -s` Tcl shell and uses Quartus
