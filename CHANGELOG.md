@@ -238,7 +238,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   running when the window closes is kept alive instead of being destroyed
   mid-run.  The GUI tests use a plain fake transport and free leftover Qt
   objects on the GUI thread after each test, fixing an intermittent CI
-  segfault.
+  segfault.  *Scan targets* also waits for its thread to exit now: it could
+  delete the scan worker twice and crash the GUI when a scan ended.
 - **FTDI long writes on FT2232-compatible clones.**  Write-only scans go
   out as commands of at most 1 KB: the BRS-100's adapter silently loses data
   from one command of about 2 KB or more.
@@ -285,6 +286,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   programming above are unreleased), copyable commands that no longer
   parsed, the waveform, register-map and transport specs, troubleshooting
   advice and the RPC, web, MCP and GUI references now match the code.
+- **The VHDL PolarFire ELA wrappers build in Libero.**
+  `fcapz_ela_polarfire.vhd` and `fcapz_ela_tiny_polarfire.vhd` stopped in
+  Synplify with `CD590 Instantiated entity ... has not been analyzed`.
+  Libero leaves out the files of blocks that the chosen generics switch
+  off, while the wrappers named those entities directly.  The wrappers now
+  use component declarations for these blocks.  Source lists stay the same.
+  CI elaborates both wrappers with every optional block on and off, with
+  `sim/run_vhdl_elab.py`.
 
 ## [0.5.2] — 2026-11-24
 
