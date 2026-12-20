@@ -2996,13 +2996,16 @@ begin
 
     g_datawin_response : if SPLIT_DATA_PORT /= 0 generate
         -- Hold a completed beat while the capture seam resets.
-        process(jtag_clk)
+        p_data_rdata : process(jtag_clk)
         begin
             if rising_edge(jtag_clk) and jtag_rst = '0' and datawin_reply_q = '1' then
                 data_rdata <= datawin_rdata;
             end if;
         end process;
-    else generate
+    end generate;
+
+    -- Not an else branch: GHDL 5.0.1 crashes when cocotb lists one.
+    g_no_datawin_response : if SPLIT_DATA_PORT = 0 generate
         data_rdata <= (others => '0');
     end generate;
 
