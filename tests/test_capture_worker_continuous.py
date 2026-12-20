@@ -46,7 +46,9 @@ def test_continuous_capture_sleeps_between_cycles() -> None:
     an = MagicMock()
     an.configure = MagicMock()
     an.arm = MagicMock()
-    an.capture = MagicMock(return_value=result)
+    # The third capture must not happen; raising ends the thread if it does.
+    too_many = RuntimeError("cancel did not stop the captures")
+    an.capture = MagicMock(side_effect=[result, result, too_many])
     an.immediate_variant = MagicMock(side_effect=lambda c: c)
 
     delay_s = 0.25
@@ -97,9 +99,9 @@ def test_continuous_capture_sleeps_between_cycles() -> None:
     assert errors == []
     assert ctrl.count == 2
     assert an.capture.call_count == 2
-    # The whole delay after the first capture; the cancel cuts the second short.
-    assert sum(sleeps[:-1]) == pytest.approx(delay_s)
-    assert 0 < sleeps[-1] < delay_s
+    # The whole delay after the first capture.  The cancel then skips the second
+    # delay or cuts it short, depending on when the GUI handles the progress.
+    assert 0.99 * delay_s < sum(sleeps) < 1.9 * delay_s
 
 
 def test_connect_cancel_uses_transport_cancel() -> None:
