@@ -191,11 +191,11 @@ class FakeManagedOpenOcd(FakeManagedXsdb):
         for m in self.SCAN.finditer(tcl):
             if int(m.group(2)) == 2:
                 # A capture returns the previous command's response.
-                result = f"{self.last:013x}"
+                result = f"{self.last:014x}"
                 v = int(m.group(3), 16)
                 self._apply((v >> 32) & 0xFFFF, v & 0xFFFFFFFF, bool(v >> 48))
             else:
-                result = "0" * 13
+                result = "0" * 14
             if m.group(1):
                 values[m.group(1)] = result
         self.runs += 1

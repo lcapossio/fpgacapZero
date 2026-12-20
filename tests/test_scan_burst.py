@@ -522,16 +522,19 @@ class OpenOcdBurstTests(unittest.TestCase):
             t.read_block(0x0100, 8)
 
     def test_a_register_reply_of_the_wrong_length_is_an_integrity_error(self):
-        """49 bits are 13 hex digits, or 14 from a drscan that pads to bytes."""
+        """49 bits are 14 hex digits: OpenOCD formats a scan in whole bytes."""
         t = OpenOcdTransport(tap="MPFS095T.tap")
         for reply in ("0", "1" * 12, "1" * 13, "1" * 14, "1" * 15):
             t._cmd = lambda tcl, r=reply: r  # type: ignore[method-assign]
             with self.subTest(digits=len(reply)):
-                if len(reply) in (13, 14):
+                if len(reply) == 14:
                     self.assertEqual(t.read_reg(0x0040), 0x1111_1111)
                     continue
                 with self.assertRaisesRegex(BurstIntegrityError, "49-bit scan"):
                     t.read_reg(0x0040)
+        t._cmd = lambda tcl: f"{'0' * 14} {'1' * 14}"  # type: ignore[method-assign]
+        with self.assertRaisesRegex(BurstIntegrityError, "2 values, expected 1"):
+            t.read_reg(0x0040)
 
 
 if __name__ == "__main__":

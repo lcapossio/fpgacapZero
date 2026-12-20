@@ -228,14 +228,89 @@ class DataOffsetTests(unittest.TestCase):
 
     def test_offset_restored_when_a_page_fails(self):
         t = ElaWindowTransport(sample_w=256, depth=2048, managed=True)
+        read = t.read_window_block
+        offsets = []
 
         def broken(addr, words):
-            raise RuntimeError("cable unplugged")
+            offsets.append(t.offset)
+            if t.offset:
+                raise RuntimeError("cable unplugged")
+            return read(addr, words)
 
         t.read_window_block = broken  # type: ignore[method-assign]
         with self.assertRaises(RuntimeError):
             capture(t, instance=0)
+        self.assertGreater(offsets[-1], 0)
         self.assertEqual(t.offset, 0)
+
+
+class FailedRestoreTests(unittest.TestCase):
+    """A register that moves the window and could not be written back goes
+    back before the next readout, whose short reads would not touch it."""
+
+    def readouts(self, addr, restore, **kwargs):
+        """A deep readout whose *addr* = *restore* write fails, then two of
+        three samples each, the first with that write failing again."""
+        rle = bool(kwargs.get("rle_w"))
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True, **kwargs)
+        analyzer = Analyzer(t)
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1, posttrigger=8190, depth=8192, sample_width=8, rle=rle,
+            trigger=TriggerConfig(mode="value_match", value=7, mask=0xFF),
+        ))
+        write = t.write_reg
+        fail = True
+
+        def flaky(a, value):
+            if fail and (a, value) == (addr, restore) and t.read_reg(a) != restore:
+                raise RuntimeError("link lost")
+            write(a, value)
+
+        t.write_reg = flaky  # type: ignore[method-assign]
+        with self.assertRaisesRegex(RuntimeError, "link lost"):
+            analyzer.capture(timeout=0.01)
+        t.regs[0x001C] = 3
+        with self.assertRaisesRegex(RuntimeError, "link lost"):
+            analyzer.capture(timeout=0.01)
+        fail = False
+        return analyzer, t
+
+    def test_data_offset(self):
+        analyzer, t = self.readouts(_DATA_OFFSET, 0, timestamp_w=32)
+        self.assertNotEqual(t.offset, 0)
+        result = analyzer.capture(timeout=0.01)
+        self.assertEqual(result.samples, [0, 1, 2])
+        self.assertEqual(result.timestamps, [0x1000_0000 + 8192 + k for k in range(3)])
+        writes = len(t.offsets_written)
+        analyzer._read_data_words(3)  # back for good: not written again
+        self.assertEqual(len(t.offsets_written), writes)
+
+    def test_run_count_select(self):
+        """RLE_CTRL bit 1 left set returns counts as timestamps."""
+        analyzer, t = self.readouts(_RLE_CTRL, 1, timestamp_w=32, rle_w=16)
+        self.assertEqual(t.regs[_RLE_CTRL], 3)
+        seen = []
+        read = t.read_window_block
+
+        def watched(addr, words):
+            seen.append(t.regs[_RLE_CTRL])
+            return read(addr, words)
+
+        t.read_window_block = watched  # type: ignore[method-assign]
+        analyzer.capture(timeout=0.01)
+        self.assertEqual(seen, [1, 1, 3])  # samples, timestamps, run lengths
+        self.assertEqual(t.regs[_RLE_CTRL], 1)
+
+    def test_configure_forgets_it(self):
+        """A run-length enable must not come back after rle=False."""
+        analyzer, t = self.readouts(_RLE_CTRL, 1, timestamp_w=32, rle_w=16)
+        analyzer.configure(CaptureConfig(
+            pretrigger=1, posttrigger=8190, depth=8192, sample_width=8,
+            trigger=TriggerConfig(mode="value_match", value=7, mask=0xFF),
+        ))
+        analyzer.capture(timeout=0.01)
+        self.assertEqual(t.regs[_RLE_CTRL], 0)
 
 
 class SharedEioTests(unittest.TestCase):
@@ -442,20 +517,39 @@ class NoDataWindowTests(unittest.TestCase):
 
     def test_storage_qualification_can_repeat_a_timestamp(self):
         """Qualified samples can be a whole counter period apart, so two zero
-        timestamps only warn there."""
-        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+        timestamps only warn there, and not when the samples read through the
+        same window are not 0."""
+        for samples in ([5, 6, 7], [0, 0, 0]):
+            t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+            t.window = True
+            t.regs[0x001C] = 3
+            t.regs[0x003C] |= _FEATURE_STOR_QUAL
+            words = {0x0100 + 4 * i: s for i, s in enumerate(samples)}
+            t._window_word = (  # type: ignore[method-assign]
+                lambda addr, w=words: w.get(addr, 0)
+            )
+            with self.subTest(samples=samples):
+                if any(samples):
+                    with self.assertNoLogs("fcapz.analyzer", "WARNING"):
+                        result = capture(t, stor_qual_mode=2)
+                else:
+                    with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
+                        result = capture(t, stor_qual_mode=2)
+                    self.assertEqual(len(logs.output), 1)
+                    self.assertIn("every sample and timestamp reads 0", logs.output[0])
+                self.assertEqual((result.samples, result.timestamps), (samples, [0, 0, 0]))
+
+    def test_a_narrow_counter_can_repeat_a_timestamp(self):
+        """The RTL builds a 16-bit counter, though only 32 and 48 are
+        documented: decimation can space two samples by its whole period."""
+        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=16, data_offset=False)
         t.window = True
-        t.regs[0x001C] = 2
-        t.regs[0x003C] |= _FEATURE_STOR_QUAL
-        word = t._window_word
-        t._window_word = (  # type: ignore[method-assign]
-            lambda addr: word(addr) if addr < 0x0100 + 4 * 1024 else 0
-        )
-        with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
-            result = capture(t, stor_qual_mode=2)
-        self.assertEqual((result.samples, result.timestamps), ([0, 1], [0, 0]))
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("every timestamp reads 0", logs.output[0])
+        t.regs[0x001C] = 3
+        words = {0x0100: 5, 0x0104: 6, 0x0108: 7}
+        t._window_word = lambda addr: words.get(addr, 0)  # type: ignore[method-assign]
+        with self.assertNoLogs("fcapz.analyzer", "WARNING"):
+            result = capture(t)
+        self.assertEqual((result.samples, result.timestamps), ([5, 6, 7], [0, 0, 0]))
 
     def test_retained_history_can_repeat_a_timestamp(self):
         """A one-segment core keeps samples of the previous capture before the
@@ -480,9 +574,9 @@ class NoDataWindowTests(unittest.TestCase):
         """Also when only the timestamp needs the window (48 bits, with the
         samples read by burst)."""
         for timestamp_w, bursting, lanes in (
-            (0, False, ["sample"]),
-            (32, False, ["sample", "timestamp"]),
-            (48, True, ["timestamp"]),
+            (0, False, "sample"),
+            (32, False, "sample and timestamp"),
+            (48, True, "timestamp"),
         ):
             with self.subTest(timestamp_w=timestamp_w, bursting=bursting):
                 t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=timestamp_w,
@@ -490,9 +584,8 @@ class NoDataWindowTests(unittest.TestCase):
                 t.regs[0x001C] = 1
                 with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
                     capture(t)
-                self.assertEqual(len(logs.output), len(lanes))
-                for lane, line in zip(lanes, logs.output):
-                    self.assertIn(f"every {lane} reads 0", line)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(f"every {lanes} reads 0", logs.output[0])
 
     def test_a_tiny_ela_is_not_taken_for_a_core_without_a_window(self):
         t = ElaWindowTransport(sample_w=8, depth=1024, data_offset=False)
@@ -516,11 +609,11 @@ class NoDataWindowTests(unittest.TestCase):
         t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
         t.window = True
         t.regs[0x001C] = 1
-        word = t._window_word
         t._window_word = (  # type: ignore[method-assign]
-            lambda addr: word(addr) if addr == 0x0100 else 0
+            lambda addr: 7 if addr == 0x0100 else 0
         )
-        self.assertEqual(capture(t).timestamps, [0])
+        with self.assertNoLogs("fcapz.analyzer", "WARNING"):
+            self.assertEqual(capture(t).timestamps, [0])
 
     def test_all_zero_samples_without_timestamps_warn(self):
         """Nothing proves these wrong, so they are returned with a warning."""
@@ -602,6 +695,23 @@ class FirstBurstEngineTests(unittest.TestCase):
                 self.assertEqual(len(logs.output), 1)
                 self.assertIn("v0.3.0 or older", logs.output[0])
                 self.assertEqual("2**32" in logs.output[0], timestamp_w > 32)
+
+    def test_samples_like_a_manager_block_do_not_hide_the_version(self):
+        """Old samples at 0xF000 that spell a one-slot manager: still no burst
+        and still the warning."""
+        t = ElaWindowTransport(sample_w=16, depth=16384, data_offset=False, bursting=True)
+        t.window = True
+        t.regs[0x00E0] = 0
+        t.regs[0x001C] = 3
+        block = dict(zip(range(0xF000, 0xF014, 4), (CORE_MANAGER_CORE_ID, 1, 0, 0, 1)))
+        word = t._window_word
+        t._window_word = (  # type: ignore[method-assign]
+            lambda addr: block.get(addr, word(addr) & 0xFFFF)
+        )
+        with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
+            self.assertEqual(capture(t).samples, [0, 1, 2])
+        self.assertIn("v0.3.0 or older", logs.output[0])
+        self.assertEqual(t.burst_reads, 0)
 
     def test_a_slow_window_is_not_taken_for_an_eio(self):
         """The EIO probe reads the window too: late words must not look like

@@ -2818,6 +2818,14 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                 t.read_sample_block(base, 2, width)
         t._read_block_burst.assert_not_called()
 
+    def test_a_rejected_register_write_raises(self):
+        """xsdb prints an error and carries on: a lost DATA_OFFSET write would
+        return the first page again."""
+        t = XilinxHwServerTransport()
+        _install_fake_xsdb(t, [f"{t._ERR_MARKER} no jtag target", t._SENTINEL])
+        with self.assertRaisesRegex(RuntimeError, "no jtag target"):
+            t.write_reg(0x00F4, 8128)
+
     def test_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one uncaptured burst scan and a second
         BURST_PTR write ahead of the prime, in the same sequence; the captured
@@ -2855,6 +2863,16 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                         self.assertLess(ptr[0], first_burst)
                         self.assertLess(first_burst, ptr[1])
                         self.assertLess(ptr[1], body.index("-capture"))
+
+                        def ir_before(pos):
+                            at = body.rindex("irshift", 0, pos)
+                            return body[at:body.index(";", at)]
+
+                        ctrl = ir_before(ptr[0])
+                        self.assertEqual(ir_before(ptr[1]), ctrl)
+                        data = ir_before(body.index("-capture"))
+                        self.assertEqual(data == ctrl, single_chain)
+                        self.assertEqual(ir_before(first_burst), data)
 
     def test_single_chain_burst_ends_with_a_drain(self):
         """A single-chain burst leaves the pipe out of burst mode with its

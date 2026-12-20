@@ -633,6 +633,13 @@ class Analyzer:
         self._hw_num_segments: int = 1
         self._hw_compare_caps: int = 0
         self._window_unproven = False  # see _window_limit
+        # Lanes of this capture that an unproven window returned as zeros,
+        # and whether it returned anything else (see _read_window).
+        self._window_zero_lanes: list[str] = []
+        self._window_seen = False
+        # Registers a window read changes for its own duration, with the value
+        # they go back to: those not known to be back (see _window_register).
+        self._window_dirty: dict[int, int] = {}
         # (MGR_CAPS, MGR_COUNT), read once per session.
         self._manager_caps: tuple[int, int] | None = None
         # MGR_DESC_CAPS per slot index.
@@ -1243,6 +1250,7 @@ class Analyzer:
 
         self._config_state = self._raise_if_slot_moved(state_before)
         self._config = config
+        self._window_dirty.clear()  # written above
 
     def _raise_if_slot_moved(self, state_before):
         """Return the slot state; raise if it differs from ``state_before``."""
@@ -1399,7 +1407,8 @@ class Analyzer:
         A v0.4.x core built without the window reads as zeros and does not say
         so.  Two timestamps tell: their counter is at least 32 bits wide and
         advances every sample clock, so two samples share one only a whole
-        counter period apart.  The trigger sample and the next one are never
+        counter period apart.  (An undocumented narrower counter is not used as
+        proof.)  The trigger sample and the next one are never
         that far apart, unless storage qualification skips the samples between
         them.  Samples before the trigger can be, because a core with one
         segment keeps those of the previous capture."""
@@ -1422,19 +1431,18 @@ class Analyzer:
             return None
         if any([int(read(ts_base + 4 * i)) for i in range(n * ts_words)]):
             return True
-        return None if not pair or self._config.stor_qual_mode else False
+        if not pair or self._config.stor_qual_mode or self._hw_timestamp_w < 32:
+            return None
+        return False
 
     def _has_first_burst_engine(self) -> bool:
         """Whether the core predates COMPARE_CAPS (v0.3.0).  Its burst engine
         returns samples from the first scan on, which every later one uses for
         priming, and has no timestamp lane.  Such a core always has the
-        register window, so it is read there (:meth:`_read_settled`).  It is
-        never behind a core manager, which came later."""
-        return (
-            self._config is not None
-            and not self._hw_compare_caps
-            and not self._behind_manager()
-        )
+        register window, so it is read there (:meth:`_read_settled`).  Core
+        managers came later, so this holds whatever :meth:`_behind_manager`
+        makes of the samples it finds at ``0xF000``."""
+        return self._config is not None and not self._hw_compare_caps
 
     def _read_settled(self, addrs: list[int]) -> list[int]:
         """Read window words of a v0.3.0 core, each twice, and keep the second
@@ -1482,6 +1490,28 @@ class Analyzer:
         return end
 
     @contextmanager
+    def _window_register(self, addr: int, restore: int):
+        """Let the block change register *addr*, which moves what the window
+        returns, and write *restore* back after.
+
+        Until that write succeeds the register counts as changed, and the next
+        readout writes it first (:meth:`_restore_window_registers`): a short
+        read that needs no page would otherwise return another page's words.
+        """
+        self._window_dirty[addr] = restore
+        try:
+            yield
+        finally:
+            self.transport.write_reg(addr, restore)
+            self._window_dirty.pop(addr, None)
+
+    def _restore_window_registers(self) -> None:
+        """Write back what a failed :meth:`_window_register` left changed."""
+        for addr, value in list(self._window_dirty.items()):
+            self.transport.write_reg(addr, value)
+            self._window_dirty.pop(addr, None)
+
+    @contextmanager
     def _window_limit(self):
         """Tell the transport where the window reads of one readout must stop.
 
@@ -1495,6 +1525,7 @@ class Analyzer:
         These two hold for this readout only.  After it the transport is also
         used for other registers, the EIO's own among them.
         """
+        self._restore_window_registers()
         core_end = end = self._core_window_end()
         self._window_unproven = False
         if end > _ADDR_DATA_BASE:
@@ -1612,23 +1643,20 @@ class Analyzer:
             if self._has_first_burst_engine():
                 return self._read_settled([addr + 4 * i for i in range(words)])
             out = read(addr, words)
-            if self._window_unproven and not any(out):
-                _log.warning(
-                    "every %s reads 0: either that is what was captured, or this "
-                    "v0.4.x core was built with USER1_DATA_EN=0, which it cannot "
-                    "report, and must be read with burst readout",
-                    "sample" if addr == _ADDR_DATA_BASE else "timestamp",
+            if any(out):
+                self._window_seen = True
+            elif self._window_unproven:
+                self._window_zero_lanes.append(
+                    "sample" if addr == _ADDR_DATA_BASE else "timestamp"
                 )
             return out
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
-        try:
+        with self._window_register(_ADDR_DATA_OFFSET, 0):
             for start in range(0, words, page):
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
-        finally:
-            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
         return out
 
     def _burst_chain_kwargs(self, on_control: bool) -> dict[str, bool]:
@@ -1701,17 +1729,17 @@ class Analyzer:
         words_per = (lane_w + 31) // 32
         # Bit 0 is kept: it is taken on arm, and a re-arm without configure()
         # (continuous capture) must still capture run-length.
-        self.transport.write_reg(
-            _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
-        )
-        try:
-            with self._window_limit():
-                raw = self._read_window(
-                    base, total * words_per, self.transport.read_block,
-                    self.transport.read_window_block,
-                )
-        finally:
-            self.transport.write_reg(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE)
+        with (
+            self._window_limit(),
+            self._window_register(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE),
+        ):
+            self.transport.write_reg(
+                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
+            )
+            raw = self._read_window(
+                base, total * words_per, self.transport.read_block,
+                self.transport.read_window_block,
+            )
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]
 
     def _behind_manager(self) -> bool:
@@ -1825,8 +1853,10 @@ class Analyzer:
         with self._selected():
             self.transport.burst_start_sync = False
             self.transport.burst_expect = None
+            if self._has_first_burst_engine():
+                return False
             if not self._behind_manager():
-                return not self._has_first_burst_engine()
+                return True
             read = self.transport.read_reg
             if self._manager_caps is None:
                 self._manager_caps = (int(read(_ADDR_MGR_CAPS)), int(read(_ADDR_MGR_COUNT)))
@@ -2192,6 +2222,8 @@ class Analyzer:
                 if self._hw_timestamp_w > 32
                 else "",
             )
+        self._window_zero_lanes = []
+        self._window_seen = False
         sw = self._config.sample_width
         words_per_sample = (sw + 31) // 32
         raw = self._read_data_words(total * words_per_sample)
@@ -2210,6 +2242,13 @@ class Analyzer:
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         self._readout_end(readout)
+        if self._window_zero_lanes and not self._window_seen:
+            _log.warning(
+                "every %s reads 0: either that is what was captured, or this "
+                "v0.4.x core was built with USER1_DATA_EN=0, which it cannot "
+                "report, and must be read with burst readout",
+                " and ".join(self._window_zero_lanes),
+            )
 
         return CaptureResult(
             config=self._config,

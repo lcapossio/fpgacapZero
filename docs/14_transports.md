@@ -614,9 +614,11 @@ like any other byte.  The timeout recovers lost bytes, not wrong ones.
 #### Burst readback
 
 `read_block()` on the DATA window (`0x0100`) uses the ELA's burst chain, the
-same way the Xilinx and Intel transports do: one control-chain write to
-`BURST_PTR`, an idle for the staging word to fill, one priming scan that is
-discarded, then one wide scan per group of samples.  With a 64-bit DR and an
+same way the Xilinx and Intel transports do.  First comes the start sync: a
+control-chain write to `BURST_PTR`, an idle, and one wide scan that is
+discarded.  Then the burst itself: `BURST_PTR` again, an idle, one priming
+scan whose capture starts the staging fill and which is discarded too, and one
+wide scan per group of samples.  With a 64-bit DR and an
 8-bit core that is 8 samples per scan instead of one 32-bit word per *two*
 49-bit scans — about 1.05 bytes per sample on the wire against ~48.
 
@@ -627,7 +629,8 @@ wider is fractionally *worse* on the wire as well as costing buffer in the
 fabric.  `fcapz_ela_uart` therefore defaults `BURST_W` to 64; the hard-TAP
 wrappers keep 256, where the scan engine is free silicon.
 
-All of those wide scans travel as **one** `CMD_BREAD` command and one reply
+The sync scan is a command of its own.  The priming scan and the data scans
+travel as **one** `CMD_BREAD` command and one reply
 (bridge protocol 2 and later).  That is not mainly a byte saving — it removes a
 USB CDC round trip per scan, and a 1024-sample 8-bit readback on the default
 64-bit DR is 129 of them (128 data scans plus the prime; about 33 on a 256-bit

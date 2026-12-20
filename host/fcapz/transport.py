@@ -1903,21 +1903,25 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         pass
 
     def _parse_drscan_result(self, result: str, *, command: str, width: int) -> int:
-        token = result.split()[0] if result.split() else ""
-        if not _HEX_VALUE.fullmatch(token):
+        tokens = result.split()
+        if not tokens or not all(_HEX_VALUE.fullmatch(t) for t in tokens):
             raise RuntimeError(
                 f"OpenOCD {command} failed or returned non-hex data "
                 f"for tap {self.tap!r}, width {width}: {result!r}"
             )
-        return self._scan_value(token, width)
+        if len(tokens) != 1:
+            raise BurstIntegrityError(
+                f"OpenOCD {command} returned {len(tokens)} values, expected 1"
+            )
+        return self._scan_value(tokens[0], width)
 
     @staticmethod
     def _scan_value(token: str, width: int) -> int:
-        """The value of one ``drscan`` reply.  ``drscan`` pads with zeros to
-        the whole register, in hex digits or in bytes, so any other length
-        means the reply was cut or run together."""
+        """The value of one ``drscan`` reply.  OpenOCD formats a scan in whole
+        bytes (checked from 0.10 on), so any other length means the reply was
+        cut or run together."""
         token = token.removeprefix("0x")
-        if len(token) not in ((width + 3) // 4, (width + 7) // 8 * 2):
+        if len(token) != (width + 7) // 8 * 2:
             raise BurstIntegrityError(
                 f"OpenOCD returned {len(token)} hex digits for a {width}-bit scan"
             )
@@ -2811,8 +2815,8 @@ class TapBridgeTransport(Transport):
 
         def write_ptr() -> None:
             self.raw_dr_scan(burst_frame, 49, chain=self._active_chain)
-            # 2. Let the update cross into the reader and the first staging
-            #    word fill before the next CAPTURE samples it.
+            # 2. Let the update cross into the reader before the next CAPTURE,
+            #    which starts the staging fill.
             self._runtest(self.BURST_PREFILL_IDLE_CYCLES)
 
         write_ptr()
@@ -5040,7 +5044,7 @@ class XilinxHwServerTransport(Transport):
     def write_reg(self, addr: int, value: int) -> None:
         frame = self._frame_bits(addr=addr, data=value, write=True)
         tcl = self._write_reg_tcl(frame, addr=addr)
-        self._send(tcl)
+        self._send(tcl, check=True)  # a write prints nothing to tell by
 
     _BLOCK_CHUNK = 512  # max reads per single jtag sequence
 

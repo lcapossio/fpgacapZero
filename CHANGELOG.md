@@ -177,7 +177,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the first data scan, the next burst missed its start.  Samples then came
   from the wrong position, beside correct timestamps.  Every burst on a
   separate data chain now syncs its start first, which costs one more burst
-  scan, pointer write and staging-fill idle per burst.
+  scan, pointer write and idle per burst.
 - **Captures from older bitstreams no longer come back wrong without notice.**
   v0.3.0 cores are read through the register window, since a burst from them
   lost the first scan and returned samples as timestamps.  Each word is read
@@ -190,10 +190,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `DataWindowError`; otherwise it logs a warning if everything reads 0.  The
   check now also covers transports that do not check the window themselves.
 - **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
-  digits missing or added, or an extra scan in a USB-Blaster burst reply, was
-  decoded as data.  Both now raise `BurstIntegrityError`.
+  digits missing or added, a second value in a register reply, or an extra
+  scan in a USB-Blaster burst reply, was decoded as data.  They now raise
+  `BurstIntegrityError`.
   `QuartusStpTransport.read_sample_block()` refuses a base address other than
   the start of the capture, which it ignored.
+- **A failed register write could spoil a later readout.**  A paged window read
+  that lost the link before it reset `DATA_OFFSET`, or a run-length read before
+  it reset `RLE_CTRL`, left the register changed, and the next short readout
+  returned another page, or counts as timestamps.  The next readout now resets
+  them first.  On `hw_server`, a register write that `xsdb` rejects now raises
+  `RuntimeError`; it was ignored.
 - **Deep captures behind a shared EIO returned EIO registers as samples.**
   ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
   register window the host reads.  A window read of more than 8128 words

@@ -165,17 +165,18 @@ selected ELA control chain after the `BURST_PTR` write. Each scan returns
 Flow (single `jtag sequence`):
 For `SINGLE_CHAIN_BURST=1`, the burst-chain steps below remain on the
 selected ELA control chain instead of switching to USER2.
-1. IR shift to the ELA control chain, DR shift to write `BURST_PTR` (0x002C) — triggers
-   staging buffer fill from `start_ptr`.
-2. Idle 160 TCK cycles (`BURST_PREFILL_IDLE_CYCLES`) for the staging buffer
-   to load.
+1. IR shift to the ELA control chain, DR shift to write `BURST_PTR` (0x002C), which
+   sets `start_ptr` and flips the start toggle.
+2. Idle 160 TCK cycles (`BURST_PREFILL_IDLE_CYCLES`) for the write to cross
+   into the burst engine.
    On a separate burst chain, then do one burst scan, discard it, and repeat
    steps 1 and 2.  The burst engine sees the start only as a toggle, during a
    burst-chain scan, so a `BURST_PTR` write that an interrupted session left
    without a scan would cancel this one.
 3. Perform N × 256-bit DR scans with capture. Legacy two-chain builds switch
    IR to USER2 first; default single-chain builds stay on the selected ELA
-   control chain.  The first scan primes staging and returns no samples:
+   control chain.  The capture of the first scan starts the
+   staging fill, so that scan returns no samples:
    with `burst_expect` set (a core manager with `MGR_CAPS` bit 4) it is
    checked as the burst header, otherwise it is discarded.
 4. Parse: each captured 256-bit token contains packed samples LSB-first.
