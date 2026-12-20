@@ -11,8 +11,10 @@ declaration, and the declaration must match the entity.
 
 from __future__ import annotations
 
+import importlib
 import re
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -21,26 +23,38 @@ VHDL = Path(__file__).resolve().parents[1] / "rtl" / "vhdl"
 WRAPPERS = sorted(VHDL.glob("*_polarfire.vhd"))
 
 
+# A string or character literal, or a comment. Literals come first, so that a
+# comment mark inside one is left alone.
+LITERAL_OR_COMMENT = re.compile(r"""("[^"\n]*"|'.')|--[^\n]*|/\*.*?\*/""", re.DOTALL)
+TOKEN = re.compile(r"""[^\W"]+|"[^"\n]*"|:=|=>|<=|>=|/=|\*\*|\S""")
+
+
 def _code(path: Path) -> str:
     return _normalized(path.read_text(encoding="utf-8"))
 
 
 def _normalized(text: str) -> str:
-    """Source without comments, lower case, with single spaces and none around dots."""
-    text = re.sub(r"--[^\n]*", "", text)
-    return re.sub(r" ?\. ?", ".", " ".join(text.lower().split()))
+    """The tokens of VHDL source in lower case, without comments, one space apart."""
+    text = LITERAL_OR_COMMENT.sub(lambda m: m[1] or " ", text)
+    return " ".join(TOKEN.findall(text)).lower()
 
 
 def _components(code: str) -> dict[str, str]:
-    found = re.findall(r"(?<!end )\bcomponent (\w+) (?:is )?(.*?) ?end component\b", code)
-    return {name: re.sub(r" ?([:;()]) ?", r"\1", body) for name, body in found}
+    """The declared components. "u : component x" is an instance, not a declaration."""
+    found = re.findall(r"(?<!end )(?<!: )\bcomponent (\w+) (?:is )?(.*?) ?\bend component\b", code)
+    names = [name for name, _ in found]
+    assert len(names) == len(set(names)), f"component declared twice: {names}"
+    return dict(found)
 
 
 def _entity(name: str) -> str:
-    code = _code(VHDL / "core" / f"{name}.vhd")
-    body = re.search(rf"\bentity {name} is (.*?) ?end entity\b", code)
+    body = re.search(rf"\bentity {name} is (.*?) ?\bend\b", _code(VHDL / "core" / f"{name}.vhd"))
     assert body, f"no entity {name}"
-    return re.sub(r" ?([:;()]) ?", r"\1", body[1])
+    return body[1]
+
+
+def _is_instantiated(code: str, name: str) -> bool:
+    return re.search(rf"\w : (component )?{name} (generic|port) map\b", code) is not None
 
 
 def _direct_instances(code: str) -> tuple[set[str], set[str]]:
@@ -50,11 +64,13 @@ def _direct_instances(code: str) -> tuple[set[str], set[str]]:
     always: set[str] = set()
     optional: set[str] = set()
     depth = 0
-    for token in re.finditer(r"\bend generate\b|\bgenerate\b|\bentity work\.(\w+)", code):
-        if token[1]:
-            (optional if depth else always).add(token[1])
+    # Only the head of a generate opens a level, not its elsif, else or when branches.
+    events = r"\bend generate\b|: (?:if|for|case)\b[^;]*?\bgenerate\b|: entity (?:\w+ \. )?(\w+)"
+    for event in re.finditer(events, code):
+        if event[1]:
+            (optional if depth else always).add(event[1])
         else:
-            depth += -1 if token[0].startswith("end") else 1
+            depth += -1 if event[0].startswith("end") else 1
     assert depth == 0
     return always, optional - always
 
@@ -69,7 +85,7 @@ def test_component_declarations_match_entities(wrapper: Path) -> None:
 def test_declared_components_are_instantiated(wrapper: Path) -> None:
     code = _code(wrapper)
     for name in _components(code):
-        assert re.search(rf"\w ?: (component )?{name} (generic|port) map\b", code), (
+        assert _is_instantiated(code, name), (
             f"{wrapper.name}: component {name} is declared but not used"
         )
 
@@ -93,13 +109,70 @@ def test_spellings_are_recognized() -> None:
     code = _normalized(
         """
         Component blk -- no "is"
-            port (a : in bit);
+            port (a:in bit_vector(W-1 downto 0):="0--1");
         end component;
-        g : if x generate
+        g:if x generate
             u : ENTITY work .
-                blk port map (a);
+                direct port map (a);
+            v : entity/* block
+                comment */work.hidden port map (a);
+            w:blk port map (a);
+        elsif y generate
+            x : component blk port map (a);
         end generate;
         """
     )
-    assert _components(code) == {"blk": "port(a:in bit);"}
-    assert _direct_instances(code) == (set(), {"blk"})
+    spaced = _normalized('port ( a : in bit_vector ( w - 1 downto 0 ) := "0--1" ) ;')
+    assert _components(code) == {"blk": spaced}
+    assert _direct_instances(code) == (set(), {"direct", "hidden"})
+    assert _is_instantiated(code, "blk")
+    assert _is_instantiated(_normalized("u:blk port map (a);"), "blk")
+    assert _is_instantiated(_normalized("u : component blk port map (a);"), "blk")
+
+
+def test_commented_out_declaration_is_ignored() -> None:
+    stale = "component blk is generic (N : natural := 1); end component;"
+    good = "component blk is generic (N : natural := 0); end component;"
+    expected = {"blk": _normalized("generic (N : natural := 1);")}
+    assert _components(_normalized(f"{stale} /* {good} */")) == expected
+    assert _components(_normalized(f"{stale}\n-- {good}")) == expected
+
+
+def test_duplicate_declaration_is_rejected() -> None:
+    declaration = "component blk is port (a : in bit); end component;"
+    with pytest.raises(AssertionError, match="declared twice"):
+        _components(_normalized(declaration * 2))
+
+
+@pytest.fixture
+def elab(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(VHDL.parents[1] / "sim"))
+    return importlib.import_module("run_vhdl_elab")
+
+
+@pytest.mark.parametrize("lost", ["fcapz_eio", "ujtag", "fcapz_ela"])
+def test_elaboration_check_needs_every_active_entity(
+    elab: ModuleType, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """An entity that the netlist does not show must fail, not drop out of the second run."""
+    top = "fcapz_ela_polarfire"
+    generics = {"SINGLE_CHAIN_BURST": 1, "BURST_EN": 0, "EIO_EN": 1, "TIMESTAMP_W": 0}
+    active = elab.ALWAYS[top] | elab.optional_blocks(generics)
+    shown = set(active)
+    monkeypatch.setattr(
+        elab,
+        "synthesize",
+        lambda *_: "\n".join(f"  module  {name}_8_5ba93c9d\n" for name in sorted(shown)),
+    )
+    source = VHDL / f"{top}.vhd"
+    assert elab.check(top, source, generics, list(elab.ENTITIES)) == active
+    shown.remove(lost)
+    with pytest.raises(elab.ElabError, match=rf"missing \['{lost}'\]"):
+        elab.check(top, source, generics, list(elab.ENTITIES))
+
+
+def test_elaboration_self_test_recognizes_spellings(elab: ModuleType) -> None:
+    text = "COMPONENT blk IS\nEND COMPONENT;\nu:COMPONENT Blk\n  port map (a);"
+    assert "u:entity work.blk\n  port map" in elab.direct_instance(text, "blk")
+    with pytest.raises(SystemExit, match="found 0"):
+        elab.direct_instance("component blk is end component;", "blk")

@@ -2,17 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Check that the VHDL PolarFire ELA wrappers elaborate in every configuration.
+"""Check that the VHDL PolarFire ELA wrappers elaborate with every optional block on and off.
 
 The wrappers take their optional blocks from component declarations, and VHDL
 tools build an unbound component as an empty box with at most a warning. For
 every setting of the options this gate
 
 1. synthesizes the wrapper with GHDL from all files, with unbound components
-   as errors, and reads from the netlist which entities the setting uses;
+   as errors, and checks that the netlist holds exactly the entities that the
+   setting needs;
 2. synthesizes it again from the files of only those entities. Libero
    leaves the other files out, so a direct `entity work.x` of an unused block
    stops the build there.
+
+The full wrapper is also built with timestamps, so a block that does not get
+the timestamp width fails on a port width.
 """
 
 from __future__ import annotations
@@ -45,11 +49,23 @@ ENTITIES = (
     CORE / "jtag_pipe_iface.vhd",
     VHDL / "jtag_tap" / "jtag_tap_polarfire.vhd",
 )
-# Wrapper -> the options that switch blocks on and off.
+# Wrapper -> the generics to vary and their values.
 WRAPPERS = {
-    "fcapz_ela_polarfire": ("SINGLE_CHAIN_BURST", "BURST_EN", "EIO_EN"),
-    "fcapz_ela_tiny_polarfire": ("SINGLE_CHAIN_BURST", "BURST_EN"),
+    "fcapz_ela_polarfire": {
+        "SINGLE_CHAIN_BURST": (0, 1),
+        "BURST_EN": (0, 1),
+        "EIO_EN": (0, 1),
+        "TIMESTAMP_W": (0, 32),
+    },
+    "fcapz_ela_tiny_polarfire": {"SINGLE_CHAIN_BURST": (0, 1), "BURST_EN": (0, 1)},
 }
+# Entities that every setting of a wrapper needs.
+ALWAYS = {
+    "fcapz_ela_polarfire": {"fcapz_ela"},
+    "fcapz_ela_tiny_polarfire": {"fcapz_ela_tiny"},
+}
+for _entities in ALWAYS.values():
+    _entities |= {"ujtag", "jtag_tap_polarfire", "reset_sync", "fcapz_dpram"}
 
 
 def entity(path: Path) -> str:
@@ -58,11 +74,22 @@ def entity(path: Path) -> str:
 
 def configurations(wrapper: str) -> list[dict[str, int]]:
     options = WRAPPERS[wrapper]
-    return [dict(zip(options, values)) for values in itertools.product((0, 1), repeat=len(options))]
+    return [dict(zip(options, values)) for values in itertools.product(*options.values())]
+
+
+def optional_blocks(generics: dict[str, int]) -> set[str]:
+    """The blocks that a setting switches on, worked out from the options alone."""
+    if generics["SINGLE_CHAIN_BURST"]:
+        blocks = {"jtag_pipe_iface"}
+    else:
+        blocks = {"jtag_reg_iface"} | ({"jtag_burst_read"} if generics["BURST_EN"] else set())
+    if generics.get("EIO_EN"):
+        blocks |= {"fcapz_regbus_mux", "fcapz_eio"}
+    return blocks
 
 
 class ElabError(Exception):
-    """GHDL's error lines."""
+    """GHDL's error lines, or a netlist without the expected entities."""
 
 
 def synthesize(top: str, files: list[Path], generics: dict[str, int], *flags: str) -> str:
@@ -93,7 +120,7 @@ def synthesize(top: str, files: list[Path], generics: dict[str, int], *flags: st
 def used_entities(netlist: str, files: list[Path]) -> set[str]:
     """Entities in a netlist whose module names are the entity name plus a suffix."""
     used = set()
-    for module in re.findall(r"^module (\w+)", netlist, re.MULTILINE):
+    for module in re.findall(r"^\s*module\s+(\w+)", netlist, re.MULTILINE):
         names = [entity(f) for f in files if f"{module}_".lower().startswith(f"{entity(f)}_")]
         if names:
             used.add(max(names, key=len))
@@ -104,27 +131,74 @@ def check(top: str, source: Path, generics: dict[str, int], files: list[Path]) -
     """Check one configuration and return the entities it uses."""
     netlist = synthesize(top, [*PACKAGES, *files, source], generics, "-Werror=binding")
     used = used_entities(netlist, files)
+    expected = ALWAYS[top] | optional_blocks(generics)
+    # The second run cannot treat unbound components as errors, because GHDL
+    # also reports those in branches that are off. So the file list must be right.
+    if used != expected:
+        raise ElabError(
+            f"wrong entities in the netlist: missing {sorted(expected - used)}, "
+            f"unexpected {sorted(used - expected)}"
+        )
     synthesize(top, [*PACKAGES, *(f for f in files if entity(f) in used), source], generics)
     return used
 
 
+def edit(pattern: str, replacement: str, text: str, what: str) -> str:
+    """Replace the only match, in any letter case, or stop: a fault must really be put in."""
+    text, count = re.subn(pattern, replacement, text, flags=re.IGNORECASE)
+    if count != 1:
+        raise SystemExit(f"self-test expected one match for {what}, found {count}")
+    return text
+
+
+def direct_instance(text: str, block: str) -> str:
+    """The wrapper with one component instance turned into `entity work.<block>`."""
+    return edit(
+        rf"(\w+\s*:\s*)(?:component\s+)?{block}\b",
+        rf"\1entity work.{block}",
+        text,
+        f"an instance of {block}",
+    )
+
+
+def without_timestamp_width(text: str, block: str) -> str:
+    """The wrapper with one instance that keeps the default TIMESTAMP_W."""
+    return edit(
+        rf"(:\s*(?:component\s+)?{block}\s+generic\s+map\s*\([^;]*?)\bTIMESTAMP_W\s*=>\s*\w+\s*,",
+        r"\1",
+        text,
+        f"TIMESTAMP_W on {block}",
+    )
+
+
 def run_self_test(workdir: Path) -> bool:
-    """Prove that the gate rejects an unbound block and a direct instance of an unused one."""
+    """Prove that the gate rejects known bad wrappers.
+
+    The faults are an unbound block, a direct instance of a block that can be
+    off, and a block that does not get the timestamp width.
+    """
     ok = True
     for top in WRAPPERS:
         source = VHDL / f"{top}.vhd"
         text = source.read_text(encoding="utf-8")
-        for block in sorted(set(re.findall(r"^\s*component\s+(\w+)", text, re.MULTILINE))):
-            direct = workdir / source.name
-            direct.write_text(
-                re.sub(rf"(\w+\s*:\s*){block}\b", rf"\1entity work.{block}", text),
-                encoding="utf-8",
-            )
+        for block in sorted(set().union(*map(optional_blocks, configurations(top)))):
             unbound = [f for f in ENTITIES if entity(f) != block]
-            for label, path, files, expected in (
-                ("without its file", source, unbound, "is not bound"),
-                ("as a direct instance", direct, list(ENTITIES), f'"{block}" not found'),
-            ):
+            faults = [
+                ("without its file", text, unbound, "is not bound"),
+                (
+                    "as a direct instance",
+                    direct_instance(text, block),
+                    list(ENTITIES),
+                    f'"{block}" not found',
+                ),
+            ]
+            if "TIMESTAMP_W" in WRAPPERS[top] and block in ("jtag_pipe_iface", "jtag_burst_read"):
+                narrow = without_timestamp_width(text, block)
+                message = "mismatching vector length"
+                faults.append(("without the timestamp width", narrow, list(ENTITIES), message))
+            for label, faulty, files, expected in faults:
+                path = workdir / source.name
+                path.write_text(faulty, encoding="utf-8")
                 errors = []
                 for generics in configurations(top):
                     try:
