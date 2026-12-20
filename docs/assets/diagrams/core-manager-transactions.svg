@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="728" viewBox="0 0 1240 728"
+     role="img" aria-labelledby="core-manager-transactions-title" aria-describedby="core-manager-transactions-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="core-manager-transactions-title">Core-manager transaction sequence</title>
+  <desc id="core-manager-transactions-description">The analyzer selects an ELA with MGR_ACTIVE and uses its native registers. A BURST_PTR write latches the active ELA as the burst owner. After reading capture data on the same USER chain, the host sends a command scan and idles before selecting another slot.</desc>
+  <defs>
+    <linearGradient id="core-manager-transactions-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="core-manager-transactions-axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="core-manager-transactions-jtag-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="727" rx="20" fill="url(#core-manager-transactions-background)" stroke="#33465d"/>
+  <rect x="42" y="192" width="1156" height="87" rx="11" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="42" y="290" width="1156" height="114" rx="11" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="42" y="415" width="1156" height="165" rx="11" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="42" y="591" width="1156" height="83" rx="11" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M1121 45 L1148 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" stroke-dasharray="5 4"/>
+  <path d="M1019 45 L1046 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M185 171L185 674" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M465 171L465 674" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M745 171L745 674" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M1035 171L1035 674" fill="none" stroke="#425974" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M185 251 L465 251" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M465 251 L745 251" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M185 346 L465 346" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M465 346 L745 346" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M745 346 L1035 346" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M1035 384 L745 384" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M745 384 L465 384" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M465 384 L185 384" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M185 470 L465 470" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M465 470 L745 470" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M745 470 L1035 470" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M185 516 L465 516" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M465 516 L745 516" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M745 516 L1035 516" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M1035 562 L745 562" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M745 562 L465 562" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M465 562 L185 562" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#core-manager-transactions-axi-arrow)" stroke-dasharray="5 4"/>
+  <path d="M185 628 L465 628" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <path d="M465 628 L745 628" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#core-manager-transactions-jtag-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Core-manager transaction sequence</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">One USER chain with single-chain burst readback</text>
+  <text x="1156" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Readback</text>
+  <text x="1054" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Requests</text>
+  <text x="910" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <rect x="875.0" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <rect x="77" y="102" width="216" height="69" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="91" y="128" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Host</text>
+  <text x="91" y="150" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Analyzer</text>
+  <rect x="357" y="102" width="216" height="69" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="371" y="128" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">JTAG USER chain</text>
+  <text x="371" y="150" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Register and burst scans</text>
+  <rect x="637" y="102" width="216" height="69" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="651" y="128" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Core manager</text>
+  <text x="651" y="150" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Directory and selected slot</text>
+  <rect x="927" y="102" width="216" height="69" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="941" y="128" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Selected ELA slot</text>
+  <text x="941" y="150" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Registers and capture RAM</text>
+  <text x="56" y="221" fill="#f3f7ff" font-size="14" font-weight="700" text-anchor="start">Select slot</text>
+  <text x="56" y="320" fill="#f3f7ff" font-size="14" font-weight="700" text-anchor="start">Access registers</text>
+  <text x="56" y="445" fill="#f3f7ff" font-size="14" font-weight="700" text-anchor="start">Read capture</text>
+  <text x="56" y="620" fill="#f3f7ff" font-size="14" font-weight="700" text-anchor="start">End burst</text>
+  <text x="325" y="241" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Write MGR_ACTIVE</text>
+  <text x="605" y="241" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">0xF008 ← slot index</text>
+  <text x="325" y="336" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Read or write a core register</text>
+  <text x="605" y="336" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Access native address</text>
+  <text x="890" y="336" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Route to the selected slot</text>
+  <text x="325" y="374" fill="#6ee5d5" font-size="13" font-weight="400" text-anchor="middle">Read result</text>
+  <text x="325" y="460" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Write BURST_PTR</text>
+  <text x="605" y="460" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Write 0x002C</text>
+  <text x="890" y="460" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Forward BURST_PTR to active ELA</text>
+  <text x="325" y="506" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Scan 256-bit data registers</text>
+  <text x="605" y="506" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Use the same USER chain</text>
+  <text x="890" y="506" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Read capture RAM</text>
+  <text x="325" y="552" fill="#6ee5d5" font-size="13" font-weight="400" text-anchor="middle">Priming word, then packed samples</text>
+  <text x="325" y="618" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Send a command scan</text>
+  <text x="605" y="618" fill="#bdabff" font-size="13" font-weight="400" text-anchor="middle">Exit burst mode</text>
+  <text x="325" y="654" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="middle">Idle at least 256/SAMPLE_W + 2 TCKs</text>
+  <text x="605" y="654" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="middle">Then select the next slot</text>
+  <text x="55" y="704" fill="#b9c9dc" font-size="15" font-weight="400" text-anchor="start">Register routing follows MGR_ACTIVE. The current burst keeps the slot latched on the BURST_PTR write.</text>
+</svg>

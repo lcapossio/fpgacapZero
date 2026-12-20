@@ -26,18 +26,5 @@
       "../../rtl/vhdl/core/fcapz_ela.vhd",
       "../../rtl/vhdl/core/fcapz_axi_mon.vhd"
     ]
-  },
-  "formal": {
-    "induct_depth": 24,
-    "bounded_depth": 48,
-    "reset_inputs": [
-      "jtag_rst"
-    ],
-    "clock_inputs": [
-      "ACLK",
-      "jtag_clk"
-    ],
-    "reset_cycles": 2,
-    "modules": []
   }
 }

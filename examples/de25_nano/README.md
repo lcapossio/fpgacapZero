@@ -4,6 +4,8 @@ This example targets the Terasic DE25-Nano Agilex 5 board connected through
 the onboard USB-Blaster III cable. It instantiates the fpgacapZero Intel ELA
 and EIO wrappers, plus the Intel EJTAG-AXI wrapper, using `sld_virtual_jtag`.
 
+![DE25-Nano host access over USB-Blaster III. Five virtual JTAG instances reach ELA control, ELA readback, EIO, EJTAG-AXI and the AXI monitor. The monitor selects observations from the separate bridge and generator test buses.](architecture.svg)
+
 ## Files
 
 | File | Purpose |
@@ -36,6 +38,8 @@ and EIO wrappers, plus the Intel EJTAG-AXI wrapper, using `sld_virtual_jtag`.
 
 ## VexRiscv variant (open-source CPU)
 
+![DE25-Nano VexRiscv variant. The USB-Blaster III reaches the ELA, EIO, bridge and monitor through virtual JTAG. The CPU and bridge share one AXI4 crossbar and test slave observed by the monitor.](architecture-vexriscv.svg)
+
 A second top-level, `de25_nano_vex_top`, is a **drop-in** for the default design
 — same debug cores — except the self-stimulating master on the monitored AXI bus
 is an **open-source VexRiscv** (RV32I) instead of the RTL `axi4_traffic_gen`, so
@@ -59,6 +63,8 @@ by `examples/common/vexriscv/get_deps.py`) with a Wishbone→AXI bridge and a
 is the same shared subsystem the Arty A7 VexRiscv variant uses.
 
 ## Core-manager variant
+
+![DE25-Nano core-manager variant. Virtual JTAG instance 1 reaches the four managed ELA and EIO slots, including burst readback. Instance 4 independently reaches the EJTAG-AXI bridge and test slave. The two ELAs sample at 50 MHz.](architecture-manager.svg)
 
 `de25_nano_manager_top` puts four debug slots behind one
 `fcapz_debug_multi_intel` hub on virtual JTAG instance 1, the Intel twin of the

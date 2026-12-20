@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 HEADER_FILE = ROOT / "rtl" / "fcapz_version.vh"
 VHDL_PACKAGE_FILE = ROOT / "rtl" / "vhdl" / "pkg" / "fcapz_pkg.vhd"
+CORE_MANIFEST_FILE = ROOT / "core.json"
 
 # Per-core 16-bit ASCII identifiers packed into the low half of each core's
 # VERSION register.  These are constants tied to the core, not the version.
@@ -164,6 +165,18 @@ def render_vhdl_package(major: int, minor: int, patch: int) -> str:
     return "\n".join(lines)
 
 
+def render_core_manifest(version_str: str) -> str:
+    """``core.json`` with its top-level ``"version"`` set to ``version_str``."""
+    text = CORE_MANIFEST_FILE.read_text(encoding="utf-8")
+    new, count = re.subn(
+        r'^(  "version": ")[^"]*(",?)$', rf"\g<1>{version_str}\g<2>", text,
+        count=1, flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise ValueError(f"{CORE_MANIFEST_FILE}: no top-level \"version\" line")
+    return new
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -189,6 +202,7 @@ def main() -> int:
     generated = {
         HEADER_FILE: render_header(major, minor, patch, version_str),
         VHDL_PACKAGE_FILE: render_vhdl_package(major, minor, patch),
+        CORE_MANIFEST_FILE: render_core_manifest(version_str),
     }
 
     if args.check:
@@ -211,7 +225,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: HDL version constants are in sync with VERSION ({version_str})")
+        print(f"OK: HDL version constants and core.json are in sync with VERSION ({version_str})")
         return 0
 
     for path, content in generated.items():

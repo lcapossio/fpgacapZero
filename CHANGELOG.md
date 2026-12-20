@@ -9,6 +9,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
+  to a decoded ELA, EIO, or managed register bus. The RTL integration guide
+  covers wiring, framing, and host requirements.
 - **AXI-attached ELA and EIO.** The Verilog and VHDL ELA has AXI4-Lite
   control, a read-only AXI4 burst sample port, and a completion interrupt.
   The EIO exposes its registers over AXI4-Lite. Python can reach either core through
@@ -16,8 +19,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
   MicroBlaze and VexRiscv capture and an optional advisory lock for
   cooperating CPU and JTAG clients. Capture completion starts a DMA burst
-  into on-chip RAM through the ELA's dedicated sample port.
-
+  into on-chip RAM through the ELA's dedicated sample port.  In `fcapz_ela`
+  and `fcapz_ela_tiny`, the armed, triggered and overflow bits of `STATUS`
+  are now synchronized to the register clock, and DATA window words past
+  the sample buffer read 0 when a capture was longer than the buffer.
 - **DE0-Nano and Arty S7-25 examples** (contributed in #85).  ELA + EIO
   reference designs with build scripts and hardware tests for the Terasic
   DE0-Nano (Cyclone IV E, Quartus II 13.1, USB-Blaster) and the Digilent
@@ -35,9 +40,198 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   encrypted and BSRAM-initialized ones are refused.  Validated on the
   BRS-100 (about 2.5 s a load; both example images pass their hardware
   suites afterwards).
+- **Tiny ELA core for small FPGAs.** `fcapz_ela_tiny` is `fcapz_ela` with
+  every option off, rewritten without the logic those options leave behind:
+  one comparator (value, change or either), pre/post-trigger, startup arm,
+  the full ARM / RESET protocol and window readout, in the same register
+  map, so the host needs no other change. `fcapz_ela_tiny_uart` puts it behind a
+  single-chain UART TAP bridge: 1,288 logic cells and 2 EBR on an
+  iCE40UP5K at 8 bits x 1024 samples, against about 2,080 for `fcapz_ela`
+  with every option off behind the same bridge (2,348 for `fcapz_ela_uart`
+  at its defaults).
+  The core has a VHDL mirror. A differential cocotb test checks its
+  capture state and register reads cycle for cycle against the equivalent
+  `fcapz_ela` build, masking the readback bits tiny drops by design
+  (`sim/run_cocotb_ela.py --core tiny`), and another runs the host's
+  `Analyzer` and `SerialTapTransport` over simulated UART bytes into the
+  wrapper.
+  The Forgix example (Trion T8F49) gains a tiny build alongside the full
+  one: 1,260 logic elements against 2,142, hardware-tested on the board
+  (`examples/forgix/test_hw_tiny.py`).
+- **Tiny ELA vendor wrappers.** `fcapz_ela_tiny_xilinx7`, `_xilinxus`,
+  `_intel`, `_ecp5`, `_gowin`, `_polarfire` and `_efinix` (Verilog and
+  VHDL) are the ELA vendor wrappers with `fcapz_ela_tiny` in place of
+  `fcapz_ela`: same TAP primitive, chains and readout path, so the host
+  drives them as it drives the full wrappers. They drop the core options
+  and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
+  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`),
+  where `fcapz_ela_ecp5` instantiates it twice and does not place.
+  Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
+  `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
+- **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
+  `fcapz_ela_tiny_xilinx7` (Verilog or VHDL top) on a counter with a
+  non-project Vivado flow, and `test_hw_tiny.py` tests it on the board.
+
+### Changed
+
+- **`Analyzer.configure` refuses a trigger delay or holdoff the core does
+  not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
+  after it is written, and a core that drops it (`fcapz_ela_tiny`) raises
+  `ValueError` instead of capturing at the undelayed trigger, or
+  `ManagerResetError` when a slot reset cleared it. `fcapz_ela` captures as
+  before, with one more read per nonzero setting; zero settings cost none.
+- **`Analyzer.configure` refuses options the bitstream was built without.**
+  Nonzero `decimation` without `DECIM_EN`, `ext_trigger_mode` without
+  `EXT_TRIG_EN`, `probe_sel` without a probe mux, and an explicit
+  `sequence` on a single-stage core (`TRIG_STAGES=1`) now raise
+  `ValueError` before any write.  The core dropped those settings and
+  captured every sample, ignored `trigger_in`, kept the fixed probe or
+  fired on `TRIG_VALUE` / `TRIG_MASK` instead.
+- **The ELA powers up in its reset state.**  Before its first reset, where
+  the flow keeps initial values, every register of `fcapz_ela` and
+  `fcapz_ela_tiny` with a reset starts at its reset value, in Verilog and
+  VHDL alike, except the sequencer's value and mask tables, which have no
+  power-up value and still read X in simulation until a reset or a write.
+  On a core that was never reset, an `ARM` with no trigger register written
+  now waits for the default trigger (probe bits 31:0 equal to 0, combined
+  with `trigger_in` if `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` is 1 or 2)
+  instead of firing at once, and so does the arm after a soft reset with
+  `STARTUP_ARM`; the `STARTUP_ARM` capture at power-up still fires at once
+  (with `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` = 2, once `trigger_in` is
+  high).  With `TRIG_STAGES` > 1, write the sequencer tables or reset the
+  core before the first `ARM` or soft reset.
+  The values must match for ECP5, Gowin, Nexus and Cyclone V, whose
+  flip-flops cannot power up to one value and reset asynchronously to the
+  other: yosys stops on such a register.  CI runs `sim/run_yosys_synth.py`,
+  which compares the two values in the Verilog cores and wrappers and in
+  the VHDL ELA cores, and runs yosys' synthesis for those families
+  on both ELA cores (ECP5 and Gowin in VHDL too), the ECP5 wrappers and
+  the Gowin example.
 
 ### Fixed
 
+- **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
+  `burst_start` and `burst_timestamp` had no initial value.  In simulation
+  without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.
+- **The Arty A7 VHDL and MicroBlaze builds place with
+  `ExtraNetDelay_high`.**  With the default setting the VHDL build could miss
+  timing at 150 MHz by 0.08 ns, on the ELA's stream release check.
+- **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
+  `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
+- **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
+  ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
+  clock from the register interface's `reg_clk` output.  A non-flattened
+  yosys build for Xilinx, Intel or Efinix then put two clock buffers in
+  series on TCK.  On an Arty A7, register reads returned old or mixed data
+  at any JTAG rate, and `fcapz probe` failed with VERSION 0x0000.  All
+  Verilog and VHDL wrappers now clock the core from the TAP's TCK (Gowin:
+  from the system clock).  So does the burst engine on the second JTAG chain
+  in Xilinx `SINGLE_CHAIN_BURST=0` builds and in the Intel wrappers.  CI
+  checks the mapped clock trees of the Verilog wrappers with
+  `sim/run_yosys_clock_tree.py`.  On older versions, pass `-flatten` to
+  `synth_xilinx`, and do not pass `-noflatten` to the Intel and Efinix flows.
+- **Verilog capture memories deeper than 2000 words build in more tools.**
+  `dpram` cleared its memory in one long loop, which tools reject above a
+  limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000
+  in Quartus Prime Pro.  It now clears in blocks of 1024 words.  The
+  power-up contents are still zero.
+- **ELA resets of one clock domain, and the first arm after a reset.**
+  The ARM / RESET and stream-release toggles and their synchronizers no
+  longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
+  replay an ARM or release the other side had sent nor make one from reset
+  skew.  A reset of both drops a command, a stream release or a finished
+  capture's `DONE` still crossing, even when no clock edge falls in it; a
+  `jtag_rst` alone lets a command or release run as it was written.
+  `DONE` / `CAPTURE_LEN` no longer keep reporting the capture from before a
+  sample reset once both clocks run.  `STREAM_STATUS` bit 6 sets again after a reset that dropped an
+  ARM; it stayed clear, and a host waiting for it timed out.  The first arm
+  after a reset uses the history stored since then, from when the probe
+  pipeline has refilled, instead of refilling the pre-trigger window
+  because the idle count stopped at the previous arm's length; an arm with
+  decimation or storage qualification on, or that turns either off, drops
+  that history.  `CTRL = 3` always resets then arms (it used to depend on
+  which of two toggles crossed first), and the first `STREAM_STATUS` with
+  bit 6 set after it names the session the ring runs in.  A `STARTUP_ARM`
+  build whose `jtag_rst` releases after the boot capture still reports
+  it, and a `STARTUP_ARM` sequencer build (`TRIG_STAGES` > 1) now fires its
+  startup capture: stage 0 reset to non-final on the sample side, so it
+  never triggered.  Full and tiny cores, Verilog and VHDL.
+- **`fcapz_ela`'s all-features formal parity set closes by induction.**
+  Its Verilog and VHDL state didn't line up, so induction left over a
+  hundred points open and the bounded fallback ran for hours.  The runner
+  gains a manifest `state_renames` map for the candidate, and
+  `split_arrays` pairs a GHDL flat vector with the Verilog array it
+  stands for.  It also keeps each paired name as its signal's canonical
+  name, so the VHDL's readers see the proof's equivalence point instead of
+  a GHDL `nNNN` copy.  Small VHDL changes align internal state the proof
+  pairs, with no readback change.  At done, `seg_count` counts up.  The
+  segment-wrapped flag and the segment start pointer use the Verilog's
+  modular pointer arithmetic.  A soft reset no longer clears the
+  sequencer state, which the next arm clears in both HDLs.  The
+  storage-qualifier register, which is read when the probe path is
+  pipelined (`INPUT_PIPE` of 1 or more, or `EXT_TRIG_EN` with
+  `INPUT_PIPE=0`), holds the raw compare hit, as in the Verilog; the
+  enable bypass was already applied where it is read.  The ELA
+  feature-matrix manifest gets the same state map, so its timestamp,
+  segment, trigger-stage and combined sets close too.
+- **Formal parity checks the induction's base case.**  `equiv_induct`
+  only proves that sides which agree for N cycles keep agreeing, so a
+  difference from power-up, such as an unpaired startup register, could
+  still pass.  After induction closes, the runner now runs a bounded check
+  from both sides' real power-up state through the manifest's reset.  It
+  compares every signal of equal width the two sides share by name, which
+  covers every equivalence point, for as many cycles as the induction
+  needed.  The runner also refuses `state_renames` on
+  ports and names it can't pass to yosys.  It refuses a `split_arrays`
+  alias that collides with an existing wire.  It gives each parameter set
+  its own temporary files and checks yosys's exit code before reading
+  them.  The base case reads the same prepared netlist as the induction
+  and must compare each of its equivalence points by name, `$`-named
+  signals included.  A flip-flop without a power-up value now powers up
+  at 0 before `opt` runs, in every proof: `opt` could otherwise replace
+  it with a constant.  The result comes from `equiv_status -assert`, not
+  log text that a source could print.  A manifest with
+  `"init_after_reset": false` also gets a base case from power-up with
+  no reset held.  The `state_renames` and `split_arrays` names it passes
+  to yosys may not contain a backslash or a comma.  It also refuses a
+  source attribute named `fcapz_init` on a wire, cell or process, and a
+  reset that is also a zero input.  The manifest's `formal` block, its
+  `modules` entries and their parameter sets must have the right types
+  and no unknown fields, as must the `golden` and `candidate` fields.
+  Repeated JSON keys are refused and the depths are bounded.  A parameter
+  must suit the VHDL generic of that name: a whole number for an integer
+  generic, a bit string for a vector.  Negative values, names VHDL cannot
+  use and names that differ only in case are refused.  No
+  port may sit in two of the clock, reset and zero lists.  A manifest
+  whose Layer 0 check fails is not proven.  A combinational loop on either
+  prepared side, or one left by `equiv_make`, fails the proof.  The paired
+  netlist is no longer optimised, so no register is folded or merged on
+  values the induction only assumes equal, and every equivalence point
+  `equiv_make` creates is kept through the cleanup (`equiv_struct` may
+  still merge duplicates).  A net with two drivers on either side fails,
+  contradictory constants (`assign w = 0; assign w = 1;`) included.
+  Every register that can change and reaches an output must have a
+  namesake on the other side with the same clock, edge, latch enable and
+  asynchronous controls: the proofs step every register once per step, so
+  they cannot see a register moved to another clock or edge.  A derived
+  clock, latch enable or reset must come from a net that both sides name
+  alike and that is one of the proof's equivalence points, so identical
+  registers fail if that net has no common name.  A namesake that never
+  changes is accepted only where the proof has an equivalence point for
+  the pair.  Logic that is equal only because all clocks step together
+  still passes: `a ^ b` with `a` and `b` on different clocks, against a
+  constant, or an output that reads `q1` on one side and `q2` on the other
+  when both load the same data on different clocks.  A register on one
+  side only that never changes, or that reaches no output, is not
+  reported.  An empty `modules` list is refused: `fcapz_axi_mon.yml` had
+  one and passed without a proof or a note, so it now reports interface
+  only, and the header of `fcapz_axi_mon.vhd` no longer claims a formal
+  proof.  A manifest can set integer and bit-vector generics
+  only, not `std_logic`, `boolean`, `string` or enumeration ones.  An
+  undeclared name in either side's Verilog is an error, and GHDL's hidden
+  register names are restored one module at a time.
+  `require_explicit_init` works without `raw_init_check`, and a bounded
+  check that exits with an error fails.
 - **GUI worker threads are torn down deterministically.**  Connect and
   capture workers are now deleted on their own thread when it stops, and
   the window drops them only after the thread has exited.  A thread still

@@ -14,6 +14,8 @@ picks the UltraScale TAP wrapper from the part. See
 [RTL integration: insertion after synthesis](../../docs/04_rtl_integration.md#without-rtl-changes-insertion-after-synthesis-vivado)
 for the flow and its options.
 
+![KV260 post-synthesis debug example. USB-JTAG and BSCANE2 USER1 reach the inserted core manager and its two ELAs and one EIO. Tick starts ELA1, ELA1 cross-triggers ELA0, and ELA0 armed and EIO control signals are available for readback.](architecture.svg)
+
 ## The demo
 
 The KV260 has no PL oscillator, so the clocks come from the PS:

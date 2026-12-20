@@ -63,6 +63,12 @@ and fasm2frames about 80 s on its pure-Python parser.
 - **No `-abc9`.** With `synth_xilinx -abc9`, nextpnr-xilinx cannot place one
   CARRY4 chain whose `S[0]` and `CYINIT` come straight from a flip-flop.
   `--abc9` turns it back on.
+- **Flattening.** The script passes `-flatten`. Releases up to 0.5.2 need it:
+  without it, yosys puts two clock buffers in series on TCK and register
+  reads fail. Later versions also pass the hardware suite without it.
+- **yosys 0.72.** nextpnr-xilinx cannot place one CARRY4 chain of this design
+  from yosys 0.72+2, flattened or not. Use 0.66, or add `-nocarry` to
+  `synth_xilinx`.
 - **Integer MMCM settings only.** nextpnr-xilinx truncates a fractional
   `CLKFBOUT_MULT_F`. With the old 130 MHz setting (6.5) that MMCM never
   locked, which held the managed hub in reset. The top now uses ×13 with

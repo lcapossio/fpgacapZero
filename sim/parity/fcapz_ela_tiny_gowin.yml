@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "fcapz_ela_tiny_gowin_parity",
+  "description": "Verilog/VHDL interface parity for the GW_JTAG tiny ELA wrapper; its parts have their own proofs or cocotb coverage",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_ela_tiny_gowin",
+    "sources": [
+      "../../rtl/gowin/gw_jtag.v",
+      "../../rtl/dff_sync.v",
+      "../../rtl/dff_reg_sync.v",
+      "../../rtl/reset_sync.v",
+      "../../rtl/dpram.v",
+      "../../rtl/fcapz_ela_tiny.v",
+      "../../rtl/jtag_reg_iface.v",
+      "../../rtl/jtag_reg_iface_gowin.v",
+      "../../rtl/jtag_burst_read.v",
+      "../../rtl/jtag_pipe_iface.v",
+      "../../rtl/jtag_tap/jtag_tap_gowin.v",
+      "../../rtl/fcapz_ela_tiny_gowin.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_ela_tiny_gowin",
+    "sources": [
+      "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
+      "../../rtl/vhdl/pkg/fcapz_util_pkg.vhd",
+      "../../rtl/vhdl/gowin/gw_jtag.vhd",
+      "../../rtl/vhdl/core/dff_sync.vhd",
+      "../../rtl/vhdl/core/dff_reg_sync.vhd",
+      "../../rtl/vhdl/core/reset_sync.vhd",
+      "../../rtl/vhdl/core/fcapz_dpram.vhd",
+      "../../rtl/vhdl/core/fcapz_ela_tiny.vhd",
+      "../../rtl/vhdl/core/jtag_reg_iface.vhd",
+      "../../rtl/vhdl/core/jtag_reg_iface_gowin.vhd",
+      "../../rtl/vhdl/core/jtag_burst_read.vhd",
+      "../../rtl/vhdl/core/jtag_pipe_iface.vhd",
+      "../../rtl/vhdl/jtag_tap/jtag_tap_gowin.vhd",
+      "../../rtl/vhdl/fcapz_ela_tiny_gowin.vhd"
+    ]
+  }
+}

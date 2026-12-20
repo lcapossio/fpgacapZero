@@ -10,13 +10,23 @@ module brs_100_gw1nr9_top #()
     input   [1:0]   pad_user_buttons_n,
     inout   [5:0]   pad_leds_n,
 
-    inout   [32:1]  pad_io,
+    inout   [32:1]  pad_io
 
-    input   wire    tms_pad_i,
+`ifndef FCAPZ_GOWIN_OSS
+    , input wire    tms_pad_i,
     input   wire    tck_pad_i,
     input   wire    tdi_pad_i,
     output  wire    tdo_pad_o
+`endif
 );
+`ifdef FCAPZ_GOWIN_OSS
+    // nextpnr handles the connections between GW_JTAG and the dedicated pads.
+    wire tms_pad_i = 1'b0;
+    wire tck_pad_i = 1'b0;
+    wire tdi_pad_i = 1'b0;
+    wire tdo_pad_o;
+`endif
+
 localparam int CLK_FREQUENCY_MHZ    = 60;
 localparam int CLK_FREQUENCY_HZ     = CLK_FREQUENCY_MHZ * 1000000;
 localparam int SAMPLE_W             = 8;
@@ -32,9 +42,9 @@ localparam int DEPTH                = 64;
     reg [1:0]                       i_buttons;
     reg [32-1:0]                    i_pad;
 
-    reg                             i_sysclk;
-    reg                             i_sysclk_resetn = 1'b0;
-    reg                             i_sysclk_reset;
+    wire                            i_sysclk;
+    wire                            i_sysclk_resetn;
+    wire                            i_sysclk_reset;
 
     reg                             i_microsecond_tick;
     reg                             i_millisecond_tick;
@@ -45,17 +55,17 @@ localparam int DEPTH                = 64;
     reg [9:0]                       i_millisecond_counter;
 
     reg [SAMPLE_W-1:0]              i_counter;
-    reg [(SAMPLE_W*CHANNELS)-1:0]   i_probe;
+    wire [(SAMPLE_W*CHANNELS)-1:0]  i_probe;
 
 
     // JTAG Clock
     // -----------
 
-    reg                             i_jtagclk;
-    reg                             i_jtagclk_resetn = 1'b0;
+    wire                            i_jtagclk;
+    wire                            i_jtagclk_resetn;
     reg                             i_jtagclk_reset;
 
-    reg                             i_jtag_activity_jtagclk;
+    wire                            i_jtag_activity_jtagclk;
 
 
     // ----------------------------------------------
@@ -122,9 +132,9 @@ localparam int DEPTH                = 64;
         .IDIV_SEL   (2),
             // NOTE: PFD = 9 MHz (range: 3-400 MHz)
         .FBDIV_SEL  (1),
-            // NOTE: CLKOUT = 9 MHz (range: 3.125-500 MHz)
+            // NOTE: CLKOUT = 18 MHz (range: 3.125-500 MHz)
         .ODIV_SEL   (32)
-            // NOTE: VCO = 432 MHz (range: 400-1000 MHz)
+            // NOTE: VCO = 576 MHz (range: 400-1000 MHz)
     ) rpll_18mhz_inst (
         .CLKIN      (pad_clk_27Mhz),
         .CLKOUT     (i_jtagclk),

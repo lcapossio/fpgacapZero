@@ -64,6 +64,14 @@ configuration uses zero overhead for unused features):
 
 The ELA's full feature deep-dive is in [chapter 05](05_ela_core.md).
 
+For parts where every logic cell counts, the separate
+[tiny ELA](04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)
+(`fcapz_ela_tiny`) keeps one comparator, the pre/post-trigger windows and
+startup arm, with the same register map and host: 1–32-bit probes and
+power-of-two depths from 4 to 8192.  It has run on hardware on the
+[Arty A7](../examples/arty_a7/tiny/README.md) (JTAG) and the
+[Forgix board](../examples/forgix/README.md#tiny-ela-build) (UART).
+
 ### 2. EIO — Embedded I/O
 
 The EIO core gives the host **runtime read/write access to fabric
@@ -145,10 +153,11 @@ By default, each core uses a **separate JTAG USER chain** (USER1 through
 USER4 on AMD/Xilinx 7-series / UltraScale, equivalent on other vendors), so
 multiple cores can coexist in the same bitstream and the host stack can
 talk to all of them in one xsdb / OpenOCD session.  The AXI monitor is the
-exception: it also defaults to USER1, so next to an ELA it needs another
-chain (`CTRL_CHAIN`).  Designs can also put
-multiple ELA and EIO slots behind one core manager on a single chain when you
-want more debug endpoints than free USER chains: the
+exception: a standalone monitor also defaults to USER1, so choose another
+chain (`CTRL_CHAIN`) when sharing a device with a standalone ELA. A core
+manager can share a single chain among multiple ELA and EIO slots and an
+[optional AXI monitor slot](19_axi_monitor.md#share-a-chain-with-ela-and-eio).
+The
 `fcapz_debug_multi_<vendor>` hubs (`xilinx7`, `xilinxus`, `intel`, `ecp5`,
 `polarfire`, `efinix`, `gowin`) share one vendor-free core and differ only in
 the TAP adapter.
@@ -293,6 +302,10 @@ as a backend in their transport factories.  See [chapter 14](14_transports.md) a
 | Efinix Trion / Titanium | Efinity JTAG User TAP (×2, Interface Designer) | [`fcapz_ela_efinix.v`](../rtl/), [`fcapz_debug_multi_efinix.v`](../rtl/), [`fcapz_axi_mon_efinix.v`](../rtl/) | ⏳ Wrapper synthesized, placed and routed in Efinity (T20F256, Ti60F225); its hardware validation is pending. Efinix parts already run on hardware through the UART TAP bridge (✅ Forgix, next row) |
 | Any FPGA without fabric JTAG | none: UART TAP bridge on two pins | [`fcapz_ela_uart.v`](../rtl/) | ✅ Forgix (Efinix Trion T8F49) |
 | AMD/Xilinx Versal (XCVM/VC/VP/VE/VH) | Different TAP primitive (CIPS / `BSCANE2_INST`) | **Not supported** | — |
+
+The tiny ELA's wrappers (`fcapz_ela_tiny_<vendor>`, `fcapz_ela_tiny_uart`)
+cover the same rows, but only `_xilinx7` (Arty A7) and `_uart` (Forgix) have
+run on hardware; the others are lint- and simulation-checked.
 
 The wrappers are all single-instantiation: pick the one for your
 vendor, set parameters, connect your probes, and you are done.  See

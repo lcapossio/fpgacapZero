@@ -17,15 +17,18 @@ designed to fit on any FPGA with minimal resource usage.
 - **Feature-gated ELA Core**: disabled feature groups stop accepting writes,
   cross as constants, and read back fixed values so synthesis can remove their
   registers and muxes. Small builds use the same `fcapz_ela.v` implementation
-  as full builds.
+  as full builds; the separate, cut-down `fcapz_ela_tiny.v` goes further (see
+  [the tiny ELA](../04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)).
 - **Storage Qualification**: Optional condition that filters which samples
   are stored, effectively multiplying buffer depth. `STOR_QUAL` parameter
   (0 = off, 1 = on; see the resource table below for its cost).
 - **Sample Buffer**: Dual-port BRAM (`dpram.v`) for pre-trigger history plus
   post-trigger capture. Port A on sample_clk, port B on jtag_clk.
 - **Capture Controller**: Arm, trigger detect, post-trigger countdown, done.
-- **JTAG Register Map** (`jtag_reg_iface.v`): 49-bit DR on USER1 for
-  control/status + per-word data readback.
+- **Register Interface** ([register ABI](register_map.md)): the decoded
+  interface for control, status and per-word data readback.
+  `jtag_reg_iface.v` converts 49-bit control scans into register accesses
+  on a dedicated control chain, including on the UART TAP bridge.
 - **Single-Chain Pipe** (`jtag_pipe_iface.v`): default AMD/Xilinx path that
   carries both 49-bit register packets and 256-bit burst packets on USER1.
 - **Burst Readback** (`jtag_burst_read.v`): legacy separate-chain 256-bit DR
@@ -89,7 +92,8 @@ wider or deeper adds BRAM, not LUTs.
 
 | Config | Slice LUTs | FFs | BRAM | Notes |
 |--------|-----:|----:|-----:|-------|
-| 8b x 1024, A-only, slow USER1 readout | 596 | 779 | 0.5 | Smallest practical 1024-sample ELA; `DUAL_COMPARE=0`, optional features off |
+| 8b x 1024, A-only, slow USER1 readout | 596 | 779 | 0.5 | Smallest practical 1024-sample `fcapz_ela`; `DUAL_COMPARE=0`, optional features off |
+| 8b x 1024, `fcapz_ela_tiny_xilinx7` defaults (placed) | 468 | 882 | 0.5 | Tiny core with single-chain burst, post-route from [`examples/arty_a7/tiny`](../../examples/arty_a7/tiny/README.md); `fcapz_ela_xilinx7` at its defaults in the same top: 759 / 1,291 |
 | 8b x 1024, A-only, single-chain fast readout | 912 | 1,234 | 0.5 | One BSCANE2; 256-bit USER1 burst via `SINGLE_CHAIN_BURST=1` |
 | 8b x 1024, dual comparator, `REL_COMPARE=0` | 2,021 | 1,725 | 0.5 | Compatibility trigger shape; EQ/NEQ/edges/changed |
 | 8b x 1024, dual comparator, `REL_COMPARE=1`, `INPUT_PIPE=1` | 2,010 | 1,754 | 0.5 | Adds `<`, `>`, `<=`, `>=`; compare hit registered for timing |

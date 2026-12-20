@@ -176,6 +176,9 @@ set_property SCOPED_TO_REF   mb_sys       [get_files -quiet mb_fw.elf]
 set_property SCOPED_TO_CELLS microblaze_0 [get_files -quiet mb_fw.elf]
 
 # ── Synthesise + implement + write bitstream ──────────────────
+# The ELA's stream release check is tight at 150 MHz: with the default
+# placement it can miss timing.
+set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraNetDelay_high [get_runs impl_1]
 launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 

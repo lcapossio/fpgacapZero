@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from fcapz import _version_tuple
 from fcapz.analyzer import CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analyzer, CoreManager
+from fcapz.axi_monitor import AXI_MON_MAGIC
 from fcapz.discovery import discover_cores
 from fcapz.eio import EIO_CORE_ID, discover_eio
 from fcapz.rpc import RpcServer
@@ -39,6 +40,10 @@ def _ela_regs() -> dict[int, int]:
     }
 
 
+def _axi_mon_regs() -> dict[int, int]:
+    return {**_ela_regs(), 0x000C: 160, 0x00E8: 0x414D0101, 0x00EC: 0x00502020}
+
+
 def _eio_regs(in_w: int = 8, out_w: int = 4) -> dict[int, int]:
     return {0x0000: _version(EIO_CORE_ID), 0x0004: in_w, 0x0008: out_w}
 
@@ -60,8 +65,9 @@ class _Hub:
     """A core manager over per-slot register banks."""
 
     def __init__(self, slots: list[dict[int, int]], *, active: int = 0,
-                 descriptors: bool = True):
+                 descriptors: bool = True, core_ids: list[int] | None = None):
         self.slots = slots
+        self.core_ids = core_ids or [slot[0x0000] & 0xFFFF for slot in slots]
         self.mgr = {
             0xF000: _version(CORE_MANAGER_CORE_ID),
             0xF004: len(slots),
@@ -73,7 +79,7 @@ class _Hub:
 
     def read(self, addr: int) -> int:
         if addr == 0xF018:
-            return self.slots[self.mgr[0xF014]][0x0000] & 0xFFFF
+            return self.core_ids[self.mgr[0xF014]]
         if addr == 0xF01C:
             return 0
         if addr in self.mgr:
@@ -394,6 +400,95 @@ class RpcDiscoverTests(unittest.TestCase):
         srv._analyzer = Analyzer(t, chain=4)  # noqa: SLF001
         srv.handle({"cmd": "list_cores"})
         _only_safe_reads(self, t, 4)
+
+
+class ManagedAxiMonitorTests(unittest.TestCase):
+    def test_discovery_and_capture_binding(self):
+        hub = _Hub(
+            [_ela_regs(), _eio_regs(), _axi_mon_regs()], active=1,
+            core_ids=[ELA_CORE_ID, EIO_CORE_ID, AXI_MON_MAGIC],
+        )
+        t = MultiChainTransport({1: hub})
+        cores = discover_cores(t, chains=(1,), bridges=False)
+        self.assertEqual([(c["type"], c["instance"]) for c in cores],
+                         [("manager", None), ("ela", 0), ("eio", 1), ("axi_mon", 2)])
+        self.assertEqual(cores[-1]["info"]["sample_width"], 160)
+        self.assertEqual(hub.mgr[0xF008], 1)
+
+        analyzer = Analyzer(t)
+        analyzer.bind_manager_slot()
+        self.assertEqual(analyzer.instance, 0)
+        probes = CoreManager(t).probe_all()
+        self.assertEqual([(p["instance"], p["sample_width"]) for p in probes],
+                         [(0, 8), (2, 160)])
+
+    def test_monitor_only_capture_core_with_eio_active(self):
+        hub = _Hub([_eio_regs(), _axi_mon_regs()], core_ids=[EIO_CORE_ID, AXI_MON_MAGIC])
+        t = MultiChainTransport({1: hub})
+        analyzer = Analyzer(t)
+        self.assertEqual(analyzer.probe_optional()["sample_width"], 160)
+        self.assertEqual(analyzer.instance, 1)
+        hub.mgr[0xF008] = 0
+        analyzer = Analyzer(t)
+        analyzer.bind_manager_slot()
+        self.assertEqual(analyzer.instance, 1)
+
+    def test_rpc_same_chain_probe_and_switch(self):
+        hub = _Hub(
+            [_ela_regs(), _eio_regs(), _axi_mon_regs()],
+            core_ids=[ELA_CORE_ID, EIO_CORE_ID, AXI_MON_MAGIC],
+        )
+        t = MultiChainTransport({1: hub, 2: _Bridge()})
+        srv = RpcServer()
+        srv._analyzer = Analyzer(t, instance=0)
+        hub.mgr[0xF008] = 1  # another controller selected the EIO
+        r = srv.handle({"cmd": "axi_mon_probe"})
+        self.assertEqual((r["chain"], r["instance"], r["sample_width"]), (1, 2, 160))
+        self.assertEqual(hub.mgr[0xF008], 1)
+
+        r = srv.handle({"cmd": "rebind", "chain": 1, "instance": 2})
+        self.assertEqual((r["instance"], r["probe"]["sample_width"]), (2, 160))
+        r = srv.handle({"cmd": "list_cores"})
+        self.assertEqual(
+            [(c["type"], c["instance"]) for c in r["cores"] if c["type"] in ("ela", "axi_mon")],
+            [("axi_mon", 2), ("ela", 0)],
+        )
+        self.assertEqual(hub.mgr[0xF008], 2)
+        _only_safe_reads(self, t, 2)
+
+    def test_discovery_reaches_monitor_while_active_ela_is_held_in_reset(self):
+        hub = _Hub([_ela_regs(), _axi_mon_regs()], core_ids=[ELA_CORE_ID, AXI_MON_MAGIC])
+        transport = MultiChainTransport({1: hub, 2: _Bridge()})
+        analyzer = Analyzer(transport, chain=1)
+        analyzer.bind_manager_slot()
+        hub.slots[0][0x0000] = 0
+        server = RpcServer()
+        server._analyzer = analyzer
+
+        monitor = server.handle({"cmd": "axi_mon_probe"})
+        self.assertEqual((monitor["present"], monitor["chain"], monitor["instance"]),
+                         (True, 1, 1))
+        for command in ("list_cores", "discover"):
+            response = server.handle({"cmd": command, "bridges": False})
+            self.assertIn(("axi_mon", 1, 1),
+                          [(c["type"], c["chain"], c["instance"]) for c in response["cores"]])
+            self.assertEqual(hub.mgr[0xF008], 0)
+        _only_safe_reads(self, transport, 2)
+
+    def test_rpc_finds_monitor_in_a_manager_on_another_chain(self):
+        hub = _Hub(
+            [_ela_regs(), _eio_regs(), _axi_mon_regs()], active=1,
+            core_ids=[ELA_CORE_ID, EIO_CORE_ID, AXI_MON_MAGIC],
+        )
+        t = MultiChainTransport({1: _Plain(_ela_regs()), 2: hub})
+        srv = RpcServer()
+        srv._analyzer = Analyzer(t)
+        r = srv.handle({"cmd": "axi_mon_probe"})
+        self.assertEqual((r["chain"], r["instance"]), (2, 2))
+        r = srv.handle({"cmd": "list_cores"})
+        self.assertIn(("axi_mon", 2, 2),
+                      [(c["type"], c["chain"], c["instance"]) for c in r["cores"]])
+        self.assertEqual((t._active_chain, hub.mgr[0xF008]), (1, 1))
 
 
 class CliDiscoverTests(unittest.TestCase):

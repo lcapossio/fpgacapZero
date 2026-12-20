@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { parseIntFlexible, rpc } from "../api";
+import { boardConnectionParams, parseIntFlexible, rpc } from "../api";
 import type { ConnectionParams, RpcResponse } from "../api";
 
 function range(n: number): number[] {
@@ -61,7 +61,7 @@ export function EioPanel({ conn }: { conn: ConnectionParams }) {
       try {
         const r = await rpc(
           "eio_discover",
-          { ...(conn as unknown as Record<string, unknown>) },
+          boardConnectionParams(conn),
           8000,
         );
         if (cancelled) return;
@@ -81,7 +81,7 @@ export function EioPanel({ conn }: { conn: ConnectionParams }) {
     setError("");
     try {
       const r = await rpc("eio_connect", {
-        ...(conn as unknown as Record<string, unknown>),
+        ...boardConnectionParams(conn),
         chain: Number(chain),
         base_addr: parseIntFlexible(base),
       });

@@ -64,6 +64,7 @@ _BITSTREAM_SOURCES = [
     _ROOT / "rtl" / "fcapz_ela.v",
     _ROOT / "rtl" / "fcapz_eio.v",
     _ROOT / "rtl" / "fcapz_core_manager.v",
+    _ROOT / "rtl" / "fcapz_axi_mon.v",
     _ROOT / "rtl" / "fcapz_debug_multi_core.v",
     _ROOT / "rtl" / "fcapz_hub_reset.v",
     _ROOT / "rtl" / "fcapz_debug_multi.v",

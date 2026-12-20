@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DockviewReact } from "dockview-react";
 import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
+import { coreKey } from "./api";
 import type { Core } from "./api";
 import { SessionProvider, useSession } from "./session";
 import { ConnectionPanel } from "./components/ConnectionPanel";
@@ -75,23 +76,25 @@ function AxiTxnDock(_: IDockviewPanelProps) {
 function captureCores(cores: Core[]): Core[] {
   return cores
     .filter((c) => c.type === "ela" || c.type === "axi_mon")
-    .sort((a, b) => a.chain - b.chain);
+    .sort((a, b) => a.chain - b.chain || (a.instance ?? -1) - (b.instance ?? -1));
 }
 
 function viewerTitle(core: Core): string {
-  return core.type === "axi_mon" ? "Viewer: AXI Mon" : "Viewer: ELA";
+  const label = core.type === "axi_mon" ? "Viewer: AXI Mon" : "Viewer: ELA";
+  return core.instance == null ? label : `${label} (slot ${core.instance})`;
+}
+
+function viewerCore(id: string, cores: Core[]): Core | undefined {
+  const capture = captureCores(cores);
+  return id === "viewer" ? capture[0] : capture.find((c) => id === `viewer-${coreKey(c)}`);
 }
 
 function ViewerDock(props: IDockviewPanelProps) {
   const s = useSession();
   // Every capture core gets its own viewer tab pinned to its waveforms: the
-  // default "viewer" panel shows the first core, "viewer-<chain>" the others
-  // (the id — not params — carries the mapping, so it survives tab restore).
-  // Mount Surfer right away so its WASM loads up front; the waveform drops in
-  // when that core's first capture arrives.
-  const m = /^viewer-(\d+)$/.exec(props.api.id);
-  const chain = m ? Number(m[1]) : (captureCores(s.cores)[0]?.chain ?? s.conn?.chain);
-  const cap = chain != null ? s.captures[chain] : undefined;
+  // default viewer shows the first core. Other IDs name the chain and slot.
+  const core = viewerCore(props.api.id, s.cores) ?? (props.api.id === "viewer" ? s.conn : null);
+  const cap = core ? s.captures[coreKey(core)] : undefined;
   // Run bar docks above the viewer (pinned) or collapses to a top rail; the
   // Trigger drawer slides out over the waveform from the right edge (hover/pin).
   return (
@@ -108,7 +111,7 @@ function ViewerDock(props: IDockviewPanelProps) {
 
 /** Keeps the dock's viewer tabs matched to the discovered capture cores:
  *  retitles the default viewer after the first core and adds/removes a
- *  "viewer-<chain>" tab per additional core (stacked with the default one).
+ *  viewer tab per additional core (stacked with the default one).
  *  Activating a viewer tab also re-binds the session to that tab's core, so
  *  clicking "Viewer: AXI Mon" makes the ELA/Run tabs drive the monitor. */
 function ViewerTabsSync({ api }: { api: DockviewApi }) {
@@ -123,13 +126,13 @@ function ViewerTabsSync({ api }: { api: DockviewApi }) {
       const cc = captureCores(cores);
       const base = api.getPanel("viewer");
       base?.api.setTitle(cc.length ? viewerTitle(cc[0]) : "Viewer");
-      const wanted = new Set(cc.slice(1).map((c) => `viewer-${c.chain}`));
+      const wanted = new Set(cc.slice(1).map((c) => `viewer-${coreKey(c)}`));
       for (const p of [...api.panels]) {
-        if (/^viewer-\d+$/.test(p.id) && !wanted.has(p.id)) p.api.close();
+        if (/^viewer-\d+(?:-\d+)?$/.test(p.id) && !wanted.has(p.id)) p.api.close();
       }
       let added = false;
       for (const c of cc.slice(1)) {
-        const id = `viewer-${c.chain}`;
+        const id = `viewer-${coreKey(c)}`;
         const existing = api.getPanel(id);
         if (existing) existing.api.setTitle(viewerTitle(c));
         else {
@@ -154,18 +157,13 @@ function ViewerTabsSync({ api }: { api: DockviewApi }) {
       if (!id) return;
       const { cores, conn } = stateRef.current;
       if (!conn) return;
-      let chain: number | undefined;
-      if (id === "viewer") chain = captureCores(cores)[0]?.chain;
-      else {
-        const m = /^viewer-(\d+)$/.exec(id);
-        if (m) chain = Number(m[1]);
-      }
-      if (chain == null || chain === conn.chain) return;
+      const core = viewerCore(id, cores);
+      if (!core || coreKey(core) === coreKey(conn)) return;
       const sw = chainSwitch.current;
       if (!sw) return;
       switching.current = true;
       // Errors surface in the Connection panel via the switch itself.
-      sw(chain)
+      sw(core)
         .catch(() => {})
         .finally(() => {
           switching.current = false;
@@ -400,7 +398,7 @@ function TabsMenu({ api }: { api: DockviewApi }) {
             );
           })}
           {extraViewers.map((c) => {
-            const id = `viewer-${c.chain}`;
+            const id = `viewer-${coreKey(c)}`;
             const isOpen = openIds.includes(id);
             return (
               <button

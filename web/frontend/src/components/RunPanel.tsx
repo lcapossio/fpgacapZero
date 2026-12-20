@@ -1,3 +1,4 @@
+import { coreKey } from "../api";
 import { useEffect, useRef, useState } from "react";
 import { RpcCancelled, downloadText, parseProbesText, rpc } from "../api";
 import type { Identity } from "../api";
@@ -70,7 +71,7 @@ export function RunPanel({
   onActiveChange?: (active: boolean) => void;
 }) {
   const { ela, captures, pushCapture, conn, switching } = useSession();
-  const capture = conn ? captures[conn.chain] : undefined;
+  const capture = conn ? captures[coreKey(conn)] : undefined;
   const [autoRearm, setAutoRearm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);

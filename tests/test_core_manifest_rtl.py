@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""The core.json RTL source lists can build the manager shells and AXI wrappers."""
+"""The core.json RTL lists can build the manager shells, tiny and AXI wrappers."""
 
 from __future__ import annotations
 
@@ -30,7 +30,21 @@ STUBS = {
 
 class CoreManifestTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
-    def test_verilog_tops_elaborate_from_manifest_sources(self):
+    def test_manager_shells_elaborate_from_manifest_sources(self):
+        self._elaborate_from_manifest(
+            [(f"fcapz_debug_multi_{vendor}", stub) for vendor, stub in STUBS.items()]
+        )
+
+    @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
+    def test_tiny_wrappers_elaborate_from_manifest_sources(self):
+        tops = [(f"fcapz_ela_tiny_{vendor}", stub) for vendor, stub in STUBS.items()]
+        self._elaborate_from_manifest(tops + [("fcapz_ela_tiny_uart", None)])
+
+    @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
+    def test_axi_wrappers_elaborate_from_manifest_sources(self):
+        self._elaborate_from_manifest([("fcapz_ela_axi", None), ("fcapz_eio_axil", None)])
+
+    def _elaborate_from_manifest(self, tops: list[tuple[str, Path | None]]) -> None:
         manifest = json.loads((ROOT / "core.json").read_text(encoding="utf-8"))
         sources = [ROOT / f for f in manifest["files"]]
         missing = [str(s) for s in sources if not s.exists()]
@@ -45,9 +59,7 @@ class CoreManifestTests(unittest.TestCase):
                 shutil.copyfile(ROOT / rel, dest)
             include_dirs = sorted({str((staged / rel).parent) for rel in manifest["files"]})
             verilog = [str(staged / rel) for rel in manifest["files"] if rel.endswith(".v")]
-            tops = {f"fcapz_debug_multi_{vendor}": stub for vendor, stub in STUBS.items()}
-            tops.update(fcapz_ela_axi=None, fcapz_eio_axil=None)
-            for top, stub in tops.items():
+            for top, stub in tops:
                 with self.subTest(top=top):
                     self.assertIn(f"rtl/{top}.v", manifest["files"])
                     result = subprocess.run(

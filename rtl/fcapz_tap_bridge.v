@@ -13,7 +13,8 @@
 // This module owns the protocol only.  It has no idea how the bytes arrive,
 // so any physical layer can carry it: see fcapz_uart_tap.v for a UART PHY.
 // An SPI, USB-FIFO or FTDI-style PHY drops in the same way -- implement the
-// byte interface below and instantiate this.
+// byte interface below and instantiate this. fcapz_spi_reg_iface.v provides
+// a separate SPI protocol for direct access to a decoded register bus.
 //
 // Why this exists
 // ---------------

@@ -3,6 +3,13 @@
 
 `timescale 1ns/1ps
 
+// Same header fcapz_ela includes, so this wrapper's BUILD_ID default
+// is the probe layout ID.
+`include "fcapz_build_id.vh"
+`ifndef FCAPZ_BUILD_ID
+  `define FCAPZ_BUILD_ID 32'h0000_0000
+`endif
+
 // ELA wrapper driven over a UART instead of JTAG (vendor-agnostic).
 //
 // Structurally identical to the vendor wrappers (fcapz_ela_xilinx7,
@@ -56,7 +63,9 @@ module fcapz_ela_uart #(
     parameter REL_COMPARE = 0,
     parameter DUAL_COMPARE = 1,
     parameter USER1_DATA_EN = 1,
-    parameter RLE_W = 0  // 0=no run-length capture, 1..16=run-count width
+    parameter RLE_W = 0, // 0=no run-length capture, 1..16=run-count width
+    // ADDR_BUILD_ID, from the included fcapz_build_id.vh.
+    parameter BUILD_ID = `FCAPZ_BUILD_ID
 ) (
     input  wire                          sample_clk,
     input  wire                          sample_rst,
@@ -104,7 +113,9 @@ module fcapz_ela_uart #(
     wire [NUM_CHAINS-1:0] tap_tdo;
 
     // Register bus
-    wire        jtag_clk, jtag_rst;
+    // Do not clock the core from the interface's reg_clk output: without -flatten,
+    // yosys then chains two clock buffers on TCK and reads fail (issue 108).
+    wire        jtag_rst;
     wire        jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -156,7 +167,7 @@ module fcapz_ela_uart #(
         .tck(tap_tck), .tdi(tap_tdi), .tdo(tap_tdo[0]), .tdo_next(),
         .capture(tap_capture), .shift_en(tap_shift),
         .update(tap_update), .sel(tap_sel[0]),
-        .reg_clk(jtag_clk), .reg_rst(jtag_rst),
+        .reg_clk(), .reg_rst(jtag_rst),
         .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
         .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
         .reg_rdata(jtag_rdata)
@@ -172,7 +183,7 @@ module fcapz_ela_uart #(
         .PROBE_MUX_W(PROBE_MUX_W), .STARTUP_ARM(STARTUP_ARM),
         .DEFAULT_TRIG_EXT(DEFAULT_TRIG_EXT), .REL_COMPARE(REL_COMPARE),
         .DUAL_COMPARE(DUAL_COMPARE), .USER1_DATA_EN(USER1_DATA_EN),
-        .RLE_W(RLE_W)
+        .RLE_W(RLE_W), .BUILD_ID(BUILD_ID)
     ) u_ela (
         .sample_clk(sample_clk), .sample_rst(sample_rst),
         .probe_in(probe_in),
@@ -180,7 +191,7 @@ module fcapz_ela_uart #(
         .trigger_out(trigger_out),
         .armed_out(armed_out),
         .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
-        .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+        .jtag_clk(tap_tck), .jtag_rst(jtag_rst),
         .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
         .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
         .jtag_rdata(jtag_rdata),

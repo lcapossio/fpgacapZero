@@ -4,6 +4,7 @@
 """Shared host-side register constants."""
 
 ADDR_MGR_ACTIVE = 0xF008
+AXI_MON_MAGIC = 0x414D  # "AM" in the slot descriptor and AXI_MON_ID
 
 # Core-manager reset and ownership registers (MGR_CAPS bits 3, 5).
 ADDR_MGR_EPOCH = 0xF020        # RO: hub reset edges (odd while held)

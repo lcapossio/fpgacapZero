@@ -20,13 +20,26 @@ export interface LinkInfo {
   baudrate?: number;
 }
 
-export interface ConnectionParams {
+export interface CoreAddress {
+  chain: number;
+  instance?: number | null;
+}
+
+export function coreKey({ chain, instance }: CoreAddress): string {
+  return instance == null ? String(chain) : `${chain}-${instance}`;
+}
+
+export interface ConnectionParams extends CoreAddress {
   backend: string;
   host: string;
   port: number;
   tap: string;
   ir_table: string;
-  chain: number;
+}
+
+/** Board coordinates shared by controls that choose their own chain and slot. */
+export function boardConnectionParams({ backend, host, port, tap, ir_table }: ConnectionParams) {
+  return { backend, host, port, tap, ir_table };
 }
 
 export interface Identity {
@@ -56,11 +69,10 @@ export interface Identity {
 }
 
 /** One fcapz debug core present on the connected target (from list_cores). */
-export interface Core {
+export interface Core extends CoreAddress {
   type: string; // "ela" | "eio" | ...
   name: string;
   core_id: number;
-  chain: number;
   base_addr: number;
   version_major: number;
   version_minor: number;

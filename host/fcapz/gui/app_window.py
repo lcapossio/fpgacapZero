@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..analyzer import Analyzer, CaptureConfig, CaptureResult, ELA_CORE_ID
+from ..analyzer import CAPTURE_CORE_IDS, Analyzer, CaptureConfig, CaptureResult
 from ..capture_profile import capture_profile_from_config, normalize_capture_profile
 from ..eio import EIO_CORE_ID, EioController, default_eio_chains, discover_eio
 from ..ejtagaxi import AXIError, EjtagAxiController
@@ -725,14 +725,15 @@ class MainWindow(QMainWindow):
             ela_slots = [
                 int(s.get("instance", 0))
                 for s in topology.get("slots", [])
-                if isinstance(s, Mapping) and (int(s.get("core_id", 0)) & 0xFFFF) == ELA_CORE_ID
+                if isinstance(s, Mapping)
+                and (int(s.get("core_id", 0)) & 0xFFFF) in CAPTURE_CORE_IDS
             ]
             eio_slots = [
                 int(s.get("instance", 0))
                 for s in topology.get("slots", [])
                 if isinstance(s, Mapping) and (int(s.get("core_id", 0)) & 0xFFFF) == EIO_CORE_ID
             ]
-        self._capture.set_managed_ela_slots(ela_slots, current=0)
+        self._capture.set_managed_ela_slots(ela_slots, current=analyzer.instance or 0)
         self._eio_panel.set_managed_eio_slots(eio_slots)
         self._dock_capture.setWindowTitle("ELA")
         self._dock_eio.setWindowTitle("EIO")
@@ -1572,7 +1573,7 @@ class MainWindow(QMainWindow):
                     int(s.get("instance", 0))
                     for s in (self._jtag_topology or {}).get("slots", [])
                     if isinstance(s, Mapping)
-                    and (int(s.get("core_id", 0)) & 0xFFFF) == ELA_CORE_ID
+                    and (int(s.get("core_id", 0)) & 0xFFFF) in CAPTURE_CORE_IDS
                 ],
                 current=int(instance),
             )

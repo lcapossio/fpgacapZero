@@ -10,6 +10,11 @@
 > **Pre-reads**: [01_overview](01_overview.md),
 > [03_first_capture](03_first_capture.md),
 > [04_rtl_integration](04_rtl_integration.md).
+>
+> This chapter covers `fcapz_ela`.  The cut-down `fcapz_ela_tiny` keeps one
+> comparator (value match, any change, or either), the pre/post-trigger
+> windows and startup arm, and none of the other options below; see
+> [the tiny ELA](04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny).
 
 ## The capture flow in one diagram
 
@@ -38,11 +43,21 @@ history. Segmented capture mode has separate per-segment bookkeeping and
 does not use this rolling pre-arm path. That single-segment history is
 not reset by `arm()`, so samples taken before the latest arm can legally
 appear in the pre-trigger window — but only while they form one
-unbroken run with the samples after it.  Arms that break that run start
-the pre-trigger window afresh: one that switches channel or probe slice,
-one with storage qualification on and `INPUT_PIPE>=1` (the registered
-qualifier restarts, so the next sample is not stored), and one that
-restarts a capture which had already triggered.
+unbroken run with the samples after it.  The history counts every sample
+stored since the last reset or completed capture, up to the whole buffer,
+so the first arm after either finds it whatever pre-trigger length the
+previous arm used.  While a capture waits for its trigger, the count grows
+only up to that capture's pre-trigger length: arming again with a longer
+one waits for the difference, unless the history was already that long
+before the first of the two arms.
+After a reset it starts once the probe pipeline (`INPUT_PIPE`) has
+refilled, so it never holds the pipeline's reset value.
+Arms that break that run start the pre-trigger window afresh: one that
+switches channel or probe slice, one with a decimation ratio set or that
+ends a decimated capture still running (the idle history is stored at
+every sample clock, and the decimator restarts on the arm), one with
+storage qualification on or that turns it off, and one that restarts a
+capture which had already triggered.
 
 Sample writes stop while a completed capture is being read out, which
 puts a hole in that history. The core therefore drops its pre-trigger
@@ -91,6 +106,11 @@ The trigger sample sits at index `pretrigger` in the captured array
 (0-indexed).  So if you `--pretrigger 8 --posttrigger 16`, you get
 25 samples total, and `samples[8]` is the one that caused the
 trigger decision to fire.
+
+The diagram uses a shorter window with pre-trigger length 4 and
+post-trigger length 3, on the first arm after FPGA configuration.
+
+![On the first arm of this single-segment example, the ELA returns four pre-trigger samples, the trigger at index 4, and three post-trigger samples. Two returned samples predate the arm. After a completed capture, the next arm needs four fresh pre-trigger samples.](assets/diagrams/ela-capture-timing.svg)
 
 ## Simple trigger: value match, edge detect, both
 
@@ -265,11 +285,11 @@ See [chapter 10](10_cli_reference.md) for the full JSON schema.
 
 ## Storage qualification (`STOR_QUAL=1`)
 
-The single-segment rolling pre-trigger buffer respects storage
-qualification and decimation even before `arm()`. If `STOR_QUAL=1`,
-the pre-arm history contains only samples that satisfy the current
-qualification registers; update those registers before relying on the
-rolling window.
+The single-segment rolling pre-trigger buffer keeps storing while idle.
+Only an arm with storage qualification and
+decimation both off keeps that history: an arm with either on, or one
+that turns either off, drops it and fills the pre-trigger window afresh,
+so the window never mixes samples stored under two settings.
 
 Sometimes you don't care about every sample — you only want to
 record the ones where some condition is true.  Storage qualification
@@ -599,9 +619,14 @@ vendor-specific:
 
 | Layer | What it holds |
 |---|---|
-| `fcapz_debug_multi_core` | The manager plus the ELA/EIO slots, on the 49-bit register bus and the burst bus. No JTAG at all. |
+| `fcapz_debug_multi_core` | The manager and its ELA and EIO slots on the 49-bit register bus and burst bus. |
 | `fcapz_debug_multi` | TAP-level signals in (`tck`, `tdi`, `capture`, `shift`, `update`, `sel`, `tlr`, `tdo` out): hub resets (`fcapz_hub_reset`), `jtag_pipe_iface`, then the core. |
 | `fcapz_debug_multi_<vendor>` | One `jtag_tap_<vendor>` on `CTRL_CHAIN` feeding `fcapz_debug_multi`. |
+
+For the AXI monitor slot, Verilog provides `fcapz_debug_multi_axi_core`,
+`fcapz_debug_multi_axi`, and `fcapz_debug_multi_axi_<vendor>` in the same
+source files. The VHDL entities use the names in the table and expose defaulted
+AXI ports. See the [AXI monitor integration](19_axi_monitor.md#share-a-chain-with-ela-and-eio).
 
 Packaged vendor shells (all share the parameter and port list shown above,
 plus the extra ports noted):
@@ -727,7 +752,7 @@ Manager registers:
 | `0xF00C` | MGR_STRIDE | RO | `0` for active-slot mode. |
 | `0xF010` | MGR_CAPS | RO | Bit 0 set when active-slot selection is supported; bit 1 set when descriptor registers are present; bit 2 set when the burst start is raised on every `BURST_PTR` write; bit 3 epochs and `MGR_OWNER`; bit 4 burst header; bit 5 `MGR_CTRL` and per-slot resets; bit 6 Test-Logic-Reset resets the burst protocol; bit 7 `MGR_SELECT_COUNT` (see the register map). |
 | `0xF014` | MGR_DESC_INDEX | RW | Slot index for descriptor and `MGR_SLOT_EPOCH` reads, and for `MGR_CTRL` bit 1. |
-| `0xF018` | MGR_DESC_CORE | RO | Selected slot core ID, `"LA"` for ELA slots and `"IO"` for EIO slots. |
+| `0xF018` | MGR_DESC_CORE | RO | Selected slot core ID (`"LA"` for ELA, `"IO"` for EIO, or `"AM"` for AXI monitor). |
 | `0xF01C` | MGR_DESC_CAPS | RO | Bit 0 set when the slot supports burst readback. |
 | `0xF020` | MGR_EPOCH | RO | Both edges of the hub reset (odd while held); never reset. |
 | `0xF024` | MGR_OWNER | RW | Advisory owner token of the host session. |
@@ -818,9 +843,10 @@ follows.  The hub-reset checks (slot and hub epochs, `CAPTURE_GEN`, the burst
 header) apply to every analyzer.
 
 Set `NUM_EIOS>0` when the same USER chain should host EIO slots as well.
-Slot order is ELA `0..NUM_ELAS-1`, then EIO `0..NUM_EIOS-1`. Each selected
-slot exposes its native register map at `0x0000`, so ELA host code still
-talks to ELA registers and EIO host code still talks to EIO registers.
+ELA slots come first, followed by the EIO slots. With `AXI_MON_EN=1`,
+the [AXI monitor](19_axi_monitor.md#share-a-chain-with-ela-and-eio) occupies
+slot `NUM_ELAS + NUM_EIOS`. Each slot exposes its native register map at
+`0x0000` when selected.
 
 ```verilog
 fcapz_debug_multi_xilinx7 #(

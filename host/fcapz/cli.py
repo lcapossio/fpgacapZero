@@ -195,6 +195,8 @@ def _build_config(args: argparse.Namespace) -> CaptureConfig:
             )
         ),
         probes=probes,
+        probe_layout_id=probe_file.layout_id if probe_file is not None else None,
+        allow_probe_layout_mismatch=getattr(args, "allow_probe_layout_mismatch", False),
         channel=args.channel,
         decimation=getattr(args, "decimation", 0),
         ext_trigger_mode={"disabled": 0, "or": 1, "and": 2}.get(
@@ -409,8 +411,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="Core-manager ELA slot on the selected chain "
-        "(default: the first ELA slot behind a core manager)",
+        help="Core-manager capture slot on the selected chain "
+        "(defaults to the first ELA, or the first AXI monitor if there are no ELAs)",
     )
     p.add_argument(
         "--program",
@@ -485,7 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
              "OpenOCD sends shutdown, or Ctrl-C)",
     )
     sub.add_parser("probe", help="Read core identity registers")
-    sub.add_parser("ela-list", help="Read core manager and probe all ELA slots")
+    sub.add_parser("ela-list", help="Read the manager and probe all ELA and AXI monitor slots")
     discover = sub.add_parser(
         "discover",
         help="List every fcapz core on the JTAG session, chain by chain",
@@ -650,6 +652,11 @@ def build_parser() -> argparse.ArgumentParser:
                 "Load probe definitions, and the sample width and clock if given, "
                 "from a .prob sidecar"
             ),
+        )
+        parser.add_argument(
+            "--allow-probe-layout-mismatch",
+            action="store_true",
+            help="Allow capture with a stamped probe map that does not match the FPGA",
         )
         parser.add_argument(
             "--trigger-sequence",
@@ -1836,7 +1843,7 @@ def main(argv: list[str] | None = None) -> int:
     analyzer = Analyzer(transport, chain=args.chain, instance=args.ela_instance)
 
     try:
-        # Without --ela-instance, connect() binds the first ELA slot behind a
+        # Without --ela-instance, connect() binds the first capture slot behind a
         # manager: the active slot is whatever the last tool left, e.g. an EIO
         # after eio-write.
         analyzer.connect()
@@ -1858,15 +1865,18 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "axi-mon":
             from .axi_monitor import AxiMonitor
+            from .discovery import find_axi_monitor
 
-            mon = AxiMonitor(analyzer)
-            if not mon.present:
+            chains = (analyzer.bscan_chain,) if args.ela_instance is None else ()
+            found = find_axi_monitor(analyzer, chains=chains)
+            if found is None:
                 print(json.dumps({"present": False}, indent=2))
                 return 0
-            geo = mon.geometry()
-            pf = mon.probe_map(geo)
+            monitor, geo = found
+            pf = AxiMonitor(monitor).probe_map(geo)
             out = {
                 "present": True,
+                "instance": monitor.instance,
                 "proto": geo.proto,
                 "addr_w": geo.addr_w,
                 "data_w": geo.data_w,

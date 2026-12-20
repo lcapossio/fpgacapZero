@@ -27,13 +27,18 @@ real board.
 > **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
 > the quick tour.
 
+![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
+
 ## What's in the box
 
 Five RTL cores with JTAG access. The ELA also supports a serial TAP bridge,
 and both ELA and EIO have memory-mapped AXI wrappers.
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
-  with flexible triggers, and export to **VCD / CSV / JSON**.
+  with flexible triggers, and export to **VCD / CSV / JSON**. For small parts,
+  the cut-down **[tiny ELA](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)**
+  keeps one comparator and the same register map (1–32-bit probes, 4–8192
+  samples).
 - **AXI monitor** — a passive tap on an AXI4-Lite bus that captures, triggers
   on, and decodes its transactions, error responses included.
 - **EIO — Embedded I/O** — read and drive fabric signals live at runtime.
@@ -257,6 +262,7 @@ Build and hardware test commands are in the [Arty A7 README](examples/arty_a7/RE
 | Efinix (Trion / Titanium) | ✅ Hardware-validated on Forgix (Trion T8F49) through the serial TAP bridge. ⏳ The JTAG User TAP wrapper is synthesized, placed and routed in Efinity 2025.1 (Trion T20F256, Titanium Ti60F225); its hardware validation is pending |
 | AXI-attached ELA / EIO | ✅ Hardware-validated on Arty A7-100T, including standalone DMA and interrupt-driven capture with MicroBlaze and VexRiscv |
 | ELA / EIO / EJTAG-AXI / EJTAG-UART | ✅ Validated on Arty A7 and Kria KV260 (details in the manual) |
+| Tiny ELA (`fcapz_ela_tiny`) | ✅ Hardware-validated on Arty A7 (`fcapz_ela_tiny_xilinx7`) and Forgix (`fcapz_ela_tiny_uart`); the other tiny vendor wrappers are lint- and simulation-checked only |
 
 The full, always-current matrix is in [Overview](https://github.com/lcapossio/fpgacapZero/blob/main/docs/01_overview.md) and
 [RTL integration](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md).
@@ -274,6 +280,10 @@ python examples/kv260/build.py
 pip install -e ".[dev,hdl]"
 pytest tests/ -v
 ```
+
+The [BRS-100-GW1NR9 build guide](https://github.com/lcapossio/fpgacapZero/blob/main/examples/brs_100_gw1nr9/README.md#open-source-tools)
+shows how to build the default and core-manager bitstreams with Yosys,
+nextpnr and Apicula using `build.py --toolchain oss`.
 
 RTL simulation (Icarus / Verilator / cocotb / GHDL), the VHDL parity gates, the
 CI jobs, and the hardware-in-the-loop tests are all documented in

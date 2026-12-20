@@ -35,6 +35,11 @@ class CoreParity:
 
 # Scalar parameters shared by the core-manager wrapper layers and shells
 _DEBUG_MULTI_PARAMETERS = (
+    "AXI_MON_EN",
+    "AXI_ADDR_W",
+    "AXI_DATA_W",
+    "AXI_MON_DECODE_EN",
+    "AXI_MON_USER1_DATA_EN",
     "NUM_ELAS", "EIO_EN", "SAMPLE_W", "DEPTH", "TRIG_STAGES", "STOR_QUAL",
     "INPUT_PIPE", "NUM_CHANNELS", "DECIM_EN", "EXT_TRIG_EN", "TIMESTAMP_W",
     "NUM_SEGMENTS", "PROBE_MUX_W", "STARTUP_ARM", "DEFAULT_TRIG_EXT",
@@ -114,8 +119,37 @@ CORES = (
             "ADDR_STARTUP_ARM",
             "ADDR_TRIG_HOLDOFF",
             "ADDR_COMPARE_CAPS",
+            "ADDR_BUILD_ID",
             "ADDR_RLE_CTRL",
             "ADDR_RLE_W",
+            "ADDR_DATA_BASE",
+        ),
+    ),
+    CoreParity(
+        name="fcapz_ela_tiny",
+        verilog=RTL / "fcapz_ela_tiny.v",
+        vhdl=RTL_VHDL / "fcapz_ela_tiny.vhd",
+        parameters=("SAMPLE_W", "DEPTH", "STARTUP_ARM"),
+        constants=(
+            "ADDR_VERSION",
+            "ADDR_CTRL",
+            "ADDR_STATUS",
+            "ADDR_SAMPLE_W",
+            "ADDR_DEPTH",
+            "ADDR_PRETRIG",
+            "ADDR_POSTTRIG",
+            "ADDR_CAPTURE_LEN",
+            "ADDR_TRIG_MODE",
+            "ADDR_TRIG_VALUE",
+            "ADDR_TRIG_MASK",
+            "ADDR_BURST_PTR",
+            "ADDR_FEATURES",
+            "ADDR_NUM_CHAN",
+            "ADDR_NUM_SEGMENTS",
+            "ADDR_SEG_STATUS",
+            "ADDR_SEG_START",
+            "ADDR_STARTUP_ARM",
+            "ADDR_COMPARE_CAPS",
             "ADDR_DATA_BASE",
         ),
     ),
@@ -140,6 +174,7 @@ CORES = (
             "USER1_DATA_EN",
             "WIDE_TRIG",
             "DECODE_EN",
+            "READBACK_RAM",
         ),
         constants=(
             "ADDR_AXI_MON_ID",
@@ -229,7 +264,7 @@ def parse_verilog_parameters(text: str) -> dict[str, int]:
 
 def parse_vhdl_generics(text: str) -> dict[str, int]:
     body = strip_comments(text)
-    generic_block = re.search(r"\bgeneric\s*\((.*?)\)\s*;", body, flags=re.I | re.S)
+    generic_block = re.search(r"\bgeneric\s*\((.*?)\)\s*;\s*port\s*\(", body, flags=re.I | re.S)
     if generic_block is None:
         return {}
     body = generic_block.group(1)

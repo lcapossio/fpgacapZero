@@ -506,7 +506,7 @@ def register_pipe_identity(transport: "Transport", chain: int) -> int | None:
     the command field of the EJTAG-AXI and EJTAG-UART bridges, so this is safe
     on a chain nobody has identified.  Higher addresses are not: a read of
     ``0xF000`` is a burst-data command on the bridge, and a write of
-    ``0xF008`` is its reset.  Read anything else only after this returns a
+    ``0xF008`` is its reset.  Read anything else on an unidentified chain only after this returns a
     value.  Raises the transport's error for a chain it cannot select, such as
     a missing ``sld_virtual_jtag`` instance.
     """
@@ -538,7 +538,7 @@ class SlotSelection:
 
 
 class Transport(ABC):
-    """Abstract base class for all fpgacapZero JTAG transports.
+    """Abstract base class for fpgacapZero register transports.
 
     Implementations must override the five abstract methods below.
     Two optional extension points (``select_chain`` and ``raw_dr_scan``)
@@ -860,12 +860,16 @@ class Transport(ABC):
         writes = self.__dict__.setdefault("_fcapz_manager_select_writes", {})
         writes[int(chain)] = (writes.get(int(chain), 0) + 1) & 0xFFFF
 
+    def manager_chain_known(self, chain: int) -> bool:
+        """Whether this transport has identified a manager on the chain."""
+        return int(chain) in self.__dict__.get("_fcapz_manager_chains", ())
+
     def manager_chain_caps(self, chain: int) -> int | None:
         """``MGR_CAPS`` of the identified core manager on *chain*, read once
         per identification; ``None`` when *chain* holds no identified manager.
         Call with *chain* selected and no slot selection in force."""
         chain = int(chain)
-        if chain not in self.__dict__.get("_fcapz_manager_chains", ()):
+        if not self.manager_chain_known(chain):
             return None
         caps = self.__dict__.setdefault("_fcapz_manager_caps", {})
         if chain not in caps:
@@ -2112,6 +2116,8 @@ class TapBridgeTransport(Transport):
     format, identity probe and register semantics are shared.  See
     :class:`SerialTapTransport` for a UART channel.  An SPI, USB-FIFO or TCP
     channel subclasses this the same way and pairs with the matching RTL PHY.
+    The direct SPI frames in ``rtl/fcapz_spi_reg_iface.v`` use a separate
+    protocol and require their own ``Transport`` implementation.
 
     Use it for any board whose fabric has no usable JTAG -- nothing here is
     board- or vendor-specific.

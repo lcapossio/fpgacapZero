@@ -136,7 +136,8 @@ Counts travel on the timestamp lane, so no new burst format exists.
   `RLE_CTRL[1]` is set, with every timestamp-window rule (base, the
   `0x10000` alias on older cores, paging). The host restores the bit after
   the read; arm and soft reset clear it.
-- The host reads counts through the same code as timestamps.
+- The host reads counts through the same packing as timestamps. The Python
+  UART backend uses the auxiliary register window for run counts.
 - Wrappers: every standalone ELA wrapper takes `RLE_W`. Those with a burst
   reader size its lane for the counts: Xilinx 7-series and UltraScale (a shim
   over the 7-series wrapper), Intel, ECP5, PolarFire, Efinix (burst on its

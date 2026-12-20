@@ -23,7 +23,8 @@ entity fcapz_ela_gowin is
         REL_COMPARE    : natural := 0;
         DUAL_COMPARE   : natural := 1;
         USER1_DATA_EN  : natural := 1;
-        RLE_W          : natural := 0   -- 0 = no run-length capture, 1..16 = run-count width
+        RLE_W          : natural := 0;  -- 0 = no run-length capture, 1..16 = run-count width
+        BUILD_ID : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
         clk           : in  std_logic;
@@ -55,7 +56,9 @@ architecture rtl of fcapz_ela_gowin is
     signal tap_update    : std_logic_vector(1 downto 0);
     signal tap_sel       : std_logic_vector(1 downto 0);
 
-    signal jtag_clk, jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers, and reads fail (issue 108).
+    signal jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
     signal jtag_addr : std_logic_vector(15 downto 0);
     signal jtag_wdata, jtag_rdata : std_logic_vector(31 downto 0);
     signal jtag_rst_ctrl : std_logic;
@@ -104,7 +107,7 @@ begin
             shift_out_en => tap_shift_out(CHAIN_IDX),
             update => tap_update(CHAIN_IDX),
             sel => tap_sel(CHAIN_IDX),
-            reg_clk => jtag_clk,
+            reg_clk => open,
             reg_rst => jtag_rst,
             reg_wr_en => jtag_wr_en,
             reg_rd_en => jtag_rd_en,
@@ -134,6 +137,7 @@ begin
 
         u_ela : entity work.fcapz_ela
             generic map (
+                BUILD_ID => BUILD_ID,
                 SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
                 TRIG_STAGES => TRIG_STAGES, STOR_QUAL => STOR_QUAL,
                 INPUT_PIPE => INPUT_PIPE, NUM_CHANNELS => NUM_CHANNELS,
@@ -144,7 +148,7 @@ begin
                 sample_clk => sample_clk, sample_rst => sample_rst,
                 probe_in => probe_in, trigger_in => '0',
                 trigger_out => trigger_out_unused, armed_out => armed_out_unused,
-                jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+                jtag_clk => clk, jtag_rst => jtag_rst,
                 jtag_wr_en => ela_wr_en, jtag_rd_en => ela_rd_en,
                 jtag_addr => ela_addr, jtag_wdata => ela_wdata,
                 jtag_rdata => ela_rdata,
@@ -161,7 +165,7 @@ begin
             generic map (IN_W => EIO_IN_W, OUT_W => EIO_OUT_W)
             port map (
                 probe_in => eio_probe_in, probe_out => eio_probe_out,
-                jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+                jtag_clk => clk, jtag_rst => jtag_rst,
                 jtag_wr_en => eio_wr_en_i,
                 jtag_addr => eio_addr_i, jtag_wdata => eio_wdata_i,
                 jtag_rdata => eio_rdata_i
@@ -173,6 +177,7 @@ begin
     begin
         u_ela : entity work.fcapz_ela
             generic map (
+                BUILD_ID => BUILD_ID,
                 SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
                 TRIG_STAGES => TRIG_STAGES, STOR_QUAL => STOR_QUAL,
                 INPUT_PIPE => INPUT_PIPE, NUM_CHANNELS => NUM_CHANNELS,
@@ -183,7 +188,7 @@ begin
                 sample_clk => sample_clk, sample_rst => sample_rst,
                 probe_in => probe_in, trigger_in => '0',
                 trigger_out => trigger_out_unused, armed_out => armed_out_unused,
-                jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+                jtag_clk => clk, jtag_rst => jtag_rst,
                 jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
                 jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,
                 jtag_rdata => jtag_rdata,

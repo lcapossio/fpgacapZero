@@ -2,12 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Craig Haywood - BrisbaneSilicon - <support@brisbanesilicon.com.au>
 
-"""Launch a GoWIN batch build of the BRS-100-GW1NR9 reference design.
-
-This is the only supported entry point for building the bitstream — it does
-not invoke any shell primitive (no ``rm``) and relies on Vivado's own
-``-force`` flag to recreate the project directory.  All build artefacts land
-under ``brs_100_gw1nr9/out``.
+"""Build the BRS-100-GW1NR9 reference design with Gowin EDA or the open-source tools.
 
 Usage
 -----
@@ -226,9 +221,36 @@ def main() -> int:
         "--variant", choices=sorted(VARIANTS), default="default",
         help="default: ELA + EIO wrapper; manager: core-manager hub",
     )
+    parser.add_argument(
+        "--toolchain", choices=("gowin", "oss"), default="gowin",
+        help="build with Gowin EDA (default) or Yosys, nextpnr and Apicula",
+    )
+    oss_db = parser.add_mutually_exclusive_group()
+    oss_db.add_argument(
+        "--nextpnr-source", type=Path,
+        help="matching nextpnr source tree used to generate the OSS JTAG chip database",
+    )
+    oss_db.add_argument(
+        "--chipdb", type=Path,
+        help="use an existing nextpnr GW1N-9C chip database with native GW_JTAG support",
+    )
     args = parser.parse_args()
 
     project_name, bitname = VARIANTS[args.variant]
+    if args.toolchain == "oss":
+        if args.gowin:
+            parser.error("--gowin requires --toolchain gowin")
+
+        from build_oss import build
+
+        try:
+            return build(args.variant, bitname, args.nextpnr_source, args.chipdb)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f"[build.py] error: {exc}", file=sys.stderr)
+            return 1
+    if args.nextpnr_source or args.chipdb:
+        parser.error("--nextpnr-source and --chipdb require --toolchain oss")
+
     project_dir = PROJECT_PARENT / project_name
     bitfile = project_dir / bitname
 

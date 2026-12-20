@@ -483,11 +483,15 @@ does not mean a new protocol:
 | Protocol + TAP | `fcapz_tap_bridge.v` | `TapBridgeTransport` |
 | UART PHY | `fcapz_uart_tap.v` | `SerialTapTransport` |
 | ELA wrapper | `fcapz_ela_uart.v` | — |
+| Tiny ELA wrapper | `fcapz_ela_tiny_uart.v` | — |
 
-To add an SPI, USB-FIFO or TCP link, write the PHY on each side — an RTL module
-that produces the byte interface, and a `TapBridgeTransport` subclass
-implementing `_open`, `_close`, `_write_bytes` and `_read_bytes`.  The wire
+To carry the virtual TAP protocol over SPI, USB-FIFO or TCP, write the PHY
+on each side. The RTL module produces the byte interface. The
+`TapBridgeTransport` subclass implements `_open`, `_close`, `_write_bytes`
+and `_read_bytes`. The wire
 format, identity probe and register semantics come for free.
+For direct access to a decoded register bus over SPI, see
+[Direct SPI register access](#direct-spi-register-access).
 
 ```python
 from fcapz.transport import SerialTapTransport
@@ -502,7 +506,9 @@ Chain numbers are the RTL front-end's `sel[]` index (1-based), so unlike the
 JTAG transports there is **no IR table** — the chain travels in the command
 itself.  RPC sessions on this transport report `ir_table: null` rather than a
 preset name, for the same reason.  `fcapz_ela_uart` maps chain 1 to the control registers and chain 2 to
-the burst readout.
+the burst readout.  `fcapz_ela_tiny_uart` has chain 1 only (see
+[the tiny ELA](04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)), so its
+samples come back through the register window.
 
 `connect()` first asks the bridge for its identity (magic `FCZU`, protocol
 version, chain count, `MAX_DR_BITS`, and a PHY-defined byte), so a wrong port
@@ -593,9 +599,10 @@ a time instead; the result is identical either way.
 
 The burst width defaults to the bridge's `MAX_DR_BITS`, since `fcapz_ela_uart`
 ties the two together (`MAX_DR_BITS(BURST_W)`); pass `burst_dr_bits` if a
-wrapper sizes them apart.  Per-word reads through the register window are used
-only when the burst is unavailable from the start: the bridge advertises fewer
-chains than `burst_data_chain`, or `burst=False` was passed to the constructor.
+wrapper sizes them apart. For samples and timestamps, the host uses the
+register window when a burst is unavailable before readout. For example,
+the bridge may advertise fewer chains than `burst_data_chain`, or the
+transport may have been constructed with `burst=False`.
 A burst that runs and fails (a rejected wide scan, a short reply) raises, the
 same as on the JTAG transports, and is never read around through the window.
 The window is not a safe second try: a core built with `USER1_DATA_EN=0`
@@ -605,8 +612,8 @@ answers, so a core-manager slot behind the bridge is read through the register
 window; build such a slot with `USER1_DATA_EN=1` (on one built without it,
 the host raises `DataWindowError`).
 
-Unlike the hard-TAP burst, this one takes a core of **any width** up to the
-burst DR.  `jtag_burst_read` packs `BURST_W // SAMPLE_W` whole samples per
+The UART burst supports any sample width up to the burst DR width.
+`jtag_burst_read` packs `BURST_W // SAMPLE_W` whole samples per
 scan, sample *i* at bit `i * SAMPLE_W`, so the host unpacks at a stride of
 `SAMPLE_W` itself — a 24-bit core on a 64-bit DR has two samples per scan, at
 bits 0 and 24, not 0 and 32.  `SAMPLE_W` is read from the selected core before
@@ -617,6 +624,9 @@ low word first, the same layout `read_sample_block()` returns and
 `read_timestamp_block()`, one whole value per timestamp at any width up to the
 DR; `timestamp_burst_max_width` tells `Analyzer` how wide that is, so a
 48-bit timestamp is burst rather than read word by word through the window.
+The Python UART backend reads RLE run counts through the auxiliary register
+window using `RLE_CTRL[1]`. Keep `USER1_DATA_EN=1` for UART run-count
+readout.
 `burst_start_sync` is honoured too: behind an older multi-slot core manager
 the burst writes `BURST_PTR`, runs one discarded burst scan, and writes it
 again before the prime.  Those are separate bridge commands rather than one
@@ -624,7 +634,9 @@ JTAG sequence; the link has a single host, so nothing can come between them.
 
 > **Bandwidth.** A capture readback is bounded by the sample buffer, not the
 > link: a 15 kB buffer at 1 Mbaud drains in well under a second with burst
-> readback, and in roughly ten times that without it.  Small parts — the usual
+> readback.  Without it (`fcapz_ela_tiny_uart`) every sample costs a
+> register-window read, about 1 ms each: a 1024-sample capture took about
+> 1.07 s on the Forgix board.  Small parts — the usual
 > reason a board has no spare JTAG — are exactly where this matters least.
 
 The two pins need not be a dedicated UART header.  On boards configured by a
@@ -632,6 +644,22 @@ companion MCU they are often the **configuration pins themselves**, which go
 idle once configuration finishes;
 [`examples/forgix/`](../examples/forgix/README.md) is a worked example that
 reuses an Efinix Trion's CCK/CDI pins and needs no extra wiring at all.
+
+### Direct SPI register access
+
+[`fcapz_spi_reg_iface`](../rtl/fcapz_spi_reg_iface.v) uses chip-select-framed
+transactions to reach the decoded register bus directly. This link uses the
+[SPI register frame format](04_rtl_integration.md#using-an-spi-register-bus).
+The built-in CLI and GUI have no backend for these frames. For Python use,
+provide a [custom `Transport`](#adding-a-new-transport) with `connect()`,
+`close()`, `read_reg()`, `write_reg()`, and `read_block()`. Implement
+`read_block()` as consecutive register reads, each in its own CS frame.
+For EIO, use `EioController(transport, chain=1)` on a direct bus, or
+`EioController(transport, instance=slot)` behind a core manager. If an
+address mux places a direct EIO at an offset, pass that offset as `base_addr`.
+Capture readout uses the ELA's DATA register window. Use
+`TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
+TAP commands over SPI.
 
 ### `QuartusStpTransport`
 
@@ -1239,12 +1267,11 @@ real Windows paths.
 
 ## Adding a new transport
 
-To support a new JTAG cable / protocol / vendor, you implement the
-`Transport` ABC.  The contract is in
+To support a new host link, implement the `Transport` ABC. The contract is in
 [`specs/transport_api.md`](specs/transport_api.md) — required
 methods, expected error types, what `select_chain` should do.
 
-Skeleton:
+The following skeleton shows a JTAG implementation.
 
 ```python
 from fcapz.transport import Transport
@@ -1329,10 +1356,10 @@ something new.
 
 ### Common transport pitfalls
 
-1. **Forgetting to drain idle TCKs between read scans.**  The
-   ELA's `jtag_reg_iface` has a CDC pipeline that needs ~20 idle
-   TCKs to settle between back-to-back reads.  See the
-   `READ_IDLE_CYCLES = 20` constant in the existing transports.
+1. **Forgetting idle TCKs between read scans.** The ELA register logic
+   needs clock edges between the scan that requests a read and the scan
+   that captures the reply. See the backend's `READ_IDLE_CYCLES` for
+   the delay used between scans.
 2. **Not handling the 49-bit DR frame properly.**  The frame is
    `{rnw_bit, addr[15:0], data[31:0]}` (49 bits total, LSB first).
    Don't confuse the order; don't drop the rnw bit.

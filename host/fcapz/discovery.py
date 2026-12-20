@@ -3,7 +3,7 @@
 
 """Find the fcapz cores on a JTAG session without knowing their chains.
 
-Every chain is first asked for VERSION at ``0x0000`` and nothing else (see
+An unidentified chain is first asked for VERSION at ``0x0000`` and nothing else (see
 :func:`~fcapz.transport.register_pipe_identity`): that read is a NOP on the
 EJTAG-AXI and EJTAG-UART bridges, whose command field it lands in.  Only a
 chain that answers ``"LA"`` or ``"IO"`` is then read further, for a core
@@ -18,8 +18,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Dict, List, Optional
 
-from .analyzer import CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analyzer, CoreManager
-from .axi_monitor import AXI_MON_MAGIC, AxiMonitor
+from .analyzer import CAPTURE_CORE_IDS, CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analyzer, CoreManager
+from .axi_monitor import AXI_MON_MAGIC, AxiGeometry, AxiMonitor
 from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
 from .eio import EIO_CORE_ID, EioController
@@ -99,7 +99,7 @@ def _manager_entries(transport: Transport, chain: int) -> List[Dict[str, Any]]:
     core_ids = manager.slot_core_ids()
     try:
         for idx, core_id in enumerate(core_ids):
-            if core_id == ELA_CORE_ID:
+            if core_id in CAPTURE_CORE_IDS:
                 analyzer = Analyzer(transport, chain=chain, instance=idx)
                 try:
                     ident = analyzer.probe()
@@ -198,6 +198,9 @@ def discover_cores(
         try:
             for chain in dict.fromkeys(int(c) for c in chains):
                 try:
+                    if transport.manager_chain_known(chain):
+                        found.extend(_manager_entries(transport, chain))
+                        continue
                     version = register_pipe_identity(transport, chain)
                 except _SKIP:
                     continue
@@ -219,3 +222,55 @@ def discover_cores(
             except (NotImplementedError, ValueError):
                 pass
     return found
+
+
+def find_axi_monitor(
+    analyzer: Analyzer, *, chains: Iterable[int]
+) -> tuple[Analyzer, AxiGeometry] | None:
+    """Find a monitor, preferring the current analyzer over other slots or chains.
+
+    Only register-protocol chains are asked for descriptors. Restore each
+    manager's active slot after walking its monitor descriptors.
+    """
+    transport = analyzer.transport
+    chains = tuple(chains)
+    scan_slots = set(chains)
+    with transport.slot_scope(None):
+        try:
+            for chain in dict.fromkeys((analyzer.bscan_chain, *chains)):
+                try:
+                    if not transport.manager_chain_known(chain):
+                        if register_pipe_identity(transport, chain) is None:
+                            continue
+                        other = Analyzer(transport, chain=chain)
+                        if not other._behind_manager():  # noqa: SLF001
+                            return other, AxiMonitor(other).geometry()
+                    manager = CoreManager(transport, chain=chain)
+                    active = int(manager.probe()["active"])
+                    try:
+                        preferred = analyzer.instance if chain == analyzer.bscan_chain else None
+                        if chain == analyzer.bscan_chain:
+                            if preferred is None:
+                                preferred = active
+                            current = Analyzer(transport, chain=chain, instance=preferred)
+                            try:
+                                return current, AxiMonitor(current).geometry()
+                            except _SKIP:
+                                pass
+                        if chain in scan_slots:
+                            for idx, core_id in enumerate(manager.slot_core_ids()):
+                                if core_id == AXI_MON_MAGIC and idx != preferred:
+                                    monitor = Analyzer(transport, chain=chain, instance=idx)
+                                    return monitor, AxiMonitor(monitor).geometry()
+                    finally:
+                        transport.select_chain(chain)
+                        transport.select_manager_instance_cached(chain, ADDR_MGR_ACTIVE, active)
+                except _SKIP:
+                    continue
+        finally:
+            try:
+                transport.select_chain(analyzer.bscan_chain)
+            except NotImplementedError:
+                pass
+            transport.invalidate_manager_instance_cache()
+    return None

@@ -54,37 +54,15 @@ set_option -replicate_resources 1
 set_option -clock_route_order 1
 set_option -route_option 1
 
-set verilog_files [list \
-    $repo_path/rtl/fcapz_version.vh \
-    $repo_path/rtl/reset_sync.v \
-    $repo_path/rtl/dpram.v \
-    $repo_path/rtl/trig_compare.v \
-    $repo_path/rtl/fcapz_regbus_mux.v \
-    $repo_path/rtl/fcapz_ela.v \
-    $repo_path/rtl/fcapz_ela_gowin.v \
-    $repo_path/rtl/jtag_reg_iface_gowin.v \
-    $repo_path/rtl/jtag_pipe_iface.v \
-    $repo_path/rtl/jtag_burst_read.v \
-    $repo_path/rtl/jtag_tap/jtag_tap_gowin.v \
-    $repo_path/rtl/fcapz_async_fifo.v \
-    $repo_path/rtl/fcapz_ejtagaxi.v \
-    $repo_path/rtl/fcapz_eio.v \
-    $repo_path/rtl/fcapz_eio_gowin.v \
-    $repo_path/rtl/dff_sync.v \
-    $repo_path/rtl/dff_reg_sync.v \
-    $repo_path/rtl/fcapz_core_manager.v \
-    $repo_path/rtl/fcapz_debug_multi_core.v \
-    $repo_path/rtl/fcapz_hub_reset.v \
-    $repo_path/rtl/fcapz_debug_multi_gowin.v \
-    \
-    $repo_path/rtl/gowin/gw_jtag.v \
-    \
-    $this_path/${top_module}.v
-]
-
-foreach src $verilog_files {
-    add_file -type verilog $src
+add_file -type verilog "$repo_path/rtl/fcapz_version.vh"
+set manifest [open "${this_path}/sources.txt" r]
+while {[gets $manifest src] >= 0} {
+    if {$src ne ""} {
+        add_file -type verilog [file join $repo_path $src]
+    }
 }
+close $manifest
+add_file -type verilog "${this_path}/${top_module}.v"
 
 add_file "${this_path}/brs_100_gw1nr9_loc.cst"
 add_file "${this_path}/${timing_sdc}"

@@ -237,6 +237,19 @@ safe to retry against the still-armed core.
   prove the capture path works end-to-end.
 - Bump the `timeout=` argument if your trigger is genuinely rare.
 
+### `trigger_delay=N not supported: this core has no trigger_delay`
+
+**Cause**: the core does not keep a trigger delay or holdoff.
+`fcapz_ela_tiny` has neither, and no capability bit says so, so
+`Analyzer.configure` reads a nonzero setting back after writing it and
+raises `ValueError` (`trigger_holdoff=N ...` for the holdoff) rather than
+capture at the undelayed trigger.
+
+**Fix**: set `trigger_delay` / `trigger_holdoff` (`--trigger-delay`,
+`--trigger-holdoff`) to 0, or build the full `fcapz_ela` if you need them.
+Over a core manager, a slot reset that clears the setting before it is read
+back raises `ManagerResetError` instead; configure again.
+
 ### A plain `TimeoutError`, or every command afterwards refused
 
 **Cause**: the transport stopped answering — not the trigger.  `xsdb` can

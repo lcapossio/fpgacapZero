@@ -59,13 +59,14 @@ namespace eval fcapz {}
 # The RTL the wrapper elaborates (relative to rtl/), and the wrapper itself.
 set fcapz::rtl_sources {
     reset_sync.v dpram.v trig_compare.v fcapz_ela.v fcapz_eio.v
-    fcapz_core_manager.v fcapz_debug_multi_core.v fcapz_hub_reset.v
+    fcapz_core_manager.v fcapz_axi_mon.v fcapz_debug_multi_core.v fcapz_hub_reset.v
     fcapz_debug_multi.v fcapz_debug_multi_xilinx7.v fcapz_debug_multi_xilinxus.v
     jtag_reg_iface.v jtag_pipe_iface.v jtag_burst_read.v
     jtag_tap/jtag_tap_xilinx7.v jtag_tap/jtag_tap_xilinxus.v
     dff_sync.v dff_reg_sync.v fcapz_async_fifo.v
 }
 set fcapz::wrap_source [file join [file dirname [file normalize [info script]]] fcapz_insert_wrap.v]
+set fcapz::layout_tool [file join [file dirname $fcapz::wrap_source] gen_fcapz_build_id.py]
 
 proc fcapz::_opts {defaults argv} {
     array set o $defaults
@@ -369,6 +370,18 @@ proc fcapz::_json_signals {order widths lsbs pad} {
 }
 
 # A packed Verilog literal of 32-bit words, word 0 lowest.
+proc fcapz::_probe_json {pack hz {layout_id ""}} {
+    lassign $pack order widths lsbs bits total
+    set fields [list \
+        {  "format": "fpgacapzero.probes.v1"} \
+        {  "core": "ela"} \
+        "  \"probes\": [fcapz::_json_signals $order $widths $lsbs {    }]" \
+        "  \"sample_width\": $total"]
+    if {$hz ne ""} { lappend fields "  \"sample_clock_hz\": [expr {int($hz)}]" }
+    if {$layout_id ne ""} { lappend fields "  \"layout_id\": $layout_id" }
+    return "{\n[join $fields ",\n"]\n}"
+}
+
 proc fcapz::_words {values bits} {
     set hex ""
     foreach v [lreverse $values] {
@@ -611,6 +624,19 @@ proc fcapz::insert {args} {
     } else {
         foreach {e hz} $o(clock_hz) { lset clock_hz [fcapz::_slot $slots $e -clock_hz] $hz }
     }
+    # Stamp each ELA from the same packed map that will wire its probes.
+    set layout_ids [lrepeat $num_elas 0]
+    if {$o(prob) ne ""} {
+        set python [auto_execok python3]
+        if {$::tcl_platform(platform) eq "windows" || $python eq ""} {
+            set python [auto_execok python]
+        }
+        if {$python eq ""} { error "fcapz::insert: Python is required to stamp probe maps" }
+        set layout_ids {}
+        foreach p $packs hz $clock_hz {
+            lappend layout_ids [exec {*}$python $fcapz::layout_tool --probe-file - << [fcapz::_probe_json $p $hz]]
+        }
+    }
     close_design
 
     # -- 2. the debug block, sized to the nets ------------------------------
@@ -628,7 +654,7 @@ proc fcapz::insert {args} {
         -generic NUM_ELAS=$num_elas -generic SAMPLE_W=$sample_w \
         -generic DEPTH=[tcl::mathfunc::max {*}$depths] \
         -generic ELA_SAMPLE_WS=[fcapz::_words $widths 32] \
-        -generic ELA_DEPTHS=[fcapz::_words $depths 32] \
+        -generic ELA_DEPTHS=[fcapz::_words $depths 32] -generic ELA_BUILD_IDS=[fcapz::_words $layout_ids 32] \
         -generic ELA_EXT_TRIG_ENS=[fcapz::_words $ext_trig 32] \
         -generic XTRIG_SRCS=[fcapz::_words $xtrig 8] \
         -generic EIO_EN=$eio_en -generic EIO_IN_W=$eio_in_w \
@@ -800,20 +826,15 @@ proc fcapz::insert {args} {
     set result {}
     set ela_rows {}
     set s 0
-    foreach e $elas p $packs d $depths hz $clock_hz {
+    foreach e $elas p $packs d $depths hz $clock_hz id $layout_ids {
         lassign $e nm clk
         lassign $p order wl ll bits total
         set prob ""
         if {$o(prob) ne ""} {
             set prob [expr {$num_elas == 1 ? $o(prob) : "[file rootname $o(prob)]_ela$s.prob"}]
             set fh [open $prob w]
-            puts $fh "{"
-            puts $fh "  \"format\": \"fpgacapzero.probes.v1\","
-            puts $fh "  \"core\": \"ela\","
-            puts $fh "  \"probes\": [fcapz::_json_signals $order $wl $ll {    }],"
-            if {$hz ne ""} { puts $fh "  \"sample_clock_hz\": [expr {int($hz)}]," }
-            puts $fh "  \"sample_width\": $total"
-            puts $fh "}"
+            fconfigure $fh -encoding utf-8
+            puts $fh [fcapz::_probe_json $p $hz $id]
             close $fh
         }
         set hz_json [expr {$hz eq "" ? "null" : int($hz)}]

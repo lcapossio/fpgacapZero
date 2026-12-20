@@ -1,3 +1,4 @@
+import { coreKey } from "../api";
 import { useMemo, useState } from "react";
 import {
   cell,
@@ -25,7 +26,7 @@ export function AxiTxnPanel() {
   const [kind, setKind] = useState<KindFilter>("all");
   const [onlyAnomalies, setOnlyAnomalies] = useState(false);
 
-  const decode = conn ? captures[conn.chain]?.axi : undefined;
+  const decode = conn ? captures[coreKey(conn)]?.axi : undefined;
   const rows = useMemo(
     () => (decode ? filterTransactions(decode.transactions, { kind, onlyAnomalies }) : []),
     [decode, kind, onlyAnomalies],

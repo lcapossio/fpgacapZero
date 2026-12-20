@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="892" viewBox="0 0 1240 892"
+     role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="title">Arty A7 VexRiscv system</title>
+  <desc id="description">The fpgacapZero host reaches the FPGA TAP over USB and the onboard Digilent JTAG adapter. BSCANE2 USER1 connects to the core manager, which controls ELA0, ELA1, EIO0 and EIO1. EIO0 drives the LEDs and can trigger ELA0. Separate counters feed the ELA probes. USER2 accesses the AXI monitor, USER4 accesses the EJTAG-AXI master, and USER3 is unused. The bridge and VexRiscv share the AXI4 crossbar and test slave. The monitor passively taps that shared bus. The board's 100 MHz clock feeds the AXI fabric and the two MMCMs for the 150 and 130 MHz sample clocks. Blue cards identify fpgacapZero RTL cores.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#142035"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="axi-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0 0L9 5L0 10Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="tap-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="io-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#f5c286"/>
+    </marker>
+    <marker id="signal-arrow" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L7 4L0 8Z" fill="#91afca"/>
+    </marker>
+    <style>
+      .board { fill: #101a2b; stroke: #3b5069; stroke-width: 1.2; }
+      .region { fill: #141f32; stroke: #2e425a; stroke-width: 1.1; }
+      .card { fill: #1b2a3e; stroke: #425974; stroke-width: 1.2; }
+      .core-card { fill: #1b3f6a; stroke: #6aadff; stroke-width: 1.7; }
+      .jtag-card { fill: #222740; stroke: #74699d; stroke-width: 1.2; }
+      .probe { fill: #162337; stroke: #3a506a; stroke-width: 1; }
+      .port { fill: #292d49; stroke: #8f80bc; stroke-width: 1; }
+      .heading { fill: #f3f7ff; font-size: 18px; font-weight: 700; }
+      .node { fill: #f3f7ff; font-size: 16px; font-weight: 600; }
+      .note { fill: #b9c9dc; font-size: 13px; }
+      .small { fill: #b9c9dc; font-size: 12px; }
+      .chain { fill: #ded5ff; font-size: 12px; font-weight: 700; }
+      .jtag { fill: none; stroke: #bdabff; stroke-width: 2; }
+      .slot-bus { fill: none; stroke: #bdabff; stroke-width: 1.6; }
+      .axi { fill: none; stroke: #6ee5d5; stroke-width: 2.4; }
+      .tap { fill: none; stroke: #6ee5d5; stroke-width: 1.7; stroke-dasharray: 5 4; }
+      .probe-wire { fill: none; stroke: #91afca; stroke-width: 1.5; }
+      .io-wire { fill: none; stroke: #f5c286; stroke-width: 1.8; }
+    </style>
+  </defs>
+
+  <rect x=".5" y=".5" width="1239" height="891" rx="20" fill="url(#background)" stroke="#33465d"/>
+  <text x="35" y="50" fill="#f3f7ff" font-size="32" font-weight="700">Arty A7 VexRiscv system</text>
+  <text x="36" y="74" class="note">arty_a7_vex_top</text>
+  <g class="note">
+    <rect x="759" y="41" width="26" height="12" rx="3" class="core-card"/>
+    <text x="794" y="52">fpgacapZero RTL</text>
+    <path d="M927 47H956" class="jtag"/>
+    <text x="965" y="52">JTAG / slot access</text>
+    <path d="M1092 47H1121" class="axi"/>
+    <text x="1130" y="52">AXI4 traffic</text>
+  </g>
+
+  <rect x="30" y="184" width="1180" height="681" rx="16" class="board"/>
+  <text x="50" y="218" class="heading">Arty A7-100T FPGA</text>
+  <rect x="48" y="344" width="556" height="379" rx="12" class="region"/>
+  <rect x="624" y="344" width="568" height="379" rx="12" class="region"/>
+  <text x="64" y="369" class="heading">Managed debug</text>
+  <text x="827" y="369" class="heading">100 MHz AXI4 fabric</text>
+
+  <!-- Each USER instruction selects its own BSCANE2 endpoint on the FPGA TAP. -->
+  <g id="host-jtag">
+    <path d="M428 128H506 M620 161V218 M620 276V302 M326 390V302H1101V390 M729 302V390" class="jtag"/>
+    <g fill="#bdabff">
+      <circle cx="620" cy="302" r="3.5"/>
+      <circle cx="729" cy="302" r="3.5"/>
+    </g>
+    <rect x="193" y="96" width="235" height="65" rx="11" class="card"/>
+    <rect x="506" y="96" width="228" height="65" rx="11" class="jtag-card"/>
+    <rect x="506" y="218" width="228" height="58" rx="11" class="jtag-card"/>
+    <text x="209" y="122" class="node">fpgacapZero host</text>
+    <text x="209" y="144" class="note">hw_server / OpenOCD / FTDI</text>
+    <text x="522" y="122" class="node">USB&#8211;JTAG adapter</text>
+    <text x="522" y="144" class="note">Onboard Digilent FTDI</text>
+    <text x="467" y="117" class="chain" text-anchor="middle">USB</text>
+    <text x="634" y="204" class="chain">TCK / TMS / TDI / TDO</text>
+    <text x="522" y="242" class="node">FPGA JTAG TAP</text>
+    <text x="522" y="262" class="note">USER3 unused</text>
+    <text x="745" y="293" class="chain">BSCANE2 USER chains</text>
+    <g>
+      <rect x="294" y="314" width="64" height="22" rx="11" class="port"/>
+      <rect x="697" y="314" width="64" height="22" rx="11" class="port"/>
+      <rect x="1069" y="314" width="64" height="22" rx="11" class="port"/>
+      <g class="chain" text-anchor="middle">
+        <text x="326" y="329">USER1</text>
+        <text x="729" y="329">USER4</text>
+        <text x="1101" y="329">USER2</text>
+      </g>
+    </g>
+  </g>
+
+  <g id="core-manager">
+    <!-- The manager selects a slot for register access or capture readback. -->
+    <path d="M326 452V479 M115 515V479H532V515 M298 479V515 M412 479V515" class="slot-bus"/>
+    <g fill="#bdabff">
+      <circle cx="298" cy="479" r="2.8"/>
+      <circle cx="326" cy="479" r="2.8"/>
+      <circle cx="412" cy="479" r="2.8"/>
+    </g>
+    <rect x="202" y="390" width="248" height="62" rx="10" class="core-card"/>
+    <text x="218" y="415" class="node">Core manager</text>
+    <text x="218" y="437" class="note">Slot registers and capture readback</text>
+    <text x="343" y="471" class="small">Managed slot access</text>
+
+    <path d="M169 550H246" class="io-wire" marker-end="url(#io-arrow)"/>
+    <text x="207.5" y="539" fill="#f5c286" font-size="12" text-anchor="middle">Ext. trigger</text>
+    <text x="207.5" y="569" class="small" text-anchor="middle">probe_out[4]</text>
+
+    <!-- Probe inputs point into the slots. EIO0 outputs pass through synchronizers. -->
+    <g class="probe-wire">
+      <path d="M115 649V596" marker-end="url(#signal-arrow)"/>
+      <path d="M298 649V596" marker-end="url(#signal-arrow)"/>
+      <path d="M412 649V596" marker-end="url(#signal-arrow)"/>
+      <path d="M532 649V596" marker-end="url(#signal-arrow)"/>
+    </g>
+    <path d="M154 596V624H207V649" class="io-wire" marker-end="url(#io-arrow)"/>
+    <text x="162" y="617" fill="#f5c286" font-size="11">OUT[3:0]</text>
+
+    <g>
+      <rect x="61" y="515" width="108" height="81" rx="10" class="core-card"/>
+      <rect x="246" y="515" width="104" height="81" rx="10" class="core-card"/>
+      <rect x="360" y="515" width="104" height="81" rx="10" class="core-card"/>
+      <rect x="475" y="515" width="115" height="81" rx="10" class="core-card"/>
+      <g class="node">
+        <text x="72" y="540">EIO0</text>
+        <text x="257" y="540">ELA0</text>
+        <text x="371" y="540">ELA1</text>
+        <text x="486" y="540">EIO1</text>
+      </g>
+      <g class="note">
+        <text x="72" y="560">Slot 2</text>
+        <text x="257" y="560">Slot 0</text>
+        <text x="371" y="560">Slot 1</text>
+        <text x="486" y="560">Slot 3</text>
+        <text x="72" y="581">8-bit probes</text>
+        <text x="257" y="581">150 MHz</text>
+        <text x="371" y="581">130 MHz</text>
+        <text x="486" y="581">8-bit probes</text>
+      </g>
+    </g>
+
+    <g text-anchor="middle">
+      <rect x="61" y="649" width="108" height="55" rx="8" class="probe"/>
+      <rect x="177" y="649" width="60" height="55" rx="8" class="probe"/>
+      <rect x="246" y="649" width="104" height="55" rx="8" class="probe"/>
+      <rect x="360" y="649" width="104" height="55" rx="8" class="probe"/>
+      <rect x="475" y="649" width="115" height="55" rx="8" class="probe"/>
+      <g class="note" font-weight="600">
+        <text x="115" y="672">Buttons</text>
+        <text x="207" y="672">LEDs</text>
+        <text x="298" y="672">150 MHz ctr</text>
+        <text x="412" y="672">130 MHz ctr</text>
+        <text x="532" y="672">Buttons</text>
+      </g>
+      <g class="small">
+        <text x="115" y="690">+ slow counter</text>
+        <text x="207" y="690">4 bits</text>
+        <text x="298" y="690">8-bit count</text>
+        <text x="412" y="690">XOR 0xA5</text>
+        <text x="532" y="690">+ 130 MHz ctr[3:0]</text>
+      </g>
+    </g>
+  </g>
+
+  <g id="axi-system">
+    <!-- AXI arrowheads follow requests. The dashed tap carries observed signals. -->
+    <g class="axi">
+      <path d="M729 454V479H913V521" marker-end="url(#axi-arrow)"/>
+      <path d="M819 568H841" marker-end="url(#axi-arrow)"/>
+      <path d="M986 568H1028" marker-end="url(#axi-arrow)"/>
+    </g>
+    <path d="M1007 568V422H1028" class="tap" marker-end="url(#tap-arrow)"/>
+    <circle cx="1007" cy="568" r="3.7" fill="#a9f4e7" stroke="#141f32" stroke-width="1"/>
+    <text x="997" y="480" class="small" text-anchor="end">Passive tap</text>
+    <text x="1007" y="590" fill="#b5f5ea" font-size="11" font-weight="700" text-anchor="middle">M_BUS</text>
+
+    <rect x="645" y="390" width="168" height="64" rx="10" class="core-card"/>
+    <rect x="1028" y="390" width="146" height="64" rx="10" class="core-card"/>
+    <rect x="643" y="504" width="176" height="152" rx="10" class="card"/>
+    <rect x="841" y="521" width="145" height="101" rx="10" class="card"/>
+    <rect x="1028" y="521" width="146" height="101" rx="10" class="card"/>
+    <g class="node">
+      <text x="659" y="416">EJTAG-AXI bridge</text>
+      <text x="1042" y="416">AXI monitor</text>
+      <text x="659" y="533">VexRiscv CPU</text>
+      <text x="855" y="554">AXI4 crossbar</text>
+      <text x="1042" y="554">AXI4 test slave</text>
+    </g>
+    <g class="note">
+      <text x="659" y="437">Host AXI master</text>
+      <text x="1042" y="437">Capture readback</text>
+      <text x="659" y="556">RV32I / Wishbone</text>
+      <text x="855" y="580">2&#215;1 &#183; 32-bit data</text>
+      <text x="1042" y="580">32 &#215; 32-bit words</text>
+    </g>
+    <path d="M659 571H803" stroke="#425974"/>
+    <g class="note">
+      <text x="659" y="592">Single-beat AXI4 master</text>
+      <text x="659" y="614">64 KB firmware BRAM</text>
+      <text x="659" y="636">32-bit cycle counter</text>
+    </g>
+  </g>
+
+  <g id="clock-reset">
+    <path d="M48 742H1192" stroke="#33465d"/>
+    <text x="64" y="768" class="heading">Clock and reset</text>
+    <g class="probe-wire">
+      <path d="M272 815H323" marker-end="url(#signal-arrow)"/>
+      <path d="M568 815H619" marker-end="url(#signal-arrow)"/>
+    </g>
+    <rect x="61" y="786" width="211" height="57" rx="10" class="probe"/>
+    <rect x="323" y="786" width="245" height="57" rx="10" class="probe"/>
+    <rect x="619" y="786" width="555" height="57" rx="10" class="probe"/>
+    <path d="M804 797V832 M989 797V832" stroke="#3a506a"/>
+    <g class="node">
+      <text x="76" y="810">Board inputs</text>
+      <text x="339" y="810">Clock / reset generation</text>
+      <text x="635" y="810">100 MHz</text>
+      <text x="820" y="810">150 MHz</text>
+      <text x="1005" y="810">130 MHz</text>
+    </g>
+    <g class="small">
+      <text x="76" y="831">100 MHz clk, btn[0] reset</text>
+      <text x="339" y="831">BUFG, two MMCMs, reset synchronizers</text>
+      <text x="635" y="831">AXI fabric</text>
+      <text x="820" y="831">ELA0, LED / EIO0 output sync</text>
+      <text x="1005" y="831">ELA1 sample clock</text>
+    </g>
+  </g>
+</svg>

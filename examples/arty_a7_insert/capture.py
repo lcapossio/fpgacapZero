@@ -7,6 +7,7 @@
 Instance numbers and bit positions come from the ``insert_demo.insert.json``
 manifest and the ``.prob`` files fcapz_insert_vivado.tcl wrote.  Checks:
 
+* the two ELAs report their own layout IDs and reject the other map;
 * the 100 MHz ELA: ``count`` steps by one, ``lfsr`` follows its polynomial,
   ``u_gen/triple`` is three times the previous count;
 * the 62.5 MHz ELA: ``slow_count`` steps by one, ``slow_lfsr`` follows its
@@ -29,7 +30,7 @@ import sys
 import time
 from pathlib import Path
 
-from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
+from fcapz.analyzer import Analyzer, CaptureConfig, ProbeLayoutMismatch, TriggerConfig
 from fcapz.eio import EioController
 from fcapz.probes import load_probe_file
 from fcapz.transport import XilinxHwServerTransport
@@ -61,6 +62,7 @@ class Demo:
 
     def run(self) -> None:
         try:
+            self.verify_probe_layouts()
             self.eio_loopback(0xA)
             self.fast_ela_data(0xA)
             self.eio_loopback(0x5)
@@ -69,6 +71,28 @@ class Demo:
             self.trigger_in()
         finally:
             self.eio().write_outputs(0)
+
+    def verify_probe_layouts(self) -> None:
+        fast_id = self.probes[self.fast].layout_id
+        slow_id = self.probes[self.slow].layout_id
+        if fast_id is None or slow_id is None:
+            print("  Unstamped .prob maps; layout verification skipped")
+            return
+        trigger = TriggerConfig(mode="value_match", value=0, mask=0)
+        for name, other, expected in (
+            (self.fast, self.slow, fast_id),
+            (self.slow, self.fast, slow_id),
+        ):
+            analyzer = self.ela(name)
+            actual = analyzer.check_probe_layout(expected)
+            self.check(actual == expected, f"{name} layout = 0x{actual:08X}")
+            config = self.config(other, trigger)
+            try:
+                analyzer.configure(config)
+            except ProbeLayoutMismatch:
+                self.check(True, f"{name} rejects the other ELA's map")
+            else:
+                self.check(False, f"{name} accepted the other ELA's map")
 
     # ---- helpers ---------------------------------------------------------
     def check(self, ok: bool, what: str) -> None:
@@ -97,7 +121,7 @@ class Demo:
             pretrigger=pre, posttrigger=post, trigger=trigger,
             sample_width=prob.sample_width, depth=self.elas[name]["depth"],
             sample_clock_hz=prob.sample_clock_hz, probes=prob.probes,
-            ext_trigger_mode=ext,
+            ext_trigger_mode=ext, probe_layout_id=prob.layout_id,
         )
 
     def value_trigger(self, name: str, signal: str, value: int) -> TriggerConfig:

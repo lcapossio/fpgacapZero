@@ -170,12 +170,20 @@ jobs:
         run: python sim/run_verilator_lint.py --self-test
       - name: Run yosys pre-synthesis check (LibreLane's pre_synth_chk)
         run: python sim/run_yosys_check.py --self-test
+      # Finds registers the target has no flip-flop for, which the check
+      # above cannot see: it stops before technology mapping.
+      - name: Run yosys synthesis for ECP5, Gowin, Nexus and Cyclone V
+        run: python sim/run_yosys_synth.py --self-test
+      - name: Check the clock trees without flattening (issue 108)
+        run: python sim/run_yosys_clock_tree.py --self-test
       # The suite's Icarus is newer than apt's (used by the sim jobs) and
       # rejects a signal used before its declaration.
       - name: Elaborate the RTL with the suite's Icarus
         run: |
           iverilog -V 2>&1 | sed -n 1p
           python sim/run_sim.py --lint-only
+      - name: Run the SPI register integration regression
+        run: python sim/run_sim.py --skip-lint fcapz_spi_reg_iface
 
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:

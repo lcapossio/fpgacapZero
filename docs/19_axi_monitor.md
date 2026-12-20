@@ -66,10 +66,59 @@ TAP ports and chain selection noted here. Each has a VHDL twin under
 | `fcapz_axi_mon_efinix` | Efinity JTAG User TAP (Interface Designer) | Whichever User TAP block the `jtag1_*` ports are wired to | `jtag1_*` ports to an Interface Designer JTAG User TAP block. The other User TAP block stays free for another fcapz core. |
 | `fcapz_axi_mon_gowin` | `GW_JTAG` | `CTRL_CHAIN`: 1 = ER1, 2 = ER2 | **Register-only**: no `BURST_W`, and the host reads each 152-bit sample as five register reads, so keep `DEPTH` modest. A `clk` input that oversamples the TAP (at least ~10x TCK), a `jtag_activity` output and the JTAG pad ports. Only fcapz core on the device. |
 
-ECP5, PolarFire and Gowin allow one TAP primitive per device, and the
-manager hubs (`fcapz_debug_multi_*`) have no AXI monitor slot yet. On those
-three vendors the monitor therefore cannot share the device with an ELA, EIO
-or hub wrapper.
+### Share a chain with ELA and EIO
+
+Set `AXI_MON_EN=1` on `fcapz_debug_multi_axi_<vendor>` in Verilog or
+`fcapz_debug_multi_<vendor>` in VHDL to add one passive AXI4-Lite monitor.
+Each Verilog source file provides both hub modules. The original module
+keeps its ELA/EIO port list, including support for positional connections.
+Hierarchical constraints on internals of the original Verilog hub must
+account for the new `u_hub` level.
+The hub appends the monitor at slot
+`NUM_ELAS + NUM_EIOS`. This lets ECP5, PolarFire, and Gowin share their one
+TAP primitive between ELA, EIO, and AXI capture. Set `NUM_ELAS=0` and
+`NUM_EIOS=0` for a monitor-only hub, and tie its unused ELA inputs low.
+
+```verilog
+fcapz_debug_multi_axi_xilinx7 #(
+    .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(8),
+    .AXI_MON_EN(1), .AXI_MON_DECODE_EN(1)
+) u_debug (
+    .ela_sample_clk(probe_clk), .ela_sample_rst(probe_rst),
+    .ela_probe_in(probe_bus), .ela_trigger_in(1'b0),
+    .eio_probe_in(eio_in), .eio_probe_out(eio_out),
+    .axi_aclk(aclk), .axi_aresetn(aresetn),
+    .axi_awaddr(s_awaddr), .axi_awprot(s_awprot), .axi_awvalid(s_awvalid), .axi_awready(s_awready),
+    .axi_wdata(s_wdata), .axi_wstrb(s_wstrb), .axi_wvalid(s_wvalid), .axi_wready(s_wready),
+    .axi_bresp(s_bresp), .axi_bvalid(s_bvalid), .axi_bready(s_bready),
+    .axi_araddr(s_araddr), .axi_arprot(s_arprot), .axi_arvalid(s_arvalid), .axi_arready(s_arready),
+    .axi_rdata(s_rdata), .axi_rresp(s_rresp), .axi_rvalid(s_rvalid), .axi_rready(s_rready),
+    .axi_trigger_in(1'b0)
+);
+```
+
+`AXI_ADDR_W` and `AXI_DATA_W` default to 32. Set
+`AXI_MON_DEPTH`, `AXI_MON_TIMESTAMP_W`, `AXI_MON_NUM_SEGMENTS`, or
+`AXI_MON_TRIG_STAGES` to override the corresponding hub default. The
+monitor uses the hub's `EXT_TRIG_EN` setting for its optional external
+trigger ports. For a manual source list, include `rtl/fcapz_axi_mon.v`,
+or analyze `rtl/vhdl/core/fcapz_axi_mon.vhd` after `fcapz_pkg.vhd` and
+`fcapz_ela.vhd` and before `fcapz_debug_multi_core.vhd`.
+On Gowin, `SYNC_SAMPLE_RST=1` synchronizes the release of the monitor's
+reset to `axi_aclk`.
+
+The monitor advertises `AM` in `MGR_DESC_CORE` and exposes its usual
+`VERSION`, `AXI_MON_ID`, and `AXI_GEOM` registers in its slot. Readback
+uses burst mode when the monitor's sample width, depth, timestamp width,
+and segment count all match the shared burst engine. Other configurations
+use the paged register window, including the 160-bit monitor on the 8-bit
+hub above and all Gowin hubs. Set `AXI_MON_USER1_DATA_EN=0` only when the
+monitor slot supports burst readback.
+
+With one ELA and one EIO, the monitor is slot 2. Use
+`fcapz --chain 1 --ela-instance 2` for commands that arm or read its
+capture, or select the monitor in the web Cores panel. `fcapz axi-mon`
+can find it on the selected chain and reports its slot in `instance`.
 
 ## What gets captured
 
@@ -188,6 +237,8 @@ events (each one combinational, one sample wide) are:
 | 6 | `r_err` | `RVALID & RRESP[1]` |
 | 7 | `any_err` | <code>b_err &#124; r_err</code> |
 
+![AWVALID stays high during address backpressure. The monitor reports aw_hs and w_hs on address and data handshakes. A valid SLVERR response asserts b_err and any_err. The b_hs event also requires BREADY, which is held high in this example.](assets/diagrams/axi-monitor-write-timing.svg)
+
 With `DECODE_EN=1` the capture width grows to **160 bits** (events + the 152-bit
 channel block shifted up by 8), `CAP_FLAGS` bit0 reads back `1`, and the host's
 probe map includes the events word automatically. Trigger on an error response:
@@ -273,9 +324,6 @@ uses the lossless VCD/CSV paths (JSON download is disabled to avoid rounding).
   above bit 32 are refused with a clear message rather than silently matching the
   low word. Runtime address-range/ID match filters and a protocol checker are the
   next phases.
-- **One core per device on ECP5, PolarFire and Gowin.** Their wrappers take the
-  device's only TAP primitive, and the manager hubs have no AXI monitor slot
-  yet, so the monitor cannot sit beside an ELA or EIO there.
 - **Bundled probe-map files** ship for `ADDR_W=DATA_W=32` only. Other
   geometries need no file at run time (`probe_map()` builds the map from the
   monitor's geometry); to use a CLI `--probe-file` or a saved `.prob`, export

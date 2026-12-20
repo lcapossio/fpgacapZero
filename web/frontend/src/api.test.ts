@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RpcCancelled,
   RpcError,
+  boardConnectionParams,
   parseIntFlexible,
   parseProbesText,
   rpc,
@@ -184,4 +185,10 @@ describe("rpc", () => {
     expect(await pending).toBeInstanceOf(RpcCancelled);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
+
+it("keeps the selected capture chain and slot out of EIO board parameters", () => {
+  const board = { backend: "openocd", host: "127.0.0.1", port: 6666,
+    tap: "xc7a100t.tap", ir_table: "xilinx7" };
+  expect(boardConnectionParams({ ...board, chain: 1, instance: 2 })).toEqual(board);
 });

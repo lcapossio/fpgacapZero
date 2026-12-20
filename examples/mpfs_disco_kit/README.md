@@ -17,6 +17,8 @@ resets the sample domain.
 Built with Libero SoC 2025.2: about 1,700 4LUTs + 1,400 DFFs (under 2 %) and one
 LSRAM, with timing met at 50 MHz.
 
+![FlashPro5 reaches the PolarFire SoC Discovery Kit through UJTAG USER1 (IR 0x20). USER1 carries ELA control, ELA burst readback and EIO registers at 0x8000. USER2 is unused in this build. The EIO reads two switches and drives LED1 through LED6.](architecture.svg)
+
 ## Quick start
 
 1. **Build and program** (Libero SoC, ~3 min build plus ~1.5 min programming):
@@ -126,6 +128,8 @@ covered in simulation (`tb/fcapz_ela_polarfire_tb.sv`) but not built for this
 board.
 
 ## Core-manager variant
+
+![PolarFire SoC Discovery Kit core-manager variant. UJTAG USER1 feeds two ELA slots and two EIO slots. EIO0 drives six LEDs, and EIO1 uses an output loopback.](architecture-manager.svg)
 
 `mpfs_disco_kit_manager_top.v` puts four slots behind one
 `fcapz_debug_multi_polarfire` hub on USER1:

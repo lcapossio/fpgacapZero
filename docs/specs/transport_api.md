@@ -1,8 +1,10 @@
 # Transport API
 
 ## Purpose
-Abstracts access to the JTAG register map across different backends (AMD/Xilinx
-`hw_server`, OpenOCD, Quartus USB-Blaster, other vendors).
+Abstracts access to the [core register ABI](register_map.md) across backends,
+including JTAG (`hw_server`, OpenOCD, Quartus USB-Blaster, direct FTDI) and
+the UART TAP bridge. Register operations take byte addresses and transfer
+32-bit words. Chain selection and raw scans are transport operations.
 
 ## Interface (Python)
 ```python

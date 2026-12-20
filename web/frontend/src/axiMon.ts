@@ -4,13 +4,10 @@
 // from the probe map the server returned — nothing here hardcodes the layout.
 
 import { toHexParam } from "./api";
-import type { ProbeSpec } from "./api";
+import type { CoreAddress, ProbeSpec } from "./api";
 
 /** Detection result of `axi_mon_probe` when a monitor is present. */
-export interface AxiMonInfo {
-  /** BSCAN chain the monitor lives on — may differ from the session's;
-   *  clients switch to it transparently before using the monitor. */
-  chain: number;
+export interface AxiMonInfo extends CoreAddress {
   proto: string;
   addr_w: number;
   data_w: number;

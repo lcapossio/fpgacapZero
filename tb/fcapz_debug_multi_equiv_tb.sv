@@ -113,12 +113,12 @@ module fcapz_debug_multi_equiv_tb #(
         force g_dut.u_ref.u_tap_ctrl.u_bscan.SHIFT = shift;
         force g_dut.u_ref.u_tap_ctrl.u_bscan.UPDATE = update;
         force g_dut.u_ref.u_tap_ctrl.u_bscan.SEL = sel;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.TCK = tck;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.TDI = tdi;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.CAPTURE = capture;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.SHIFT = shift;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.UPDATE = update;
-        force g_dut.u_new.u_tap_ctrl.u_bscan.SEL = sel;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.TCK = tck;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.TDI = tdi;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.CAPTURE = capture;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.SHIFT = shift;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.UPDATE = update;
+        force g_dut.u_new.u_hub.u_tap_ctrl.u_bscan.SEL = sel;
     end
     assign tdo_mon = g_dut.u_ref.tap_tdo;
 
@@ -128,13 +128,13 @@ module fcapz_debug_multi_equiv_tb #(
     reg compare_en = 1'b1;
     always @(negedge tck) if (compare_en) begin
         compared = compared + 1;
-        if (g_dut.u_ref.tap_tdo !== g_dut.u_new.tap_tdo ||
+        if (g_dut.u_ref.tap_tdo !== g_dut.u_new.u_hub.tap_tdo ||
             g_dut.trig_ref !== g_dut.trig_new ||
             g_dut.armed_ref !== g_dut.armed_new ||
             g_dut.eio_ref !== g_dut.eio_new) begin
             if (mismatches < 10)
                 $display("MISMATCH @%0t: tdo %b/%b trig %b/%b armed %b/%b eio %h/%h",
-                         $time, g_dut.u_ref.tap_tdo, g_dut.u_new.tap_tdo,
+                         $time, g_dut.u_ref.tap_tdo, g_dut.u_new.u_hub.tap_tdo,
                          g_dut.trig_ref, g_dut.trig_new,
                          g_dut.armed_ref, g_dut.armed_new,
                          g_dut.eio_ref, g_dut.eio_new);
@@ -179,7 +179,7 @@ module fcapz_debug_multi_equiv_tb #(
             shift = 1'b1;
             for (b = 0; b < 256; b = b + 1) begin
                 tdi = 1'b0;
-                header[b] = g_dut.u_new.tap_tdo;
+                header[b] = g_dut.u_new.u_hub.tap_tdo;
                 tick_tck();
             end
             shift = 1'b0;

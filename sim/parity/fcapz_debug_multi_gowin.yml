@@ -4,7 +4,7 @@
   "description": "Verilog/VHDL interface parity for the GW_JTAG, register-only core-manager shell; its parts have their own proofs or cocotb coverage",
   "golden": {
     "language": "verilog",
-    "top": "fcapz_debug_multi_gowin",
+    "top": "fcapz_debug_multi_axi_gowin",
     "sources": [
       "../../rtl/reset_sync.v",
       "../../rtl/dpram.v",
@@ -12,6 +12,7 @@
       "../../rtl/fcapz_ela.v",
       "../../rtl/fcapz_eio.v",
       "../../rtl/fcapz_core_manager.v",
+      "../../rtl/fcapz_axi_mon.v",
       "../../rtl/fcapz_debug_multi_core.v",
       "../../rtl/fcapz_hub_reset.v",
       "../../rtl/dff_sync.v",
@@ -34,6 +35,7 @@
       "../../rtl/vhdl/core/fcapz_ela.vhd",
       "../../rtl/vhdl/core/fcapz_eio.vhd",
       "../../rtl/vhdl/core/fcapz_core_manager.vhd",
+      "../../rtl/vhdl/core/fcapz_axi_mon.vhd",
       "../../rtl/vhdl/core/fcapz_debug_multi_core.vhd",
       "../../rtl/vhdl/core/fcapz_hub_reset.vhd",
       "../../rtl/vhdl/core/dff_sync.vhd",

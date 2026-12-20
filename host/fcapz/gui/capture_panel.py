@@ -314,6 +314,8 @@ class CapturePanel(QGroupBox):
 
         self._probes = QLineEdit()
         self._probes.setPlaceholderText("name:width:lsb,... (optional)")
+        self._probe_layout_id: int | None = None
+        self._probes.textChanged.connect(self._clear_probe_layout_id)
         self._btn_load_probes = QPushButton("Load .prob")
         self._btn_load_probes.clicked.connect(self._on_load_probe_file)
         row_probes = QHBoxLayout()
@@ -442,6 +444,9 @@ class CapturePanel(QGroupBox):
         self._apply_hw_feature_availability()
         self._refresh_pre_post_validity()
 
+    def _clear_probe_layout_id(self) -> None:
+        self._probe_layout_id = None
+
     def _on_load_probe_file(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self,
@@ -457,6 +462,7 @@ class CapturePanel(QGroupBox):
             QMessageBox.warning(self, "Load .prob", str(exc))
             return
         self._probes.setText(probes_to_arg(probe_file.probes))
+        self._probe_layout_id = probe_file.layout_id
         if probe_file.sample_clock_hz is not None:
             self._clock_hz.setValue(int(probe_file.sample_clock_hz))
 
@@ -1311,6 +1317,7 @@ class CapturePanel(QGroupBox):
             depth=self._hw_depth,
             sample_clock_hz=int(self._clock_hz.value()),
             probes=probes,
+            probe_layout_id=self._probe_layout_id,
             channel=int(self._channel.value()),
             decimation=int(self._decim.value()),
             ext_trigger_mode=ext_mode,

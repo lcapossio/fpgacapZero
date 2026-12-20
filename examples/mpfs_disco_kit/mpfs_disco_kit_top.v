@@ -7,8 +7,8 @@
 // (MPFS-DISCO-KIT, MPFS095T-1FCSG325E).  Fabric only; the MSS is not used.
 //
 //   ELA  : 8-bit samples, 1024 deep, probe = free-running counter on the
-//          50 MHz reference clock.  USER1 (IR 0x20) control, USER2 (IR 0x21)
-//          burst readout.
+//          50 MHz reference clock. USER1 (IR 0x20) carries control and burst
+//          readback with the default SINGLE_CHAIN_BURST=1. USER2 is unused.
 //   EIO  : shares USER1 at register offset 0x8000 (one UJTAG per device).
 //          probe_in  = {SWITCH2, SWITCH1} pressed (active-high)
 //          probe_out = LED1..LED6

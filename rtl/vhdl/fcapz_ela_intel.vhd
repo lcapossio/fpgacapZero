@@ -22,7 +22,8 @@ entity fcapz_ela_intel is
         REL_COMPARE  : natural := 0;
         DUAL_COMPARE : natural := 1;
         USER1_DATA_EN : natural := 1;
-        RLE_W         : natural := 0   -- 0 = no run-length capture, 1..16 = run-count width
+        RLE_W         : natural := 0;  -- 0 = no run-length capture, 1..16 = run-count width
+        BUILD_ID : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
         sample_clk : in  std_logic;
@@ -39,9 +40,11 @@ architecture rtl of fcapz_ela_intel is
 
     signal tap1_tck, tap1_tdi, tap1_tdo : std_logic;
     signal tap1_capture, tap1_shift, tap1_update, tap1_sel : std_logic;
-    signal tap2_tck, tap2_tdi, tap2_tdo : std_logic;
+    signal tap2_tdi, tap2_tdo : std_logic;
     signal tap2_capture, tap2_shift, tap2_update, tap2_sel : std_logic;
-    signal jtag_clk, jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers on TCK, and reads fail (issue 108).
+    signal jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
     signal jtag_addr : std_logic_vector(15 downto 0);
     signal jtag_wdata, jtag_rdata : std_logic_vector(31 downto 0);
     signal burst_rd_addr : std_logic_vector(PTR_W - 1 downto 0);
@@ -61,10 +64,12 @@ begin
             update => tap1_update, sel => tap1_sel
         );
 
+    -- Every sld_virtual_jtag outputs the same TCK. Use the control chain's copy, so
+    -- the burst engine and the ELA's read port share one clock buffer.
     u_tap_data : entity work.jtag_tap_intel
         generic map (CHAIN => DATA_CHAIN)
         port map (
-            tck => tap2_tck, tdi => tap2_tdi, tdo => tap2_tdo,
+            tck => open, tdi => tap2_tdi, tdo => tap2_tdo,
             capture => tap2_capture, shift => tap2_shift,
             update => tap2_update, sel => tap2_sel
         );
@@ -73,7 +78,7 @@ begin
         port map (clk => tap1_tck, arst => sample_rst, srst => jtag_rst_ctrl);
 
     u_rst_sync_data : entity work.reset_sync
-        port map (clk => tap2_tck, arst => sample_rst, srst => jtag_rst_data);
+        port map (clk => tap1_tck, arst => sample_rst, srst => jtag_rst_data);
 
     u_reg : entity work.jtag_reg_iface
         port map (
@@ -81,7 +86,7 @@ begin
             tck => tap1_tck, tdi => tap1_tdi, tdo => tap1_tdo,
             capture => tap1_capture, shift_en => tap1_shift,
             update => tap1_update, sel => tap1_sel,
-            reg_clk => jtag_clk, reg_rst => jtag_rst,
+            reg_clk => open, reg_rst => jtag_rst,
             reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
             reg_addr => jtag_addr, reg_wdata => jtag_wdata,
             reg_rdata => jtag_rdata
@@ -89,6 +94,7 @@ begin
 
     u_ela : entity work.fcapz_ela
         generic map (
+                BUILD_ID => BUILD_ID,
             SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
             TRIG_STAGES => TRIG_STAGES, STOR_QUAL => STOR_QUAL,
             INPUT_PIPE => INPUT_PIPE, NUM_CHANNELS => NUM_CHANNELS,
@@ -99,7 +105,7 @@ begin
             sample_clk => sample_clk, sample_rst => sample_rst,
             probe_in => probe_in, trigger_in => '0',
             trigger_out => trigger_out_unused, armed_out => armed_out_unused,
-            jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+            jtag_clk => tap1_tck, jtag_rst => jtag_rst,
             jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
             jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,
             jtag_rdata => jtag_rdata,
@@ -117,7 +123,7 @@ begin
         )
         port map (
             arst => jtag_rst_data,
-            tck => tap2_tck, tdi => tap2_tdi, tdo => tap2_tdo,
+            tck => tap1_tck, tdi => tap2_tdi, tdo => tap2_tdo,
             capture => tap2_capture, shift_en => tap2_shift,
             update => tap2_update, sel => tap2_sel,
             mem_addr => burst_rd_addr,
