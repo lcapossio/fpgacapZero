@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +22,7 @@ except ImportError:
     _HAVE_PYSIDE = False
 
 if _HAVE_PYSIDE:
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
     from fcapz.gui.connection_panel import ConnectionPanel, _find_quartus_stp_dir
@@ -261,6 +264,49 @@ class TestConnectionPanel(unittest.TestCase):
 
         self.assertEqual(p._status.text(), "Scan failed: xsdb not found")
         warning_box.assert_called_once()
+
+    def test_scan_worker_is_dropped_only_after_its_thread_exits(self) -> None:
+        """The thread deletes the worker after emitting ``finished``.  Dropping
+        it from the panel before that is over deletes it twice and crashes."""
+        p = ConnectionPanel()
+        p._backend.setCurrentIndex(p._backend.findData("hw_server"))
+        go = threading.Event()
+        finishing = threading.Event()
+
+        def scan(**_kw: object) -> list[str]:
+            go.wait(10)
+            return ["xck26"]
+
+        def hold_finish() -> None:
+            finishing.set()
+            time.sleep(0.2)
+
+        with (
+            patch("fcapz.gui.worker.list_xilinx_hw_server_targets", side_effect=scan),
+            patch.object(p, "_replace_scanned_targets"),
+            patch.object(p._tap, "showPopup"),
+        ):
+            p._scan_targets()
+            # Held here too, so an early drop fails the check, not the process.
+            thread, worker = p._scan_thread, p._scan_worker
+            assert thread is not None and worker is not None
+            # Runs on the scan thread, between ``finished`` and the delete.
+            thread.finished.connect(hold_finish, Qt.ConnectionType.DirectConnection)
+            go.set()
+            # No event loop yet, so the panel has not seen ``finished``.
+            thread.quit()
+            self.assertTrue(finishing.wait(10))
+            p._scan_targets()  # must not start a second scan over this one
+            if p._scan_thread is not thread:
+                p._scan_thread.quit()
+            self.assertIs(p._scan_thread, thread)
+            deadline = time.monotonic() + 10
+            while p._scan_thread is not None and time.monotonic() < deadline:
+                QApplication.processEvents()
+            exited = thread.wait(0)
+            thread.wait(10_000)
+        self.assertIsNone(p._scan_thread)
+        self.assertTrue(exited, "worker dropped while its thread was still finishing")
 
 
 if __name__ == "__main__":

@@ -313,8 +313,8 @@ class ConnectionPanel(QGroupBox):
         self._tcp_timeout.setVisible(visible)
 
     def _scan_targets(self) -> None:
-        if self._scan_thread is not None and self._scan_thread.isRunning():
-            return
+        if self._scan_thread is not None:
+            return  # cleared by _on_scan_thread_finished
         backend = self._backend.currentData()
         if not self._backend_supports_scan():
             QMessageBox.information(
@@ -399,6 +399,11 @@ class ConnectionPanel(QGroupBox):
         QMessageBox.warning(self, "Scan targets failed", message)
 
     def _on_scan_thread_finished(self) -> None:
+        # ``finished`` is emitted before the thread runs the worker's deferred
+        # delete.  Dropping the worker here at the same time would delete it
+        # twice, so let the thread exit first.
+        if self._scan_thread is not None:
+            self._scan_thread.wait()
         self._scan_worker = None
         self._scan_thread = None
         self._scan_targets_btn.setEnabled(

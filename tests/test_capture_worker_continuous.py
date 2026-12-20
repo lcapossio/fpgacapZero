@@ -74,6 +74,9 @@ def test_continuous_capture_sleeps_between_cycles() -> None:
             app.processEvents()
             time.sleep(0.005)
         assert not thread.isRunning(), "QThread did not finish"
+        # isRunning() is already False while the thread still deletes cap_w;
+        # returning then would delete it from this thread as well.
+        assert thread.wait(15000), "QThread did not exit"
 
     assert ctrl.count == 2
     # One full interruptible delay after 1st progress, another after 2nd before loop exits.
