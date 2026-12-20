@@ -8,7 +8,6 @@ import os
 import re
 import signal
 import sys
-import threading
 import weakref
 from pathlib import Path
 from collections.abc import Mapping
@@ -75,7 +74,7 @@ from .scroll_wrap import scroll_wrap
 from .settings_dialog import SettingsDialog
 from .toolbar_icons import main_toolbar_icon
 from .viewer_registry import viewers_for_settings
-from .worker import CaptureWorker, ConnectWorker
+from .worker import CaptureWorker, ConnectWorker, start_thread
 
 _log = logging.getLogger("fcapz.gui")
 
@@ -206,16 +205,11 @@ class _WorkerRun(QObject):
 
         The worker is deleted on its own thread when that thread stops:
         ``finished`` is emitted from the stopping thread, which then runs the
-        deferred deletes posted to it.  Some Qt versions mark a thread that
-        failed to start as finished, so a direct ``started`` flag tells a
-        fast run from one that never started.
+        deferred deletes posted to it.
         """
         assert self.thread is not None and self.worker is not None
-        started = threading.Event()
-        self.thread.started.connect(started.set, Qt.ConnectionType.DirectConnection)
         self.thread.finished.connect(self.worker.deleteLater)
-        self.thread.start()
-        return self.thread.isRunning() or started.is_set()
+        return start_thread(self.thread)
 
     def detach(self) -> None:
         """Drop the thread and worker (the thread has exited) and delete self."""

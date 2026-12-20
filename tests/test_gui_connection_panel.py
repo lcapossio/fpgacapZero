@@ -22,7 +22,8 @@ except ImportError:
     _HAVE_PYSIDE = False
 
 if _HAVE_PYSIDE:
-    from PySide6.QtCore import Qt
+    import shiboken6
+    from PySide6.QtCore import Qt, QThread
     from PySide6.QtWidgets import QApplication
 
     from fcapz.gui.connection_panel import ConnectionPanel, _find_quartus_stp_dir
@@ -265,21 +266,35 @@ class TestConnectionPanel(unittest.TestCase):
         self.assertEqual(p._status.text(), "Scan failed: xsdb not found")
         warning_box.assert_called_once()
 
-    def test_scan_worker_is_dropped_only_after_its_thread_exits(self) -> None:
-        """The thread deletes the worker after emitting ``finished``.  Dropping
-        it from the panel before that is over deletes it twice and crashes."""
+    @patch("fcapz.gui.connection_panel.QMessageBox.information")
+    @patch("fcapz.gui.connection_panel.QMessageBox.warning")
+    def test_scan_worker_is_dropped_only_after_its_thread_exits(self, *_boxes) -> None:
+        """The panel must still hold the worker while its thread deletes it.
+
+        Dropping it then destroys it from two threads at once and crashes.
+        """
         p = ConnectionPanel()
         p._backend.setCurrentIndex(p._backend.findData("hw_server"))
         go = threading.Event()
         finishing = threading.Event()
+        joining = threading.Event()
+        pending_delete: list[bool] = []
+        held_at_join: list[bool] = []
 
         def scan(**_kw: object) -> list[str]:
             go.wait(10)
             return ["xck26"]
 
         def hold_finish() -> None:
+            # On the scan thread, after ``finished`` and before the delete.
+            pending_delete.append(shiboken6.isValid(worker))
             finishing.set()
-            time.sleep(0.2)
+            joining.wait(10)
+
+        def join(*_args: object) -> bool:
+            held_at_join.append(p._scan_worker is worker)
+            joining.set()
+            return QThread.wait(thread, 10_000)
 
         with (
             patch("fcapz.gui.worker.list_xilinx_hw_server_targets", side_effect=scan),
@@ -287,26 +302,51 @@ class TestConnectionPanel(unittest.TestCase):
             patch.object(p._tap, "showPopup"),
         ):
             p._scan_targets()
-            # Held here too, so an early drop fails the check, not the process.
+            # Held here too, so an early drop fails a check, not the process.
             thread, worker = p._scan_thread, p._scan_worker
             assert thread is not None and worker is not None
-            # Runs on the scan thread, between ``finished`` and the delete.
-            thread.finished.connect(hold_finish, Qt.ConnectionType.DirectConnection)
-            go.set()
-            # No event loop yet, so the panel has not seen ``finished``.
-            thread.quit()
-            self.assertTrue(finishing.wait(10))
-            p._scan_targets()  # must not start a second scan over this one
-            if p._scan_thread is not thread:
-                p._scan_thread.quit()
-            self.assertIs(p._scan_thread, thread)
-            deadline = time.monotonic() + 10
-            while p._scan_thread is not None and time.monotonic() < deadline:
-                QApplication.processEvents()
-            exited = thread.wait(0)
-            thread.wait(10_000)
+            try:
+                thread.wait = join
+                thread.finished.connect(hold_finish, Qt.ConnectionType.DirectConnection)
+                # Quit first: the thread then never runs its event loop, which
+                # leaves the delete pending until after ``finished``.
+                thread.quit()
+                go.set()
+                self.assertTrue(finishing.wait(10))
+                # The panel has not seen ``finished`` yet: no second scan.
+                with patch(
+                    "fcapz.gui.connection_panel.QThread",
+                    side_effect=AssertionError("started a second scan"),
+                ):
+                    p._scan_targets()
+                deadline = time.monotonic() + 10
+                while p._scan_thread is not None and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                self.assertIsNone(p._scan_thread)
+                self.assertIsNone(p._scan_worker)
+                self.assertEqual(pending_delete, [True])
+                self.assertEqual(held_at_join, [True])
+                self.assertFalse(shiboken6.isValid(worker))
+            finally:
+                go.set()
+                joining.set()
+                if shiboken6.isValid(thread):
+                    thread.quit()
+                    QThread.wait(thread, 10_000)
+
+    @patch("fcapz.gui.connection_panel.QMessageBox.warning")
+    def test_scan_can_be_retried_when_its_thread_does_not_start(self, warning_box) -> None:
+        p = ConnectionPanel()
+        p._backend.setCurrentIndex(p._backend.findData("hw_server"))
+
+        with patch.object(QThread, "start", lambda *_args: None):
+            p._scan_targets()
+
+        warning_box.assert_called_once()
+        self.assertIn("could not start", p._status.text())
         self.assertIsNone(p._scan_thread)
-        self.assertTrue(exited, "worker dropped while its thread was still finishing")
+        self.assertIsNone(p._scan_worker)
+        self.assertTrue(p._scan_targets_btn.isEnabled())
 
 
 if __name__ == "__main__":
