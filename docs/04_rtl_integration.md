@@ -629,7 +629,10 @@ legacy bitstream's capture fails with a burst error that names
 burst path (`SINGLE_CHAIN_BURST=0`, `BURST_EN=0`) is opened with
 `--no-burst` (`burst=False`) and read through the register window.
 
-**Startup defaults:** `STARTUP_ARM` and `DEFAULT_TRIG_EXT` rely on the FPGA
+**Startup defaults:** on a flow that keeps register initial values, the core
+needs no reset before use: it powers up in its reset state, except the trigger
+sequencer's value and mask tables (see the
+[register map](specs/register_map.md)). `STARTUP_ARM` and `DEFAULT_TRIG_EXT` rely on the FPGA
 and synthesis flow preserving register initial values at configuration time
 (for example, AMD/Xilinx GSR/INIT behavior). If a target family or flow does not
 guarantee those initial values, configure the registers from the host after

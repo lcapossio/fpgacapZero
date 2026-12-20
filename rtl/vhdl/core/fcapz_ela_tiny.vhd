@@ -112,9 +112,9 @@ architecture rtl of fcapz_ela_tiny is
     -- ---- JTAG-domain registers ---------------------------------------------
     signal jtag_pretrig_len  : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal jtag_posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
-    signal jtag_trig_mode    : std_logic_vector(1 downto 0) := "00";  -- [0] value_match, [1] edge_detect
+    signal jtag_trig_mode    : std_logic_vector(1 downto 0) := "01";  -- [0] value_match, [1] edge_detect
     signal jtag_trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
-    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal jtag_trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
     signal jtag_startup_arm  : std_logic := STARTUP_ARM_SL;
     signal arm_toggle_jtag   : std_logic := '0';
     signal reset_toggle_jtag : std_logic := '0';
@@ -143,7 +143,7 @@ architecture rtl of fcapz_ela_tiny is
     signal arm_pulse         : std_logic;
     -- Commands inside their synchronizer when sample_rst is released are
     -- dropped (see fcapz_ela_tiny.v).
-    signal sample_rst_guard  : std_logic_vector(2 downto 0) := "000";
+    signal sample_rst_guard  : std_logic_vector(2 downto 0) := "111";
     signal cmd_drop          : std_logic;
     signal cmd_taken         : std_logic;
     signal startup_arm_pulse : std_logic;
@@ -170,7 +170,7 @@ architecture rtl of fcapz_ela_tiny is
     signal posttrig_len : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal trig_mode    : std_logic_vector(1 downto 0) := "00";
     signal trig_value   : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
-    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
+    signal trig_mask    : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '1');
 
     -- ---- Trigger compare -----------------------------------------------------
     signal probe_prev  : std_logic_vector(SAMPLE_W - 1 downto 0) := (others => '0');
@@ -188,7 +188,7 @@ architecture rtl of fcapz_ela_tiny is
     signal trig_ptr       : unsigned(PTR_W - 1 downto 0) := (others => '0');
     signal start_ptr      : unsigned(PTR_W - 1 downto 0) := (others => '0');
     signal post_left      : unsigned(LEN_W - 1 downto 0) := (others => '0');
-    signal post_left_zero : std_logic := '0';
+    signal post_left_zero : std_logic := '1';
     signal post_left_one  : std_logic := '0';
     signal pre_count      : unsigned(LEN_W - 1 downto 0) := (others => '0');
     signal capture_len    : unsigned(LEN_W - 1 downto 0) := (others => '0');
@@ -209,7 +209,8 @@ architecture rtl of fcapz_ela_tiny is
     -- ---- CDC: finished-capture snapshot -------------------------------------
     signal rb_done_d             : std_logic := '0';
     signal cmd_dropped_q         : std_logic := '0';  -- see fcapz_ela
-    signal rb_meta_pending       : std_logic := '0';
+    signal rb_meta_pending       : std_logic := '1';
+    signal rb_meta_used          : std_logic := '0';  -- an event since the last full reset
     signal rb_meta_toggle_sample : std_logic := '0';
     signal rb_meta_ack_sync1, rb_meta_ack_sync2 : std_logic := '0';
     signal rb_done_sample        : std_logic := '0';
@@ -611,13 +612,14 @@ begin
 
     -- ---- CDC: finished-capture snapshot -------------------------------------
     rb_meta_busy  <= rb_meta_toggle_sample xor rb_meta_ack_sync2;
-    rb_meta_event <= (done and not rb_done_d) or cmd_dropped_q;
+    rb_meta_event <= (done and not rb_done_d) or (cmd_dropped_q and done);
 
     -- Nothing is sent while a startup arm is pending, or during and right
     -- after sample_rst (see fcapz_ela_tiny.v).
     rb_meta_send  <= '1' when rb_meta_busy = '0' and startup_arm_pending = '0'
                               and sample_rst_guard(2) = '0'
-                              and (rb_meta_pending = '1' or rb_meta_event = '1')
+                              and ((rb_meta_pending = '1' and (rb_meta_used = '1' or rb_valid_sample = '1'))
+                                   or rb_meta_event = '1')
                      else '0';
 
     p_rb_hs : process (sample_clk)
@@ -631,7 +633,8 @@ begin
         end if;
     end process;
 
-    -- A sample-side reset sends a snapshot of the reset state.
+    -- A sample-side reset sends a snapshot of the reset state, unless jtag_clk
+    -- holds it already (rb_meta_used, see fcapz_ela).
     p_rb_pending : process (sample_clk, sample_rst)
     begin
         if sample_rst = '1' then
@@ -645,6 +648,17 @@ begin
                 rb_meta_pending <= '0';
             elsif rb_meta_event = '1' then
                 rb_meta_pending <= '1';
+            end if;
+        end if;
+    end process;
+
+    p_rb_used : process (sample_clk, hold_rst)
+    begin
+        if hold_rst = '1' then
+            rb_meta_used <= '0';
+        elsif rising_edge(sample_clk) then
+            if rb_meta_event = '1' then
+                rb_meta_used <= '1';
             end if;
         end if;
     end process;
