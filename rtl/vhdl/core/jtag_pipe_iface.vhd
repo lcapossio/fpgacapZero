@@ -33,6 +33,8 @@ entity jtag_pipe_iface is
         update   : in  std_logic;
         sel      : in  std_logic;
 
+        -- Same net as tck. Clock the logic behind this interface from tck itself:
+        -- using this output can put a second clock buffer in series (issue 108).
         reg_clk   : out std_logic;
         reg_rst   : out std_logic;
         reg_wr_en : out std_logic;

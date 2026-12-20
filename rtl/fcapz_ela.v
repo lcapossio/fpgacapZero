@@ -173,7 +173,9 @@ module fcapz_ela #(
     localparam ADDR_STREAM_DATA    = 16'h009C;  // RO: field STREAM_CTRL[5:4] selects
     localparam ADDR_STREAM_STATUS  = 16'h00FC;  // RO: stream flags
     localparam ADDR_DATA_BASE   = 16'h0100;
-    localparam [1:0] DEFAULT_TRIG_EXT_MODE = DEFAULT_TRIG_EXT[1:0];
+    // Widened first: bit 1 of a one-bit override such as 1'b1 would be X.
+    localparam [31:0] DEFAULT_TRIG_EXT_W = DEFAULT_TRIG_EXT;
+    localparam [1:0] DEFAULT_TRIG_EXT_MODE = DEFAULT_TRIG_EXT_W[1:0];
 
     // ---- Parameter assertions (simulation) ------------------------------------
     initial begin
@@ -394,8 +396,8 @@ module fcapz_ela #(
 
     // Per-stage sequencer JTAG registers
     // Stage 0's FINAL bit (12) is stored inverted, here and in
-    // seq_cfg_hold: its reset value 1 is then a stored 0, the value every
-    // register holds at power-up, and the one seq_cfg_hold resets to.
+    // seq_cfg_hold: its reset value 1 is then a stored 0, the one
+    // seq_cfg_hold resets to.
     localparam [31:0] SEQ0_CFG_FLIP = 32'h0000_1000;
     reg [31:0] jtag_seq_cfg     [0:TRIG_STAGES-1];
     reg [31:0] jtag_seq_value_a [0:TRIG_STAGES-1];
@@ -642,6 +644,7 @@ module fcapz_ela #(
     reg                rb_meta_ack_sync1;
     reg                rb_meta_ack_sync2;
     reg                rb_meta_pending_sample;
+    reg                rb_meta_used;     // an event since the last full reset
     reg                rb_done_sample;
     // {arm, reset} toggles the sample domain had processed when the snapshot
     // was taken; see the jtag-side copy.
@@ -821,9 +824,10 @@ module fcapz_ela #(
     // overwrites the buffer.  A host reads it before and after a readout, and
     // after its own arm, to tell that the samples it read are the capture it
     // armed.  Never reset; power-up value only.  STARTUP_ARM arms and segment
-    // re-arms are not counted: the first follows a counted reset, and the
-    // second fill the segments of one capture.  A release and a write in the
-    // same cycle count two.
+    // re-arms are not counted: the second fill the segments of one capture,
+    // and the first follow power-up or a reset, which shows here only if it
+    // is a register-side one that jtag_clk saw.  A release and a write in
+    // the same cycle count two.
     reg [15:0] capture_gen;
     reg        capture_gen_rst_d;
     initial begin
@@ -1329,7 +1333,7 @@ module fcapz_ela #(
     wire rb_meta_event_sample = (done && !rb_done_d) ||
                                 (HAS_SEGMENTS && (seg_count != rb_seg_count_d)) ||
                                 (HAS_SEGMENTS && !done && rb_done_d) ||
-                                cmd_dropped_q ||
+                                (cmd_dropped_q && (done || HAS_SEGMENTS)) ||
                                 stream_event_sample;
     // Hold the multi-bit snapshot stable until jtag_clk has copied it.
     // Fast segment updates can otherwise overwrite the source while the
@@ -1340,7 +1344,9 @@ module fcapz_ela #(
     // rb_valid_sample leaves its reset.
     wire rb_meta_send = !rb_meta_sample_busy && !startup_arm_pending &&
                         !sample_rst_guard[2] &&
-                        (rb_meta_pending_sample || rb_meta_event_sample);
+                        ((rb_meta_pending_sample &&
+                          (rb_meta_used || rb_valid_sample || HAS_SEGMENTS)) ||
+                         rb_meta_event_sample);
 
     always @(posedge sample_clk) begin
         rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
@@ -1350,7 +1356,13 @@ module fcapz_ela #(
     end
 
     // A reset of the sample side sends a snapshot of the reset state (DONE
-    // clear) after the one in flight, if any, has been copied.
+    // clear) after the one in flight, if any, has been copied.  After power-up
+    // or a reset of both domains jtag_clk holds that state already, so nothing
+    // is sent before the first event: a snapshot no one needs would keep the
+    // handshake busy, and the DONE of a boot capture would be lost if
+    // sample_clk stopped before jtag_clk started.  A segmented core always
+    // sends it: STREAM_STATUS[6] must come back when a full reset swallowed
+    // an ARM, and its startup arm takes the handshake anyway.
     always @(posedge sample_clk or posedge sample_rst) begin
         if (sample_rst)
             rb_meta_pending_sample <= 1'b1;
@@ -1358,6 +1370,16 @@ module fcapz_ela #(
             rb_meta_pending_sample <= 1'b0;
         else if (rb_meta_event_sample)
             rb_meta_pending_sample <= 1'b1;
+    end
+
+    // Set by an event that has to wait too, so that it is sent later.
+    // rb_valid_sample says the same of one already sent: should a marginal
+    // hold_rst pulse clear only one of the two, the snapshot still goes.
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)
+            rb_meta_used <= 1'b0;
+        else if (rb_meta_event_sample)
+            rb_meta_used <= 1'b1;
     end
 
     always @(posedge sample_clk or posedge sample_rst) begin
@@ -1373,7 +1395,8 @@ module fcapz_ela #(
             // A dropped command changes no state, but a snapshot has to carry
             // its toggle level (rb_gen_sample): without it STREAM_STATUS[6]
             // stays clear, and so does the DONE of a boot capture whose
-            // snapshot left before the toggle arrived.
+            // snapshot left before the toggle arrived.  Without segments only
+            // DONE needs it, and one still to come brings the level along.
             cmd_dropped_q    <= cmd_taken && cmd_drop;
         end
     end
@@ -2666,18 +2689,14 @@ module fcapz_ela #(
     end
 
     // ---- Power-up values ---------------------------------------------------
-    // Zero, except the values set by parameters (STARTUP_ARM,
-    // DEFAULT_TRIG_EXT, the selection flush for PROBE_PIPE, and the masks
-    // of a comparator the build leaves out, which stay all ones and so
-    // synthesize to constants): what an iCE40
-    // or Xilinx flop powers up to at no cost, and what the VHDL core's
-    // signal defaults give.  They are not the reset values (the trigger mask
-    // powers up 0, not all ones), so a build that is never reset
-    // (STARTUP_ARM=1, armed from configuration) captures with the mask clear
-    // until a reset.  Sequencer stage 0's FINAL bit is stored inverted
-    // (SEQ0_CFG_FLIP), so it powers up set, as it resets.  The comparator
-    // arrays written over JTAG have none: Libero maps them to RAM and
-    // rejects initial values (MF682).  A flow that drops initial values
+    // The reset values, and 0 for the registers without a reset, so a build
+    // that is never reset (STARTUP_ARM=1, armed from configuration) starts as
+    // after one.  They must stay equal: an ECP5, Gowin, Nexus or Cyclone V
+    // flop cannot power up to one value and reset asynchronously to the
+    // other, and yosys stops there (sim/run_yosys_synth.py checks it).
+    // Sequencer stage 0's FINAL bit is stored inverted (SEQ0_CFG_FLIP).  The
+    // comparator arrays written over JTAG have no power-up value: Libero maps
+    // them to RAM and rejects one (MF682).  A flow that drops initial values
     // (Libero) needs a reset.
     integer init_i;
     initial begin
@@ -2687,7 +2706,7 @@ module fcapz_ela #(
         // As after sample_rst: the probe pipe holds no sample yet.
         sel_flush_active = (PROBE_PIPE >= 1);
         sel_flush_count  = (PROBE_PIPE >= 1) ? SEL_FLUSH_LEN - 1 : 0;
-        sample_rst_guard = 3'b000;
+        sample_rst_guard = 3'b111;
         simple_hit_a_q = 1'b0;
         simple_hit_b_q = 1'b0;
         seq_hit_a_q    = {TRIG_STAGES{1'b0}};
@@ -2714,20 +2733,21 @@ module fcapz_ela #(
         burst_start        = 1'b0;
         burst_timestamp    = 1'b0;
         burst_start_ptr    = {PTR_W{1'b0}};
-        jtag_trig_mode     = 32'h0;
-        jtag_trig_mask     = 32'h0;
+        jtag_trig_mode     = 32'h1;
+        jtag_trig_mask     = 32'hFFFF_FFFF;
         for (init_i = 0; init_i < TRIG_STAGES; init_i = init_i + 1)
             jtag_seq_cfg[init_i] = 32'h0;
         jtag_wide_sel = 8'h0;
         jtag_data_offset = 32'h0;
         for (init_i = 0; init_i < WORDS_PER_SAMPLE; init_i = init_i + 1) begin
             wide_va[init_i] = 32'h0;
-            wide_ma[init_i] = 32'h0;
+            wide_ma[init_i] = (init_i == 0) ? 32'hFFFF_FFFF : 32'h0;
         end
         rb_meta_toggle_sample  = 1'b0;
         rb_meta_ack_sync1      = 1'b0;
         rb_meta_ack_sync2      = 1'b0;
-        rb_meta_pending_sample = 1'b0;
+        rb_meta_pending_sample = 1'b1;
+        rb_meta_used           = 1'b0;
         rb_done_d = 1'b0;
         rb_seg_count_d = {SEG_IDX_W{1'b0}};
         rb_done_sample = 1'b0;
@@ -2834,10 +2854,9 @@ module fcapz_ela #(
         trig_cmp_mode_b  = 4'd0;
         trig_combine     = 2'd0;  // A only
         trig_value       = {SAMPLE_W{1'b0}};
-        trig_mask        = {SAMPLE_W{1'b0}};
+        trig_mask        = TRIG_MASK_ONES;
         trig_value_b     = {SAMPLE_W{1'b0}};
-        trig_mask_b      = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
-                           ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
+        trig_mask_b      = NARROW_MASK_ONES;
         sq_enable        = 1'b0;
         sq_cmp_mode      = 4'd0;
         sq_value         = {SAMPLE_W{1'b0}};
@@ -2856,11 +2875,9 @@ module fcapz_ela #(
             seq_mode_b[init_i]       = 4'd0;
             seq_combine[init_i]      = 2'd0;
             seq_value_a[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_a[init_i]       = HAS_SEQUENCER ? {SAMPLE_W{1'b0}}
-                                                     : NARROW_MASK_ONES;
+            seq_mask_a[init_i]       = NARROW_MASK_ONES;
             seq_value_b[init_i]      = {SAMPLE_W{1'b0}};
-            seq_mask_b[init_i]       = (HAS_SEQUENCER && HAS_DUAL_COMPARE)
-                                       ? {SAMPLE_W{1'b0}} : NARROW_MASK_ONES;
+            seq_mask_b[init_i]       = NARROW_MASK_ONES;
             seq_count_target[init_i] = 16'h0;
             seq_next_state[init_i]   = {SEQ_STATE_W{1'b0}};
             seq_is_final[init_i]     = 1'b0;
@@ -2883,7 +2900,7 @@ module fcapz_ela #(
         trig_ptr    = {PTR_W{1'b0}};
         start_ptr   = {PTR_W{1'b0}};
         post_left   = {LEN_W{1'b0}};
-        post_left_zero = 1'b0;
+        post_left_zero = 1'b1;
         post_left_one  = 1'b0;
         pre_count   = {LEN_W{1'b0}};
         capture_len = {LEN_W{1'b0}};

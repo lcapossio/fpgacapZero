@@ -152,8 +152,8 @@ module jtag_burst_read #(
         end else begin
 
             // Burst start crosses from the USER1 register chain into the
-            // USER2 burst chain as a toggle. USER2's BSCAN clock is gated
-            // separately, so a one-cycle USER1 pulse is not reliable here.
+            // USER2 burst chain as a toggle. This logic only looks at it
+            // during a USER2 capture, so it would miss a one-cycle USER1 pulse.
             if (sel && capture && (burst_start ^ burst_start_seen)) begin
                 burst_start_seen <= burst_start;
                 burst_seg_base <= seg_base_of_ptr;

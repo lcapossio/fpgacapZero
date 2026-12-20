@@ -245,7 +245,9 @@ module fcapz_debug_multi_axi_gowin #(
     wire [1:0] tap_shift_in, tap_shift_out;
 
     wire por_rst, proto_rst, tlr_sync;
-    wire jtag_clk, reg_rst_unused;
+    // Do not clock the core from the interface's reg_clk output: without flattening,
+    // yosys can chain two clock buffers, and reads fail (issue 108).
+    wire reg_rst_unused;
     wire jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -295,7 +297,7 @@ module fcapz_debug_multi_axi_gowin #(
         .shift_out_en(tap_shift_out[CHAIN_IDX]),
         .update(tap_update[CHAIN_IDX]),
         .sel(tap_sel[CHAIN_IDX]),
-        .reg_clk(jtag_clk),
+        .reg_clk(),
         .reg_rst(reg_rst_unused),
         .reg_wr_en(jtag_wr_en),
         .reg_rd_en(jtag_rd_en),
@@ -343,7 +345,7 @@ module fcapz_debug_multi_axi_gowin #(
         .ela_armed_out(ela_armed_out),
         .eio_probe_in(eio_probe_in),
         .eio_probe_out(eio_probe_out),
-        .jtag_clk(jtag_clk),
+        .jtag_clk(clk),
         .jtag_rst(por_rst),
         .proto_rst(proto_rst),
         .tlr(tlr_sync),
