@@ -52,7 +52,9 @@ the core's own instance for an AXI monitor or a managed slot), so it ignores
 
 Two kinds of older bitstream are read differently.  A v0.3.0 core (it has no
 `COMPARE_CAPS`) is always read through the register window, because its burst
-engine returns data in the scan that newer ones use for priming.  A v0.4.x
+engine returns data in the scan that newer ones use for priming.  When a
+capture fills its whole buffer, that core's first timestamp reads one buffer
+depth too late; the samples and the other timestamps are right.  A v0.4.x
 core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
 say so: the host raises `DataWindowError` when the first two timestamps of a
 capture both read 0, and on a core without timestamps logs a warning when
@@ -640,8 +642,9 @@ DR; `timestamp_burst_max_width` tells `Analyzer` how wide that is, so a
 The Python UART backend reads RLE run counts through the auxiliary register
 window using `RLE_CTRL[1]`. Keep `USER1_DATA_EN=1` for UART run-count
 readout.
-The start sync above applies here too.  Those are separate bridge commands rather than one
-JTAG sequence; the link has a single host, so nothing can come between them.
+The start sync of a data-chain burst applies here too.  Its pointer writes and
+scans are separate bridge commands rather than one JTAG sequence; the link has
+a single host, so nothing can come between them.
 
 > **Bandwidth.** A capture readback is bounded by the sample buffer, not the
 > link: a 15 kB buffer at 1 Mbaud drains in well under a second with burst
