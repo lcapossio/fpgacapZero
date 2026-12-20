@@ -139,7 +139,14 @@ class SwdSim:
         """Stop OpenOCD and the simulation; returns the latter's exit status,
         nonzero when the testbench found a fault on the wires."""
         if self._openocd is not None:
-            self._openocd.kill()
+            # Ask first: where ``openocd`` is a .cmd wrapper, kill() ends the
+            # wrapper and leaves OpenOCD running.
+            try:
+                with socket.create_connection(("127.0.0.1", self.tcl_port), timeout=5) as s:
+                    s.sendall(b"shutdown\x1a")
+                    self._openocd.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                self._openocd.kill()
             self._openocd.wait()
         self._listener.close()
         status = None
