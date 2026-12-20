@@ -1151,6 +1151,11 @@ class Transport(ABC):
         override this, and decide their ``read_block`` with it."""
         return False
 
+    #: Whether :class:`~fcapz.analyzer.Analyzer` reads the samples of a slot
+    #: without burst wiring through :meth:`read_window_block`, not one
+    #: :meth:`read_reg_stable` per word.
+    window_block_reads: bool = False
+
     #: One past the last address a DATA / timestamp window read may touch.
     #: :class:`~fcapz.analyzer.Analyzer` lowers it to the manager block
     #: (``0xF000``) for a core behind a core manager.
@@ -1583,106 +1588,14 @@ class _ScanBurstMixin:
             ) from exc
 
 
-class OpenOcdTransport(_ScanBurstMixin, Transport):
-    """
-    Drives the fpgacapZero BSCANE2 USER register interface via the OpenOCD
-    TCL socket (default port 6666).
+class _OpenOcdTclSession(Transport):
+    """A session on OpenOCD's Tcl socket: connecting, one command line at a
+    time, timeouts and cancelling.  Subclasses add the register accesses."""
 
-    Socket reads and writes are serialized with a lock so concurrent use
-    (e.g. multiple GUI workers) cannot corrupt the byte stream.
-
-    Protocol recap (49-bit DR, LSB-first):
-        bits[31:0]  = wdata / rdata
-        bits[47:32] = addr[15:0]
-        bits[48]    = rnw (1=write, 0=read)
-
-    A read requires two DR scans: one to issue the read command and one (after
-    idle TCK cycles for CDC) to clock out the returned data.
-    """
-
-    # Default BSCANE2 IR codes for Xilinx 7-series.
-    # USER1 (0x02) and USER2 (0x03) are verified.
-    # Verified on xc7a100t (Arty A7): USER1=0x02, USER2=0x03, USER3=0x22, USER4=0x23.
-    DEFAULT_IR_TABLE: dict[int, int] = {1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23}
-
-    # Named IR-table presets for the Xilinx families this transport
-    # supports out of the box.  Pass via the ``ir_table`` constructor
-    # argument or assign one of these to ``ir_table`` after construction.
-    # The 7-series preset is the default and matches DEFAULT_IR_TABLE
-    # above.  Single-die UltraScale parts (6-bit IR) use the same USER1-4
-    # opcodes, per their BSDL files (KU025..KU095); the UltraScale preset is
-    # kept as a name for them.  Multi-die (SSI) parts have a longer IR and
-    # other codes (KU085/KU115: 12 bits, USER1 = 0x0A4): take those from the
-    # part's BSDL, or use hw_server's register-IR mode.
-    IR_TABLE_XILINX7: dict[int, int] = {1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23}
-    IR_TABLE_XILINX_ULTRASCALE: dict[int, int] = {
-        1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23,
-    }
-    # Gowin GW_JTAG exposes ER1/ER2 IR opcodes.  Current RTL wrappers still
-    # instantiate one GW_JTAG primitive each, so combining cores should use the
-    # wrapper's address-muxed EIO_EN path unless the design shares the primitive.
-    IR_TABLE_GOWIN: dict[int, int] = {1: 0x42, 2: 0x43}
-    # Microchip PolarFire / PolarFire SoC UJTAG: user IRs are 0x10..0x7F
-    # (8-bit IR).  The fcapz wrappers default to 0x20/0x21 because the
-    # PolarFire SoC MSS debug module owns 0x10/0x11.
-    IR_TABLE_POLARFIRE: dict[int, int] = {1: 0x20, 2: 0x21}
-    # Efinix Trion / Titanium JTAG User TAP opcodes.  fcapz uses USER1 for the
-    # control chain and USER2 for burst data (matching rtl/fcapz_ela_efinix.v).
-    # Both match the post-configuration BSDL Efinity 2025.1 writes for the
-    # T20F256 (4-bit IR) and Ti60F225 (5-bit IR).  The IR length comes from the
-    # OpenOCD tap definition (-irlen 4 for Trion, 5 for Titanium), not from here.
-    IR_TABLE_EFINIX: dict[int, int] = {1: 0x08, 2: 0x09}
-    # Lattice ECP5 JTAGG ER1/ER2 opcodes (8-bit IR), as in
-    # rtl/jtag_tap/jtag_tap_ecp5.v.  Not yet hardware-validated.
-    IR_TABLE_ECP5: dict[int, int] = {1: 0x32, 2: 0x38}
-    # Zynq UltraScale+ MPSoC PL TAP opcodes.  OpenOCD's TCL listener
-    # delegates chain walking (IR padding for the ARM DAP + DR BYPASS
-    # bits) to the openocd config file rather than to host code, so this
-    # preset is only useful when your openocd.cfg already declares the
-    # xck26 / xczu* chain correctly.  These are the 12-bit USER1-4 codes of the
-    # Zynq US+ BSDL files; ``XilinxHwServerTransport.IR_TABLE_XILINX_ZYNQUS``
-    # differs because xsdb translates raw IR scans at its PL-target level.
-    # **Not yet hardware-validated via OpenOCD** — ship with caution.
-    IR_TABLE_XILINX_ZYNQUS: dict[int, int] = {
-        1: 0x902, 2: 0x903, 3: 0x922, 4: 0x923,
-    }
-    # Alias so callers can write IR_TABLE_US for brevity.
-    IR_TABLE_US = IR_TABLE_XILINX_ULTRASCALE
-
-    USER1_IR = 0x02
-    READ_IDLE_CYCLES = 20
-
-    def __init__(
-        self,
-        host: str = "127.0.0.1",
-        port: int = 6666,
-        tap: str = "xc7a100t.tap",
-        ir_table: dict[int, int] | None = None,
-        *,
-        connect_timeout_sec: float = 5.0,
-        burst: bool = False,
-        single_chain_burst: bool = True,
-        burst_data_chain: int = 2,
-    ):
-        """``burst=True`` reads captures through the ELA's 256-bit burst DR:
-        on the control chain by default (``SINGLE_CHAIN_BURST=1`` builds), or
-        on *burst_data_chain* with ``single_chain_burst=False``.  It is off by
-        default because not every wrapper has a burst path (Gowin has none);
-        the CLI and RPC turn it on for the PolarFire preset."""
+    def __init__(self, host: str, port: int, *, connect_timeout_sec: float):
         self.host = host
         self.port = port
-        # 'auto'/'' are resolved later from OpenOCD's own `jtag names`; any other
-        # value is user-supplied and is interpolated into OpenOCD TCL, so reject
-        # anything outside the safe tap-name set to prevent TCL injection.
-        if tap.strip().lower() not in ("", "auto") and not _OPENOCD_TAP_RE.match(tap):
-            raise ValueError(
-                f"unsafe OpenOCD tap name {tap!r}: only letters, digits, and "
-                "'. _ : -' are allowed (it is interpolated into OpenOCD TCL)."
-            )
-        self.tap = tap
-        self.ir_table = dict(ir_table) if ir_table else dict(self.DEFAULT_IR_TABLE)
         self._connect_timeout_sec = float(connect_timeout_sec)
-        self._active_chain: int = 1
         self._sock: socket.socket | None = None
         # Re-entrant: a burst holds it across all of its Tcl scripts.
         self._sock_lock = threading.RLock()
@@ -1696,9 +1609,35 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         # Why the last session ended, when it did not end by close(): the
         # next command reports it instead of "not connected".
         self._dropped: str | None = None
-        self.burst = bool(burst)
-        self.single_chain_burst = bool(single_chain_burst)
-        self.burst_data_chain = int(burst_data_chain)
+
+    # Each access is one Tcl command line, the slot selection at its head:
+    # OpenOCD's Tcl server runs a whole line before it serves another client.
+    atomic_slot_select = True
+
+    def _slot_to_select(self, addrs: List[int]) -> SlotSelection | None:
+        """The calling thread's slot selection, if a command line whose
+        accesses reach *addrs* on the active chain must write it first.
+
+        ``None`` when no slot is selected, when the access is on another
+        chain, or when every address is in the manager's own block: the
+        manager answers those for any slot, and a select ahead of a read of
+        ``MGR_ACTIVE`` would overwrite what the read is after.  Counts the
+        select, so the caller must send it.
+        """
+        sel = self.current_slot_selection()
+        if sel is None or sel.chain != self._active_chain:
+            return None
+        if sel.chain not in self.__dict__.get("_fcapz_manager_chains", ()):
+            # Not (or no longer) known to hold a manager: on any other core
+            # 0xF008 is some other register, an EJTAG-AXI bridge's reset.
+            return None
+        if addrs and all(_in_manager_block(a) for a in addrs):
+            return None
+        # This line moves MGR_ACTIVE behind the cache, and may fail after
+        # doing so: a later cached select must write for real.
+        self.invalidate_manager_instance_cache()
+        self._count_manager_select(sel.chain)
+        return sel
 
     def connect(self) -> None:
         if self._sock is not None:
@@ -1734,26 +1673,6 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         # gets, so the first real command does not time out behind it.
         with self._read_timeout(self._CONNECT_SYNC_TIMEOUT_SEC):
             self._cmd("set __fcapz_sync 1")
-        if self.tap.strip().lower() in ("", "auto"):
-            self.tap = self._resolve_auto_tap()
-
-    def list_taps(self) -> list[str]:
-        """Return the JTAG tap names OpenOCD has configured (``jtag names``)."""
-        return self._cmd("jtag names").split()
-
-    def _resolve_auto_tap(self) -> str:
-        """Resolve ``tap='auto'`` to a concrete name via OpenOCD ``jtag names``.
-
-        Picks the first tap OpenOCD reports — single-FPGA chains have exactly
-        one.  Raises ``RuntimeError`` if OpenOCD has no taps configured.
-        """
-        taps = self.list_taps()
-        if not taps:
-            raise RuntimeError(
-                "tap='auto' but OpenOCD reports no JTAG taps. "
-                "Check your openocd.cfg ('jtag newtap ...')."
-            )
-        return taps[0]
 
     def close(self) -> None:
         if self._sock:
@@ -1842,6 +1761,163 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                     ) from exc
                 raise
 
+    def _run_line(self, cmds: list[str]) -> str:
+        return self._cmd("; ".join(cmds))
+
+    @contextmanager
+    def _read_timeout(self, seconds: float):
+        """Allow *seconds* for each socket read of the commands run inside,
+        then restore the base timeout."""
+        with self._sock_lock:
+            sock = self._sock
+            if sock is not None:
+                sock.settimeout(seconds)
+            try:
+                yield
+            finally:
+                if sock is not None:
+                    try:
+                        sock.settimeout(self._BATCH_TIMEOUT_SEC)
+                    except OSError:
+                        # cancel() closed the socket: keep the error that
+                        # ended the command, not this one.
+                        pass
+
+    #: Read timeout for a scan batch: OpenOCD answers only once the whole
+    #: line has run, so a deep burst gets a base plus a margin per scan.
+    _BATCH_TIMEOUT_SEC = 5.0
+    _BATCH_TIMEOUT_PER_SCAN_SEC = 0.05
+    #: How long connect() waits for OpenOCD to finish a dropped session's
+    #: last line: covers an EJTAG-AXI stream scan (16384 x 33 bits) at the
+    #: per-bit allowance above.
+    _CONNECT_SYNC_TIMEOUT_SEC = 40.0
+
+
+class OpenOcdTransport(_ScanBurstMixin, _OpenOcdTclSession):
+    """
+    Drives the fpgacapZero BSCANE2 USER register interface via the OpenOCD
+    TCL socket (default port 6666).
+
+    Socket reads and writes are serialized with a lock so concurrent use
+    (e.g. multiple GUI workers) cannot corrupt the byte stream.
+
+    Protocol recap (49-bit DR, LSB-first):
+        bits[31:0]  = wdata / rdata
+        bits[47:32] = addr[15:0]
+        bits[48]    = rnw (1=write, 0=read)
+
+    A read requires two DR scans: one to issue the read command and one (after
+    idle TCK cycles for CDC) to clock out the returned data.
+    """
+
+    # Default BSCANE2 IR codes for Xilinx 7-series.
+    # USER1 (0x02) and USER2 (0x03) are verified.
+    # Verified on xc7a100t (Arty A7): USER1=0x02, USER2=0x03, USER3=0x22, USER4=0x23.
+    DEFAULT_IR_TABLE: dict[int, int] = {1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23}
+
+    # Named IR-table presets for the Xilinx families this transport
+    # supports out of the box.  Pass via the ``ir_table`` constructor
+    # argument or assign one of these to ``ir_table`` after construction.
+    # The 7-series preset is the default and matches DEFAULT_IR_TABLE
+    # above.  Single-die UltraScale parts (6-bit IR) use the same USER1-4
+    # opcodes, per their BSDL files (KU025..KU095); the UltraScale preset is
+    # kept as a name for them.  Multi-die (SSI) parts have a longer IR and
+    # other codes (KU085/KU115: 12 bits, USER1 = 0x0A4): take those from the
+    # part's BSDL, or use hw_server's register-IR mode.
+    IR_TABLE_XILINX7: dict[int, int] = {1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23}
+    IR_TABLE_XILINX_ULTRASCALE: dict[int, int] = {
+        1: 0x02, 2: 0x03, 3: 0x22, 4: 0x23,
+    }
+    # Gowin GW_JTAG exposes ER1/ER2 IR opcodes.  Current RTL wrappers still
+    # instantiate one GW_JTAG primitive each, so combining cores should use the
+    # wrapper's address-muxed EIO_EN path unless the design shares the primitive.
+    IR_TABLE_GOWIN: dict[int, int] = {1: 0x42, 2: 0x43}
+    # Microchip PolarFire / PolarFire SoC UJTAG: user IRs are 0x10..0x7F
+    # (8-bit IR).  The fcapz wrappers default to 0x20/0x21 because the
+    # PolarFire SoC MSS debug module owns 0x10/0x11.
+    IR_TABLE_POLARFIRE: dict[int, int] = {1: 0x20, 2: 0x21}
+    # Efinix Trion / Titanium JTAG User TAP opcodes.  fcapz uses USER1 for the
+    # control chain and USER2 for burst data (matching rtl/fcapz_ela_efinix.v).
+    # Both match the post-configuration BSDL Efinity 2025.1 writes for the
+    # T20F256 (4-bit IR) and Ti60F225 (5-bit IR).  The IR length comes from the
+    # OpenOCD tap definition (-irlen 4 for Trion, 5 for Titanium), not from here.
+    IR_TABLE_EFINIX: dict[int, int] = {1: 0x08, 2: 0x09}
+    # Lattice ECP5 JTAGG ER1/ER2 opcodes (8-bit IR), as in
+    # rtl/jtag_tap/jtag_tap_ecp5.v.  Not yet hardware-validated.
+    IR_TABLE_ECP5: dict[int, int] = {1: 0x32, 2: 0x38}
+    # Zynq UltraScale+ MPSoC PL TAP opcodes.  OpenOCD's TCL listener
+    # delegates chain walking (IR padding for the ARM DAP + DR BYPASS
+    # bits) to the openocd config file rather than to host code, so this
+    # preset is only useful when your openocd.cfg already declares the
+    # xck26 / xczu* chain correctly.  These are the 12-bit USER1-4 codes of the
+    # Zynq US+ BSDL files; ``XilinxHwServerTransport.IR_TABLE_XILINX_ZYNQUS``
+    # differs because xsdb translates raw IR scans at its PL-target level.
+    # **Not yet hardware-validated via OpenOCD** — ship with caution.
+    IR_TABLE_XILINX_ZYNQUS: dict[int, int] = {
+        1: 0x902, 2: 0x903, 3: 0x922, 4: 0x923,
+    }
+    # Alias so callers can write IR_TABLE_US for brevity.
+    IR_TABLE_US = IR_TABLE_XILINX_ULTRASCALE
+
+    USER1_IR = 0x02
+    READ_IDLE_CYCLES = 20
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 6666,
+        tap: str = "xc7a100t.tap",
+        ir_table: dict[int, int] | None = None,
+        *,
+        connect_timeout_sec: float = 5.0,
+        burst: bool = False,
+        single_chain_burst: bool = True,
+        burst_data_chain: int = 2,
+    ):
+        """``burst=True`` reads captures through the ELA's 256-bit burst DR:
+        on the control chain by default (``SINGLE_CHAIN_BURST=1`` builds), or
+        on *burst_data_chain* with ``single_chain_burst=False``.  It is off by
+        default because not every wrapper has a burst path (Gowin has none);
+        the CLI and RPC turn it on for the PolarFire preset."""
+        super().__init__(host, port, connect_timeout_sec=connect_timeout_sec)
+        # 'auto'/'' are resolved later from OpenOCD's own `jtag names`; any other
+        # value is user-supplied and is interpolated into OpenOCD TCL, so reject
+        # anything outside the safe tap-name set to prevent TCL injection.
+        if tap.strip().lower() not in ("", "auto") and not _OPENOCD_TAP_RE.match(tap):
+            raise ValueError(
+                f"unsafe OpenOCD tap name {tap!r}: only letters, digits, and "
+                "'. _ : -' are allowed (it is interpolated into OpenOCD TCL)."
+            )
+        self.tap = tap
+        self.ir_table = dict(ir_table) if ir_table else dict(self.DEFAULT_IR_TABLE)
+        self._active_chain: int = 1
+        self.burst = bool(burst)
+        self.single_chain_burst = bool(single_chain_burst)
+        self.burst_data_chain = int(burst_data_chain)
+
+    def connect(self) -> None:
+        super().connect()
+        if self.tap.strip().lower() in ("", "auto"):
+            self.tap = self._resolve_auto_tap()
+
+    def list_taps(self) -> list[str]:
+        """Return the JTAG tap names OpenOCD has configured (``jtag names``)."""
+        return self._cmd("jtag names").split()
+
+    def _resolve_auto_tap(self) -> str:
+        """Resolve ``tap='auto'`` to a concrete name via OpenOCD ``jtag names``.
+
+        Picks the first tap OpenOCD reports — single-FPGA chains have exactly
+        one.  Raises ``RuntimeError`` if OpenOCD has no taps configured.
+        """
+        taps = self.list_taps()
+        if not taps:
+            raise RuntimeError(
+                "tap='auto' but OpenOCD reports no JTAG taps. "
+                "Check your openocd.cfg ('jtag newtap ...')."
+            )
+        return taps[0]
+
     def select_chain(self, chain: int) -> None:
         """Select BSCANE2 USER chain for subsequent register accesses."""
         if chain not in self.ir_table:
@@ -1871,25 +1947,6 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
             result = self._cmd(f"drscan {self.tap} {width} {hex_in}")
         return self._parse_drscan_result(result, command="drscan", width=width)
 
-    @contextmanager
-    def _read_timeout(self, seconds: float):
-        """Allow *seconds* for each socket read of the commands run inside,
-        then restore the base timeout."""
-        with self._sock_lock:
-            sock = self._sock
-            if sock is not None:
-                sock.settimeout(seconds)
-            try:
-                yield
-            finally:
-                if sock is not None:
-                    try:
-                        sock.settimeout(self._BATCH_TIMEOUT_SEC)
-                    except OSError:
-                        # cancel() closed the socket: keep the error that
-                        # ended the command, not this one.
-                        pass
-
     def _parse_drscan_result(self, result: str, *, command: str, width: int) -> int:
         token = result.split()[0] if result.split() else ""
         try:
@@ -1900,41 +1957,20 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                 f"for tap {self.tap!r}, width {width}: {result!r}"
             ) from exc
 
-    # Each access is one Tcl command line, the slot selection at its head:
-    # OpenOCD's Tcl server runs a whole line before it serves another client.
-    atomic_slot_select = True
-
     def _scan_tcl(self, frame: int) -> str:
         """IR scan of the active chain's opcode, then one 49-bit DR scan."""
         ir = self.ir_table[self._active_chain]
         return f"irscan {self.tap} {ir}; drscan {self.tap} 49 0x{frame:013x}"
 
-    def _run_line(self, cmds: list[str]) -> str:
-        return self._cmd("; ".join(cmds))
-
     def _slot_select_cmds(self, addrs: List[int]) -> list[str]:
         """Commands that write the calling thread's slot selection (see
         :meth:`Transport.slot_scope`), for the head of a command line whose
-        accesses reach *addrs* on the active chain.
-
-        Nothing when no slot is selected, when the access is on another
-        chain, or when every address is in the manager's own block: the
-        manager answers those for any slot, and a select ahead of a read of
-        ``MGR_ACTIVE`` would overwrite what the read is after.
+        accesses reach *addrs* on the active chain; see
+        :meth:`_slot_to_select`.
         """
-        sel = self.current_slot_selection()
-        if sel is None or sel.chain != self._active_chain:
+        sel = self._slot_to_select(addrs)
+        if sel is None:
             return []
-        if sel.chain not in self.__dict__.get("_fcapz_manager_chains", ()):
-            # Not (or no longer) known to hold a manager: on any other core
-            # 0xF008 is some other register, an EJTAG-AXI bridge's reset.
-            return []
-        if addrs and all(_in_manager_block(a) for a in addrs):
-            return []
-        # This line moves MGR_ACTIVE behind the cache, and may fail after
-        # doing so: a later cached select must write for real.
-        self.invalidate_manager_instance_cache()
-        self._count_manager_select(sel.chain)
         cmds: list[str] = []
         caps = self.__dict__.get("_fcapz_manager_caps", {}).get(sel.chain, 0)
         if not caps & 0x08:
@@ -2010,18 +2046,9 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         check_data_window(addr, words, self.data_window_end)
         return [self.read_reg(addr + i * 4) for i in range(words)]
 
-    #: Read timeout for a scan batch: OpenOCD answers only once the whole
-    #: line has run, so a deep burst gets a base plus a margin per scan.
-    _BATCH_TIMEOUT_SEC = 5.0
-    _BATCH_TIMEOUT_PER_SCAN_SEC = 0.05
     #: Extra read timeout per bit of a raw DR scan: room for an adapter
     #: shifting as slowly as 20 kbit/s (remote_bitbang through a bridge).
     _SCAN_TIMEOUT_PER_BIT_SEC = 50e-6
-    #: How long connect() waits for OpenOCD to finish a dropped session's
-    #: last line: covers an EJTAG-AXI stream scan (16384 x 33 bits) at the
-    #: per-bit allowance above.
-    _CONNECT_SYNC_TIMEOUT_SEC = 40.0
-
     def _slot_select_ops(self, addr: int) -> list[ScanOp]:
         return [("tcl", cmd) for cmd in self._slot_select_cmds([addr])]
 
@@ -2100,6 +2127,192 @@ def openocd_burst_default(ir_table: dict[int, int] | None) -> bool:
     opts in.
     """
     return dict(ir_table or {}) == OpenOcdTransport.IR_TABLE_POLARFIRE
+
+
+#: OpenOCD SWD target names that mean "the one MEM-AP target": the empty
+#: string, ``auto``, and the default TAP name, which names no SWD target.
+_OPENOCD_SWD_AUTO_TARGETS = ("", "auto", "xc7a100t.tap")
+
+
+class OpenOcdSwdTransport(_OpenOcdTclSession):
+    """
+    Drives the fcapz register bus behind ``rtl/fcapz_swd_reg_iface.v``
+    through OpenOCD's Tcl socket, with any SWD probe OpenOCD supports.
+
+    OpenOCD reaches the port as a ``mem_ap`` target
+    (``examples/swd/fcapz_swd.cfg`` defines one), and a register access is a
+    32-bit memory access at the register address.  There is one register bus,
+    so chain 1 is the only chain, and no raw DR scan: no EJTAG-AXI, no
+    EJTAG-UART and no burst readout.  Captures are read through the ELA's DATA
+    window in blocks.
+
+    Each access is one Tcl command line, so it is atomic against OpenOCD's
+    other clients, as on :class:`OpenOcdTransport`.
+    """
+
+    transport_kind = "swd"
+    window_block_reads = True
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 6666,
+        target: str = "auto",
+        *,
+        connect_timeout_sec: float = 5.0,
+    ):
+        """*target* is the name of the ``mem_ap`` target in OpenOCD's
+        configuration; ``auto`` takes the only one there is."""
+        super().__init__(host, port, connect_timeout_sec=connect_timeout_sec)
+        if target.strip().lower() in _OPENOCD_SWD_AUTO_TARGETS:
+            target = "auto"
+        elif not _OPENOCD_TAP_RE.match(target):
+            raise ValueError(
+                f"unsafe OpenOCD target name {target!r}: only letters, digits, "
+                "and '. _ : -' are allowed (it is interpolated into OpenOCD TCL)."
+            )
+        self.requested_target = target
+        self.target = target
+        self._active_chain: int = 1
+
+    def connect(self) -> None:
+        super().connect()
+        try:
+            self.target = (
+                self._only_mem_ap() if self.requested_target == "auto"
+                else self.requested_target
+            )
+            # OpenOCD gives up on a target that did not answer when it
+            # started, until something examines it again.
+            self._run(
+                [f"if {{![{self.target} was_examined]}} {{{self.target} arp_examine}}"],
+                what=f"target {self.target!r} did not answer over SWD",
+            )
+        except BaseException:
+            self.close()
+            raise
+
+    def _only_mem_ap(self) -> str:
+        names = self._run([
+            "set __fcapz_t {}",
+            "foreach __fcapz_n [target names] "
+            '{if {[$__fcapz_n cget -type] eq "mem_ap"} {lappend __fcapz_t $__fcapz_n}}',
+            "set __fcapz_t",
+        ], what="listing targets failed")
+        if not names:
+            raise RuntimeError(
+                "OpenOCD has no mem_ap target; its configuration needs "
+                "'target create <name> mem_ap -dap <dap> -ap-num 0'"
+            )
+        if len(names) > 1:
+            raise RuntimeError(
+                f"OpenOCD has several mem_ap targets ({', '.join(names)}); "
+                "name the one to use"
+            )
+        return names[0]
+
+    def select_chain(self, chain: int) -> None:
+        """Accept chain 1, the only one."""
+        if chain != 1:
+            raise ValueError(f"the SWD port has one register bus, chain 1, not {chain}")
+
+    def discovery_chains(self) -> tuple[int, ...]:
+        return (1,)
+
+    def raw_dr_scan(self, bits: int, width: int, *, chain: int | None = None) -> int:
+        raise NotImplementedError(
+            "the SWD port has no raw DR scans: EJTAG-AXI and EJTAG-UART need JTAG"
+        )
+
+    def _run(self, cmds: list[str], *, what: str) -> list[str]:
+        """Run *cmds* as one command line and return the last one's result,
+        split at spaces.  Raises ``RuntimeError`` starting with *what* if one
+        fails: OpenOCD's Tcl server sends an error's text as if it were a
+        result, so the line reports its own status."""
+        reply = self._cmd(
+            f"set __fcapz_c [catch {{{'; '.join(cmds)}}} __fcapz_r]; "
+            'set __fcapz_r "$__fcapz_c $__fcapz_r"'
+        )
+        status, _, result = reply.partition(" ")
+        if status != "0":
+            raise RuntimeError(f"OpenOCD: {what}: {result.strip() or reply!r}")
+        return result.split()
+
+    @staticmethod
+    def _check_span(addr: int, words: int = 1) -> None:
+        if addr < 0 or addr + 4 * words > REG_ADDR_SPACE_END:
+            raise ValueError(
+                f"registers at 0x{addr:X} ({words} words) are outside the "
+                "16-bit register space"
+            )
+
+    def _write_tcl(self, addr: int, value: int) -> str:
+        self._check_span(addr)
+        return f"{self.target} write_memory 0x{addr:x} 32 0x{value & 0xFFFFFFFF:x}"
+
+    def _read_tcl(self, addr: int, words: int = 1) -> str:
+        self._check_span(addr, words)
+        return f"{self.target} read_memory 0x{addr:x} 32 {words}"
+
+    def _slot_select_cmds(self, addrs: List[int]) -> list[str]:
+        """The write of the calling thread's slot selection, for the head of
+        a command line; see :meth:`_slot_to_select`."""
+        sel = self._slot_to_select(addrs)
+        return [] if sel is None else [self._write_tcl(sel.active_addr, sel.slot)]
+
+    def _read(self, cmds: list[str], words: int, *, what: str) -> List[int]:
+        with self._read_timeout(
+            self._BATCH_TIMEOUT_SEC + self._BATCH_TIMEOUT_PER_SCAN_SEC * words
+        ):
+            tokens = self._run(cmds, what=what)
+        try:
+            values = [int(token, 0) for token in tokens]
+        except ValueError as exc:
+            raise RuntimeError(
+                f"OpenOCD: {what}: not a list of numbers: {' '.join(tokens)[:200]!r}"
+            ) from exc
+        if len(values) != words:
+            raise RuntimeError(
+                f"OpenOCD: {what}: {len(values)} values for {words} registers"
+            )
+        return values
+
+    def write_reg(self, addr: int, value: int) -> None:
+        write = self._write_tcl(addr, value)
+        self._run([*self._slot_select_cmds([addr]), write],
+                  what=f"write of register 0x{addr:04X} failed")
+
+    def read_reg(self, addr: int) -> int:
+        return self._read_words(addr, 1)[0]
+
+    def read_regs_after_write(
+        self, write_addr: int, value: int, addrs: List[int]
+    ) -> List[int]:
+        """The write and the reads run as one command line."""
+        # The slot is read once for the whole line: hold off any other
+        # thread's scope, as the base implementation does.
+        with self.transaction_lock():
+            if not addrs:
+                self.write_reg(write_addr, value)
+                return []
+            write = self._write_tcl(write_addr, value)
+            reads = " ".join(f"[{self._read_tcl(addr)}]" for addr in addrs)
+            return self._read(
+                [*self._slot_select_cmds([write_addr, *addrs]), write, f"concat {reads}"],
+                len(addrs),
+                what=f"reads after a write of register 0x{write_addr:04X} failed",
+            )
+
+    def read_block(self, addr: int, words: int) -> List[int]:
+        if words <= 0:
+            return []
+        check_data_window(addr, words, self.data_window_end)
+        return self._read_words(addr, words)
+
+    def _read_words(self, addr: int, words: int) -> List[int]:
+        read = self._read_tcl(addr, words)
+        return self._read([*self._slot_select_cmds([addr]), read], words,
+                          what=f"read of register 0x{addr:04X} failed")
 
 
 class TapBridgeTransport(Transport):

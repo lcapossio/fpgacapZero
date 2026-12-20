@@ -40,6 +40,8 @@ TARGET_DEFAULTS: dict[str, Any] = {
 }
 
 _USB_BLASTER_AUTO = ("", "auto", "xc7a100t.tap")
+# OpenOCD SWD target names that all mean "the only mem_ap target".
+_OPENOCD_SWD_AUTO = ("", "auto", "xc7a100t.tap")
 _LOOPBACK = ("", "localhost", "127.0.0.1", "::1", "[::1]")
 
 
@@ -131,6 +133,9 @@ class TargetSpec:
         if b == "usb_blaster":
             tap = "auto" if self.tap in _USB_BLASTER_AUTO else self.tap
             return (b, self.hardware or None, tap)
+        if b == "openocd_swd":
+            tap = "auto" if self.tap in _OPENOCD_SWD_AUTO else self.tap
+            return (b, _host(self.host), self.port, tap)
         if b == "hw_server":
             port = 3121 if self.port == 6666 else self.port
             return (b, _host(self.host), port, self.tap.removesuffix(".tap"))

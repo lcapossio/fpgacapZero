@@ -37,6 +37,7 @@ from .events import ProbeDefinition, summarize
 from .probes import load_probe_file
 from .transport import (
     QUARTUS_AUTO_DEVICE_TAPS,
+    OpenOcdSwdTransport,
     OpenOcdTransport,
     QuartusStpTransport,
     SerialTapTransport,
@@ -265,6 +266,8 @@ def _make_transport(args: argparse.Namespace):
             burst=(openocd_burst_default(ir_table) or want_burst) and not no_burst,
             single_chain_burst=not two_chain,
         )
+    if args.backend == "openocd_swd":
+        return OpenOcdSwdTransport(host=args.host, port=args.port, target=args.tap)
     if args.backend == "ftdi":
         from .ftdi_transport import FtdiMpsseTransport
 
@@ -310,9 +313,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--backend",
-        choices=["openocd", "hw_server", "usb_blaster", "ftdi", "serial"],
+        choices=["openocd", "openocd_swd", "hw_server", "usb_blaster", "ftdi", "serial"],
         default="hw_server",
-        help="Transport to use (serial is the byte-stream TAP bridge, not a JTAG probe)",
+        help=(
+            "Transport to use (openocd_swd is fcapz_swd_reg_iface behind an SWD "
+            "probe; serial is the byte-stream TAP bridge, not a JTAG probe)"
+        ),
     )
     p.add_argument(
         "--host", default="127.0.0.1", help="Transport host (hw_server or OpenOCD)"
@@ -333,7 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "OpenOCD TAP name, hw_server FPGA target, or Quartus device name "
             "(usb_blaster: auto, empty, or this default selects the first device; "
-            "ftdi: this default detects the family from the IDCODE)"
+            "ftdi: this default detects the family from the IDCODE; "
+            "openocd_swd: mem_ap target name, this default takes the only one)"
         ),
     )
     p.add_argument(

@@ -1110,7 +1110,7 @@ OpenOcdTransport(
 )
 ```
 
-Subclass of `_ScanBurstMixin`, `Transport`.
+Subclass of `_ScanBurstMixin`, `_OpenOcdTclSession`.
 
 Drives the fpgacapZero BSCANE2 USER register interface via the OpenOCD
 TCL socket (default port 6666).
@@ -1143,10 +1143,7 @@ IR_TABLE_XILINX_ZYNQUS = {1: 2306, 2: 2307, 3: 2338, 4: 2339}
 IR_TABLE_US = {1: 2, 2: 3, 3: 34, 4: 35}
 USER1_IR = 2
 READ_IDLE_CYCLES = 20
-_BATCH_TIMEOUT_SEC = 5.0
-_BATCH_TIMEOUT_PER_SCAN_SEC = 0.05
 _SCAN_TIMEOUT_PER_BIT_SEC = 5e-05
-_CONNECT_SYNC_TIMEOUT_SEC = 40.0
 ```
 
 #### `OpenOcdTransport.connect`
@@ -1173,29 +1170,6 @@ list_taps() -> list[str]
 ```
 
 Return the JTAG tap names OpenOCD has configured (`jtag names`).
-
-#### `OpenOcdTransport.close`
-
-```python
-close() -> None
-```
-
-Close the transport.  Must be idempotent — safe to call multiple times.
-
-#### `OpenOcdTransport.cancel`
-
-```python
-cancel() -> None
-```
-
-Abort the call in flight from another thread.
-
-Takes no lock the call holds: it detaches the session and shuts its
-socket down, so a blocked `recv()` ends at once and the call fails
-with `ConnectionError`.  No `MGR_OWNER` release either, as that
-is scans from the cancelling thread racing the call being aborted;
-the token stays set, as after a cancel on the other backends.  A
-`connect` in progress does not publish its socket.
 
 #### `OpenOcdTransport.select_chain`
 
@@ -1276,6 +1250,128 @@ Like `read_block`, but always through the register window,
 never a burst.  For a core-manager slot with no burst wiring, whose
 burst reads return zeros.  Transports whose `read_block` never
 bursts need not override it.
+
+### `OpenOcdSwdTransport`
+
+```python
+OpenOcdSwdTransport(
+    host: str = '127.0.0.1',
+    port: int = 6666,
+    target: str = 'auto',
+    *,
+    connect_timeout_sec: float = 5.0,
+)
+```
+
+Subclass of `_OpenOcdTclSession`.
+
+Drives the fcapz register bus behind `rtl/fcapz_swd_reg_iface.v`
+through OpenOCD's Tcl socket, with any SWD probe OpenOCD supports.
+
+OpenOCD reaches the port as a `mem_ap` target
+(`examples/swd/fcapz_swd.cfg` defines one), and a register access is a
+32-bit memory access at the register address.  There is one register bus,
+so chain 1 is the only chain, and no raw DR scan: no EJTAG-AXI, no
+EJTAG-UART and no burst readout.  Captures are read through the ELA's DATA
+window in blocks.
+
+Each access is one Tcl command line, so it is atomic against OpenOCD's
+other clients, as on `OpenOcdTransport`.
+
+#### `OpenOcdSwdTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `OpenOcdSwdTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+Accept chain 1, the only one.
+
+#### `OpenOcdSwdTransport.discovery_chains`
+
+```python
+discovery_chains() -> tuple[int, ...]
+```
+
+Chains `fcapz.discovery.discover_cores` looks at by default.
+
+USER1-4 here; transports narrow it to the chains they can select.
+
+#### `OpenOcdSwdTransport.raw_dr_scan`
+
+```python
+raw_dr_scan(bits: int, width: int, *, chain: int | None = None) -> int
+```
+
+Perform a raw DR scan of *width* bits, shifting in *bits*.
+
+Returns the captured TDO value as an unsigned integer.  If *chain*
+is given it overrides the active chain for this scan only.  The chain
+value is transport-specific: Xilinx/OpenOCD transports use the
+user-chain number that maps through their IR table, while Intel
+Quartus/USB-Blaster uses the `sld_virtual_jtag` `instance_index`
+configured by the Intel RTL wrapper's `CHAIN` parameter.
+
+Subclasses that expose raw JTAG DR access must override this.
+Raises `NotImplementedError` on transports that do not support it.
+Raises `RuntimeError` if not connected or on I/O failure.
+
+#### `OpenOcdSwdTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `OpenOcdSwdTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `OpenOcdSwdTransport.read_regs_after_write`
+
+```python
+read_regs_after_write(write_addr: int, value: int, addrs: List[int]) -> List[int]
+```
+
+The write and the reads run as one command line.
+
+#### `OpenOcdSwdTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> List[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
 
 ### `XilinxHwServerTransport`
 

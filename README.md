@@ -141,6 +141,7 @@ Then connect through one of these transports:
 | **AMD/Xilinx hw_server** (Vivado) | `hw_server` | AMD/Xilinx cables | Arty A7, Arty S7-25, Kria KV260 |
 | **Quartus `quartus_stp`** | `usb_blaster` | Intel/Altera USB-Blaster | DE25-Nano (Agilex 5), DE0-Nano (Cyclone IV E, Quartus II 13.1) |
 | **OpenOCD** | `openocd` | Any OpenOCD adapter: FTDI, WCH CH347, CMSIS-DAP, J-Link, … | Gowin BRS-100, PolarFire SoC Discovery Kit |
+| **OpenOCD over SWD** | `openocd_swd` | SWD probes OpenOCD supports, on two spare pins; needs `fcapz_swd_reg_iface` in the design | None yet (simulated with real OpenOCD) |
 | **Direct FTDI** | `ftdi` | FlashPro5, Digilent cables, any FT2232H/FT4232H; no OpenOCD or vendor server | PolarFire SoC Discovery Kit, Arty A7 (also programs the bitstream), Kria KV260 (past the ARM DAP on the chain) |
 | **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
 

@@ -309,8 +309,9 @@ bus behind Arm's two-wire SWD protocol. It is an ADIv5 debug port (DPv1) with
 one memory access port at APSEL 0. A 32-bit memory access at address `A` is a
 register access at `A`. It uses two ordinary FPGA pins, not the JTAG header.
 
-There is no fpgacapZero host backend for it yet, and it has not been tried on
-hardware. It is available in Verilog only.
+The host side is
+[`OpenOcdSwdTransport`](14_transports.md#openocdswdtransport), through OpenOCD.
+Neither has been tried on hardware. The port is available in Verilog only.
 
 **Pins.** The top level drives the SWDIO pad through a tri-state buffer, with
 `swdio_o` as data and `swdio_oe` as active-high output enable. SWDIO needs a
