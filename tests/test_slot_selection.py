@@ -1245,8 +1245,10 @@ class QuartusAtomicSelectionTests(_AtomicBackendContract, unittest.TestCase):
         with a command scan and a fill's worth of idle."""
         n = 8
         cases = (
-            ("samples", lambda t: t.read_sample_block(0x0100, n, 32), 0x0),
-            ("timestamps", lambda t: t.read_timestamp_block_single_chain(0x0100, n, 32), 0x8),
+            ("samples", lambda t: t.read_sample_block(
+                0x0100, n, 32, on_control_chain=True), 0x0),
+            ("timestamps", lambda t: t.read_timestamp_block_single_chain(
+                0x0100, n, 32, on_control_chain=True), 0x8),
             ("run lengths", lambda t: t.read_run_length_block(n, 32, on_control_chain=True), 0xC),
         )
         for name, read, ptr_top in cases:

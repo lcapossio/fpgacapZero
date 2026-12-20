@@ -1231,7 +1231,8 @@ class Transport(ABC):
     #: True when :meth:`read_block` and ``read_timestamp_block`` burst on a
     #: separate data chain (the unmanaged two-chain ELA's DATA_CHAIN).  A core
     #: manager answers bursts only on its own chain, so
-    #: :class:`~fcapz.analyzer.Analyzer` then reads a managed slot through the
+    #: :class:`~fcapz.analyzer.Analyzer` then reads a managed slot, or a
+    #: standalone AXI monitor (single-chain too), through the
     #: single-chain ``read_sample_block`` / ``read_timestamp_block_single_chain``,
     #: passing ``on_control_chain=True`` so they burst on the active chain.
     burst_on_data_chain: bool = False
@@ -3682,7 +3683,8 @@ class QuartusStpTransport(Transport):
                 element_width = 32
             per_scan = max(1, self.BURST_DR_BITS // element_width)
         else:
-            element_width = self._burst_sample_width()
+            if element_width is None:
+                element_width = self._burst_sample_width()
             per_scan = max(1, self.BURST_DR_BITS // element_width)
         n_scans = (words + per_scan - 1) // per_scan
         prime_scans = 1
@@ -3771,7 +3773,7 @@ class QuartusStpTransport(Transport):
                     break
                 values.append((scan_value >> (sample_idx * element_width)) & mask)
         if len(values) != total_words:
-            raise RuntimeError(
+            raise BurstIntegrityError(
                 f"Quartus DATA_CHAIN burst returned {len(values)} values, "
                 f"expected {total_words}: {tokens!r}"
             )
@@ -3779,36 +3781,44 @@ class QuartusStpTransport(Transport):
 
     def read_sample_block(
         self, base_addr: int, n_samples: int, sample_width: int,
-        *, on_control_chain: bool = True,
+        *, on_control_chain: bool = False,
     ) -> List[int]:
-        """Read *n_samples* whole samples via single-chain burst on the active chain.
-
-        *on_control_chain* is accepted for the shared signature; this reader
-        always bursts on the active chain.
+        """Read *n_samples* whole samples through the DATA_CHAIN burst, or with
+        *on_control_chain* (a core manager's slot, a standalone AXI monitor)
+        through the single-chain burst on the active instance.
 
         Returns ``ceil(sample_width / 32)`` little-endian 32-bit words per
         sample — the exact flat layout ``Analyzer.capture()`` reassembles.
 
-        This is the fast path for a wide, single-chain core such as the 160-bit
-        AXI monitor, whose burst DR shares one BSCAN instance with its control
-        frames (``jtag_pipe_iface``).  One 256-bit scan carries
-        ``256 // sample_width`` samples (one, for the 160-bit monitor), so the
+        This is the fast path for samples wider than 32 bits.  One 256-bit scan
+        carries ``256 // sample_width`` samples (one, for an AXI monitor), so the
         whole buffer streams in ~``n_samples`` DR scans instead of
         ``n_samples * ceil(width/32)`` per-word register reads — ~15x fewer
         quartus_stp commands, which is where the readback time actually goes.
 
-        The two-chain :meth:`_read_block_burst` shifts on ``burst_data_chain``
-        (the ELA's legacy DATA_CHAIN); a single-chain core has no such chain, so
-        the burst scans go on the control chain itself.  Raises
-        :class:`BurstUnavailableError`, before any scan, when burst readout is
-        off, and :class:`BurstIntegrityError` when a burst ran but returned the
-        wrong number of samples; that is never read around.
+        The standalone ELA wrappers have their burst engine on
+        ``burst_data_chain`` at every sample width, with only the 49-bit
+        register interface on the control instance.  A single-chain core
+        (``jtag_pipe_iface``) bursts on its control instance.  Raises
+        :class:`BurstUnavailableError`, before any scan, when this transport
+        cannot burst the request, and :class:`BurstIntegrityError` when a burst
+        ran but returned the wrong number of samples; that is never read around.
         """
+        if n_samples <= 0:
+            return []
         if not self._burst_available:
             raise BurstUnavailableError("burst readout is off for this transport")
-        elements = self._single_chain_burst(
-            n_samples, sample_width, timestamp=False
-        )
+        if not 1 <= sample_width <= self.BURST_DR_BITS:
+            raise BurstUnavailableError(
+                f"sample width {sample_width} does not fit the "
+                f"{self.BURST_DR_BITS}-bit burst DR"
+            )
+        if on_control_chain:
+            elements = self._single_chain_burst(
+                n_samples, sample_width, timestamp=False
+            )
+        else:
+            elements = self._read_block_burst(n_samples, element_width=sample_width)
         # Split each whole sample into little-endian 32-bit words -- the flat
         # layout Analyzer.capture() reassembles.
         words_per_sample = (sample_width + 31) // 32
@@ -3820,24 +3830,27 @@ class QuartusStpTransport(Transport):
 
     def read_timestamp_block_single_chain(
         self, base_addr: int, n_timestamps: int, timestamp_width: int,
-        *, on_control_chain: bool = True,
+        *, on_control_chain: bool = False,
     ) -> List[int]:
-        """Read per-sample timestamps via single-chain burst on the active chain.
+        """Read per-sample timestamps for a core read by :meth:`read_sample_block`,
+        on the same chain as its samples (see there for *on_control_chain*).
 
-        The wide, single-chain cores handled by :meth:`read_sample_block` keep
-        their timestamp window behind the *same* BSCAN instance, so the
-        two-chain :meth:`read_timestamp_block` (which shifts on the ELA's
-        separate ``burst_data_chain``) can never reach them.  This mirrors the
-        sample burst but asserts the timestamp-select bit in the burst pointer,
-        returning one value per captured sample.  Raises
+        This mirrors the sample burst but asserts the timestamp-select bit in
+        the burst pointer, returning one value per captured sample.  Raises
         :class:`BurstUnavailableError`, before any scan, when burst readout is
         off, and :class:`BurstIntegrityError` when a burst ran but returned the
         wrong number of timestamps.
         """
         if not self._burst_available:
             raise BurstUnavailableError("burst readout is off for this transport")
-        return self._single_chain_burst(
-            n_timestamps, timestamp_width, timestamp=True
+        if n_timestamps <= 0:
+            return []
+        if on_control_chain:
+            return self._single_chain_burst(
+                n_timestamps, timestamp_width, timestamp=True
+            )
+        return self._read_block_burst(
+            n_timestamps, timestamp=True, element_width=timestamp_width
         )
 
     def _single_chain_burst(

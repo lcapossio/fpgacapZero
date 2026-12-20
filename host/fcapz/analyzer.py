@@ -139,6 +139,7 @@ _MGR_MAX_SLOTS = 0xFFFF
 _ADDR_STARTUP_ARM = 0x00D8
 _ADDR_TRIG_HOLDOFF = 0x00DC
 _ADDR_COMPARE_CAPS = 0x00E0
+_ADDR_AXI_MON_ID = 0x00E8  # fcapz.axi_monitor.ADDR_AXI_MON_ID; 0 on a plain ELA
 # Run-length capture (RLE_W cores).  RLE_W reads 0 on cores without it.
 _ADDR_RLE_CTRL = 0x00A8
 _ADDR_RLE_W = 0x00CC
@@ -1438,33 +1439,29 @@ class Analyzer:
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
 
-        # Wide, single-chain cores (the 160-bit AXI monitor) keep their timestamp
-        # window on the same BSCAN instance as their samples, so the two-chain
-        # DATA_CHAIN burst below can never reach it -- read it the same way the
-        # samples were (see _read_data_words).  So does a managed slot behind a
-        # transport whose two-chain burst cannot reach it.  Gated exactly like
-        # that sample-path decision.
+        # Read the timestamps the way the samples were (see _read_data_words):
+        # whole, for a core with wide samples, and on the control chain for one
+        # that a two-chain burst cannot reach.
         has_burst = self._selected_slot_has_burst()
-        managed_off_chain = self._managed_burst_off_chain(has_burst)
-        if (sw > 32 and has_burst) or managed_off_chain:
+        on_control = self._burst_off_data_chain(has_burst)
+        if (sw > 32 and has_burst) or on_control:
             ts_single = getattr(
                 self.transport, "read_timestamp_block_single_chain", None
             )
             if callable(ts_single):
-                kwargs = {"on_control_chain": True} if managed_off_chain else {}
+                kwargs = {"on_control_chain": True} if on_control else {}
                 try:
                     raw = ts_single(ts_base, total, self._hw_timestamp_w, **kwargs)
                 except BurstUnavailableError as exc:
                     _log.info("timestamp burst unavailable (%s); reading the window", exc)
                 else:
                     _log.info(
-                        "single-chain timestamp burst: %d timestamps (%d-bit)",
+                        "whole-sample path's timestamp burst: %d timestamps (%d-bit)",
                         total,
                         self._hw_timestamp_w,
                     )
                     return [v & mask for v in raw]
-            # The two-chain burst can't reach a single-chain core, so skip it and
-            # read the timestamp words directly (deterministic, just slower).
+            # No such burst: read the timestamp words directly (just slower).
             raw = self._read_window(
                 ts_base, ts_word_count, self.transport.read_block,
                 self.transport.read_window_block,
@@ -1518,20 +1515,28 @@ class Analyzer:
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
         return out
 
-    def _managed_burst_off_chain(self, has_burst: bool) -> bool:
-        """Return whether the transport's two-chain burst would miss this slot.
+    def _burst_off_data_chain(self, has_burst: bool) -> bool:
+        """Return whether the transport's two-chain burst would miss this core.
 
-        A core manager bursts on its own chain (jtag_pipe_iface).  A transport
-        whose ``read_block`` bursts on a separate data chain
-        (:attr:`Transport.burst_on_data_chain`, the USB-Blaster) never reaches
-        it, so a burst-capable managed slot takes the single-chain burst at
-        every sample width, not only the wide ones.
+        A core manager and a standalone AXI monitor burst on their own control
+        chain (jtag_pipe_iface).  A transport that bursts on a separate data
+        chain (:attr:`Transport.burst_on_data_chain`, the USB-Blaster) never
+        reaches them, so they take the control-chain burst at every sample
+        width.  A standalone ELA behind such a transport has its burst engine
+        on the data chain, also at every width: the width says nothing about
+        the chain.
         """
         return (
             has_burst
             and getattr(self.transport, "burst_on_data_chain", False)
-            and self._behind_manager()
+            and (self._behind_manager() or self._is_axi_monitor())
         )
+
+    def _is_axi_monitor(self) -> bool:
+        """Whether the selected core is an AXI monitor: its embedded ELA
+        reports the ELA's own VERSION, and an ELA reads 0 at AXI_MON_ID."""
+        raw = int(self.transport.read_reg_stable(_ADDR_AXI_MON_ID))
+        return (raw >> 16) & 0xFFFF == AXI_MON_MAGIC
 
     @_selected_transaction
     @_burst_epoch_checked
@@ -1554,11 +1559,11 @@ class Analyzer:
         burst = getattr(self.transport, "read_run_length_block", None)
         has_burst = self._selected_slot_has_burst()
         if callable(burst) and has_burst:
-            # A two-chain burst never reaches a managed slot (see
-            # _managed_burst_off_chain): burst on the control chain there.
+            # A two-chain burst never reaches a managed slot or a monitor (see
+            # _burst_off_data_chain): burst on the control chain there.
             kwargs = (
                 {"on_control_chain": True}
-                if self._managed_burst_off_chain(has_burst)
+                if self._burst_off_data_chain(has_burst)
                 else {}
             )
             try:
@@ -1959,25 +1964,21 @@ class Analyzer:
     def _read_data_words(self, total_words: int) -> list[int]:
         self._set_data_window_end()
         sw = self._config.sample_width if self._config else 8
-        # Wide cores (e.g. the 160-bit AXI monitor) are single-chain: their burst
-        # DR shares one BSCAN instance with control frames (jtag_pipe_iface), so
-        # the two-chain read_block burst — which targets the ELA's *separate*
-        # DATA_CHAIN — can never reach them and silently falls back to a ~20s
-        # per-word read.  Read them via the single-chain sample burst on the
-        # active chain instead: one 256-bit scan per sample, ~1/15th the
-        # quartus_stp commands (~20s -> ~1-2s for 1024x160-bit).  This is checked
-        # before the burst-slot question because it holds regardless of how the
-        # core is presented (standalone or behind the core manager).
+        # read_block returns 32-bit words, so samples wider than that (e.g. the
+        # 152-bit AXI monitor) come whole from read_sample_block: one 256-bit
+        # scan per sample, ~1/15th the quartus_stp commands of a per-word read
+        # (~20s -> ~1-2s for 1024 samples).  The transport bursts them on its
+        # usual chain, or with on_control_chain on the core's own one.
         has_burst = self._selected_slot_has_burst()
-        managed_off_chain = self._managed_burst_off_chain(has_burst)
-        if sw > 32 or managed_off_chain:
+        on_control = self._burst_off_data_chain(has_burst)
+        if sw > 32 or on_control:
             # A manager slot without burst wiring reads zeros from the shared
             # burst engine, so only the window path is safe there.
             sample_burst = getattr(self.transport, "read_sample_block", None)
             if sample_burst is not None and has_burst:
                 words_per_sample = (sw + 31) // 32
                 n_samples = total_words // words_per_sample
-                kwargs = {"on_control_chain": True} if managed_off_chain else {}
+                kwargs = {"on_control_chain": True} if on_control else {}
                 try:
                     words = sample_burst(_ADDR_DATA_BASE, n_samples, sw, **kwargs)
                 except BurstUnavailableError as exc:
@@ -1986,14 +1987,14 @@ class Analyzer:
                     _log.info("sample burst unavailable (%s); reading the window", exc)
                 else:
                     _log.info(
-                        "single-chain sample burst: %d samples (%d-bit)",
+                        "whole-sample burst: %d samples (%d-bit)",
                         n_samples,
                         sw,
                     )
                     return words
             # The pipelined word path (fast on hw_server; slow per-word on
-            # quartus_stp when its DATA_CHAIN burst can't reach this core).
-            if not has_burst or managed_off_chain:
+            # quartus_stp).
+            if not has_burst or on_control:
                 window_block = self.transport.read_window_block
                 return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
             return self._read_data_block(total_words)

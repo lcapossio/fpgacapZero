@@ -2345,6 +2345,13 @@ class ManagedDataChainBurstTests(unittest.TestCase):
         self._capture(t, 64)
         self.assertEqual(t.on_control_chain, [False, False])
 
+    def test_standalone_axi_monitor_bursts_on_its_own_chain(self):
+        t = DataChainBurstTransport(sample_w=152, managed=False, timestamp_w=32)
+        t.regs[0x00E8] = 0x414D_0001  # AXI_MON_ID: "AM"
+        self._capture(t, 152)
+        self.assertEqual([c[0] for c in t.calls], ["sample_burst", "ts_burst"])
+        self.assertEqual(t.on_control_chain, [True, True])
+
     def test_unavailable_managed_burst_reads_the_window_not_the_data_chain(self):
         t = DataChainBurstTransport(sample_w=8, managed=True)
         t.sample_burst_unavailable = True

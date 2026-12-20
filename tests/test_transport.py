@@ -784,7 +784,7 @@ class QuartusStpTransportTests(unittest.TestCase):
 
         t = FakeQuartus()
         t.select_chain(5)  # the monitor's single BSCAN instance
-        out = t.read_sample_block(0x0100, len(samples), 160)
+        out = t.read_sample_block(0x0100, len(samples), 160, on_control_chain=True)
 
         expected = [w for _, words in samples for w in words]
         self.assertEqual(out, expected)
@@ -814,7 +814,9 @@ class QuartusStpTransportTests(unittest.TestCase):
 
         t = FakeQuartus()
         t.select_chain(1)  # the manager's instance
-        self.assertEqual(t.read_sample_block(0x0100, len(samples), 24), samples)
+        self.assertEqual(
+            t.read_sample_block(0x0100, len(samples), 24, on_control_chain=True), samples
+        )
         self.assertNotIn("-instance_index 2", t.last_script)
         self.assertEqual(t.last_script.count("-length 256"), 3)
 
@@ -828,8 +830,51 @@ class QuartusStpTransportTests(unittest.TestCase):
 
         t = FakeQuartus()
         t.select_chain(5)
-        with self.assertRaises(BurstIntegrityError):
-            t.read_sample_block(0x0100, 2, 160)
+        for on_control_chain in (False, True):
+            with self.subTest(on_control_chain=on_control_chain):
+                with self.assertRaises(BurstIntegrityError):
+                    t.read_sample_block(0x0100, 2, 160, on_control_chain=on_control_chain)
+
+    def test_wide_standalone_ela_bursts_on_the_data_chain(self):
+        # fcapz_ela_intel has its burst engine on DATA_CHAIN at every width
+        # (BUG-352): four 64-bit samples or five 48-bit timestamps per scan.
+        for timestamp, width in ((False, 64), (True, 48)):
+            with self.subTest(timestamp=timestamp):
+                values = [(0xA0 + i) << (width - 8) | i for i in range(6)]
+                per = 256 // width
+                scans = [0] + [
+                    sum(v << (width * i) for i, v in enumerate(values[k:k + per]))
+                    for k in range(0, len(values), per)
+                ]
+
+                class FakeQuartus(QuartusStpTransport):
+                    def _send(self, script):
+                        self.last_script = script
+                        return " ".join(f"{v:0256b}" for v in scans)
+
+                t = FakeQuartus()
+                if timestamp:
+                    out = t.read_timestamp_block_single_chain(0x1100, 6, width)
+                    self.assertEqual(out, values)
+                else:
+                    out = t.read_sample_block(0x0100, 6, width)
+                    self.assertEqual(
+                        out, [w for v in values for w in (v & 0xFFFF_FFFF, v >> 32)]
+                    )
+                for line in t.last_script.splitlines():
+                    if "-length 256" in line:
+                        self.assertIn("-instance_index 2 ", line)
+                    elif "-length 49" in line:
+                        self.assertIn("-instance_index 1 ", line)
+
+    def test_sample_width_outside_the_burst_dr_is_refused_before_any_scan(self):
+        class FakeQuartus(QuartusStpTransport):
+            def _send(self, script):
+                raise AssertionError("no scan may run")
+
+        for width in (0, 257):
+            with self.subTest(width=width), self.assertRaises(BurstUnavailableError):
+                FakeQuartus().read_sample_block(0x0100, 2, width)
 
     def test_read_timestamp_block_single_chain_sets_timestamp_bit(self):
         # Four 32-bit timestamps pack into one 256-bit scan (8 per scan), plus
@@ -847,7 +892,9 @@ class QuartusStpTransportTests(unittest.TestCase):
 
         t = FakeQuartus()
         t.select_chain(5)  # the monitor's single BSCAN instance
-        out = t.read_timestamp_block_single_chain(0x1100, len(ts), 32)
+        out = t.read_timestamp_block_single_chain(
+            0x1100, len(ts), 32, on_control_chain=True
+        )
 
         self.assertEqual(out, ts)
         # Burst pointer must assert the timestamp-select bit (0x80000000), unlike
@@ -1215,7 +1262,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         t = FakeQuartus()
         t.burst_start_sync = sync
         if single_chain:
-            t.read_sample_block(0x0100, n, 256)
+            t.read_sample_block(0x0100, n, 256, on_control_chain=True)
         else:
             t._burst_sample_width = lambda: 8
             t._read_block_burst(n)
