@@ -890,12 +890,12 @@ def test_an_interrupted_starter_leaves_the_runtime_others_use(broker_env, monkey
 
 def test_a_starter_that_gives_up_never_stops_a_runtime_another_client_found(
         broker_env, monkeypatch):
-    # The starter gives up before its runtime has published; the runtime
-    # then publishes and another client connects.  A kill decided before
-    # that and landing after it would take the runtime from that client, so
-    # there is none: the runtime decides for itself.
+    # The starter gives up without observing its runtime. A kill decided
+    # before another client connects and landing after it would take the
+    # runtime from that client. The runtime decides for itself.
     rdir, _ = broker_env
     spawn = broker_session.spawn_runtime
+    real_connect_info = broker_session._connect_info
     procs = []
     found = threading.Event()
 
@@ -926,6 +926,14 @@ def test_a_starter_that_gives_up_never_stops_a_runtime_another_client_found(
             gave_up.append(exc)
 
     a = threading.Thread(target=starter)
+
+    def connect_info(directory, timeout=None):
+        # Control what the starter observes regardless of subprocess startup speed.
+        if threading.current_thread() is a:
+            return None
+        return real_connect_info(directory, timeout)
+
+    monkeypatch.setattr(broker_session, "_connect_info", connect_info)
     a.start()
     other = None
     try:

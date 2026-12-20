@@ -19,6 +19,8 @@ entity fcapz_spi_reg_iface is
         spi_mosi    : in  std_logic;
         spi_miso    : out std_logic;
         spi_miso_oe : out std_logic;
+        -- Same net as spi_sck. Clock the logic behind this interface from spi_sck itself:
+        -- using this output can put a second clock buffer in series (issue 108).
         reg_clk     : out std_logic;
         reg_wr_en   : out std_logic;
         reg_rd_en   : out std_logic;

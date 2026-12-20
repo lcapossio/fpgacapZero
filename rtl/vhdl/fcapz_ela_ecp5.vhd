@@ -43,7 +43,9 @@ architecture rtl of fcapz_ela_ecp5 is
 
     signal tap_tck, tap_tdi, tap_tdo_next : std_logic;
     signal tap_capture, tap_shift, tap_update, tap_sel : std_logic;
-    signal jtag_clk, jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers on TCK, and reads fail (issue 108).
+    signal jtag_rst, jtag_wr_en, jtag_rd_en : std_logic;
     signal jtag_addr : std_logic_vector(15 downto 0);
     signal jtag_wdata, jtag_rdata : std_logic_vector(31 downto 0);
     signal burst_rd_addr : std_logic_vector(PTR_W - 1 downto 0);
@@ -81,7 +83,7 @@ begin
             tck => tap_tck, tdi => tap_tdi, tdo => open, tdo_next => tap_tdo_next,
             capture => tap_capture, shift_en => tap_shift,
             update => tap_update, sel => tap_sel,
-            reg_clk => jtag_clk, reg_rst => jtag_rst,
+            reg_clk => open, reg_rst => jtag_rst,
             reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
             reg_addr => jtag_addr, reg_wdata => jtag_wdata,
             reg_rdata => jtag_rdata,
@@ -104,7 +106,7 @@ begin
             sample_clk => sample_clk, sample_rst => sample_rst,
             probe_in => probe_in, trigger_in => '0',
             trigger_out => trigger_out_unused, armed_out => armed_out_unused,
-            jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+            jtag_clk => tap_tck, jtag_rst => jtag_rst,
             jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
             jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,
             jtag_rdata => jtag_rdata,

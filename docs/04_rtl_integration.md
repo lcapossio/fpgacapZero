@@ -248,11 +248,14 @@ are unknown opcodes.
 Use the following connections for a bare ELA, EIO, or
 [`fcapz_debug_multi_core`](../rtl/fcapz_debug_multi_core.v). The
 `jtag_*` port names identify the decoded bus. The target samples the
-enables on rising edges of `reg_clk`.
+enables on rising edges of SCK. Clock it from the same net that drives
+`spi_sck`, and leave the adapter's `reg_clk` output open: in an unflattened
+build, a yosys flow that inserts clock buffers puts a second one in series on
+a target clocked from `reg_clk`, and register accesses can then fail.
 
 | SPI adapter | Target |
 | --- | --- |
-| `reg_clk` | `jtag_clk` |
+| the `spi_sck` net | `jtag_clk` |
 | `reg_wr_en` | `jtag_wr_en` |
 | `reg_rd_en` | `jtag_rd_en` on ELA and the managed core. Leave this adapter output open on EIO. |
 | `reg_addr`, `reg_wdata` | `jtag_addr`, `jtag_wdata` |
@@ -260,8 +263,8 @@ enables on rising edges of `reg_clk`.
 
 Supply a separate target reset so register state survives CS transitions.
 For a standalone ELA, derive `jtag_rst` from its `sample_rst` with
-[`reset_sync`](../rtl/reset_sync.v) clocked by `reg_clk`. For EIO,
-synchronize the design reset to `reg_clk` the same way. Reset release
+[`reset_sync`](../rtl/reset_sync.v) clocked by SCK. For EIO,
+synchronize the design reset to SCK the same way. Reset release
 requires SCK edges. Supply startup clocks with CS high after releasing the
 reset source, or allow the address and opcode clocks to release the reset
 before the first register strobe.
@@ -271,7 +274,7 @@ and `burst_rd_addr` low to read samples through the DATA window. For a
 managed design, set `BURST_EN=0`, keep `USER1_DATA_EN=1` for each ELA,
 and leave `HEADER_EN` and `TLR_RESET_EN` at zero. Tie `burst_rd_active`,
 `burst_rd_addr`, and `tlr` low. Use [`fcapz_hub_reset`](../rtl/fcapz_hub_reset.v)
-with `tck=reg_clk`, the OR of the ELA sample resets on `any_sample_rst`,
+with `tck` on the SCK net, the OR of the ELA sample resets on `any_sample_rst`,
 and the design's power-on reset on `hub_por` where required by the FPGA.
 Connect its `por_rst` and `proto_rst` to `jtag_rst` and `proto_rst`
 on the managed core. Each ELA still takes its own sample clock and reset.
@@ -626,7 +629,10 @@ legacy bitstream's capture fails with a burst error that names
 burst path (`SINGLE_CHAIN_BURST=0`, `BURST_EN=0`) is opened with
 `--no-burst` (`burst=False`) and read through the register window.
 
-**Startup defaults:** `STARTUP_ARM` and `DEFAULT_TRIG_EXT` rely on the FPGA
+**Startup defaults:** on a flow that keeps register initial values, the core
+needs no reset before use: it powers up in its reset state, except the trigger
+sequencer's value and mask tables (see the
+[register map](specs/register_map.md)). `STARTUP_ARM` and `DEFAULT_TRIG_EXT` rely on the FPGA
 and synthesis flow preserving register initial values at configuration time
 (for example, AMD/Xilinx GSR/INIT behavior). If a target family or flow does not
 guarantee those initial values, configure the registers from the host after

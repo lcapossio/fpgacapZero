@@ -516,13 +516,15 @@ module fcapz_ela_tiny #(
     // jtag_clk copies the snapshot on the toggle and acknowledges.  The copy is
     // held until the acknowledgement returns, and a new done while one is in
     // flight waits for it.  A sample-side reset sends one of the reset state,
-    // and a snapshot that arrives while jtag_rst is asserted is copied after
+    // unless jtag_clk holds it already (rb_meta_used, see fcapz_ela), and a
+    // snapshot that arrives while jtag_rst is asserted is copied after
     // it; nothing is sent while a startup arm is pending, or during and right
     // after sample_rst.  A reset of both domains drops the one in flight
     // (rb_valid_sample, see fcapz_ela): it is acknowledged, not copied.
     reg                 rb_done_d;
     reg                 cmd_dropped_q;  // see fcapz_ela
     reg                 rb_meta_pending;
+    reg                 rb_meta_used;   // an event since the last full reset
     reg                 rb_meta_toggle_sample;
     (* ASYNC_REG = "TRUE" *) reg rb_meta_ack_sync1, rb_meta_ack_sync2;
     reg                 rb_done_sample;
@@ -538,10 +540,10 @@ module fcapz_ela_tiny #(
     reg [PTR_W-1:0]     rb_start_ptr_jtag;
 
     wire rb_meta_busy  = rb_meta_toggle_sample ^ rb_meta_ack_sync2;
-    wire rb_meta_event = (done && !rb_done_d) || cmd_dropped_q;
+    wire rb_meta_event = (done && !rb_done_d) || (cmd_dropped_q && done);
     wire rb_meta_send  = !rb_meta_busy && !startup_arm_pending &&
                          !sample_rst_guard[2] &&
-                         (rb_meta_pending || rb_meta_event);
+                         ((rb_meta_pending && (rb_meta_used || rb_valid_sample)) || rb_meta_event);
 
     always @(posedge sample_clk) begin
         rb_meta_ack_sync1 <= rb_meta_ack_toggle_jtag;
@@ -563,6 +565,11 @@ module fcapz_ela_tiny #(
             else if (rb_meta_event)
                 rb_meta_pending <= 1'b1;
         end
+    end
+
+    always @(posedge sample_clk or posedge hold_rst) begin
+        if (hold_rst)           rb_meta_used <= 1'b0;
+        else if (rb_meta_event) rb_meta_used <= 1'b1;
     end
 
     // No reset: the snapshot must not change while it crosses.
@@ -686,18 +693,17 @@ module fcapz_ela_tiny #(
     end
 
     // ---- Power-up values ---------------------------------------------------
-    // Zero, except those set by STARTUP_ARM, as in fcapz_ela and the VHDL
-    // core: not the reset values (the trigger mask powers up 0), so a build
-    // that is never reset captures with the mask clear until a reset.  A
-    // flow that drops initial values (Libero) needs a reset.
+    // The reset values, and 0 for the registers without a reset, as in
+    // fcapz_ela and the VHDL core: they must stay equal there.  A flow that
+    // drops initial values (Libero) needs a reset.
     initial begin
         arm_toggle_jtag   = 1'b0;
         reset_toggle_jtag = 1'b0;
         jtag_pretrig_len  = {LEN_W{1'b0}};
         jtag_posttrig_len = {LEN_W{1'b0}};
-        jtag_trig_mode    = 2'b00;
+        jtag_trig_mode    = 2'b01;
         jtag_trig_value   = {SAMPLE_W{1'b0}};
-        jtag_trig_mask    = {SAMPLE_W{1'b0}};
+        jtag_trig_mask    = {SAMPLE_W{1'b1}};
         hold_valid        = 1'b0;
         pretrig_len_hold  = {LEN_W{1'b0}};
         posttrig_len_hold = {LEN_W{1'b0}};
@@ -712,24 +718,25 @@ module fcapz_ela_tiny #(
         reset_toggle_sync5 = 1'b0;
         arm_ack_sync1      = 1'b0; arm_ack_sync2   = 1'b0;
         reset_ack_sync1    = 1'b0; reset_ack_sync2 = 1'b0;
-        sample_rst_guard   = 3'b000;
+        sample_rst_guard   = 3'b111;
     cfg_staged = 1'b0;
         pretrig_len  = {LEN_W{1'b0}};
         posttrig_len = {LEN_W{1'b0}};
         trig_mode    = 2'b00;
         trig_value   = {SAMPLE_W{1'b0}};
-        trig_mask    = {SAMPLE_W{1'b0}};
+        trig_mask    = {SAMPLE_W{1'b1}};
     probe_prev = {SAMPLE_W{1'b0}};
         overflow       = 1'b0;
         wr_ptr         = {PTR_W{1'b0}};
         trig_ptr       = {PTR_W{1'b0}};
         start_ptr      = {PTR_W{1'b0}};
         post_left      = {LEN_W{1'b0}};
-        post_left_zero = 1'b0;
+        post_left_zero = 1'b1;
         post_left_one  = 1'b0;
         pre_count      = {LEN_W{1'b0}};
         capture_len    = {LEN_W{1'b0}};
-        rb_meta_pending       = 1'b0;
+        rb_meta_pending       = 1'b1;
+        rb_meta_used          = 1'b0;
         rb_meta_toggle_sample = 1'b0;
         rb_meta_ack_sync1     = 1'b0;
         rb_meta_ack_sync2     = 1'b0;
