@@ -52,13 +52,26 @@ the core's own instance for an AXI monitor or a managed slot), so it ignores
 
 Two kinds of older bitstream are read differently.  A v0.3.0 core (it has no
 `COMPARE_CAPS`) is always read through the register window, because its burst
-engine returns data in the scan that newer ones use for priming.  When a
-capture fills its whole buffer, that core's first timestamp reads one buffer
-depth too late; the samples and the other timestamps are right.  A v0.4.x
+engine returns data in the scan that newer ones use for priming.  The window
+of a v0.3.0 core needs a running sample clock: if it has stopped, every read
+returns the same old value, and the host logs a warning when it sees that.
+v0.3.0 also has capture errors that no readout can repair:
+
+- It stores one sample more than the capture length.  A capture that fills the
+  buffer, or a segment, therefore loses its first sample, and the first sample
+  and timestamp read are the last ones stored.  The host logs a warning.
+- The last segment of a segmented capture is overwritten at its base.
+- A trigger before the pre-trigger samples are stored is not held back, so
+  those samples are whatever the buffer held.
+- With decimation, a trigger on a skipped sample clock is missing from the
+  capture.
+
+A v0.4.x
 core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
-say so: the host raises `DataWindowError` when the first two timestamps of a
-capture both read 0, and on a core without timestamps logs a warning when
-every sample does.
+say so.  The host raises `DataWindowError` when the first two timestamps of a
+capture both read 0.  Where that proves nothing (no timestamps, a one-sample
+capture, storage qualification on), it logs a warning when everything read
+through the window is 0.
 
 The 256-bit burst DR packs **whole samples** per scan, so `read_block`
 uses it only when a sample fits one 32-bit word (`SAMPLE_W <= 32`); it

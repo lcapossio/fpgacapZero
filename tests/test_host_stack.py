@@ -1701,6 +1701,7 @@ class AnalyzerTests(unittest.TestCase):
                 super().__init__()
                 self.regs[0x001C] = 3       # CAPTURE_LEN
                 self.regs[0x00C4] = 48      # TIMESTAMP_W
+                self.regs[0x00E0] = 0x13_01FF  # COMPARE_CAPS: has the window
                 self.data = [10, 11, 12]
                 self.block_reads: list[int] = []
                 self.ts_widths: list[int] = []

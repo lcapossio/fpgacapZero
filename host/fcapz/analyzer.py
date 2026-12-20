@@ -620,7 +620,8 @@ class Analyzer:
         self._hw_rle_w: int = 0
         self._hw_num_segments: int = 1
         self._hw_compare_caps: int = 0
-        self._window_dead = False  # see _window_answers_zeros
+        self._window_dead = False  # see _window_answers
+        self._window_unproven = False
         # (MGR_CAPS, MGR_COUNT), read once per session.
         self._manager_caps: tuple[int, int] | None = None
         # MGR_DESC_CAPS per slot index.
@@ -1373,24 +1374,44 @@ class Analyzer:
 
     def _window_unreported(self) -> bool:
         """Whether the core may lack the window and cannot say so (v0.4.x).
-        Cores without COMPARE_CAPS are older than ``USER1_DATA_EN``."""
+        Cores without COMPARE_CAPS are older than ``USER1_DATA_EN``, and the
+        tiny ELA, the only core with bit 22 and not bit 21, always has it."""
         caps = self._hw_compare_caps
-        return bool(caps) and not caps & (_COMPARE_CAPS_CAPTURE_GEN | _COMPARE_CAPS_DATA_OFFSET)
+        return bool(caps) and not caps & (
+            _COMPARE_CAPS_CAPTURE_GEN
+            | _COMPARE_CAPS_DATA_OFFSET
+            | _COMPARE_CAPS_SQ_MODE_PLUS1
+        )
 
-    def _window_answers_zeros(self, end: int) -> bool:
-        """Whether the finished capture proves that a core which cannot say so
-        has no window: its first two timestamps both read 0.  The counter
-        behind them advances every sample clock, so no two samples share one.
-        Without timestamps below *end* nothing proves it."""
-        if not self._window_unreported() or not self._hw_timestamp_w or self._config is None:
-            return False
+    def _window_answers(self, end: int) -> bool | None:
+        """Whether the register window of the finished capture returns its
+        data: ``None`` when nothing proves it either way.
+
+        Two kinds of core can answer a window read with wrong data and not say
+        so.  A v0.4.x core built without the window reads as zeros.  A v0.3.0
+        core reads the window in the sample clock domain, so with that clock
+        stopped every read returns the same old value.  The first two
+        timestamps tell: their counter advances every sample clock, so two
+        samples share one only a whole counter period apart, which storage
+        qualification alone allows."""
+        first_engine = self._has_first_burst_engine()
+        if not (first_engine or self._window_unreported()):
+            return True
+        if not self._hw_timestamp_w or self._config is None:
+            return None
         words_per_sample = (self._config.sample_width + 31) // 32
         ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
-        words = 2 * ((self._hw_timestamp_w + 31) // 32)
+        ts_words = (self._hw_timestamp_w + 31) // 32
         read = self.transport.read_reg_stable
-        if ts_base + 4 * words > end or int(read(_ADDR_CAPTURE_LEN)) < 2:
-            return False
-        return not any(int(read(ts_base + 4 * i)) for i in range(words))
+        n = min(2, int(read(_ADDR_CAPTURE_LEN)))
+        if n < 1 or ts_base + 4 * n * ts_words > end:
+            return None
+        words = [int(read(ts_base + 4 * i)) for i in range(n * ts_words)]
+        if first_engine:
+            return True if n == 2 and words[:ts_words] != words[ts_words:] else None
+        if any(words):
+            return True
+        return None if n < 2 or self._config.stor_qual_mode else False
 
     def _has_first_burst_engine(self) -> bool:
         """Whether the core predates COMPARE_CAPS (v0.3.0).  Its burst engine
@@ -1405,9 +1426,8 @@ class Analyzer:
         Register addresses are 16 bits.  Behind a core manager the window also
         ends at the manager block.  A standalone core may share its register
         bus with an EIO at ``0x8000`` (``EIO_EN=1``), which answers there
-        instead of the window, and no ELA register says so.  A core that can
-        page (DATA_OFFSET) is therefore always read in pages below
-        ``0x8000``; one that cannot stops there only if an EIO answers.
+        instead of the window.  No ELA register says so, so the host looks
+        for it (:meth:`_eio_ends_window`) and the window stops there.
 
         A core without COMPARE_CAPS bit 19 decodes
         a timestamp window base past 0x10000 at its low 16 bits, which turns
@@ -1419,15 +1439,15 @@ class Analyzer:
         raises :class:`DataWindowError` (a burst is not limited by it).  Such
         a core reports COMPARE_CAPS bit 21 without bit 20; on one older than
         bit 21 the timestamps of the capture can prove it
-        (:meth:`_window_answers_zeros`).
+        (:meth:`_window_answers`).
         """
-        self._window_dead = False
+        self._window_dead = self._window_unproven = False
         if self._no_data_window():
             self.transport.data_window_end = _ADDR_DATA_BASE
             return
         if self._behind_manager():
             end = _ADDR_MGR_VERSION
-        elif self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET or self._eio_ends_window():
+        elif self._eio_ends_window():
             end = _ADDR_SHARED_EIO
         else:
             end = REG_ADDR_SPACE_END
@@ -1440,7 +1460,9 @@ class Analyzer:
             ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
             if ts_base >= REG_ADDR_SPACE_END:
                 end = min(end, max(_ADDR_DATA_BASE, ts_base & 0xFFFF))
-        if self._window_answers_zeros(end):
+        answers = self._window_answers(end)
+        self._window_unproven = answers is None
+        if answers is False:
             self._window_dead = True
             end = _ADDR_DATA_BASE
         self.transport.data_window_end = end
@@ -1492,7 +1514,7 @@ class Analyzer:
                 self.transport, "read_timestamp_block_single_chain", None
             )
             if callable(ts_single):
-                kwargs = {"on_control_chain": True} if on_control else {}
+                kwargs = self._burst_chain_kwargs(on_control)
                 try:
                     raw = ts_single(ts_base, total, self._hw_timestamp_w, **kwargs)
                 except BurstUnavailableError as exc:
@@ -1546,18 +1568,10 @@ class Analyzer:
         """
         end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            check_data_window(addr, words, self.transport.data_window_end)
             out = read(addr, words)
-            if (
-                addr == _ADDR_DATA_BASE
-                and not self._hw_timestamp_w
-                and self._window_unreported()
-                and not any(out)
-            ):
-                _log.warning(
-                    "every sample reads 0: either the probes were 0, or this v0.4.x "
-                    "core was built with USER1_DATA_EN=0, which it cannot report, "
-                    "and must be read with burst readout"
-                )
+            if self._window_unproven:
+                self._warn_unproven_window(addr, out)
             return out
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
@@ -1569,6 +1583,37 @@ class Analyzer:
         finally:
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
         return out
+
+    def _warn_unproven_window(self, addr: int, out: list[int]) -> None:
+        """Warn when window data looks like no window answered and
+        :meth:`_window_answers` could not tell."""
+        samples = addr == _ADDR_DATA_BASE
+        what = "sample" if samples else "timestamp"
+        if not self._has_first_burst_engine():
+            if not any(out):
+                _log.warning(
+                    "every %s reads 0: either that is what was captured, or this "
+                    "v0.4.x core was built with USER1_DATA_EN=0, which it cannot "
+                    "report, and must be read with burst readout",
+                    what,
+                )
+            return
+        width = self._config.sample_width if samples and self._config else self._hw_timestamp_w
+        per = max(1, (width + 31) // 32)
+        if out == out[:per] * (len(out) // per):
+            _log.warning(
+                "every %s reads the same: either that is what was captured, or "
+                "the sample clock of this v0.3.0 core has stopped, which it needs "
+                "to be read",
+                what,
+            )
+
+    def _burst_chain_kwargs(self, on_control: bool) -> dict[str, bool]:
+        """Arguments that pick the chain of a whole-sample burst.  A transport
+        with a separate data chain is always told, whatever its default."""
+        if on_control or getattr(self.transport, "burst_on_data_chain", False):
+            return {"on_control_chain": on_control}
+        return {}
 
     def _burst_off_data_chain(self, has_burst: bool) -> bool:
         """Return whether the transport's two-chain burst would miss this core.
@@ -2033,7 +2078,7 @@ class Analyzer:
             if sample_burst is not None and has_burst:
                 words_per_sample = (sw + 31) // 32
                 n_samples = total_words // words_per_sample
-                kwargs = {"on_control_chain": True} if on_control else {}
+                kwargs = self._burst_chain_kwargs(on_control)
                 try:
                     words = sample_burst(_ADDR_DATA_BASE, n_samples, sw, **kwargs)
                 except BurstUnavailableError as exc:
@@ -2113,6 +2158,15 @@ class Analyzer:
             total = reported_total
         else:
             total = fallback_total
+        if (
+            self._has_first_burst_engine()
+            and total >= self._config.depth // max(1, self._hw_num_segments)
+        ):
+            _log.warning(
+                "this v0.3.0 core stores one sample more than the capture length, "
+                "so a capture that fills its buffer loses its first sample: the "
+                "first sample and timestamp read here are the last ones stored"
+            )
         sw = self._config.sample_width
         words_per_sample = (sw + 31) // 32
         raw = self._read_data_words(total * words_per_sample)

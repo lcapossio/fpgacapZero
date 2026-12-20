@@ -1154,8 +1154,8 @@ class Transport(ABC):
     #: One past the last address a DATA / timestamp window read may touch.
     #: :class:`~fcapz.analyzer.Analyzer` lowers it to the manager block
     #: (``0xF000``) for a core behind a core manager, and to ``0x8000``, where
-    #: an ``EIO_EN=1`` wrapper puts its EIO, for a standalone one that can page
-    #: (``DATA_OFFSET``) or that does share its bus with an EIO.
+    #: an ``EIO_EN=1`` wrapper puts its EIO, for a standalone one that shares
+    #: its bus with an EIO.
     data_window_end: int = REG_ADDR_SPACE_END
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
@@ -2043,6 +2043,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         """
         cmds = ["set __fcapz_r {}"]
         expected = 0
+        widths: list[int] = []
         i = 0
         while i < len(ops):
             op = ops[i]
@@ -2076,6 +2077,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                             f"{{$__fcapz_i < {repeats}}} {{incr __fcapz_i}} {{{body}}}"
                         )
                     expected += repeats
+                    widths += [width] * repeats
                     i += repeats * len(unit)
                     continue
             else:
@@ -2086,8 +2088,9 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
             self._BATCH_TIMEOUT_SEC + self._BATCH_TIMEOUT_PER_SCAN_SEC * expected
         ):
             result = self._run_line(cmds)
+        tokens = result.split()
         try:
-            values = [int(t, 16) for t in result.split()]
+            values = [int(t, 16) for t in tokens]
         except ValueError as exc:
             raise RuntimeError(
                 f"OpenOCD scan batch failed for tap {self.tap!r}: {result!r}"
@@ -2096,6 +2099,13 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
             raise BurstIntegrityError(
                 f"OpenOCD scan batch returned {len(values)} values, expected {expected}"
             )
+        # drscan pads with zeros to the whole register, so a shorter value is
+        # a truncated one.
+        for token, width in zip(tokens, widths):
+            if len(token) < (width + 3) // 4:
+                raise BurstIntegrityError(
+                    f"OpenOCD returned {len(token)} hex digits for a {width}-bit scan"
+                )
         return values
 
 def openocd_burst_default(ir_table: dict[int, int] | None) -> bool:
@@ -3759,6 +3769,19 @@ class QuartusStpTransport(Transport):
             element_width=element_width,
         )
 
+    @staticmethod
+    def _check_burst_scans(
+        tokens: list[str], skip_scans: int, n_elements: int, per_scan: int
+    ) -> None:
+        """Refuse a reply with a missing or an extra scan: either shifts the
+        samples."""
+        expected = skip_scans + (n_elements + per_scan - 1) // per_scan
+        if len(tokens) != expected:
+            raise BurstIntegrityError(
+                f"Quartus burst returned {len(tokens)} scans, expected {expected}: "
+                f"{tokens!r}"
+            )
+
     def _parse_burst_tokens(
         self,
         tokens: list[str],
@@ -3770,6 +3793,7 @@ class QuartusStpTransport(Transport):
         values: list[int] = []
         mask = (1 << element_width) - 1
         per_scan = max(1, self.BURST_DR_BITS // element_width)
+        self._check_burst_scans(tokens, skip_scans, total_words, per_scan)
         for scan_idx, token in enumerate(tokens):
             if scan_idx < skip_scans:
                 continue
@@ -3787,11 +3811,12 @@ class QuartusStpTransport(Transport):
 
     def read_sample_block(
         self, base_addr: int, n_samples: int, sample_width: int,
-        *, on_control_chain: bool = False,
+        *, on_control_chain: bool = True,
     ) -> List[int]:
-        """Read *n_samples* whole samples through the DATA_CHAIN burst, or with
-        *on_control_chain* (a core manager's slot, a standalone AXI monitor)
-        through the single-chain burst on the active instance.
+        """Read *n_samples* whole samples through the single-chain burst on the
+        active instance (a core manager's slot, a standalone AXI monitor), or
+        with ``on_control_chain=False`` through the DATA_CHAIN burst (any other
+        standalone ELA).
 
         Returns ``ceil(sample_width / 32)`` little-endian 32-bit words per
         sample — the exact flat layout ``Analyzer.capture()`` reassembles.
@@ -3836,7 +3861,7 @@ class QuartusStpTransport(Transport):
 
     def read_timestamp_block_single_chain(
         self, base_addr: int, n_timestamps: int, timestamp_width: int,
-        *, on_control_chain: bool = False,
+        *, on_control_chain: bool = True,
     ) -> List[int]:
         """Read per-sample timestamps for a core read by :meth:`read_sample_block`,
         on the same chain as its samples (see there for *on_control_chain*).
@@ -3943,6 +3968,7 @@ class QuartusStpTransport(Transport):
         skip_scans: int,
     ) -> List[int]:
         per_scan = max(1, self.BURST_DR_BITS // element_width)
+        self._check_burst_scans(tokens, skip_scans, n_elements, per_scan)
         mask = (1 << element_width) - 1
         values: list[int] = []
         for scan_idx, token in enumerate(tokens):

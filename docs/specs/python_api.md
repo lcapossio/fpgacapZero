@@ -1919,13 +1919,14 @@ read_sample_block(
     n_samples: int,
     sample_width: int,
     *,
-    on_control_chain: bool = False,
+    on_control_chain: bool = True,
 ) -> List[int]
 ```
 
-Read *n_samples* whole samples through the DATA_CHAIN burst, or with
-*on_control_chain* (a core manager's slot, a standalone AXI monitor)
-through the single-chain burst on the active instance.
+Read *n_samples* whole samples through the single-chain burst on the
+active instance (a core manager's slot, a standalone AXI monitor), or
+with `on_control_chain=False` through the DATA_CHAIN burst (any other
+standalone ELA).
 
 Returns `ceil(sample_width / 32)` little-endian 32-bit words per
 sample — the exact flat layout `Analyzer.capture()` reassembles.
@@ -1952,7 +1953,7 @@ read_timestamp_block_single_chain(
     n_timestamps: int,
     timestamp_width: int,
     *,
-    on_control_chain: bool = False,
+    on_control_chain: bool = True,
 ) -> List[int]
 ```
 

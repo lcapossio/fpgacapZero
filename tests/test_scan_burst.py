@@ -505,6 +505,19 @@ class OpenOcdBurstTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "OpenOCD scan batch failed.*--no-burst"):
             t.read_block(0x0100, 8)
 
+    def test_a_truncated_scan_value_is_an_integrity_error(self):
+        """drscan pads to the whole register: 64 digits for 256 bits."""
+        t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
+        t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
+        for digits in (63, 64):
+            t._cmd = lambda tcl, n=digits: f"{'0' * 64} {'1' * n}"  # type: ignore[method-assign]
+            with self.subTest(digits=digits):
+                if digits == 64:
+                    self.assertEqual(t.read_block(0x0100, 8), [0x11] * 8)
+                    continue
+                with self.assertRaisesRegex(BurstIntegrityError, "63 hex digits"):
+                    t.read_block(0x0100, 8)
+
 
 if __name__ == "__main__":
     unittest.main()

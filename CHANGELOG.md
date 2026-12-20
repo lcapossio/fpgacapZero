@@ -168,10 +168,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   instance, but a standalone ELA on Intel parts bursts on its data-chain
   instance at every width, so the capture was register readback.  The host
   now picks the chain from the core: an AXI monitor or a managed slot bursts
-  on its own instance, any other ELA on the data chain.  Calling
-  `QuartusStpTransport.read_sample_block()` or
-  `read_timestamp_block_single_chain()` directly now scans the data chain
-  unless you pass `on_control_chain=True`, as on the other transports.
+  on its own instance, any other ELA on the data chain.  Direct calls of
+  `QuartusStpTransport.read_sample_block()` and
+  `read_timestamp_block_single_chain()` still scan the register instance;
+  pass `on_control_chain=False` for the data chain.
 - **A two-chain burst no longer starts at the wrong sample after an
   interrupted one.**  When a session stopped between the `BURST_PTR` write and
   the first data scan, the next burst missed its start.  Samples then came
@@ -181,18 +181,24 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   v0.3.0 cores are read through the register window, since a burst from them
   lost the first scan and returned samples as timestamps.  Timestamps wider
   than 32 bits log a warning there, because those cores return only the low
-  32 bits.  v0.4.x cores built with `USER1_DATA_EN=0` cannot report it, so a
-  window read returned zeros.  When the capture's timestamps prove it, the
-  host raises `DataWindowError`.  Without timestamps it logs a warning if
-  every sample reads 0.
+  32 bits.  So do a capture that fills a v0.3.0 buffer, which loses its first
+  sample in the core, and a readout whose sample clock seems to have stopped.
+  v0.4.x cores built with `USER1_DATA_EN=0` cannot report it, so a window read
+  returned zeros.  When the capture's timestamps prove it, the host raises
+  `DataWindowError`; otherwise it logs a warning if everything reads 0.  The
+  check now also covers transports that do not check the window themselves.
+- **Burst replies of the wrong length are refused.**  A truncated OpenOCD scan
+  value, or an extra scan in a USB-Blaster reply, was decoded as samples.
+  Both now raise `BurstIntegrityError`.
 - **Deep captures behind a shared EIO returned EIO registers as samples.**
   ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
   register window the host reads.  A window read of more than 8128 words
   (e.g. `DEPTH=8192`, 8-bit) returned EIO registers for the rest, with no
   error; so did timestamps and run lengths past that point.  The host now
-  reads a standalone core in `DATA_OFFSET` pages that stop at `0x8000`.  A
-  core without `DATA_OFFSET` cannot page: if an EIO answers at `0x8000`, such
-  a read now raises `DataWindowError`, and without an EIO it reads as before.
+  looks for an EIO at `0x8000` when a read would reach it, and then reads in
+  `DATA_OFFSET` pages that stop there.  A core without `DATA_OFFSET` cannot
+  page, so there such a read raises `DataWindowError`.  Without an EIO
+  nothing changes.
   Burst readout was never affected.
 - **A TAP bridge with a burst DR narrower than the samples** now has them
   read through the register window in pages; it claimed to burst them, so a

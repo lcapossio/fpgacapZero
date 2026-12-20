@@ -339,8 +339,9 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
   `0xFFFF`, past `0xF000` behind a core manager, or past `0x7FFF` when the
   wrapper's `EIO_EN=1` puts an EIO at `0x8000`) sets `DATA_OFFSET` to the
   first word of a page, reads the page from `0x0100`, and sets it back to 0.
-  No ELA register tells whether an EIO is there, so the host pages every
-  standalone core at `0x8000`.
+  No ELA register tells whether an EIO is there.  When the windows reach
+  `0x8000` the host reads `0x8000` and `0x8001`: an ELA window returns the
+  same word at both, an EIO its ID and then 0.
   Reads have no side effects, so a transport may repeat a read scan.
 
 [↑ Top](#regmap-top)
