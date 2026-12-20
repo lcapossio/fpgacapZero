@@ -700,8 +700,8 @@ t.connect()
   `raw_dr_scan()` raises `NotImplementedError`.
 - **Power.** OpenOCD exits if the port does not answer when it starts. Once
   running, it reconnects on the next access after a cable or power loss.
-- **Front ends.** The CLI, Python, RPC server, MCP server and desktop GUI have
-  this backend. The web interface's backend list does not yet.
+- **Front ends.** The CLI, Python, RPC server, MCP server, desktop GUI and web
+  interface have this backend.
 
 `tests/test_openocd_swd.py` runs the simulation when Icarus and an OpenOCD with
 SWD on its `remote_bitbang` adapter are installed. The 0.12.0 release lacks

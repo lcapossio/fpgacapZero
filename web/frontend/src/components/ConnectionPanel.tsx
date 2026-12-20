@@ -15,10 +15,14 @@ import type { AxiMonInfo } from "../axiMon";
 import { defaultElaForDepth, useSession } from "../session";
 import type { ElaConfig } from "../session";
 
-const BACKENDS = ["openocd", "hw_server", "usb_blaster", "ftdi", "serial"];
+const BACKENDS = ["openocd", "openocd_swd", "hw_server", "usb_blaster", "ftdi", "serial"];
 // Backends with a locally attached cable and no host/port.
 const LOCAL_BACKENDS = ["usb_blaster", "ftdi"];
-const DEFAULT_PORT: Record<string, string> = { openocd: "6666", hw_server: "3121" };
+const DEFAULT_PORT: Record<string, string> = {
+  openocd: "6666",
+  openocd_swd: "6666",
+  hw_server: "3121",
+};
 const CONNECT_TIMEOUT = 6000;
 // Discovery probes every tap on a small sweep of TCL ports, so give it more
 // room than a single connect. Each physical board is one OpenOCD instance on
@@ -87,7 +91,8 @@ export function ConnectionPanel({
   const [token, setTok] = useState(getToken());
   const [needsToken, setNeedsToken] = useState(false);
   const [manualTap, setManualTap] = useState("");
-  // hw_server: XSDB target names (strings). openocd: probed compatible boards.
+  // hw_server: XSDB target names (strings). openocd_swd: OpenOCD's mem_ap
+  // target names. openocd: probed compatible boards.
   const [targets, setTargets] = useState<string[]>([]);
   const [picked, setPicked] = useState("");
   const [boards, setBoards] = useState<Board[]>([]);
@@ -241,10 +246,11 @@ export function ConnectionPanel({
     }
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.toLowerCase().includes("unauthorized")) setNeedsToken(true);
+    setStatus("");
     setError(msg);
   }
 
-  /** Connect using an explicit tap (manual entry or an hw_server target). */
+  /** Connect using an explicit tap (manual entry or a scanned target). */
   async function connectTo(tap: string) {
     setStatus(`connecting to ${tap}…`);
     // ir_table and chain are omitted: the server infers the IR preset from
@@ -437,6 +443,32 @@ export function ConnectionPanel({
         await connectTo("auto");
         return;
       }
+      if (backend === "openocd_swd") {
+        // OpenOCD is the user's to start here: the server-managed one and the
+        // board discovery above are for JTAG configs.
+        setStatus("looking for SWD targets…");
+        const r = await rpc(
+          "scan_targets",
+          { backend, host, port: Number(port) },
+          DISCOVER_TIMEOUT,
+          sig(),
+          SERVER_CANCEL,
+        ).catch((e: unknown) => {
+          if (e instanceof Error && /refused/i.test(e.message)) {
+            throw new Error(
+              `OpenOCD is not running at ${host}:${port} — start it with ` +
+                "fcapz_swd.cfg (see examples/swd).",
+            );
+          }
+          throw e;
+        });
+        await connectScanned(
+          (r.targets as string[]) ?? [],
+          "OpenOCD has no mem_ap target — start it with fcapz_swd.cfg " +
+            "(see examples/swd), or enter a target manually.",
+        );
+        return;
+      }
       // hw_server: XSDB starts a local hw_server as needed, so just scan + connect.
       // XSDB is slow to start, so both the server-side (timeout) and client-side
       // budgets are much larger than the OpenOCD path's.
@@ -448,19 +480,11 @@ export function ConnectionPanel({
         sig(),
         SERVER_CANCEL,
       );
-      const found = (r.targets as string[]) ?? [];
-      if (found.length === 0) {
-        setError(
-          "no JTAG targets found — check the board is programmed and cabled " +
-            "(Vivado / hw_server), or enter a tap manually.",
-        );
-      } else if (found.length === 1) {
-        await connectTo(found[0]);
-      } else {
-        setTargets(found);
-        setPicked(found[0]);
-        setStatus(`${found.length} targets found — pick one`);
-      }
+      await connectScanned(
+        (r.targets as string[]) ?? [],
+        "no JTAG targets found — check the board is programmed and cabled " +
+          "(Vivado / hw_server), or enter a tap manually.",
+      );
     } catch (e) {
       handleError(e);
       // A failure after the backend `connect` succeeded (e.g. `probe` threw)
@@ -476,6 +500,20 @@ export function ConnectionPanel({
     } finally {
       abortRef.current = null;
       setBusy(false);
+    }
+  }
+
+  /** Connect to the only scanned target, or let the user pick one of several. */
+  async function connectScanned(found: string[], noneFound: string) {
+    if (found.length === 0) {
+      setStatus("");
+      setError(noneFound);
+    } else if (found.length === 1) {
+      await connectTo(found[0]);
+    } else {
+      setTargets(found);
+      setPicked(found[0]);
+      setStatus(`${found.length} targets found — pick one`);
     }
   }
 
@@ -643,7 +681,9 @@ export function ConnectionPanel({
                     <b>{connTarget.device}</b> ·{" "}
                   </>
                 )}
-                {connTarget.tap} · {vendorName(connTarget.ir_table)} ·{" "}
+                {connTarget.tap} ·{" "}
+                {/* An SWD port has no IR table. */}
+                {connTarget.ir_table && `${vendorName(connTarget.ir_table)} · `}
                 {connTarget.backend}
                 {!LOCAL_BACKENDS.includes(connTarget.backend) &&
                   ` ${connTarget.host}:${connTarget.port}`}
@@ -685,7 +725,7 @@ export function ConnectionPanel({
                 className="conn-picker"
                 value={picked}
                 onChange={(e) => setPicked(e.target.value)}
-                title="Choose which JTAG target to connect to"
+                title="Choose which target to connect to"
               >
                 {targets.map((t) => (
                   <option key={t}>{t}</option>
@@ -822,7 +862,11 @@ export function ConnectionPanel({
         )}
         {backend !== "ftdi" && backend !== "serial" && (
           <label>
-            {backend === "usb_blaster" ? "Device (optional)" : "Tap (optional)"}
+            {backend === "usb_blaster"
+              ? "Device (optional)"
+              : backend === "openocd_swd"
+                ? "Target (optional)"
+                : "Tap (optional)"}
             <input
               value={manualTap}
               onChange={(e) => setManualTap(e.target.value)}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -80,11 +81,27 @@ def _is_shim(path: str) -> bool:
     return Path(path).suffix.lower() in (".cmd", ".bat", ".ps1")
 
 
+def _board_cfgs(folder: Path) -> list[Path]:
+    """The ``*.cfg`` files in *folder* that could reach a JTAG board, sorted.
+
+    Board discovery probes JTAG taps, so a config for an SWD probe would only
+    cost it a failed OpenOCD start.
+    """
+    def is_swd(path: Path) -> bool:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False  # OpenOCD will say what is wrong with it
+        return re.search(r"^\s*transport\s+select\s+swd\b", text, re.MULTILINE) is not None
+
+    return [p for p in sorted(folder.glob("*.cfg")) if not is_swd(p)]
+
+
 def _default_cfg_dirs() -> list[str]:
     """When no configs are specified, offer the repo's bundled board configs.
 
     Finds an ``examples/`` dir (cwd first, then walking up from this package) and
-    returns each immediate board subdirectory that holds a top-level ``*.cfg`` —
+    returns each immediate board subdirectory that holds a top-level JTAG ``*.cfg`` —
     so ``fcapz-web`` run from a source checkout can start OpenOCD for a shipped
     board with no flags. Returns ``[]`` when no ``examples/`` is around (e.g. a
     plain pip install), leaving the feature off unless flags are given.
@@ -96,7 +113,7 @@ def _default_cfg_dirs() -> list[str]:
             continue
         dirs = [
             str(d) for d in sorted(ex.iterdir())
-            if d.is_dir() and any(d.glob("*.cfg"))
+            if d.is_dir() and _board_cfgs(d)
         ]
         if dirs:
             return dirs
@@ -104,14 +121,14 @@ def _default_cfg_dirs() -> list[str]:
 
 
 def _discover_cfgs(cfg_dirs) -> list[str]:
-    """Glob ``*.cfg`` (non-recursive) in each ``--openocd-cfg-dir``, sorted."""
+    """The JTAG ``*.cfg`` files (non-recursive) in each ``--openocd-cfg-dir``."""
     found: list[str] = []
     for raw in cfg_dirs or ():
         d = Path(raw).expanduser()
         if not d.is_dir():
             print(f"WARNING: --openocd-cfg-dir not a directory, skipping: {d}", file=sys.stderr)
             continue
-        found.extend(str(p) for p in sorted(d.glob("*.cfg")))
+        found.extend(str(p) for p in _board_cfgs(d))
     return found
 
 

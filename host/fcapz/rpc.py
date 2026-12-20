@@ -771,7 +771,11 @@ class RpcServer:
         the analyzer's."""
         base = self._analyzer_target
         merged = {**base, **self._target_fields(req)}
-        return self._resolved_target(merged) == self._resolved_target(base)
+        named, session = self._resolved_target(merged), self._resolved_target(base)
+        if session[0] == "openocd_swd" and session[-1] == "auto" and named != session:
+            # The session took OpenOCD's only mem_ap target; a request may name it.
+            session = (*session[:-1], self._analyzer.transport.target)
+        return named == session
 
     def _with_session_target(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """*req* with the target fields it leaves out taken from the session,

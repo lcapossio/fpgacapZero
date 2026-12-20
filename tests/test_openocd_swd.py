@@ -166,6 +166,13 @@ class SwdRpcTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertEqual((reply["chain"], reply["instance"]), (1, None))
 
+    def test_naming_the_target_the_session_found_is_the_same_board(self):
+        self.rpc.handle({"cmd": "connect", "backend": "openocd_swd"})
+        for tap, same in (("fcapz.mem", True), ("auto", True), ("other.mem", False)):
+            with self.subTest(tap):
+                self.assertEqual(self.rpc._same_target({"tap": tap}), same)
+        self.assertFalse(self.rpc._same_target({"tap": "fcapz.mem", "port": 7777}))
+
     def test_the_ways_to_ask_for_the_only_target_are_the_same_board(self):
         same = {RpcServer._resolved_target({"backend": "openocd_swd", **fields})
                 for fields in ({}, {"tap": ""}, {"tap": "auto"}, {"port": 6666})}
@@ -401,7 +408,11 @@ class SwdSimulationTests(unittest.TestCase):
         self.assertEqual([s["value"] for s in shot["result"]["samples"]],
                          list(range(0x1E, 0x26)))
         self.assertEqual(call("eio_read")["value"], 0xFFFF_FFAA)
-        call("eio_discover")
+        # As the web interface asks: the target by name, with the empty
+        # ir_table it keeps.  The EIO shares the session's connection.
+        found = call("eio_discover", **board, host="127.0.0.1", tap="fcapz.mem", ir_table="")
+        self.assertEqual((found["chain"], found["instance"]), (1, 1))
+        self.assertTrue(rpc._eio_shared)
 
     def test_mcp(self):
         mcp = FcapzMcpSession(capabilities=McpCapabilities(allow_eio_write=True))

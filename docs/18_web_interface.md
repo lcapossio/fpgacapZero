@@ -80,7 +80,7 @@ requests whose `Host` header is not a loopback name (anti-DNS-rebinding).
 | `--static-dir` | bundled | Directory of built frontend assets to serve. |
 | `--openocd` | `$FCAPZ_OPENOCD`, else `PATH` / known installs | Path to the `openocd` executable, to let the UI start OpenOCD. Auto-detected from `PATH` and common off-`PATH` installs (xPack, chocolatey) if unset, preferring a real `.exe` over a launcher shim. |
 | `--openocd-cfg` | — | An OpenOCD config the UI may launch (repeatable; registered by filename stem). |
-| `--openocd-cfg-dir` | `$FCAPZ_OPENOCD_CFG_DIR` | Auto-discover configs: register every `*.cfg` in this directory (repeatable; non-recursive). When neither this nor `--openocd-cfg` is given, the bundled `examples/*/` board configs are offered by default. |
+| `--openocd-cfg-dir` | `$FCAPZ_OPENOCD_CFG_DIR` | Auto-discover configs: register every `*.cfg` in this directory except SWD ones (repeatable; non-recursive). When neither this nor `--openocd-cfg` is given, the bundled `examples/*/` board configs are offered by default. |
 | `--quartus-stp` | `$FCAPZ_QUARTUS_STP`, else auto-detected | Path to `quartus_stp` for the `usb_blaster` backend. Auto-detected from `PATH`, `$QUARTUS_ROOTDIR`, and common Intel/Altera install roots if unset — so you normally pass nothing. Only needed if auto-detect misses. |
 | `--cors-origin` | — | Allow cross-origin API access from this origin (repeatable). Off by default. |
 
@@ -90,7 +90,7 @@ The binary is found automatically on `PATH` and in known off-`PATH` installs
 (xPack via `xpm` or a manual extract, chocolatey — preferring a real `.exe` over
 a `.cmd`/`.bat` shim so the adapter is released cleanly on stop). Configs, when
 you pass no `--openocd-cfg`/`--openocd-cfg-dir`, default to the repo's bundled
-`examples/*/` board configs. So from a source checkout, plain `fcapz-web` is
+`examples/*/` JTAG board configs. So from a source checkout, plain `fcapz-web` is
 enough: **Connect then discovers and brings OpenOCD up automatically** when no
 board is reachable, so the user never manages the JTAG server (see below). You
 can still point `--openocd-cfg-dir` at a folder of your own configs, or
@@ -122,7 +122,8 @@ connected. The panels:
   `cancel` command), so a connect stuck on a hung probe no longer holds the
   server until it times out; Disconnect while a command runs interrupts it
   the same way. Pick the backend
-  (OpenOCD, AMD/Xilinx hw_server, Intel/Altera **USB-Blaster**, a direct
+  (OpenOCD, OpenOCD with an **SWD probe** (`openocd_swd`), AMD/Xilinx
+  hw_server, Intel/Altera **USB-Blaster**, a direct
   **FTDI** cable, or **serial** for the byte-stream TAP bridge), host and
   port. For `usb_blaster` the host/port fields are replaced by a single
   optional **Quartus cable** field (e.g. `DE25-Nano [USB-1]`; blank auto-selects the sole attached cable) — the
@@ -142,7 +143,13 @@ connected. The panels:
   replaces host, port and tap with a **Serial port** field, which offers the
   ports the server lists (with a rescan button), and a **Baud** field
   (default 1000000). The analyzer holds the port exclusively, so the **EIO**
-  and **AXI** tabs are unavailable on a serial session. For OpenOCD, Connect
+  and **AXI** tabs are unavailable on a serial session. `openocd_swd` is for a
+  design with [`fcapz_swd_reg_iface`](14_transports.md#openocdswdtransport).
+  Start OpenOCD yourself with
+  [`fcapz_swd.cfg`](../examples/swd/fcapz_swd.cfg) first: the server starts it
+  only for JTAG boards. Connect takes OpenOCD's only `mem_ap` target, or shows
+  a picker when there are several. The **AXI** tab is unavailable, since that
+  bridge needs JTAG. It has been tested in simulation only. For OpenOCD, Connect
   **discovers fpgacapZero-compatible boards** — it
   probes each tap for the ELA identity and sweeps a few TCL ports (one OpenOCD
   instance per board) — and fails only if none are found; one board connects

@@ -7,9 +7,11 @@ import {
   RpcCancelled,
   RpcError,
   boardConnectionParams,
+  eioDefaults,
   parseIntFlexible,
   parseProbesText,
   rpc,
+  sideUnsupported,
   toHexParam,
 } from "./api";
 
@@ -184,6 +186,24 @@ describe("rpc", () => {
     ac.abort();
     expect(await pending).toBeInstanceOf(RpcCancelled);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("backend limits", () => {
+  it("puts a hand-attached EIO where the link can reach it", () => {
+    expect(eioDefaults({ backend: "openocd", ir_table: "xilinx7" })).toEqual({ chain: "3", base: "0x0" });
+    expect(eioDefaults({ backend: "openocd", ir_table: "gowin" })).toEqual({ chain: "1", base: "0x8000" });
+    expect(eioDefaults({ backend: "ftdi", ir_table: "polarfire" })).toEqual({ chain: "1", base: "0x8000" });
+    expect(eioDefaults({ backend: "openocd_swd", ir_table: "" })).toEqual({ chain: "1", base: "0x0" });
+  });
+
+  it("offers the EIO and AXI tabs only where they can work", () => {
+    expect(sideUnsupported("openocd_swd", "eio")).toBe("");
+    expect(sideUnsupported("serial", "eio")).toContain("holds the port");
+    expect(sideUnsupported("openocd", "axi")).toBe("");
+    expect(sideUnsupported("hw_server", "axi")).toBe("");
+    expect(sideUnsupported("serial", "axi")).toContain("holds the port");
+    expect(sideUnsupported("openocd_swd", "axi")).toContain("needs JTAG");
   });
 });
 

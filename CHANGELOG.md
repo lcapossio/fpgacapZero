@@ -16,9 +16,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   decoded ELA, EIO, or managed register bus behind a two-wire Arm SWD port, as
   a word-only memory access port. `OpenOcdSwdTransport` (CLI
   `--backend openocd_swd`) reads it through OpenOCD and an SWD probe, also from
-  the RPC server, MCP server and desktop GUI. Simulated with real OpenOCD
-  driving the RTL; not validated on hardware. Verilog only, and not yet in the
-  web interface.
+  the RPC server, MCP server, desktop GUI and web interface. Simulated with
+  real OpenOCD driving the RTL; not validated on hardware. Verilog only.
 - **DE0-Nano and Arty S7-25 examples** (contributed in #85).  ELA + EIO
   reference designs with build scripts and hardware tests for the Terasic
   DE0-Nano (Cyclone IV E, Quartus II 13.1, USB-Blaster) and the Digilent
