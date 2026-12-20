@@ -42,7 +42,8 @@ path for timestamp data.
   request at all, raised before any scan (burst off, a non-DATA base, or a
   sample width outside 1..256).  The analyzer then reads the register window.
 - `BurstIntegrityError(RuntimeError)` — a burst ran but returned the wrong
-  number of scans or values, its priming scan was not the burst header the
+  number of scans or values, an OpenOCD scan reply (of a register access too)
+  had the wrong number of hex digits, its priming scan was not the burst header the
   analyzer expected, or the hub or slot was reset under it (epochs changed).
   Raised to the caller.
 - Any other exception from a burst propagates; nothing reads around it.
@@ -168,6 +169,10 @@ selected ELA control chain instead of switching to USER2.
    staging buffer fill from `start_ptr`.
 2. Idle 160 TCK cycles (`BURST_PREFILL_IDLE_CYCLES`) for the staging buffer
    to load.
+   On a separate burst chain, then do one burst scan, discard it, and repeat
+   steps 1 and 2.  The burst engine sees the start only as a toggle, during a
+   burst-chain scan, so a `BURST_PTR` write that an interrupted session left
+   without a scan would cancel this one.
 3. Perform N × 256-bit DR scans with capture. Legacy two-chain builds switch
    IR to USER2 first; default single-chain builds stay on the selected ELA
    control chain.  The first scan primes staging and returns no samples:

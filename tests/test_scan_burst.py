@@ -458,7 +458,7 @@ class OpenOcdBurstTests(unittest.TestCase):
 
         def fake_cmd(tcl):
             sent.append((tcl.split()[0], list(t._sock.timeouts)))
-            return "0" if tcl.startswith("drscan") else ""
+            return "0" * (width // 4) if tcl.startswith("drscan") else ""
 
         t._cmd = fake_cmd  # type: ignore[method-assign]
         width = 16384 * 33
@@ -505,18 +505,33 @@ class OpenOcdBurstTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "OpenOCD scan batch failed.*--no-burst"):
             t.read_block(0x0100, 8)
 
-    def test_a_truncated_scan_value_is_an_integrity_error(self):
+    def test_a_scan_value_of_the_wrong_length_is_an_integrity_error(self):
         """drscan pads to the whole register: 64 digits for 256 bits."""
         t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
         t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
-        for digits in (63, 64):
+        for digits in (63, 64, 65):
             t._cmd = lambda tcl, n=digits: f"{'0' * 64} {'1' * n}"  # type: ignore[method-assign]
             with self.subTest(digits=digits):
                 if digits == 64:
                     self.assertEqual(t.read_block(0x0100, 8), [0x11] * 8)
                     continue
-                with self.assertRaisesRegex(BurstIntegrityError, "63 hex digits"):
+                with self.assertRaisesRegex(BurstIntegrityError, f"{digits} hex digits"):
                     t.read_block(0x0100, 8)
+        t._cmd = lambda tcl: f"{'0' * 64} {'1' * 60}_{'1' * 3}"  # type: ignore[method-assign]
+        with self.assertRaisesRegex(RuntimeError, "scan batch failed"):
+            t.read_block(0x0100, 8)
+
+    def test_a_register_reply_of_the_wrong_length_is_an_integrity_error(self):
+        """49 bits are 13 hex digits, or 14 from a drscan that pads to bytes."""
+        t = OpenOcdTransport(tap="MPFS095T.tap")
+        for reply in ("0", "1" * 12, "1" * 13, "1" * 14, "1" * 15):
+            t._cmd = lambda tcl, r=reply: r  # type: ignore[method-assign]
+            with self.subTest(digits=len(reply)):
+                if len(reply) in (13, 14):
+                    self.assertEqual(t.read_reg(0x0040), 0x1111_1111)
+                    continue
+                with self.assertRaisesRegex(BurstIntegrityError, "49-bit scan"):
+                    t.read_reg(0x0040)
 
 
 if __name__ == "__main__":

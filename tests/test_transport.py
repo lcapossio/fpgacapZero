@@ -635,7 +635,7 @@ class OpenOcdConnectFailureTests(unittest.TestCase):
         def fake_cmd(tcl: str) -> str:
             cmds.append(tcl)
             # Return a plausible hex word for drscan responses
-            return "0x000000000000"
+            return "0" * 14
 
         t = OpenOcdTransport()
         t._cmd = fake_cmd  # type: ignore[method-assign]
@@ -651,7 +651,7 @@ class OpenOcdConnectFailureTests(unittest.TestCase):
 
         def fake_cmd(tcl: str) -> str:
             cmds.append(tcl)
-            return "0x000000000000"
+            return "0" * 14
 
         t = OpenOcdTransport()
         t._cmd = fake_cmd  # type: ignore[method-assign]
@@ -870,6 +870,16 @@ class QuartusStpTransportTests(unittest.TestCase):
                         self.assertIn("-instance_index 2 ", line)
                     elif "-length 49" in line:
                         self.assertIn("-instance_index 1 ", line)
+
+    def test_a_sample_burst_past_the_data_base_is_refused_before_any_scan(self):
+        # A burst always starts at the capture's first sample.
+        t = QuartusStpTransport()
+        t._send = MagicMock()  # type: ignore[method-assign]
+        for on_control_chain in (False, True):
+            with self.subTest(on_control_chain=on_control_chain):
+                with self.assertRaises(BurstUnavailableError):
+                    t.read_sample_block(0x0108, 1, 64, on_control_chain=on_control_chain)
+        t._send.assert_not_called()
 
     def test_sample_width_outside_the_burst_dr_is_refused_before_any_scan(self):
         class FakeQuartus(QuartusStpTransport):

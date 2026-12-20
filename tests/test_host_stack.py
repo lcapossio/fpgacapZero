@@ -1549,14 +1549,12 @@ class AnalyzerTests(unittest.TestCase):
             managed=False, capture_len=4, sample_burst=False, timestamp_w=32,
             compare_caps=0x3_01FF | (1 << 19),
         )
-        analyzer._set_data_window_end()
-        self.assertEqual(transport.data_window_end, 0x10000)
+        self.assertEqual(analyzer._core_window_end(), 0x10000)
         transport, analyzer = self._wide_capture(
             managed=False, capture_len=4, sample_burst=False, timestamp_w=32,
             compare_caps=0x3_01FF,
         )
-        analyzer._set_data_window_end()
-        self.assertEqual(transport.data_window_end, 0x0100)
+        self.assertEqual(analyzer._core_window_end(), 0x0100)
 
     def test_wide_48_bit_timestamps_use_burst_across_counter_wrap(self):
         """Multi-word timestamps take the burst too, across a counter wrap."""
@@ -1818,7 +1816,8 @@ class AnalyzerTests(unittest.TestCase):
 class DataChainBurstTransport(FakeTransport):
     """A USB-Blaster-like transport: ``read_block`` and ``read_timestamp_block``
     burst on a separate data chain, ``read_sample_block`` and
-    ``read_timestamp_block_single_chain`` on the active chain."""
+    ``read_timestamp_block_single_chain`` on the chain the caller names.  The
+    real one defaults to the active chain, so the analyzer must always say."""
 
     burst_on_data_chain = True
 
@@ -1854,7 +1853,7 @@ class DataChainBurstTransport(FakeTransport):
         self.calls.append(("ts_data_chain", addr, words, timestamp_width))
         return [100 + i for i in range(words)]
 
-    def read_sample_block(self, base_addr, n_samples, sample_width, *, on_control_chain=False):
+    def read_sample_block(self, base_addr, n_samples, sample_width, *, on_control_chain):
         if self.sample_burst_unavailable:
             raise BurstUnavailableError("burst readout is off")
         self.calls.append(("sample_burst", base_addr, n_samples, sample_width))
@@ -1863,7 +1862,7 @@ class DataChainBurstTransport(FakeTransport):
         return [s if w == 0 else 0 for s in range(n_samples) for w in range(words_per)]
 
     def read_timestamp_block_single_chain(self, base_addr, n_timestamps, timestamp_width,
-                                          *, on_control_chain=False):
+                                          *, on_control_chain):
         self.calls.append(("ts_burst", base_addr, n_timestamps, timestamp_width))
         self.on_control_chain.append(on_control_chain)
         return [200 + i for i in range(n_timestamps)]

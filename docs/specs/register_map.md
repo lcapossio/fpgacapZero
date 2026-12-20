@@ -486,7 +486,11 @@ Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
   whole samples packed LSB-first at a stride of `SAMPLE_W` bits. The first scan after the
   `BURST_PTR` write is a priming scan that carries no samples, on the separate
   burst chain and on the single-chain pipe alike: read `1 + N` scans and
-  discard the first to get `N × floor(BURST_W / SAMPLE_W)` samples. The priming scan
+  discard the first to get `N × floor(BURST_W / SAMPLE_W)` samples. On the
+  separate burst chain, first do a `BURST_PTR` write and one discarded scan,
+  then write `BURST_PTR` again: the engine sees the start as a toggle, only
+  during a burst-chain scan, so a write left without a scan would cancel the
+  next one. The priming scan
   holds the stale staging word, or the burst header on a manager with
   `MGR_CAPS[4]` (below), which the host checks before discarding it.  Sample
   payloads carry no CRC. Reads through the DATA window use the control

@@ -52,14 +52,22 @@ the core's own instance for an AXI monitor or a managed slot), so it ignores
 
 Two kinds of older bitstream are read differently.  A v0.3.0 core (it has no
 `COMPARE_CAPS`) is always read through the register window, because its burst
-engine returns data in the scan that newer ones use for priming.  The window
-of a v0.3.0 core needs a running sample clock: if it has stopped, every read
-returns the same old value, and the host logs a warning when it sees that.
-v0.3.0 also has capture errors that no readout can repair:
+engine returns data in the scan that newer ones use for priming.  That core's
+window reads cross into the sample clock and back, so the host reads each word
+twice and keeps the second value.  This makes the readout slower.  Nothing in
+the data shows whether a v0.3.0 capture is right, so the host logs a warning
+on every one.  Rebuild the design with a current release.  The limits are:
 
+- With the sample clock stopped, every window read returns the same old value.
+- With a sample clock far slower than JTAG, reading twice is not enough and
+  words come back late.  In simulation with a 16.7 MHz TCK, 1.25 MHz was read
+  correctly and 500 kHz was not.
+- Timestamps wider than 32 bits lose their upper bits.
 - It stores one sample more than the capture length.  A capture that fills the
   buffer, or a segment, therefore loses its first sample, and the first sample
-  and timestamp read are the last ones stored.  The host logs a warning.
+  and timestamp read are the last ones stored.
+- With storage qualification, a trigger on a sample that the qualifier rejects
+  is missing from the capture, and the first sample is the one after it.
 - The last segment of a segmented capture is overwritten at its base.
 - A trigger before the pre-trigger samples are stored is not held back, so
   those samples are whatever the buffer held.
@@ -68,9 +76,10 @@ v0.3.0 also has capture errors that no readout can repair:
 
 A v0.4.x
 core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
-say so.  The host raises `DataWindowError` when the first two timestamps of a
-capture both read 0.  Where that proves nothing (no timestamps, a one-sample
-capture, storage qualification on), it logs a warning when everything read
+say so.  The host raises `DataWindowError` when the timestamps of the trigger
+sample and the one after it both read 0.  Where that proves nothing (no
+timestamps, no sample after the trigger, storage qualification on), it logs a
+warning when everything read
 through the window is 0.
 
 The 256-bit burst DR packs **whole samples** per scan, so `read_block`

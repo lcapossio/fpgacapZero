@@ -353,6 +353,9 @@ REG_ADDR_SPACE_END = 0x10000
 # First DATA window address; see check_data_window.
 _DATA_WINDOW_BASE = 0x0100
 
+# One OpenOCD ``drscan`` value.  int(x, 16) alone would also take "_" and signs.
+_HEX_VALUE = re.compile(r"(?:0x)?([0-9A-Fa-f]+)")
+
 
 class DataWindowError(RuntimeError):
     """A DATA / timestamp window read would leave the addressable window."""
@@ -1153,9 +1156,9 @@ class Transport(ABC):
 
     #: One past the last address a DATA / timestamp window read may touch.
     #: :class:`~fcapz.analyzer.Analyzer` lowers it to the manager block
-    #: (``0xF000``) for a core behind a core manager, and to ``0x8000``, where
-    #: an ``EIO_EN=1`` wrapper puts its EIO, for a standalone one that shares
-    #: its bus with an EIO.
+    #: (``0xF000``) for a core behind a core manager and, for the length of a
+    #: readout, to ``0x8000`` for a standalone one that shares its bus with an
+    #: EIO (``EIO_EN=1``), which answers from there on.
     data_window_end: int = REG_ADDR_SPACE_END
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
@@ -1901,13 +1904,24 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
 
     def _parse_drscan_result(self, result: str, *, command: str, width: int) -> int:
         token = result.split()[0] if result.split() else ""
-        try:
-            return int(token, 16)
-        except ValueError as exc:
+        if not _HEX_VALUE.fullmatch(token):
             raise RuntimeError(
                 f"OpenOCD {command} failed or returned non-hex data "
                 f"for tap {self.tap!r}, width {width}: {result!r}"
-            ) from exc
+            )
+        return self._scan_value(token, width)
+
+    @staticmethod
+    def _scan_value(token: str, width: int) -> int:
+        """The value of one ``drscan`` reply.  ``drscan`` pads with zeros to
+        the whole register, in hex digits or in bytes, so any other length
+        means the reply was cut or run together."""
+        token = token.removeprefix("0x")
+        if len(token) not in ((width + 3) // 4, (width + 7) // 8 * 2):
+            raise BurstIntegrityError(
+                f"OpenOCD returned {len(token)} hex digits for a {width}-bit scan"
+            )
+        return int(token, 16)
 
     # Each access is one Tcl command line, the slot selection at its head:
     # OpenOCD's Tcl server runs a whole line before it serves another client.
@@ -2089,24 +2103,15 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         ):
             result = self._run_line(cmds)
         tokens = result.split()
-        try:
-            values = [int(t, 16) for t in tokens]
-        except ValueError as exc:
+        if not all(_HEX_VALUE.fullmatch(t) for t in tokens):
             raise RuntimeError(
                 f"OpenOCD scan batch failed for tap {self.tap!r}: {result!r}"
-            ) from exc
-        if len(values) != expected:
-            raise BurstIntegrityError(
-                f"OpenOCD scan batch returned {len(values)} values, expected {expected}"
             )
-        # drscan pads with zeros to the whole register, so a shorter value is
-        # a truncated one.
-        for token, width in zip(tokens, widths):
-            if len(token) < (width + 3) // 4:
-                raise BurstIntegrityError(
-                    f"OpenOCD returned {len(token)} hex digits for a {width}-bit scan"
-                )
-        return values
+        if len(tokens) != expected:
+            raise BurstIntegrityError(
+                f"OpenOCD scan batch returned {len(tokens)} values, expected {expected}"
+            )
+        return [self._scan_value(t, w) for t, w in zip(tokens, widths)]
 
 def openocd_burst_default(ir_table: dict[int, int] | None) -> bool:
     """Whether an OpenOCD session with *ir_table* reads captures by burst
@@ -3839,6 +3844,10 @@ class QuartusStpTransport(Transport):
             return []
         if not self._burst_available:
             raise BurstUnavailableError("burst readout is off for this transport")
+        if base_addr != _DATA_WINDOW_BASE:
+            raise BurstUnavailableError(
+                f"sample burst needs the DATA base, got 0x{base_addr:04X}"
+            )
         if not 1 <= sample_width <= self.BURST_DR_BITS:
             raise BurstUnavailableError(
                 f"sample width {sample_width} does not fit the "

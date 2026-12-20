@@ -176,20 +176,24 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   interrupted one.**  When a session stopped between the `BURST_PTR` write and
   the first data scan, the next burst missed its start.  Samples then came
   from the wrong position, beside correct timestamps.  Every burst on a
-  separate data chain now syncs its start first, which costs one more scan.
+  separate data chain now syncs its start first, which costs one more burst
+  scan, pointer write and staging-fill idle per burst.
 - **Captures from older bitstreams no longer come back wrong without notice.**
   v0.3.0 cores are read through the register window, since a burst from them
-  lost the first scan and returned samples as timestamps.  Timestamps wider
-  than 32 bits log a warning there, because those cores return only the low
-  32 bits.  So do a capture that fills a v0.3.0 buffer, which loses its first
-  sample in the core, and a readout whose sample clock seems to have stopped.
+  lost the first scan and returned samples as timestamps.  Each word is read
+  twice, because the first read can return the previous word when the sample
+  clock is much slower than JTAG.  Every capture from such a core also logs a
+  warning: it has capture errors that the host can neither see nor repair
+  (`docs/14_transports.md`), so rebuild the design.
   v0.4.x cores built with `USER1_DATA_EN=0` cannot report it, so a window read
   returned zeros.  When the capture's timestamps prove it, the host raises
   `DataWindowError`; otherwise it logs a warning if everything reads 0.  The
   check now also covers transports that do not check the window themselves.
-- **Burst replies of the wrong length are refused.**  A truncated OpenOCD scan
-  value, or an extra scan in a USB-Blaster reply, was decoded as samples.
-  Both now raise `BurstIntegrityError`.
+- **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
+  digits missing or added, or an extra scan in a USB-Blaster burst reply, was
+  decoded as data.  Both now raise `BurstIntegrityError`.
+  `QuartusStpTransport.read_sample_block()` refuses a base address other than
+  the start of the capture, which it ignored.
 - **Deep captures behind a shared EIO returned EIO registers as samples.**
   ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
   register window the host reads.  A window read of more than 8128 words

@@ -59,6 +59,8 @@ class FakeTapPort:
         self.timestamps: list[int] = []
         self.timestamp_width = 32
         self._burst_queue: list[int] = []
+        self._armed: list[int] = []
+        self._start, self._start_seen = 0, 0     # start toggle, engine's copy
         self.breads: list[tuple[int, int, int]] = []   # (chain, width, count)
 
     # -- serial.Serial surface ---------------------------------------------
@@ -175,15 +177,25 @@ class FakeTapPort:
         per_scan = max(1, self.max_dr_bits // elem)
         mask = (1 << elem) - 1
 
-        self._burst_queue = [(1 << self.max_dr_bits) - 1]     # priming junk
+        self._start ^= 1
+        self._armed = [(1 << self.max_dr_bits) - 1]     # priming junk
         for base in range(0, len(source), per_scan):
             word = 0
             for i, value in enumerate(source[base:base + per_scan]):
                 word |= (value & mask) << (i * elem)
-            self._burst_queue.append(word)
+            self._armed.append(word)
 
     def _do_scan(self, chain, width, payload, nb):
         shifted_in = int.from_bytes(payload, "little") & ((1 << width) - 1)
+        if (
+            chain == self.burst_chain
+            and width == self.max_dr_bits
+            and self._start != self._start_seen
+        ):
+            # The engine compares the toggle only here, in a data-chain
+            # capture: two BURST_PTR writes with no scan between cancel out.
+            self._start_seen = self._start
+            self._burst_queue = list(self._armed)
         if (
             chain == self.burst_chain
             and width == self.max_dr_bits
@@ -505,6 +517,16 @@ def test_burst_start_sync_rewrites_the_pointer(fake_serial, sync):
     before = [i for i in ptr_writes if i < wide[0]]
     after = [i for i in ptr_writes if wide[0] < i < wide[1]]
     assert before and len(after) == 1                # PTR, sync scan, PTR
+
+
+def test_a_burst_starts_after_an_abandoned_pointer_write(fake_serial):
+    """A session that stopped between its BURST_PTR write and the first scan
+    leaves the start toggle flipped (BUG-354)."""
+    t, port = _connect_narrow(fake_serial)
+    port.samples = list(range(16))
+    for _ in range(2):
+        t.write_reg(ADDR_BURST_PTR, 0)
+        assert t.read_block(ADDR_DATA_BASE, 16) == port.samples
 
 
 def test_wide_timestamps_burst_whole(fake_serial):

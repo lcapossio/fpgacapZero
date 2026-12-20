@@ -22,6 +22,7 @@ _DATA_OFFSET = 0x00F4
 _CAP_DATA_OFFSET = 1 << 20
 _CAP_CAPTURE_GEN = 1 << 21
 _RLE_W = 0x00CC
+_RLE_CTRL = 0x00A8
 # fcapz_eio: VERSION, IN_W, OUT_W, IN[0].
 _EIO_REGS = {0x0000: 0x0005_494F, 0x0004: 8, 0x0008: 8, 0x0010: 0xA5}
 
@@ -38,7 +39,7 @@ class ElaWindowTransport(Transport):
     *capture_gen* adds COMPARE_CAPS bit 21, which a core that reports bit 20
     has.  *eio* is ``EIO_EN=1``: ``fcapz_regbus_mux`` sends every address from
     0x8000 up to the EIO.  *rle_w* adds the run-length lane, whose counts read
-    as the window words do.
+    as the window words do while RLE_CTRL bit 1 selects them, and as 0 else.
     """
 
     def __init__(self, *, sample_w, depth, timestamp_w=0, data_offset=True,
@@ -98,6 +99,12 @@ class ElaWindowTransport(Transport):
         if not self.window:
             return 0
         k = (addr - 0x0100) // 4 + self.offset
+        if (
+            self.regs[_RLE_W]
+            and k >= self.depth * self.words_per_sample
+            and not self.regs.get(_RLE_CTRL, 0) & 2
+        ):
+            return 0
         return 0x1000_0000 + k if k < self.total_words else 0
 
     def read_reg(self, addr):
@@ -292,6 +299,27 @@ class SharedEioTests(unittest.TestCase):
                          [((8192 + k) & 0xFFFF) + 1 for k in range(8192)])
         self.assertEqual(t.offset, 0)
 
+    def test_run_lengths_alone_reach_the_eio(self):
+        """At half that depth the samples end below 0x8000."""
+        t = ElaWindowTransport(sample_w=8, depth=4096, rle_w=16, eio=True)
+        result = capture(t, rle=True)
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(4096)])
+        self.assertEqual(result.run_lengths,
+                         [((4096 + k) & 0xFFFF) + 1 for k in range(4096)])
+        self.assertEqual(t.offset, 0)
+
+    def test_the_eio_limit_ends_with_the_readout(self):
+        """Also when the readout fails: a block read of EIO registers on the
+        same transport is not a window read."""
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True)
+        capture(t)
+        self.assertEqual(t.read_block(0x8010, 1), [0xA5])
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True, data_offset=False)
+        t.window = True
+        with self.assertRaises(DataWindowError):
+            capture(t)
+        self.assertEqual(t.read_block(0x8010, 1), [0xA5])
+
     def test_burst_is_not_paged(self):
         t = ElaWindowTransport(sample_w=8, depth=8192, eio=True, managed=False)
         t.bursting = True
@@ -429,6 +457,25 @@ class NoDataWindowTests(unittest.TestCase):
         self.assertEqual(len(logs.output), 1)
         self.assertIn("every timestamp reads 0", logs.output[0])
 
+    def test_retained_history_can_repeat_a_timestamp(self):
+        """A one-segment core keeps samples of the previous capture before the
+        trigger, and those can be a whole counter period old."""
+        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+        t.window = True
+        t.regs[0x001C] = 3
+        ts_base = 0x0100 + 4 * 1024
+        words = {0x0100: 42, 0x0104: 7, 0x0108: 99, ts_base + 8: 1}
+        t._window_word = lambda addr: words.get(addr, 0)  # type: ignore[method-assign]
+        with self.assertNoLogs("fcapz.analyzer", "WARNING"):
+            result = capture(t)
+        self.assertEqual((result.samples, result.timestamps), ([42, 7, 99], [0, 0, 1]))
+
+    def test_a_missing_window_is_not_remembered_after_the_readout(self):
+        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+        with self.assertRaises(DataWindowError):
+            capture(t)
+        self.assertEqual(t.data_window_end, 0x10000)
+
     def test_one_sample_from_a_missing_window_warns(self):
         """Also when only the timestamp needs the window (48 bits, with the
         samples read by burst)."""
@@ -490,78 +537,81 @@ class NoDataWindowTests(unittest.TestCase):
         check_data_window(0x0040, 4, 0x0100)
 
 
+class SlowSampleClockTransport(ElaWindowTransport):
+    """v0.3.0 window reads cross into the sample clock and back.  With that
+    clock slow, a read returns the word the previous read asked for."""
+
+    def __init__(self, **kwargs):
+        super().__init__(depth=1024, data_offset=False, bursting=True, **kwargs)
+        self.regs[0x00E0] = 0
+        self.regs[0x001C] = 1000
+        self.window = True
+        self.word = 0
+
+    def read_reg(self, addr):
+        if not 0x0100 <= addr < 0xF000:
+            return super().read_reg(addr)
+        self.word, previous = self._window_word(addr), self.word
+        return previous
+
+    def read_window_block(self, addr, words):
+        return [self.read_reg(addr + 4 * i) for i in range(words)]
+
+
+class PipelinedSlowTransport(SlowSampleClockTransport):
+    """The same over hw_server, which reads many registers in one sequence."""
+
+    def read_regs_pipelined_user1(self, addrs):
+        assert len(addrs) <= 512
+        return [self.read_reg(a) for a in addrs]
+
+    def read_reg_stable(self, addr):
+        assert not 0x0100 <= addr < 0xF000, "a window word read on its own"
+        return self.read_reg(addr)
+
+
 class FirstBurstEngineTests(unittest.TestCase):
     """v0.3.0 has no COMPARE_CAPS (it reads 0).  Its burst returns samples from
-    the first scan, which the host discards, and never timestamps (BUG-353);
-    its register window needs a running sample clock."""
+    the first scan, which the host discards, and never timestamps (BUG-353)."""
 
-    @staticmethod
-    def _core(**kwargs):
-        t = ElaWindowTransport(depth=1024, data_offset=False, bursting=True, **kwargs)
-        t.regs[0x00E0] = 0
-        t.regs[0x001C] = 1000
-        t.window = True
-        return t
+    def test_it_is_read_through_the_window_each_word_twice(self):
+        for cls in (SlowSampleClockTransport, PipelinedSlowTransport):
+            for sample_w in (8, 64):
+                with self.subTest(cls=cls.__name__, sample_w=sample_w):
+                    t = cls(sample_w=sample_w, timestamp_w=32)
+                    wps = (sample_w + 31) // 32
+                    with self.assertLogs("fcapz.analyzer", "WARNING"):
+                        result = capture(t)
+                    self.assertEqual(t.burst_reads, 0)
+                    self.assertEqual(
+                        [s & 0xFF for s in result.samples],
+                        [(0x1000_0000 + wps * k) & 0xFF for k in range(1000)],
+                    )
+                    self.assertEqual(
+                        result.timestamps,
+                        [0x1000_0000 + wps * 1024 + k for k in range(1000)],
+                    )
 
-    def test_it_is_read_through_the_window(self):
-        for sample_w in (8, 64):
-            with self.subTest(sample_w=sample_w):
-                t = self._core(sample_w=sample_w, timestamp_w=32)
-                wps = (sample_w + 31) // 32
-                with self.assertNoLogs("fcapz.analyzer", "WARNING"):
-                    result = capture(t)
-                self.assertEqual(t.burst_reads, 0)
-                self.assertEqual(
-                    [s & 0xFF for s in result.samples],
-                    [(0x1000_0000 + wps * k) & 0xFF for k in range(1000)],
-                )
-                self.assertEqual(
-                    result.timestamps,
-                    [0x1000_0000 + wps * 1024 + k for k in range(1000)],
-                )
-
-    def test_wide_timestamps_warn_that_the_upper_bits_are_missing(self):
-        with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
-            capture(self._core(sample_w=8, timestamp_w=48))
-        self.assertIn("low 32 bits", logs.output[0])
-
-    def test_a_stopped_sample_clock_warns(self):
-        """Every window read then returns the same old value."""
-        for sample_w, timestamp_w, stale, lines in (
-            (8, 0, 0, 1), (64, 0, 5, 1), (8, 32, 5, 2),
-        ):
-            with self.subTest(sample_w=sample_w, timestamp_w=timestamp_w):
-                t = self._core(sample_w=sample_w, timestamp_w=timestamp_w)
-                wps = (sample_w + 31) // 32
-                t._window_word = (  # type: ignore[method-assign]
-                    lambda addr, w=wps: stale + ((addr - 0x0100) // 4) % w
-                )
+    def test_every_capture_warns_once(self):
+        """Nothing in the data tells a wrong v0.3.0 capture from a right one."""
+        for timestamp_w in (0, 32, 48):
+            with self.subTest(timestamp_w=timestamp_w):
+                t = SlowSampleClockTransport(sample_w=8, timestamp_w=timestamp_w)
                 with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
                     capture(t)
-                self.assertEqual(len(logs.output), lines)
-                self.assertIn("sample clock", logs.output[0])
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("v0.3.0 or older", logs.output[0])
+                self.assertEqual("2**32" in logs.output[0], timestamp_w > 32)
 
-    def test_constant_probes_do_not_warn_when_the_timestamps_advance(self):
-        t = self._core(sample_w=8, timestamp_w=32)
-        word = t._window_word
-        t._window_word = (  # type: ignore[method-assign]
-            lambda addr: 0 if addr < 0x0100 + 4 * 1024 else word(addr)
-        )
-        with self.assertNoLogs("fcapz.analyzer", "WARNING"):
-            capture(t)
-
-    def test_a_full_buffer_warns_about_the_first_sample(self):
-        for length, warns in ((1023, False), (1024, True)):
-            with self.subTest(length=length):
-                t = self._core(sample_w=8, timestamp_w=32)
-                t.regs[0x001C] = length
-                if not warns:
-                    with self.assertNoLogs("fcapz.analyzer", "WARNING"):
-                        capture(t)
-                    continue
-                with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
-                    capture(t)
-                self.assertIn("loses its first sample", logs.output[0])
+    def test_a_slow_window_is_not_taken_for_an_eio(self):
+        """The EIO probe reads the window too: late words must not look like
+        an EIO's ID and the 0 after it."""
+        t = SlowSampleClockTransport(sample_w=8, timestamp_w=0)
+        t.depth = t.total_words = t.regs[0x0010] = t.regs[0x001C] = 8192
+        t.word = 5
+        t._window_word = lambda addr: 0  # type: ignore[method-assign]
+        with self.assertLogs("fcapz.analyzer", "WARNING"):
+            self.assertEqual(capture(t).samples, [0] * 8192)
 
 
 if __name__ == "__main__":
