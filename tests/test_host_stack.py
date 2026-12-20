@@ -290,6 +290,30 @@ class ManagerDetectionTests(unittest.TestCase):
         t.write_reg = standalone_write  # type: ignore[method-assign]
         self.assertFalse(Analyzer(t)._behind_manager())
 
+    def _one_slot_block_in_samples(self):
+        """16-bit samples that read like a one-slot manager, in a core that
+        ignores the low two address bits."""
+        t = self._transport(depth=16384, sample_w=16, manager_block=False)
+        samples = {0xF000: CORE_MANAGER_CORE_ID, 0xF004: 1, 0xF008: 0,
+                   0xF00C: 0, 0xF010: 1}
+        read_reg = t.read_reg
+        t.read_reg = lambda addr: (  # type: ignore[method-assign]
+            samples.get(addr & ~3, 0) if addr >= 0x0100 else read_reg(addr)
+        )
+        return t
+
+    def test_deep_standalone_mimicking_one_slot_is_not_a_manager(self):
+        """One slot leaves no DESC_INDEX to write: only 0xF001 tells."""
+        self.assertFalse(Analyzer(self._one_slot_block_in_samples())._behind_manager())
+
+    def test_the_transport_does_not_select_a_slot_in_samples(self):
+        t = self._one_slot_block_in_samples()
+        writes: list[int] = []
+        t.write_reg = lambda addr, value: writes.append(addr)  # type: ignore[method-assign]
+        Transport.select_manager_instance_cached(t, 1, 0xF008, 0)
+        self.assertFalse(t.manager_chain_known(1))
+        self.assertEqual(writes, [])
+
     def test_deep_core_behind_a_multi_slot_manager_keeps_desc_index(self):
         t = self._transport(depth=16384, sample_w=32)
         t._manager_regs.update({0xF004: 3, 0xF010: 3, 0xF014: 2})
@@ -931,9 +955,8 @@ class AnalyzerTests(unittest.TestCase):
             t.events.clear()
             action()
             ctrl_at = t.events.index(f"ctrl:{ctrl}")
-            self.assertEqual(
-                t.events[ctrl_at - 3:ctrl_at], ["status:1", "status:1", "status:0"]
-            )
+            self.assertEqual(t.events[:3], ["status:1", "status:1", "status:0"])
+            self.assertGreaterEqual(ctrl_at, 3)
 
     def test_ctrl_command_wait_refuses_on_a_stopped_sample_clock(self):
         t = FakeTransport()
@@ -1224,8 +1247,8 @@ class AnalyzerTests(unittest.TestCase):
             def read_reg(self, addr: int) -> int:
                 if addr == 0xF01C:
                     return 0  # selected slot has no fast burst support
-                if addr in self._manager_regs:
-                    return self._manager_regs[addr]
+                if 0xF000 <= addr < 0xF100:
+                    return self._manager_regs.get(addr, 0)
                 if addr >= 0x0100:
                     self.slow_reads.append(addr)
                     return 0x40 + ((addr - 0x0100) // 4)

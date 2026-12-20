@@ -74,6 +74,20 @@ on every one.  Rebuild the design with a current release.  The limits are:
 - With decimation, a trigger on a skipped sample clock is missing from the
   capture.
 
+v0.4.x cores can put old samples in a capture.  The host looks at the state of
+the core when it arms, and warns on each capture that may be affected:
+
+- **One segment, with pre-trigger samples**, armed while the core still holds a
+  finished capture: samples before the trigger can be from before that
+  capture.  Call `reset()` before `arm()` to avoid it.
+- **Several segments**, armed from idle (the first arm, or the first after a
+  reset): segment 0 can start at the wrong address and hold old samples.  Arm
+  again after a finished capture to avoid it.  The Verilog core of v0.4.9 does
+  not have this fault, but cannot say so, so it gets the warning too.
+
+A capture that the session did not arm gets either warning, because the host
+cannot know.  Rebuild the design with a current release to remove both faults.
+
 A v0.4.x
 core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
 say so.  The host raises `DataWindowError` when the timestamps of the trigger
@@ -105,10 +119,10 @@ discarded scan, then writes `BURST_PTR` again.  Its engine sees the start only
 during a data-chain scan, so a pointer write left behind by an interrupted
 session would otherwise hide it.
 
-Every burst readback is a single pass.  The `BURST_PTR` write, the
-staging-fill idle (real TCKs) and every burst scan run as one JTAG
-transaction, so nothing else can reach the chain mid-burst, and the first
-scan, which primes the staging register, is not returned as data.  Behind a
+Every burst readback is a single pass.  The `BURST_PTR` write, its
+idle (real TCKs) and every burst scan run as one JTAG
+transaction, so nothing else can reach the chain mid-burst.  The first scan
+starts the fill of the staging register and is not returned as data.  Behind a
 core manager that advertises the burst header (`MGR_CAPS` bit 4), that
 priming scan carries a header (slot, start pointer, sample width, epochs)
 which the host checks, raising `BurstIntegrityError` on a mismatch; otherwise

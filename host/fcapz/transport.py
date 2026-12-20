@@ -810,7 +810,11 @@ class Transport(ABC):
         if chain not in managers:
             if (int(self.read_reg(0x0000)) & 0xFFFF) not in REGISTER_PIPE_CORE_IDS:
                 return
-            if (int(self.read_reg(base)) & 0xFFFF) != _CORE_MANAGER_ID:
+            # A deep standalone ELA can hold a sample that reads as the ID.  It
+            # ignores the low two address bits, and a manager returns 0 there.
+            if (
+                int(self.read_reg(base)) & 0xFFFF
+            ) != _CORE_MANAGER_ID or int(self.read_reg(base + 1)):
                 standalone.add(chain)
                 return
             managers.add(chain)
@@ -2194,9 +2198,9 @@ class TapBridgeTransport(Transport):
     ADDR_DATA_BASE = 0x0100
 
     # Enough tck for the BURST_PTR update to cross into the burst reader and
-    # for the first wide staging word to fill before the next CAPTURE samples
-    # it.  The raw memory-fill latency is ~33 tck; the rest is margin, and on
-    # this link it costs one four-byte command either way.
+    # before the priming scan, whose CAPTURE starts the first staging fill.
+    # Far more than that needs, but on this link it costs one four-byte
+    # command either way.
     BURST_PREFILL_IDLE_CYCLES = 160
 
     # After a transaction goes wrong -- no reply, a short one, bad framing --
@@ -2827,8 +2831,8 @@ class TapBridgeTransport(Transport):
             self.raw_dr_scan(0, dr_bits, chain=self.burst_data_chain)
             write_ptr()
 
-        # 3. One priming scan (staging is not loaded yet, so its CAPTURE is
-        #    meaningless), then the real ones.  A version-2 bridge takes all of
+        # 3. One priming scan (its CAPTURE starts the first staging fill, so it
+        #    carries no samples), then the real ones.  A version-2 bridge takes all of
         #    them as a single command, which is what removes the per-scan round
         #    trip; older ones are driven one scan at a time.
         if self._supports_batched_scans:
@@ -5129,7 +5133,7 @@ class XilinxHwServerTransport(Transport):
         ``timestamp`` reads the timestamp lane instead; with ``run_lengths``
         too it carries the run counts of a run-length capture.
 
-        The BURST_PTR write, the staging-fill idle and every 256-bit DR scan
+        The BURST_PTR write, its idle and every 256-bit DR scan
         are ONE ``jtag sequence``, run once.  Nothing else can reach the chain
         from the write to the last scan: between two runs hw_server can put
         a scan of its own through the PL with the USER chain still selected,
@@ -5169,10 +5173,10 @@ class XilinxHwServerTransport(Transport):
         ir_burst_cmd = self._irshift_tcl("_bq", chain=burst_chain)
 
         # The BURST_PTR write ends in an explicit UPDATE-DR, like every
-        # command scan, then idle TCKs so the update crosses into the burst
-        # reader (TCK-clocked) and the first 256-bit staging word fills before
-        # the first burst CAPTURE samples it.  Register mode also needs the
-        # longer register-write settle.
+        # command scan, then idle TCKs so the update reaches the burst reader
+        # (TCK-clocked) before the priming scan's CAPTURE, which starts the
+        # first staging fill.  Register mode also needs the longer
+        # register-write settle.
         write_idle = self.BURST_PREFILL_IDLE_CYCLES
         if self.use_register_ir:
             write_idle = max(self.WRITE_IDLE_CYCLES_REGISTER, write_idle)
@@ -5213,7 +5217,7 @@ class XilinxHwServerTransport(Transport):
                 f"{ir1_cmd}; $_bq drshift -state DRUPDATE -bits {user_total} {neutral}",
                 f"$_bq state IDLE {self.BURST_DRAIN_IDLE_CYCLES}",
             ]
-        # The first wide scan primes/fills staging and is discarded.
+        # Staging fills during the first wide scan, which is discarded.
         tcls = self._burst_sequence_sends(
             head, ir_burst_cmd, burst_total, burst_zeros, n_scans + prime_scans, tail
         )
@@ -5423,13 +5427,7 @@ class XilinxHwServerTransport(Transport):
         values: list[int] = []
         scan_idx = 0
         burst_offset = self._dr_data_offset()
-        min_len = burst_offset + self.BURST_DR_BITS
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if not token or len(token) < min_len:
-                continue
-            if set(token) - {"0", "1"}:
-                continue
+        for token in self._scan_tokens(output, self.BURST_DR_BITS):
             if scan_idx < skip_scans:
                 if scan_idx == 0 and header_timestamp is not None:
                     self._check_burst_header(
@@ -5795,19 +5793,47 @@ class XilinxHwServerTransport(Transport):
                 result |= 1 << i
         return result
 
+    def _scan_tokens(self, output: str, frame_bits: int) -> list[str]:
+        """The bit strings in *output*, one per captured scan of *frame_bits*.
+
+        ``run -bits`` returns exactly the bits asked for (read in xsdb 2025.2;
+        a reply padded at its end to whole bytes is taken too).  Any other
+        length raises :class:`BurstIntegrityError`, since the data could start
+        anywhere in it.  Short binary words are not scans and are skipped.
+        """
+        total = self._user_dr_bits(frame_bits)
+        tokens = [t for t in self._bit_strings(output) if len(t) >= 32]
+        for token in tokens:
+            self._check_scan_length(token, total)
+        return tokens
+
+    @staticmethod
+    def _bit_strings(output: str) -> list[str]:
+        """The words of *output* that are only 0s and 1s."""
+        words = output.replace("{", " ").replace("}", " ").split()
+        return [word for word in words if set(word) <= {"0", "1"}]
+
+    @staticmethod
+    def _check_scan_length(token: str, total: int) -> None:
+        if len(token) not in (total, (total + 7) // 8 * 8):
+            raise BurstIntegrityError(
+                f"xsdb returned a scan of {len(token)} bits, expected {total}"
+            )
+
     def _parse_bits_u32(self, output: str) -> int:
-        """Extract a 32-bit value from the last bit-string line in *output*."""
-        offset = self._dr_data_offset()
-        min_len = offset + 32
-        for line in reversed(output.strip().splitlines()):
-            line = line.strip()
-            if line and set(line) <= {"0", "1"} and len(line) >= min_len:
-                return self._bits_to_int(line, offset, 32)
-        raise RuntimeError(
-            "xsdb: no bit string in output. "
-            f"stdout={output!r}; "
-            f"recent stderr={self._stderr_lines[-10:]!r}"
-        )
+        """Extract the 32-bit value of the one register scan in *output*."""
+        tokens = self._scan_tokens(output, self.DR_BITS)
+        if not tokens:
+            raise RuntimeError(
+                "xsdb: no bit string in output. "
+                f"stdout={output!r}; "
+                f"recent stderr={self._stderr_lines[-10:]!r}"
+            )
+        if len(tokens) > 1:
+            raise BurstIntegrityError(
+                f"a register read returned {len(tokens)} scans, expected 1"
+            )
+        return self._bits_to_int(tokens[0], self._dr_data_offset(), 32)
 
     def _parse_block_bits(
         self,
@@ -5817,26 +5843,15 @@ class XilinxHwServerTransport(Transport):
         skip_words: int = 0,
     ) -> List[int]:
         """Extract *expected* 32-bit values from bit-string tokens."""
-        values: list[int] = []
-        seen = 0
         offset = self._dr_data_offset()
-        min_len = offset + 32
-        # Split on whitespace and braces (TCL list elements)
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if token and set(token) <= {"0", "1"} and len(token) >= min_len:
-                if seen < skip_words:
-                    seen += 1
-                    continue
-                seen += 1
-                values.append(self._bits_to_int(token, offset, 32))
-        if len(values) < expected:
+        tokens = self._scan_tokens(output, self.DR_BITS)
+        if len(tokens) != skip_words + expected:
             raise RuntimeError(
-                f"xsdb: expected {expected} results, got {len(values)}. "
+                f"xsdb: expected {skip_words + expected} results, got {len(tokens)}. "
                 f"stdout={output[:500]!r}; "
                 f"recent stderr={self._stderr_lines[-10:]!r}"
             )
-        return values[:expected]
+        return [self._bits_to_int(t, offset, 32) for t in tokens[skip_words:]]
 
     def _parse_scan_bits(self, output: str, width: int, total: int) -> int:
         """Extract one raw DR scan result of *width* bits from XSDB output."""
@@ -5850,26 +5865,19 @@ class XilinxHwServerTransport(Transport):
         totals: List[int],
     ) -> List[int]:
         """Extract raw DR scan results with per-scan widths from XSDB output."""
-        tokens: list[str] = []
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if token and set(token) <= {"0", "1"}:
-                tokens.append(token)
+        shortest = min(totals, default=0)
+        tokens = [t for t in self._bit_strings(output) if len(t) >= shortest]
+        if len(tokens) != len(widths):
+            raise RuntimeError(
+                f"xsdb: expected {len(widths)} raw scan results, got {len(tokens)}. "
+                f"stdout={output[:500]!r}; "
+                f"recent stderr={self._stderr_lines[-10:]!r}"
+            )
         offset = self._dr_data_offset()
         out: list[int] = []
-        token_idx = 0
-        for width, total in zip(widths, totals):
-            min_len = max(total, offset + width)
-            while token_idx < len(tokens) and len(tokens[token_idx]) < min_len:
-                token_idx += 1
-            if token_idx >= len(tokens):
-                raise RuntimeError(
-                    f"xsdb: expected {len(widths)} raw scan results, got {len(out)}. "
-                    f"stdout={output[:500]!r}; "
-                    f"recent stderr={self._stderr_lines[-10:]!r}"
-                )
-            out.append(self._bits_to_int(tokens[token_idx], offset, width))
-            token_idx += 1
+        for token, width, total in zip(tokens, widths, totals):
+            self._check_scan_length(token, total)
+            out.append(self._bits_to_int(token, offset, width))
         return out
 
     # -- process I/O ---------------------------------------------------------
@@ -5967,9 +5975,14 @@ class XilinxHwServerTransport(Transport):
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tdo> {out!r}\n")
                 sys.stderr.flush()
-            if check and out.lstrip().startswith(self._ERR_MARKER):
-                detail = out.lstrip()[len(self._ERR_MARKER):].strip()
-                raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
+            if check:
+                # xsdb can print other lines first.  Only a line that starts
+                # with the marker counts: the command itself contains it.
+                for i, line in enumerate(lines):
+                    if line.lstrip().startswith(self._ERR_MARKER):
+                        detail = "\n".join([line.lstrip()[len(self._ERR_MARKER):],
+                                            *lines[i + 1:]]).strip()
+                        raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
             return out
 
     def _poison_after_timeout(self) -> None:

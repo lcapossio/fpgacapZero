@@ -21,6 +21,7 @@ from fcapz.transport import DataWindowError, Transport, check_data_window
 _DATA_OFFSET = 0x00F4
 _CAP_DATA_OFFSET = 1 << 20
 _CAP_CAPTURE_GEN = 1 << 21
+_CAPTURE_GEN = 0x00F8
 _RLE_W = 0x00CC
 _RLE_CTRL = 0x00A8
 # fcapz_eio: VERSION, IN_W, OUT_W, IN[0].
@@ -55,7 +56,7 @@ class ElaWindowTransport(Transport):
         self.regs = {
             0x0000: ((_version_tuple()[0] & 0xFF) << 24)
             | ((_version_tuple()[1] & 0xFF) << 16) | 0x4C41,
-            0x0008: 0x4,  # STATUS: done
+            0x0008: 0x4,  # STATUS: done, until a reset
             0x000C: sample_w,
             0x0010: depth,
             0x001C: depth,  # CAPTURE_LEN
@@ -109,8 +110,8 @@ class ElaWindowTransport(Transport):
 
     def read_reg(self, addr):
         addr &= 0xFFFF
-        if addr in self.manager:
-            return self.manager[addr]
+        if self.manager and 0xF000 <= addr < 0xF100:
+            return self.manager.get(addr, 0)
         if addr == _DATA_OFFSET:
             return self.offset
         if addr >= 0x0100:
@@ -126,6 +127,10 @@ class ElaWindowTransport(Transport):
                 self.offsets_written.append(value)
         elif addr < 0x0100:
             self.regs[addr] = value
+            if addr == 0x0004:  # CTRL: an arm completes at once
+                self.regs[0x0008] = 0x4 if value & 1 else 0
+                if self.regs[0x00E0] & _CAP_CAPTURE_GEN:
+                    self.regs[_CAPTURE_GEN] = self.regs.get(_CAPTURE_GEN, 0) + 1
 
     def bursts_data_window(self, *, timestamp=False):
         return self.bursting
@@ -157,6 +162,8 @@ def capture(transport, *, instance=None, rle=False, stor_qual_mode=0):
         sample_width=transport.sample_w, depth=transport.depth, rle=rle,
         stor_qual_mode=stor_qual_mode,
     ))
+    analyzer.reset()
+    analyzer.arm()
     return analyzer.capture(timeout=0.01)
 
 
@@ -628,6 +635,113 @@ class NoDataWindowTests(unittest.TestCase):
             check_data_window(0x0100, 1, 0x0100)
         check_data_window(0x0100, 0, 0x0100)
         check_data_window(0x0040, 4, 0x0100)
+
+
+class OldCoreHistoryTests(unittest.TestCase):
+    """v0.4.x cores can put old samples in a capture, depending on the state
+    they are armed in.  Checked against their RTL: one segment goes wrong when
+    armed while DONE, segment 0 of several when armed from idle."""
+
+    OLD_HISTORY = "before the trigger can be old"
+    OLD_SEGMENT = "segment 0 can hold old samples"
+
+    def analyzer(self, *, segments=1, pretrigger=1, caps=0x3_01FF):
+        t = ElaWindowTransport(sample_w=8, depth=64, data_offset=False)
+        t.window = True
+        t.regs[0x00E0] = caps
+        t.regs[0x00B8] = segments
+        a = Analyzer(t)
+        a.connect()
+        a.configure(CaptureConfig(
+            pretrigger=pretrigger, posttrigger=8,
+            trigger=TriggerConfig(mode="value_match", value=7, mask=0xFF),
+            sample_width=8, depth=64,
+        ))
+        return a
+
+    def check(self, warning, read):
+        if warning is None:
+            with self.assertNoLogs("fcapz.analyzer", "WARNING"):
+                read()
+        else:
+            with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
+                read()
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn(warning, logs.output[0])
+
+    def test_one_segment(self):
+        a = self.analyzer()
+        self.check(self.OLD_HISTORY, a.capture)  # armed by someone else
+        a.arm()  # while DONE
+        self.check(self.OLD_HISTORY, a.capture)
+        for reset in (a.reset, a.force_idle):
+            reset()
+            a.arm()
+            self.check(None, a.capture)
+            a.arm()
+            self.check(self.OLD_HISTORY, a.capture)
+
+    def test_one_segment_armed_while_still_armed(self):
+        """It may finish between the STATUS read and the arm."""
+        a = self.analyzer()
+        a.transport.regs[0x0008] = 0x1
+        a.arm()
+        self.check(self.OLD_HISTORY, a.capture)
+
+    def test_continuous_capture_resets_nothing_in_between(self):
+        a = self.analyzer()
+        results = a.capture_continuous(2, force_idle=True)
+        self.check(None, lambda: next(results))
+        self.check(self.OLD_HISTORY, lambda: next(results))
+
+    def test_a_core_that_arms_itself_on_a_reset_has_no_history(self):
+        """With startup_arm the reset arms the core: no arm() follows."""
+        a = self.analyzer()
+        for reset in (a.reset, a.force_idle):
+            a.arm()  # while DONE
+            reset()
+            a.transport.regs[0x0008] = 0x4
+            self.check(None, a.capture)
+
+    def test_no_pretrigger_has_no_history(self):
+        a = self.analyzer(pretrigger=0)
+        a.arm()
+        self.check(None, a.capture)
+
+    def test_several_segments(self):
+        a = self.analyzer(segments=2)
+        self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
+        a.reset()
+        a.arm()
+        self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
+        self.check(self.OLD_SEGMENT, a.capture)
+        self.check(None, lambda: a.capture_segment(1))
+        a.arm()  # while DONE
+        self.check(None, lambda: a.capture_segment(0))
+
+    def test_current_cores_read_no_status_and_do_not_warn(self):
+        """v0.5 without and with the window, and the tiny ELA."""
+        for caps in (0x6A_01FF, 0x7A_01FF, 0x4A_01C3):
+            for segments in (1, 2):
+                with self.subTest(caps=hex(caps), segments=segments):
+                    a = self.analyzer(segments=segments, caps=caps)
+                    a.transport.bursting = True
+                    reads = []
+                    a.transport.read_reg_stable = lambda addr, a=a: (
+                        reads.append(addr) or a.transport.read_reg(addr)
+                    )
+                    a.arm()
+                    self.assertNotIn(0x0008, reads)
+                    self.check(None, lambda: a.capture_segment(0))
+
+    def test_another_slot_forgets_the_arm(self):
+        a = self.analyzer()
+        a.reset()
+        a.arm()
+        config = a._config
+        a.select_instance(1)
+        a._config, a._hw_compare_caps = config, 0x3_01FF
+        self.check(self.OLD_HISTORY, lambda: a._warn_old_capture(None))
 
 
 class SlowSampleClockTransport(ElaWindowTransport):

@@ -490,9 +490,10 @@ Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
   separate burst chain, first do a `BURST_PTR` write and one discarded scan,
   then write `BURST_PTR` again: the engine sees the start as a toggle, only
   during a burst-chain scan, so a write left without a scan would cancel the
-  next one. The priming scan
-  holds the stale staging word, or the burst header on a manager with
-  `MGR_CAPS[4]` (below), which the host checks before discarding it.  Sample
+  next one. The priming scan's
+  Capture-DR starts the first staging fill, which ends during that scan. What
+  the scan shifts out is unspecified, except on a manager with `MGR_CAPS[4]`
+  (below): there it is the burst header, which the host checks.  Sample
   payloads carry no CRC. Reads through the DATA window use the control
   interface's register-read pipeline.
 - **Timestamp mode** (`bit[31]=1`): each scan returns `floor(BURST_W / TIMESTAMP_W)` timestamps
@@ -507,7 +508,7 @@ Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
 
 <a id="regmap-burst-header"></a>
 - **Burst header** (`MGR_CAPS[4]=1`): a core manager that sets this bit loads a
-  160-bit header into the priming scan instead of the stale staging word, so
+  160-bit header into the priming scan, so
   the host can check which burst it is about to read.  Bits `[255:160]` are 0.
 
   | Bits | Field |

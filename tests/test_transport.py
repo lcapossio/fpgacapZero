@@ -870,6 +870,14 @@ class QuartusStpTransportTests(unittest.TestCase):
                         self.assertIn("-instance_index 2 ", line)
                     elif "-length 49" in line:
                         self.assertIn("-instance_index 1 ", line)
+                # Both BURST_PTR writes ask for the right lane: bit 31 for
+                # timestamps, and never bit 30, which adds run counts.
+                frames = re.findall(r"-length 49 .*?-dr_value ([01]{49})", t.last_script)
+                pointers = [
+                    int(f, 2) for f in frames if int(f, 2) >> 32 & 0xFFFF == 0x002C
+                ]
+                self.assertEqual([p >> 48 for p in pointers], [1, 1])
+                self.assertEqual([p >> 30 & 3 for p in pointers], [2 * timestamp] * 2)
 
     def test_a_sample_burst_past_the_data_base_is_refused_before_any_scan(self):
         # A burst always starts at the capture's first sample.
@@ -2396,20 +2404,23 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
     def test_parse_bits_u32_extracts_value(self):
         """_parse_bits_u32() correctly decodes a 32-bit value from LSB-first string."""
         t = XilinxHwServerTransport()
-        # LSB-first: "10000000000000000000000000000000" = bit0=1 = value 1
-        bits = "1" + "0" * 31  # bit[0]=1, rest=0 → value=1
+        # A 49-bit scan, LSB first, with the data in its first 32 bits.
+        bits = "1" + "0" * 48  # bit[0]=1, rest=0 → value=1
         self.assertEqual(t._parse_bits_u32(bits), 1)
 
         # 0xA5A5A5A5 = 1010_0101_1010_0101_1010_0101_1010_0101 LSB-first
         val = 0xA5A5A5A5
-        bit_str = "".join("1" if (val >> i) & 1 else "0" for i in range(32))
+        bit_str = "".join("1" if (val >> i) & 1 else "0" for i in range(49))
         self.assertEqual(t._parse_bits_u32(bit_str), val)
+        self.assertEqual(t._parse_bits_u32(bit_str + "0" * 7), val)  # whole bytes
+        with self.assertRaisesRegex(BurstIntegrityError, "2 scans"):
+            t._parse_bits_u32(f"{bit_str} {bit_str}")
 
     def test_parse_block_bits_raises_on_too_few(self):
         """_parse_block_bits() raises when fewer results than expected."""
         t = XilinxHwServerTransport()
-        # Only one 32-bit token but we expect 4
-        bit_str = "0" * 32
+        # Only one scan but we expect 4
+        bit_str = "0" * 49
         with self.assertRaises(RuntimeError):
             t._parse_block_bits(bit_str, 4)
 
@@ -2418,12 +2429,41 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         t = XilinxHwServerTransport()
         tokens = []
         for value in [0xDEAD_BEEF, 1, 2, 3]:
-            tokens.append("".join("1" if (value >> i) & 1 else "0" for i in range(32)))
+            tokens.append("".join("1" if (value >> i) & 1 else "0" for i in range(49)))
 
         self.assertEqual(
             t._parse_block_bits(" ".join(tokens), 3, skip_words=1),
             [1, 2, 3],
         )
+        with self.assertRaisesRegex(RuntimeError, "expected 4 results, got 5"):
+            t._parse_block_bits(" ".join(["0" * 49, *tokens]), 3, skip_words=1)
+
+    def test_a_scan_of_the_wrong_length_is_refused(self):
+        """Its data could start at any bit, so it must not be decoded."""
+        for extra, position in ((0, "tdo"), (1, "tdo"), (1, "tdi")):
+            t = XilinxHwServerTransport(dr_extra_bits=extra, dr_extra_position=position)
+            t._burst_sample_width = lambda: 32
+            for parse, width in (
+                (t._parse_bits_u32, 49),
+                (lambda out, t=t: t._parse_block_bits(out, 1), 49),
+                (lambda out, t=t: t._parse_burst_bits(out, 8), 256),
+                (lambda out, t=t, n=256 + extra: t._parse_scan_bits(out, 256, n), 256),
+            ):
+                total = width + extra
+                parse("0" * total)
+                for bad in (total - 1, total + 1):
+                    with self.subTest(extra=extra, position=position, bad=bad):
+                        if bad == (total + 7) // 8 * 8:
+                            continue
+                        with self.assertRaises(RuntimeError):
+                            parse("0" * bad)
+
+    def test_a_raw_batch_refuses_an_extra_scan(self):
+        t = XilinxHwServerTransport()
+        scans = ["1" + "0" * 48, "01" + "0" * 47]
+        self.assertEqual(t._parse_scan_bits_list(" ".join(scans), [49, 49], [49, 49]), [1, 2])
+        with self.assertRaisesRegex(RuntimeError, "expected 2 raw scan results, got 3"):
+            t._parse_scan_bits_list(" ".join(["0" * 49, *scans]), [49, 49], [49, 49])
 
     @staticmethod
     def _burst_token(values: list[int], sample_w: int = 8) -> str:
@@ -2825,6 +2865,13 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         _install_fake_xsdb(t, [f"{t._ERR_MARKER} no jtag target", t._SENTINEL])
         with self.assertRaisesRegex(RuntimeError, "no jtag target"):
             t.write_reg(0x00F4, 8128)
+        # Also after another line, and with a message of several lines.
+        _install_fake_xsdb(t, ["Info: cable", f"{t._ERR_MARKER} rejected", "more", t._SENTINEL])
+        with self.assertRaisesRegex(RuntimeError, "rejected\\nmore"):
+            t.write_reg(0x00F4, 0)
+        # An echo of the command contains the marker, and is not an error.
+        _install_fake_xsdb(t, [f'puts "{t._ERR_MARKER} $err"', t._SENTINEL])
+        t.write_reg(0x00F4, 0)
 
     def test_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one uncaptured burst scan and a second
@@ -3062,7 +3109,8 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
 
             def send(tcl, scripts=scripts, t=t, check=False):
                 scripts.append(tcl)
-                return " ".join(["0" * t._user_dr_bits(t.BURST_DR_BITS)] * 4)
+                bits = [int(n) for n in re.findall(r"-capture -bits (\d+)", tcl)]
+                return " ".join("0" * n for n in bits)
 
             t._send = send  # type: ignore[method-assign]
             t.raw_dr_scan(0, 49)

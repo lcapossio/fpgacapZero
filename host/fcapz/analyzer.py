@@ -637,6 +637,10 @@ class Analyzer:
         # and whether it returned anything else (see _read_window).
         self._window_zero_lanes: list[str] = []
         self._window_seen = False
+        # What the core was when last armed: "idle", "busy" (armed, or still
+        # holding a capture), or None when this analyzer did not arm it.  Kept
+        # for v0.4.x cores only (see _warn_old_capture).
+        self._armed_from: str | None = None
         # Registers a window read changes for its own duration, with the value
         # they go back to: those not known to be back (see _window_register).
         self._window_dirty: dict[int, int] = {}
@@ -711,6 +715,7 @@ class Analyzer:
                 self._config = None
                 self._config_state = None
                 self._armed_gen = None
+                self._armed_from = None
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
@@ -874,6 +879,7 @@ class Analyzer:
         state = self._slot_state()
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
+        self._armed_from = "idle"  # also by the core itself, with startup_arm
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
         if state is not None:
             after = self._slot_state()
@@ -957,6 +963,7 @@ class Analyzer:
             with self._selected():
                 self._wait_ctrl_cmd_idle(deadline)
                 self._armed_gen = None
+                self._armed_from = "idle"
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
@@ -1321,6 +1328,11 @@ class Analyzer:
         before = self._capture_gen()
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
+        self._armed_from = None
+        if self._window_unreported():
+            held = _STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE
+            status = int(self.transport.read_reg_stable(_ADDR_STATUS))
+            self._armed_from = "busy" if status & held else "idle"
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
         # Read before the slot check, so it covers this read too.
         after = None if before is None else self._capture_gen()
@@ -1756,9 +1768,11 @@ class Analyzer:
         of this geometry cannot alias ``0xF000``: a standalone ELA decodes
         every address from ``0x0100`` up as its DATA/timestamp window and
         reads 0 past its capture, so ``0xF000`` returns sample data only when
-        those windows reach it (very deep cores).  Then the rest of the
-        manager block must match, and on a manager with several slots
-        ``MGR_DESC_INDEX`` must take a write, which a standalone core ignores.
+        those windows reach it (very deep cores).  Such a core ignores the low
+        two address bits and returns the same sample at ``0xF001``, where a
+        manager returns 0.  The rest of the manager block must match too, and
+        on a manager with several slots ``MGR_DESC_INDEX`` must take a write,
+        which a standalone core ignores.
         """
         if self._manager_override is not None:
             return self._manager_override
@@ -1771,8 +1785,14 @@ class Analyzer:
                 elif not self._standalone_windows_reach(_ADDR_MGR_VERSION, read):
                     found = True
                 else:
-                    found = self._manager_block_matches(read) and self._desc_index_writable(
-                        read, self.transport.write_reg, self.transport.read_regs_after_write
+                    found = (
+                        int(read(_ADDR_MGR_VERSION + 1)) == 0
+                        and self._manager_block_matches(read)
+                        and self._desc_index_writable(
+                            read,
+                            self.transport.write_reg,
+                            self.transport.read_regs_after_write,
+                        )
                     )
             self._manager_found = found
         return self._manager_found
@@ -2197,6 +2217,39 @@ class Analyzer:
             raise RuntimeError("call configure() before capture_segment()")
         return self._read_capture(seg_idx)
 
+    def _warn_old_capture(self, seg_idx: int | None) -> None:
+        """Warn when a v0.4.x core may have put old samples in this capture.
+
+        Two faults, fixed in v0.5.0, which the samples do not show:
+
+        - One segment: the core stops storing while it holds a finished
+          capture, yet still counts the samples from before as pre-trigger
+          history of the next one.  A reset clears that count.
+        - Several segments, armed from idle: the idle core's write pointer
+          overrides the one the arm sets, so segment 0 starts elsewhere.
+          (The Verilog core of v0.4.9 is fixed, but reports nothing to tell
+          it by.)
+
+        A capture that this analyzer did not arm can have either.
+        """
+        if not self._window_unreported():
+            return
+        if self._hw_num_segments > 1:
+            if self._armed_from != "busy" and not seg_idx:
+                _log.warning(
+                    "segment 0 can hold old samples: this v0.4.x core can start "
+                    "it at the wrong address when it is armed from idle. Arm it "
+                    "again after a finished capture to avoid that, or rebuild "
+                    "the design with a current release"
+                )
+        elif self._config.pretrigger and self._armed_from != "idle":
+            _log.warning(
+                "samples before the trigger can be old: this v0.4.x core can "
+                "keep them from before its previous capture. Call reset() "
+                "before arm() to avoid that, or rebuild the design with a "
+                "current release"
+            )
+
     def _read_capture(self, seg_idx: int | None) -> CaptureResult:
         """Read the finished capture: segment *seg_idx* (selected through
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
@@ -2222,6 +2275,7 @@ class Analyzer:
                 if self._hw_timestamp_w > 32
                 else "",
             )
+        self._warn_old_capture(seg_idx)
         self._window_zero_lanes = []
         self._window_seen = False
         sw = self._config.sample_width

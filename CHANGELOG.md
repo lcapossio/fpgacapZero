@@ -178,7 +178,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   from the wrong position, beside correct timestamps.  Every burst on a
   separate data chain now syncs its start first, which costs one more burst
   scan, pointer write and idle per burst.
-- **Captures from older bitstreams no longer come back wrong without notice.**
+- **More captures from older bitstreams are read right, or warned about.**
   v0.3.0 cores are read through the register window, since a burst from them
   lost the first scan and returned samples as timestamps.  Each word is read
   twice, because the first read can return the previous word when the sample
@@ -189,10 +189,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   returned zeros.  When the capture's timestamps prove it, the host raises
   `DataWindowError`; otherwise it logs a warning if everything reads 0.  The
   check now also covers transports that do not check the window themselves.
+  Two faults in v0.4.x cores, fixed in v0.5.0, can put old samples in a
+  capture: before the trigger when the core is armed again without a reset, or
+  in segment 0 when a segmented core is armed from idle.  The host now logs a
+  warning on captures that may have them, which says how to avoid it
+  (`docs/14_transports.md`).
 - **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
-  digits missing or added, a second value in a register reply, or an extra
-  scan in a USB-Blaster burst reply, was decoded as data.  They now raise
-  `BurstIntegrityError`.
+  digits missing or added, a second value in a register reply, an extra scan
+  in a USB-Blaster burst reply, or an extra scan or one of the wrong length
+  from `xsdb`, was decoded as data.  They now raise `BurstIntegrityError` or
+  `RuntimeError`.
   `QuartusStpTransport.read_sample_block()` refuses a base address other than
   the start of the capture, which it ignored.
 - **A failed register write could spoil a later readout.**  A paged window read
@@ -200,7 +206,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   it reset `RLE_CTRL`, left the register changed, and the next short readout
   returned another page, or counts as timestamps.  The next readout now resets
   them first.  On `hw_server`, a register write that `xsdb` rejects now raises
-  `RuntimeError`; it was ignored.
+  `RuntimeError`, also when `xsdb` prints something else first; it was ignored.
+- **Samples that read like a core manager are no longer taken for one.**  On a
+  deep standalone ELA, a captured sample at `0xF000` can equal the manager's
+  ID, and on an Intel ELA with more samples that match its registers, bursts
+  then went to the wrong chain.  The host now also reads `0xF001`, where a
+  manager returns 0 and an ELA the same sample again.
 - **Deep captures behind a shared EIO returned EIO registers as samples.**
   ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
   register window the host reads.  A window read of more than 8128 words
