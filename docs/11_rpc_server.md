@@ -151,7 +151,7 @@ readiness wait.
 ```json
 {
   "cmd": "connect",
-  "backend": "hw_server",     // or "openocd" / "usb_blaster" / "ftdi" / "serial"
+  "backend": "hw_server",     // or "openocd" / "openocd_swd" / "usb_blaster" / "ftdi" / "serial"
   "host": "127.0.0.1",
   "port": 3121,
   "tap": "xc7a100t",          // hw_server target, openocd TAP, or Quartus device/auto
@@ -183,6 +183,16 @@ probe daemon, so no `host`/`port`/`tap` and no IR table:
 }
 ```
 
+For a design with the [two-wire SWD port](14_transports.md#openocdswdtransport),
+use `"backend": "openocd_swd"` with OpenOCD's `host` and `port`. `tap` names its
+`mem_ap` target; left out or `"auto"`, the only one is used. `ir_table` and the
+burst fields are ignored, `eio_connect` defaults to chain 1, the only chain, and
+`axi_connect` and `uart_connect` are refused, since those bridges need JTAG.
+
+```json
+{"cmd": "connect", "backend": "openocd_swd", "port": 6666}
+```
+
 The serial session holds its port **exclusively**, so a side session that
 needs a second transport alongside the analyzer's is refused on this backend
 and reports so: `axi_connect`, `uart_connect`, and an `eio_connect` on another
@@ -198,9 +208,10 @@ Response: `{"ok": true, "schema_version": "1.2", "ir_table": "xilinx7", "transpo
 channel, or the Quartus JTAG device on `usb_blaster`), else `null`.
 
 `transport_kind` is `"jtag"` for a link that reaches the fabric through a real
-TAP, or `"bytestream"` for one that addresses chains directly by index. IR-table
-semantics apply only to the former, which is why `ir_table` is **null** on a
-`serial` session — there is no IR there to preset.
+TAP, `"bytestream"` for one that addresses chains directly by index, or `"swd"`
+for the SWD port. IR-table semantics apply only to the first, which is why
+`ir_table` is **null** on a `serial` or `openocd_swd` session — there is no IR
+there to preset.
 
 `link` describes what the session talks *through*, when the transport has
 something to report: `{"kind", "channel", "proto_version", "num_chains",
@@ -235,6 +246,7 @@ The burst readout fields depend on the backend:
 | `ftdi` | default per detected family | honoured |
 | `usb_blaster` | default `true` | ignored: Quartus picks its burst chain per core |
 | `serial` | ignored | ignored |
+| `openocd_swd` | ignored | ignored |
 
 `"burst": false` is for a bitstream with no burst readout path; on the
 backends that take it, every capture is then read through the register
@@ -410,6 +422,7 @@ session held stays set.
 List JTAG targets before connecting (no active session needed). For
 `backend: "hw_server"` it returns the XSDB `jtag targets` names; for
 `backend: "openocd"` it returns the tap names (`jtag names`); for
+`backend: "openocd_swd"` it returns OpenOCD's `mem_ap` target names; for
 `backend: "ftdi"` it returns the FTDI selectors: D2XX channel descriptions
 and `usb:`-prefixed libusb ones. `discover_boards`
 is the richer OpenOCD variant that also probes each tap for an fcapz ELA.

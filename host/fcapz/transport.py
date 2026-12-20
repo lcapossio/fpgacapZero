@@ -349,6 +349,26 @@ def list_openocd_taps(
         t.close()
 
 
+def list_openocd_swd_targets(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 6666,
+    timeout_sec: float = 5.0,
+    register: Callable[[Any], None] | None = None,
+) -> list[str]:
+    """Return the ``mem_ap`` target names of a running OpenOCD instance, for
+    :class:`OpenOcdSwdTransport`.  Otherwise as :func:`list_openocd_taps`."""
+    t = OpenOcdSwdTransport(host=host, port=port, connect_timeout_sec=timeout_sec)
+    if register is not None:
+        register(t)
+    # The socket only: the transport's own connect() picks and examines one.
+    _OpenOcdTclSession.connect(t)
+    try:
+        return t.list_targets()
+    finally:
+        t.close()
+
+
 REG_ADDR_SPACE_END = 0x10000
 # First DATA window address; see check_data_window.
 _DATA_WINDOW_BASE = 0x0100
@@ -2134,6 +2154,11 @@ def openocd_burst_default(ir_table: dict[int, int] | None) -> bool:
 _OPENOCD_SWD_AUTO_TARGETS = ("", "auto", "xc7a100t.tap")
 
 
+def openocd_swd_auto_target(target: str) -> bool:
+    """Whether *target* leaves the choice to :class:`OpenOcdSwdTransport`."""
+    return target.strip().lower() in _OPENOCD_SWD_AUTO_TARGETS
+
+
 class OpenOcdSwdTransport(_OpenOcdTclSession):
     """
     Drives the fcapz register bus behind ``rtl/fcapz_swd_reg_iface.v``
@@ -2152,6 +2177,8 @@ class OpenOcdSwdTransport(_OpenOcdTclSession):
 
     transport_kind = "swd"
     window_block_reads = True
+    #: Every chain but 1, so a sweep for cores leaves them out.
+    unprobeable_chains = range(2, 256)
 
     def __init__(
         self,
@@ -2164,7 +2191,7 @@ class OpenOcdSwdTransport(_OpenOcdTclSession):
         """*target* is the name of the ``mem_ap`` target in OpenOCD's
         configuration; ``auto`` takes the only one there is."""
         super().__init__(host, port, connect_timeout_sec=connect_timeout_sec)
-        if target.strip().lower() in _OPENOCD_SWD_AUTO_TARGETS:
+        if openocd_swd_auto_target(target):
             target = "auto"
         elif not _OPENOCD_TAP_RE.match(target):
             raise ValueError(
@@ -2192,13 +2219,17 @@ class OpenOcdSwdTransport(_OpenOcdTclSession):
             self.close()
             raise
 
-    def _only_mem_ap(self) -> str:
-        names = self._run([
+    def list_targets(self) -> list[str]:
+        """The names of OpenOCD's ``mem_ap`` targets."""
+        return self._run([
             "set __fcapz_t {}",
             "foreach __fcapz_n [target names] "
             '{if {[$__fcapz_n cget -type] eq "mem_ap"} {lappend __fcapz_t $__fcapz_n}}',
             "set __fcapz_t",
         ], what="listing targets failed")
+
+    def _only_mem_ap(self) -> str:
+        names = self.list_targets()
         if not names:
             raise RuntimeError(
                 "OpenOCD has no mem_ap target; its configuration needs "

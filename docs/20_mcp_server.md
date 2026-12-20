@@ -231,6 +231,7 @@ The live RPC layer supports:
 | --- | --- | --- |
 | `hw_server` | `host`, `port`, `tap`, `ir_table` | `program`, `single_chain_burst` defaults to `true` |
 | `openocd` | `host`, `port`, `tap`, `ir_table` | - |
+| `openocd_swd` | `host`, `port`, `tap` | - |
 | `usb_blaster` | `hardware`, `quartus_stp` | - |
 | `ftdi` | `hardware`, `ir_table` | `tck_mhz` (default 6), `program` (AMD/Xilinx 7-series) |
 | `serial` | `serial_port` | `baudrate` (default 1000000) |
@@ -257,6 +258,12 @@ out, and keeps the others in BYPASS; a chain it cannot resolve that way needs
 the Python API's `tap=` / `ir_lengths=`, which MCP does not expose.
 EIO, AXI and UART sessions on the same adapter share its handle.
 
+`openocd_swd` reaches a design with
+[`fcapz_swd_reg_iface`](14_transports.md#openocdswdtransport) through OpenOCD and
+an SWD probe. `tap` names OpenOCD's `mem_ap` target; omit it to use the only
+one. Chain 1 is the only chain, so an EIO defaults to it, and AXI/UART are not
+available: those bridges need JTAG. It has been tested in simulation only.
+
 `serial` talks to the byte-stream TAP bridge (`rtl/fcapz_uart_tap.v`, used by
 the Efinix Trion example) over a serial port. `serial_port` is required and
 must be a port the machine lists (`COM5`, `/dev/ttyACM0`): the transport opens
@@ -267,7 +274,7 @@ ELA's), and AXI/UART are not available. Such a request is refused before the
 session it would replace is closed.
 
 Backend-irrelevant fields are rejected instead of being silently forwarded.
-`hw_server` and `openocd` default `host` to `127.0.0.1` when omitted; `host`,
+`hw_server`, `openocd` and `openocd_swd` default `host` to `127.0.0.1` when omitted; `host`,
 `port` and `tap` are rejected for `ftdi` and `serial`, which are local USB and
 serial devices.
 `usb_blaster` (Intel/Altera via Quartus) has no host concept, so `host`,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ..transport import (
     QUARTUS_AUTO_DEVICE_TAPS,
+    OpenOcdSwdTransport,
     OpenOcdTransport,
     QuartusStpTransport,
     Transport,
@@ -30,6 +31,13 @@ def transport_from_connection(conn: ConnectionSettings) -> Transport:
             connect_timeout_sec=conn.connect_timeout_sec,
             burst=openocd_burst_default(ir) and conn.burst_path != "none",
             single_chain_burst=conn.burst_path != "two_chain",
+        )
+    if conn.backend == "openocd_swd":
+        return OpenOcdSwdTransport(
+            host=conn.host,
+            port=conn.port,
+            target=conn.tap,
+            connect_timeout_sec=conn.connect_timeout_sec,
         )
     if conn.backend == "ftdi":
         from ..ftdi_transport import FtdiMpsseTransport

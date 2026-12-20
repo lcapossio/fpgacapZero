@@ -239,6 +239,22 @@ class FcapzMcpSessionTests(unittest.TestCase):
         self.assertEqual(rpc.requests[1], {"cmd": "close"})
         self.assertEqual(rpc.requests[2]["tap"], "xc7a100t.tap")
 
+    def test_openocd_swd_connects_the_ela_and_eio_and_refuses_the_bridges(self):
+        rpc = FakeRpc()
+        session = FcapzMcpSession(rpc=rpc)
+        for fields in ({"ir_table": "gowin"}, {"hardware": "x"}, {"single_chain_burst": False}):
+            with self.subTest(fields), self.assertRaisesRegex(ValueError, "not supported"):
+                session.connect(backend="openocd_swd", **fields)
+        session.connect(backend="openocd_swd", port=7777)
+        session.connect_core("eio", backend="openocd_swd", port=7777)
+        target = {"backend": "openocd_swd", "host": "127.0.0.1", "port": 7777, "tap": "auto"}
+        self.assertEqual(rpc.requests, [
+            {"cmd": "connect", **target}, {"cmd": "eio_connect", "chain": 1, **target}])
+        for core in ("axi", "uart"):
+            with self.subTest(core), self.assertRaisesRegex(ValueError, "need JTAG"):
+                session.connect_core(core, backend="openocd_swd", port=7777)
+        self.assertEqual(len(rpc.requests), 2)
+
     def test_close_is_idempotent_without_rpc_call_when_disconnected(self):
         rpc = FakeRpc()
         session = FcapzMcpSession(rpc=rpc)
@@ -1823,7 +1839,8 @@ class TypedToolSchemaTests(unittest.TestCase):
 
         connect = tools["fcapz_connect"].inputSchema["properties"]["backend"]
         self.assertEqual(
-            connect["enum"], ["hw_server", "openocd", "usb_blaster", "ftdi", "serial"]
+            connect["enum"],
+            ["hw_server", "openocd", "openocd_swd", "usb_blaster", "ftdi", "serial"],
         )
 
         capture = tools["fcapz_capture"].inputSchema

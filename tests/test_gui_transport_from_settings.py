@@ -8,7 +8,12 @@ import unittest
 import pytest
 from fcapz.gui.settings import ConnectionSettings
 from fcapz.gui.transport_from_settings import transport_from_connection
-from fcapz.transport import OpenOcdTransport, QuartusStpTransport, XilinxHwServerTransport
+from fcapz.transport import (
+    OpenOcdSwdTransport,
+    OpenOcdTransport,
+    QuartusStpTransport,
+    XilinxHwServerTransport,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -28,6 +33,13 @@ class TestTransportFromSettings(unittest.TestCase):
         self.assertEqual(t.port, 7777)
         self.assertEqual(t.tap, "foo.tap")
         self.assertEqual(t.ir_table, OpenOcdTransport.IR_TABLE_US)
+        self.assertEqual(t._connect_timeout_sec, 60.0)
+
+    def test_openocd_swd(self) -> None:
+        t = transport_from_connection(ConnectionSettings(
+            backend="openocd_swd", host="10.0.0.1", port=7777, tap="fcapz.mem"))
+        self.assertIsInstance(t, OpenOcdSwdTransport)
+        self.assertEqual((t.host, t.port, t.target), ("10.0.0.1", 7777, "fcapz.mem"))
         self.assertEqual(t._connect_timeout_sec, 60.0)
 
     def test_openocd_gowin_ir(self) -> None:

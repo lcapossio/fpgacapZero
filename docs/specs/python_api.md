@@ -1295,6 +1295,14 @@ Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
 not on PATH, OpenOCD port not listening).  Raises `OSError` or
 `TimeoutError` for socket-level failures.
 
+#### `OpenOcdSwdTransport.list_targets`
+
+```python
+list_targets() -> list[str]
+```
+
+The names of OpenOCD's `mem_ap` targets.
+
 #### `OpenOcdSwdTransport.select_chain`
 
 ```python

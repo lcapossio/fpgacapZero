@@ -31,13 +31,16 @@ from .events import ProbeDefinition, summarize
 from .openocd_launcher import OpenOcdLauncher
 from .probes import load_probe_file
 from .transport import (
+    OpenOcdSwdTransport,
     OpenOcdTransport,
     openocd_burst_default,
+    openocd_swd_auto_target,
     QuartusStpTransport,
     SerialTapTransport,
     Transport,
     XilinxHwServerTransport,
     hw_server_chain_shape_kwargs,
+    list_openocd_swd_targets,
     list_openocd_taps,
     list_serial_ports,
     list_xilinx_hw_server_targets,
@@ -277,6 +280,15 @@ class RpcServer:
                 "the serial backend does not support EIO/AXI/UART side "
                 "connections on their own transport: the analyzer holds the "
                 "port exclusively, so a second connection to it cannot be opened"
+            )
+
+    @staticmethod
+    def _refuse_bridge_over_swd(req: Dict[str, Any]) -> None:
+        """Raise if *req* would open an EJTAG bridge on the SWD backend, which
+        has no raw DR scans."""
+        if req.get("backend") == "openocd_swd":
+            raise ValueError(
+                "the openocd_swd backend has no EJTAG-AXI or EJTAG-UART: they need JTAG"
             )
 
     def _register_opening(self, handle: Any) -> None:
@@ -673,8 +685,9 @@ class RpcServer:
         # directly by index -- so there is no preset to resolve and nothing a
         # client could sensibly pass.  Answer null rather than inventing a
         # sentinel preset name, and do it before honouring an explicit value so
-        # an arbitrary string cannot be echoed back unvalidated.
-        if req.get("backend") == "serial":
+        # an arbitrary string cannot be echoed back unvalidated.  An SWD port
+        # has no IR either.
+        if req.get("backend") in ("serial", "openocd_swd"):
             return None
         name = req.get("ir_table")
         if name is not None and str(name).strip():
@@ -743,6 +756,12 @@ class RpcServer:
             if tap in ("", "xc7a100t.tap"):
                 tap = "auto"
             return (backend, fields.get("hardware"), tap)
+        if backend == "openocd_swd":
+            tap = str(fields.get("tap", "auto"))
+            if openocd_swd_auto_target(tap):
+                tap = "auto"
+            return (backend, str(fields.get("host", "127.0.0.1")),
+                    int(fields.get("port", 6666)), tap)
         port = int(fields.get("port", 6666 if backend == "openocd" else 3121))
         tap = str(fields.get("tap", "xc7a100t.tap" if backend == "openocd" else "xc7a100t"))
         return (backend, str(fields.get("host", "127.0.0.1")), port, tap)
@@ -804,6 +823,13 @@ class RpcServer:
                 # while the ports are being listed still stops the open.
                 name = resolve_serial_port(name)
             return SerialTapTransport(name, baudrate=validate_baudrate(req.get("baudrate")))
+        if backend == "openocd_swd":
+            # `tap` names the mem_ap target.  No IR table and no burst path.
+            return OpenOcdSwdTransport(
+                host=host,
+                port=int(req.get("port", 6666)),
+                target=str(req.get("tap", "auto")),
+            )
         ir = self._ir_table(self._resolved_ir_name(req))
         burst = req.get("burst")
         single_chain_burst = bool(req.get("single_chain_burst", True))
@@ -1446,6 +1472,14 @@ class RpcServer:
                     register=self._register_opening,
                 )
                 return self._ok(backend="openocd", targets=taps)
+            if backend == "openocd_swd":
+                targets = list_openocd_swd_targets(
+                    host=host,
+                    port=int(req.get("port", 6666)),
+                    timeout_sec=_wait_sec(req, "timeout", 5.0),
+                    register=self._register_opening,
+                )
+                return self._ok(backend="openocd_swd", targets=targets)
             if backend == "hw_server":
                 targets = list_xilinx_hw_server_targets(
                     host=host,
@@ -1631,7 +1665,10 @@ class RpcServer:
             return self._ok(**analyzer.status())
 
         if cmd == "eio_connect":
-            chain = int(req.get("chain", 3))
+            named = req if self._analyzer is None else self._with_session_target(req)
+            # The SWD port has one register bus, chain 1.
+            default_chain = 1 if named.get("backend") == "openocd_swd" else 3
+            chain = int(req.get("chain", default_chain))
             base_addr = int(req.get("base_addr", 0))
             instance = req.get("instance")
             # A core-manager slot shares the hub's ACTIVE register with the
@@ -1764,6 +1801,7 @@ class RpcServer:
 
         if cmd == "axi_connect":
             self._refuse_serial_side(req)
+            self._refuse_bridge_over_swd(req)
             if self._axi is not None:
                 try:
                     self._axi.close()
@@ -1847,6 +1885,7 @@ class RpcServer:
 
         if cmd == "uart_connect":
             self._refuse_serial_side(req)
+            self._refuse_bridge_over_swd(req)
             if self._uart is not None:
                 try:
                     self._uart.close()

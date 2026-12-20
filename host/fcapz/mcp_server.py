@@ -80,7 +80,9 @@ JsonDict = dict[str, Any]
 # schema and can reject a bad value before spending a round trip on it. The
 # session still validates: a schema is the client's contract, not the
 # server's guarantee.
-Backend = Literal["hw_server", "openocd", "usb_blaster", "ftdi", "serial"]
+Backend = Literal[
+    "hw_server", "openocd", "openocd_swd", "usb_blaster", "ftdi", "serial"
+]
 # JTAG IR-code presets; omitted, RPC infers one from the tap name.
 IrTable = Literal["xilinx7", "ultrascale", "gowin", "polarfire", "efinix", "ecp5"]
 # The debug cores one fcapz_connect can open. RPC `close` tears the whole
@@ -1243,12 +1245,16 @@ class FcapzMcpSession:
 
     @staticmethod
     def _default_tap(backend: str) -> str:
+        if backend == "openocd_swd":
+            return "auto"
         return "xc7a100t.tap" if backend == "openocd" else "xc7a100t"
 
     @staticmethod
     def _default_eio_chain(backend: str) -> int:
         if backend == "usb_blaster":
             return 0
+        if backend == "openocd_swd":
+            return 1
         return 3
 
     @staticmethod
@@ -1298,7 +1304,9 @@ class FcapzMcpSession:
         baudrate: int | None,
         tck_mhz: float | None,
     ) -> None:
-        if backend in ("hw_server", "openocd"):
+        if backend == "openocd_swd":
+            self._reject_fields(backend, {"ir_table": ir_table})
+        if backend in ("hw_server", "openocd", "openocd_swd"):
             self._reject_fields(
                 backend,
                 {
@@ -2674,6 +2682,11 @@ class FcapzMcpSession:
             "backend": backend,
             "chain": 4 if chain is None else int(chain),
         }
+        if backend == "openocd_swd":
+            raise ValueError(
+                "core='axi' and core='uart' are not available on openocd_swd: "
+                "EJTAG-AXI and EJTAG-UART need JTAG"
+            )
         self._add_connection_fields(
             req,
             backend=backend,
@@ -3472,14 +3485,19 @@ def build_mcp_server(
         open, and reconnecting the ELA closes them, so connect it first.
         `chain` is the JTAG USER chain the core sits on:
         omit it for the ELA to probe the default and autodetect; it defaults
-        to 3 (0 on usb_blaster) for "eio" and to 4 for "axi"/"uart".
+        to 3 (0 on usb_blaster, 1 on openocd_swd) for "eio" and to 4 for
+        "axi"/"uart".
 
         Backends: "hw_server" (AMD/Xilinx hw_server, the default), "openocd"
-        (any OpenOCD-supported adapter), "usb_blaster" (Intel/Altera via
+        (any OpenOCD-supported JTAG adapter), "openocd_swd" (a design with
+        fcapz_swd_reg_iface, through OpenOCD and an SWD probe; no AXI or
+        UART, and only chain 1), "usb_blaster" (Intel/Altera via
         Quartus), "ftdi" (an FTDI MPSSE adapter such as the PolarFire kits'
         FlashPro5, driven directly with no daemon) and "serial" (the
         byte-stream TAP bridge over a serial port, e.g. Efinix Trion).
-        host/port/tap apply to hw_server/openocd only. For usb_blaster,
+        host/port/tap apply to hw_server/openocd/openocd_swd only; on
+        openocd_swd `tap` names OpenOCD's mem_ap target (omit it to use the
+        only one). For usb_blaster,
         `hardware` selects the Quartus cable and `quartus_stp` names the
         quartus_stp executable — the latter spawns a host process, so it is
         rejected unless fcapz-mcp was started with --allow-program (omit it to

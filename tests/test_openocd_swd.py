@@ -28,6 +28,8 @@ from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig  # noqa: E402
 from fcapz.broker.coreref import TargetSpec  # noqa: E402
 from fcapz.discovery import discover_cores  # noqa: E402
 from fcapz.eio import EioController  # noqa: E402
+from fcapz.mcp_server import FcapzMcpSession, McpCapabilities  # noqa: E402
+from fcapz.rpc import RpcServer  # noqa: E402
 from fcapz.transport import (  # noqa: E402
     DataWindowError,
     OpenOcdSwdTransport,
@@ -115,6 +117,68 @@ class SwdAtomicSelectionTests(slots._AtomicBackendContract, unittest.TestCase):
         with t.slot_scope(SlotSelection(1, _MGR_ACTIVE, 1)):
             t.read_reg(0x0008)
         self.assertIn("catch {fcapz.mem " + self.select_text(t, 1) + ";", sent[0])
+
+
+class SwdRpcTests(unittest.TestCase):
+    """The RPC server's openocd_swd backend, against the fake."""
+
+    def setUp(self):
+        self.made: list[OpenOcdSwdTransport] = []
+        self.targets = {"cpu0": "cortex_m", "fcapz.mem": "mem_ap"}
+        self.register_core = True
+        make = OpenOcdSwdTransport.__init__
+
+        def init(t, *args, **kwargs):
+            make(t, *args, **kwargs)
+            fake = FakeSwdOpenOcd(t, interfere=False)
+            fake.targets = self.targets
+            fake.register_core = self.register_core
+            t._cmd = fake.cmd
+            self.made.append(t)
+
+        sock = mock.MagicMock()
+        sock.recv.side_effect = TimeoutError
+        for patch in (mock.patch.object(OpenOcdSwdTransport, "__init__", init),
+                      mock.patch("socket.create_connection", return_value=sock)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.rpc = RpcServer()
+
+    def test_scan_lists_every_mem_ap_target(self):
+        self.targets["other.mem"] = "mem_ap"
+        reply = self.rpc.handle({"cmd": "scan_targets", "backend": "openocd_swd"})
+        self.assertEqual(reply["targets"], ["fcapz.mem", "other.mem"])
+
+    def test_connect_reports_no_ir_table(self):
+        reply = self.rpc.handle({
+            "cmd": "connect", "backend": "openocd_swd", "port": 7777, "tap": "fcapz.mem",
+            "ir_table": "gowin"})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["ir_table"], reply["transport_kind"], reply["chain"]),
+                         (None, "swd", 1))
+        self.assertEqual((self.made[0].port, self.made[0].requested_target),
+                         (7777, "fcapz.mem"))
+
+    def test_connect_without_an_ela_stays_on_chain_1(self):
+        """The usual look at chain 2 is skipped: there is none."""
+        self.register_core = False
+        reply = self.rpc.handle({"cmd": "connect", "backend": "openocd_swd"})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["chain"], reply["instance"]), (1, None))
+
+    def test_the_ways_to_ask_for_the_only_target_are_the_same_board(self):
+        same = {RpcServer._resolved_target({"backend": "openocd_swd", **fields})
+                for fields in ({}, {"tap": ""}, {"tap": "auto"}, {"port": 6666})}
+        self.assertEqual(len(same), 1)
+        self.assertNotIn(
+            RpcServer._resolved_target({"backend": "openocd_swd", "tap": "a.mem"}), same)
+
+    def test_a_bridge_is_refused_before_anything_opens(self):
+        self.rpc.handle({"cmd": "connect", "backend": "openocd_swd"})
+        for cmd in ("axi_connect", "uart_connect"):
+            with self.subTest(cmd), self.assertRaisesRegex(ValueError, "need JTAG"):
+                self.rpc.handle({"cmd": cmd, "backend": "openocd_swd"})
+        self.assertEqual(len(self.made), 1)
 
 
 class SwdTransportTests(unittest.TestCase):
@@ -310,6 +374,44 @@ class SwdSimulationTests(unittest.TestCase):
                 "--ela-instance", "0", "probe"])
         self.assertEqual(status, 0)
         self.assertEqual(json.loads(out.getvalue())["depth"], 1024)
+
+    def test_rpc(self):
+        rpc = RpcServer()
+        self.addCleanup(rpc.handle, {"cmd": "close"})
+
+        def call(cmd, **fields):
+            reply = rpc.handle({"cmd": cmd, **fields})
+            self.assertTrue(reply["ok"], reply)
+            return reply
+
+        board = {"backend": "openocd_swd", "port": self.sim.tcl_port}
+        self.assertEqual(call("scan_targets", **board)["targets"], ["fcapz.mem"])
+        self.assertEqual(call("connect", **board)["instance"], 0)
+        self.assertEqual([(c["type"], c["instance"]) for c in call("discover")["cores"]],
+                         [("manager", None), ("ela", 0), ("eio", 1)])
+        self.assertIn("eio", [c["type"] for c in call("list_cores")["cores"]])
+        self.assertFalse(call("ejtag_axi_probe")["present"])
+        self.assertFalse(call("axi_mon_probe")["present"])
+        self.assertEqual(call("eio_connect", **board)["instance"], 1)
+        call("eio_write", value=0x55)
+        self.assertEqual(call("eio_read")["value"], 0xFFFF_FFAA)
+        shot = call("capture", pretrigger=2, posttrigger=5, sample_width=8, depth=1024,
+                    trigger_mode="value_match", trigger_value=0x20, trigger_mask=0xFF,
+                    timeout=60)
+        self.assertEqual([s["value"] for s in shot["result"]["samples"]],
+                         list(range(0x1E, 0x26)))
+        self.assertEqual(call("eio_read")["value"], 0xFFFF_FFAA)
+        call("eio_discover")
+
+    def test_mcp(self):
+        mcp = FcapzMcpSession(capabilities=McpCapabilities(allow_eio_write=True))
+        self.addCleanup(mcp.close)
+        board = {"backend": "openocd_swd", "port": self.sim.tcl_port}
+        mcp.connect_core("ela", **board)
+        self.assertEqual(mcp.probe()["probe"]["depth"], 1024)
+        self.assertEqual(mcp.connect_core("eio", **board)["instance"], 1)
+        mcp.eio_write("0xf0")
+        self.assertEqual(mcp.eio_read()["value"], 0xFFFF_FF0F)
 
     def test_a_refused_access_and_a_pulled_cable_recover(self):
         with self.assertRaisesRegex(RuntimeError, "failed to read memory"):

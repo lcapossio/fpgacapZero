@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ..analyzer import ELA_CORE_ID, Analyzer, CaptureConfig, ElaManager
 from ..transport import (
     connect_timing_logs_enabled,
+    list_openocd_swd_targets,
     list_openocd_taps,
     list_xilinx_hw_server_targets,
     register_pipe_identity,
@@ -273,7 +274,8 @@ class TargetScanWorker(QObject):
     """Background JTAG scan so the connection panel stays responsive.
 
     ``hw_server`` lists XSDB JTAG targets; ``openocd`` lists tap names from a
-    running OpenOCD instance (``jtag names``).
+    running OpenOCD instance (``jtag names``); ``openocd_swd`` lists its
+    ``mem_ap`` targets.
     """
 
     finished = Signal(object)
@@ -298,6 +300,12 @@ class TargetScanWorker(QObject):
         try:
             if self._backend == "openocd":
                 targets = list_openocd_taps(
+                    host=self._host,
+                    port=self._port,
+                    timeout_sec=self._timeout_sec,
+                )
+            elif self._backend == "openocd_swd":
+                targets = list_openocd_swd_targets(
                     host=self._host,
                     port=self._port,
                     timeout_sec=self._timeout_sec,

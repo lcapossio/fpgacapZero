@@ -134,7 +134,7 @@ class TargetSpec:
             tap = "auto" if self.tap in _USB_BLASTER_AUTO else self.tap
             return (b, self.hardware or None, tap)
         if b == "openocd_swd":
-            tap = "auto" if self.tap in _OPENOCD_SWD_AUTO else self.tap
+            tap = "auto" if self.tap.strip().lower() in _OPENOCD_SWD_AUTO else self.tap
             return (b, _host(self.host), self.port, tap)
         if b == "hw_server":
             port = 3121 if self.port == 6666 else self.port

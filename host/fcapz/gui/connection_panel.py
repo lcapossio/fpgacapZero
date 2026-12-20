@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..transport import QUARTUS_AUTO_DEVICE_TAPS
+from ..transport import QUARTUS_AUTO_DEVICE_TAPS, openocd_swd_auto_target
 from .settings import ConnectionSettings
 from .worker import TargetScanWorker
 
@@ -71,6 +71,7 @@ class ConnectionPanel(QGroupBox):
         self._backend = QComboBox()
         self._backend.addItem("AMD/Xilinx hw_server", "hw_server")
         self._backend.addItem("OpenOCD", "openocd")
+        self._backend.addItem("OpenOCD (SWD probe)", "openocd_swd")
         self._backend.addItem("Intel Quartus JTAG", "usb_blaster")
         self._backend.addItem("FTDI (direct JTAG)", "ftdi")
 
@@ -89,7 +90,8 @@ class ConnectionPanel(QGroupBox):
         )
         self._scan_targets_btn = QPushButton("Scan")
         self._scan_targets_btn.setToolTip(
-            "List JTAG targets (hw_server/XSDB) or tap names (OpenOCD 'jtag names')."
+            "List JTAG targets (hw_server/XSDB), tap names (OpenOCD 'jtag names') "
+            "or mem_ap targets (OpenOCD with an SWD probe)."
         )
         self._scan_targets_btn.clicked.connect(self._scan_targets)
 
@@ -255,10 +257,13 @@ class ConnectionPanel(QGroupBox):
         self._on_backend_changed()
 
     def _backend_supports_scan(self) -> bool:
-        return self._backend.currentData() in ("hw_server", "openocd")
+        return self._backend.currentData() in ("hw_server", "openocd", "openocd_swd")
 
     def _burst_path_applies(self) -> bool:
-        """OpenOCD reads by burst only with the PolarFire preset."""
+        """OpenOCD reads by burst only with the PolarFire preset, and never
+        over SWD."""
+        if self._backend.currentData() == "openocd_swd":
+            return False
         if self._backend.currentData() == "openocd":
             return self._ir.currentData() == "polarfire"
         return True
@@ -278,7 +283,7 @@ class ConnectionPanel(QGroupBox):
         self._host.setEnabled(editable and not local)
         self._port.setEnabled(editable and not local)
         self._tap.setEnabled(editable and not is_ftdi)
-        self._ir.setEnabled(editable and not is_usb)
+        self._ir.setEnabled(editable and not is_usb and backend != "openocd_swd")
         self._burst_path.setEnabled(editable and self._burst_path_applies())
         self._hardware.setEnabled(editable and local)
         self._quartus_stp.setEnabled(editable and is_usb)
@@ -298,6 +303,8 @@ class ConnectionPanel(QGroupBox):
             self._ir.setCurrentIndex(self._ir.findData("xilinx7"))
         self._apply_backend_state(not self._connected)
         if backend == "usb_blaster" and self._tap_text() in QUARTUS_AUTO_DEVICE_TAPS:
+            self._set_tap_text("auto")
+        if backend == "openocd_swd" and openocd_swd_auto_target(self._tap_text()):
             self._set_tap_text("auto")
         self._refresh_timeout_row_state()
 
@@ -320,15 +327,15 @@ class ConnectionPanel(QGroupBox):
             QMessageBox.information(
                 self,
                 "Scan targets",
-                "JTAG scanning is available for the hw_server and OpenOCD backends.",
+                "Scanning is available for the hw_server and OpenOCD backends.",
             )
             return
         host = self._host.text().strip() or "127.0.0.1"
         port = int(self._port.value())
         if backend == "hw_server" and port == 6666:
             port = 3121
-        kind = "targets" if backend == "hw_server" else "taps"
-        self._status.setText(f"Scanning JTAG {kind} on {host}:{port}...")
+        kind = {"hw_server": "JTAG targets", "openocd": "JTAG taps"}.get(backend, "SWD targets")
+        self._status.setText(f"Scanning {kind} on {host}:{port}...")
         self._scan_targets_btn.setEnabled(False)
         thread = QThread()
         worker = TargetScanWorker(
@@ -383,11 +390,11 @@ class ConnectionPanel(QGroupBox):
     def _on_scan_targets_finished(self, targets: object) -> None:
         target_list = [str(t) for t in targets] if isinstance(targets, list) else []
         if not target_list:
-            self._status.setText("Scan complete: no JTAG taps/targets reported.")
+            self._status.setText("Scan complete: no taps/targets reported.")
             QMessageBox.information(
                 self,
                 "Scan targets",
-                "The backend responded but reported no JTAG taps/targets.",
+                "The backend responded but reported no taps/targets.",
             )
             return
         self._replace_scanned_targets(target_list)
