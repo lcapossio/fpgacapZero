@@ -1167,6 +1167,12 @@ class Transport(ABC):
     #: writes ``BURST_PTR``, runs one burst scan (its capture makes the
     #: engine's copy match the new owner's toggle), and writes ``BURST_PTR``
     #: again: that second toggle the engine cannot miss.
+    #:
+    #: A burst on a separate data chain syncs whatever this says.  There the
+    #: engine sees the toggle only in a data-chain capture, so a ``BURST_PTR``
+    #: write that no burst followed (a session that died in between, a manual
+    #: write) hides the next start the same way, and nothing the host can read
+    #: shows it.
     burst_start_sync: bool = False
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst through a core
@@ -1507,7 +1513,7 @@ class _ScanBurstMixin:
         # Select the slot before BURST_PTR, which makes it the burst owner;
         # never between burst scans, where any command scan ends burst mode.
         ops = [*self._slot_select_ops(self.ADDR_BURST_PTR), *write_ptr]
-        if self.burst_start_sync:
+        if self.burst_start_sync or burst_chain != ctrl:
             # See Transport.burst_start_sync: one burst scan whose capture
             # matches the engine's copy to the new owner's start toggle, then
             # a second BURST_PTR write the engine cannot miss.
@@ -2795,7 +2801,7 @@ class TapBridgeTransport(Transport):
             self._runtest(self.BURST_PREFILL_IDLE_CYCLES)
 
         write_ptr()
-        if self.burst_start_sync:
+        if self.burst_start_sync or self.burst_data_chain != self._active_chain:
             # See Transport.burst_start_sync: one burst scan, whose capture
             # brings the engine's copy of the start toggle level with the new
             # owner's, then a second BURST_PTR write the engine cannot miss.
@@ -3712,7 +3718,7 @@ class QuartusStpTransport(Transport):
             *self._slot_select_body(ctrl_chain, [self.ADDR_BURST_PTR]),
             *write_ptr(),
         ]
-        if self.burst_start_sync:
+        if self.burst_start_sync or self.burst_data_chain != ctrl_chain:
             # See Transport.burst_start_sync.
             body += [
                 self._virtual_ir_tcl(self.burst_data_chain),
@@ -5143,7 +5149,7 @@ class XilinxHwServerTransport(Transport):
             *self._slot_select_tcl("_bq", [self.ADDR_BURST_PTR]),
             *write_ptr,
         ]
-        if self.burst_start_sync:
+        if self.burst_start_sync or burst_chain != ctrl_chain:
             # See Transport.burst_start_sync: one burst scan whose capture
             # matches the engine's copy to the new owner's start toggle, then
             # a second BURST_PTR write the engine cannot miss.  The TAP

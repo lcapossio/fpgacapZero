@@ -95,6 +95,38 @@ class _BurstEngineModel:
         return word
 
 
+class _DataChainEngineModel(_BurstEngineModel):
+    """The engine on its own data chain (``jtag_burst_read``): a ``BURST_PTR``
+    write flips a toggle, which the engine compares with its copy only in a
+    data-chain capture, so two writes with no capture between them cancel."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.start = self.seen = False
+        self._pos = 0
+
+    def run(self, ops):
+        out = []
+        for op in ops:
+            if op[0] != "dr":
+                continue
+            _, value, width, capture = op
+            if width == 49:
+                if value >> 48 == 1 and (value >> 32) & 0xFFFF == 0x2C:
+                    self.start = not self.start
+                    self._ts = bool(value & 0x80000000)
+                continue
+            if self.start != self.seen:
+                self.seen = self.start
+                self._pos = 0
+                word = (1 << 256) - 1  # priming junk
+            else:
+                word = self._pack()
+            if capture:
+                out.append(word)
+        return out
+
+
 class _FakeScanTransport(_ScanBurstMixin, Transport):
     def __init__(self, model, *, burst=True, single_chain=True, sample_w=8):
         self.model = model
@@ -211,7 +243,23 @@ class ScanBurstMixinTests(unittest.TestCase):
     def test_two_chain_burst_scans_on_data_chain(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(40))), single_chain=False)
         t.read_block(0x0100, 40)
-        self.assertEqual(t.model.irs, [1, 2])
+        # BURST_PTR and one scan that syncs the start toggle, then the burst.
+        self.assertEqual(t.model.irs, [1, 2, 1, 2])
+
+    def test_an_abandoned_burst_pointer_write_does_not_hide_the_next_start(self):
+        """A session that died between BURST_PTR and its first data scan
+        leaves the start toggle flipped (BUG-354)."""
+        samples, stamps = list(range(40)), [1000 + i for i in range(40)]
+        for abandoned in (0, 1):
+            with self.subTest(abandoned=abandoned):
+                t = _FakeScanTransport(
+                    _DataChainEngineModel(samples, stamps), single_chain=False
+                )
+                for _ in range(abandoned):
+                    t.model.run([("dr", (1 << 48) | (0x2C << 32), 49, False)])
+                for _ in range(2):
+                    self.assertEqual(t.read_block(0x0100, 40), samples)
+                    self.assertEqual(t.read_timestamp_block(0x0500, 40, 32), stamps)
 
     def test_single_chain_burst_stays_on_control_chain(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(40))))

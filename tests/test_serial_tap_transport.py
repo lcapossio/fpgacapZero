@@ -353,11 +353,11 @@ def test_read_block_uses_the_burst_chain_for_the_data_window(fake_serial):
 
     assert t.read_block(ADDR_DATA_BASE, 100) == port.samples
 
-    # One control scan arms BURST_PTR; the rest are wide scans on chain 2.
+    # Control scans arm BURST_PTR; the rest are wide scans on chain 2.
     # 100 samples at 8 bits is 32 per 256-bit scan -> 4 scans, plus the
-    # priming scan the host must discard.
+    # start-sync scan and the priming scan the host must discard.
     wide = [s for s in port.scans if s == (2, 256)]
-    assert len(wide) == 5
+    assert len(wide) == 6
     assert port.mem[ADDR_BURST_PTR] == 0
 
 
@@ -398,7 +398,7 @@ def test_a_version_1_bridge_still_bursts_one_scan_at_a_time(fake_serial):
 
     assert t.read_block(ADDR_DATA_BASE, 64) == port.samples
     assert port.breads == []
-    assert len([s for s in port.scans if s == (2, 256)]) == 3
+    assert len([s for s in port.scans if s == (2, 256)]) == 4  # sync, prime, 2 data
 
 
 def test_burst_moves_far_fewer_bytes_than_per_word_reads(fake_serial):
@@ -488,8 +488,8 @@ def test_sample_width_is_read_for_every_burst(fake_serial):
 @pytest.mark.parametrize("sync", [False, True])
 def test_burst_start_sync_rewrites_the_pointer(fake_serial, sync):
     """burst_start_sync: BURST_PTR, one burst scan, BURST_PTR again, then the
-    prime and the real scans -- the sequence the JTAG transports run for an
-    older multi-slot core manager.  The returned samples are unchanged."""
+    prime and the real scans.  A burst on a separate data chain always syncs:
+    a BURST_PTR write that no burst followed hides the next start."""
     t, port = _connect_narrow(fake_serial)
     port.samples = list(range(16))
     t.burst_start_sync = sync
@@ -500,12 +500,11 @@ def test_burst_start_sync_rewrites_the_pointer(fake_serial, sync):
     assert len(port.breads) == 1                     # the real scans, batched
     batched = port.breads[0][2]
     wide = [i for i, scan in enumerate(port.scans) if scan == (2, 64)]
-    assert len(wide) == batched + (1 if sync else 0)
-    if sync:
-        ptr_writes = [i for i, scan in enumerate(port.scans) if scan == (1, 49)]
-        before = [i for i in ptr_writes if i < wide[0]]
-        after = [i for i in ptr_writes if wide[0] < i < wide[1]]
-        assert before and len(after) == 1            # PTR, sync scan, PTR
+    assert len(wide) == batched + 1
+    ptr_writes = [i for i, scan in enumerate(port.scans) if scan == (1, 49)]
+    before = [i for i in ptr_writes if i < wide[0]]
+    after = [i for i in ptr_writes if wide[0] < i < wide[1]]
+    assert before and len(after) == 1                # PTR, sync scan, PTR
 
 
 def test_wide_timestamps_burst_whole(fake_serial):

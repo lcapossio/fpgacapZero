@@ -1173,7 +1173,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         t._burst_sample_width = lambda: 8
         self.assertEqual(t._read_block_burst(33), list(range(33)))
         self.assertEqual(len(scripts), 1)  # one pass, no repeat
-        self.assertEqual(scripts[0].count("-length 256"), 3)
+        self.assertEqual(scripts[0].count("-length 256"), 4)  # sync, prime, 2 data
 
     def test_quartus_timestamp_burst_primes_and_selects_timestamp_stream(self):
         scripts: list[str] = []
@@ -1192,7 +1192,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         )
         timestamp_frame = (1 << 48) | (t.ADDR_BURST_PTR << 32) | 0x80000000
         self.assertIn(t._int_to_shift_string(timestamp_frame, t.DR_BITS), scripts[0])
-        self.assertEqual(scripts[0].count("-length 256"), 2)
+        self.assertEqual(scripts[0].count("-length 256"), 3)  # sync, prime, 1 data
 
     def test_quartus_run_length_burst_selects_the_count_stream(self):
         """Run counts burst on the timestamp lane with BURST_PTR[31:30] = 0b11."""
@@ -1271,23 +1271,27 @@ class QuartusStpTransportTests(unittest.TestCase):
 
     def test_quartus_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one unreturned burst scan and a second
-        BURST_PTR write ahead of the prime; the returned scans are unchanged."""
+        BURST_PTR write ahead of the prime; the returned scans are unchanged.
+        A burst on the data chain has them whatever the flag says."""
         for single_chain in (False, True):
             with self.subTest(single_chain=single_chain):
                 plain = self._quartus_sync_script(sync=False, single_chain=single_chain)
                 synced = self._quartus_sync_script(sync=True, single_chain=single_chain)
-                self.assertNotIn("_sync", plain)
 
                 def ptr_writes(script: str) -> int:
                     # The single-chain burst ends in a 49-bit drain read.
                     return script.count("-length 49") - script.count("_drain_discard")
 
-                self.assertEqual(ptr_writes(plain), 1)
+                if single_chain:
+                    self.assertNotIn("_sync", plain)
+                    self.assertEqual(ptr_writes(plain), 1)
+                    self.assertEqual(
+                        synced.count("-length 256"), plain.count("-length 256") + 1
+                    )
+                    self.assertEqual(synced.count("lappend"), plain.count("lappend"))
+                else:
+                    self.assertEqual(plain, synced)
                 self.assertEqual(ptr_writes(synced), 2)
-                self.assertEqual(
-                    synced.count("-length 256"), plain.count("-length 256") + 1
-                )
-                self.assertEqual(synced.count("lappend"), plain.count("lappend"))
                 sync_at = synced.index("_sync")
                 ptr_writes = [m.start() for m in re.finditer("-length 49", synced)]
                 self.assertLess(ptr_writes[0], sync_at)
@@ -2805,12 +2809,14 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
     def test_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one uncaptured burst scan and a second
         BURST_PTR write ahead of the prime, in the same sequence; the captured
-        scans, and so the parse, are unchanged."""
+        scans, and so the parse, are unchanged.  A burst on the data chain has
+        them whatever the flag says."""
         for single_chain in (True, False):
-            for sync in (False, True):
-                with self.subTest(single_chain=single_chain, sync=sync):
+            for flag in (False, True):
+                with self.subTest(single_chain=single_chain, flag=flag):
                     t = XilinxHwServerTransport(single_chain_burst=single_chain)
-                    t.burst_start_sync = sync
+                    t.burst_start_sync = flag
+                    sync = flag or not single_chain
                     n = 4
                     tokens = [self._burst_token([0xEE], 256)] + [
                         self._burst_token([s], 256) for s in range(n)
