@@ -537,6 +537,16 @@ def test_bursts_data_window_follows_the_burst_chain(fake_serial):
     assert not t.bursts_data_window(timestamp=True)
 
 
+def test_samples_wider_than_the_burst_dr_do_not_burst(fake_serial):
+    """read_block reads them through the window, so the analyzer must hear
+    that and page the window (DATA_OFFSET)."""
+    t, port = _connect_narrow(fake_serial)
+    port.mem[ADDR_SAMPLE_W] = 64
+    assert t.bursts_data_window()
+    port.mem[ADDR_SAMPLE_W] = 160
+    assert not t.bursts_data_window()
+
+
 def test_control_chain_bursts_are_refused_before_any_scan(fake_serial):
     """A core manager answers only its own chain; the bridge bursts on the
     data chain, so a managed slot falls back to the window."""

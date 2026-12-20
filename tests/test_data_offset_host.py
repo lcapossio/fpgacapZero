@@ -15,6 +15,9 @@ from fcapz.transport import DataWindowError, Transport, check_data_window
 _DATA_OFFSET = 0x00F4
 _CAP_DATA_OFFSET = 1 << 20
 _CAP_CAPTURE_GEN = 1 << 21
+_RLE_W = 0x00CC
+# fcapz_eio: VERSION, IN_W, OUT_W, IN[0].
+_EIO_REGS = {0x0000: 0x0005_494F, 0x0004: 8, 0x0008: 8, 0x0010: 0xA5}
 
 
 class ElaWindowTransport(Transport):
@@ -27,14 +30,17 @@ class ElaWindowTransport(Transport):
     (OpenOCD does not; hw_server not for some sample widths).  *data_offset*
     is ``USER1_DATA_EN``: without it the window reads as zeros.
     *capture_gen* adds COMPARE_CAPS bit 21, which a core that reports bit 20
-    has.
+    has.  *eio* is ``EIO_EN=1``: ``fcapz_regbus_mux`` sends every address from
+    0x8000 up to the EIO.  *rle_w* adds the run-length lane, whose counts read
+    as the window words do.
     """
 
     def __init__(self, *, sample_w, depth, timestamp_w=0, data_offset=True,
-                 managed=False, burst=False, bursting=None, capture_gen=False):
+                 managed=False, burst=False, bursting=None, capture_gen=False,
+                 eio=False, rle_w=0):
         self.sample_w, self.depth, self.timestamp_w = sample_w, depth, timestamp_w
         self.words_per_sample = (sample_w + 31) // 32
-        self.ts_words = (timestamp_w + 31) // 32
+        self.ts_words = ((timestamp_w or rle_w) + 31) // 32
         self.total_words = depth * (self.words_per_sample + self.ts_words)
         caps = 0x3_01FF | (1 << 19) | (_CAP_DATA_OFFSET if data_offset else 0)
         caps |= _CAP_CAPTURE_GEN if capture_gen else 0
@@ -51,7 +57,9 @@ class ElaWindowTransport(Transport):
             0x00B8: 1,
             0x00C4: timestamp_w,
             0x00E0: caps,
+            _RLE_W: rle_w,
         }
+        self.eio = dict(_EIO_REGS) if eio else None
         self.manager = {}
         if managed:
             self.manager = {
@@ -79,10 +87,13 @@ class ElaWindowTransport(Transport):
         return bits
 
     def _window_word(self, addr: int) -> int:
+        if self.eio is not None and addr & 0x8000:
+            return self.eio.get(addr & 0x7FFF, 0)
         k = (addr - 0x0100) // 4 + self.offset
         return 0x1000_0000 + k if k < self.total_words else 0
 
     def read_reg(self, addr):
+        addr &= 0xFFFF
         if addr in self.manager:
             return self.manager[addr]
         if addr == _DATA_OFFSET:
@@ -107,8 +118,12 @@ class ElaWindowTransport(Transport):
     def read_block(self, addr, words):
         if addr == 0x0100 and self.bursting:  # a burst: no window limit
             self.burst_reads += 1
-            return [self._window_word(addr + 4 * i) for i in range(words)]
+            return self._ram(words)
         return self.read_window_block(addr, words)
+
+    def _ram(self, words):
+        """The first *words* window words, by burst: no address decode."""
+        return [0x1000_0000 + k for k in range(words)]
 
     def read_window_block(self, addr, words):
         check_data_window(addr, words, self.data_window_end)
@@ -118,13 +133,13 @@ class ElaWindowTransport(Transport):
         return [self._window_word(addr + 4 * i) for i in range(words)]
 
 
-def capture(transport, *, instance=None):
+def capture(transport, *, instance=None, rle=False):
     analyzer = Analyzer(transport, instance=instance)
     analyzer.connect()
     analyzer.configure(CaptureConfig(
         pretrigger=1, posttrigger=transport.depth - 2,
         trigger=TriggerConfig(mode="value_match", value=7, mask=0xFF),
-        sample_width=transport.sample_w, depth=transport.depth,
+        sample_width=transport.sample_w, depth=transport.depth, rle=rle,
     ))
     return analyzer.capture(timeout=0.01)
 
@@ -205,6 +220,99 @@ class DataOffsetTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             capture(t, instance=0)
         self.assertEqual(t.offset, 0)
+
+
+class SharedEioTests(unittest.TestCase):
+    """An ELA wrapper built with EIO_EN=1 (BUG-347): 0x8000 up is the EIO, so
+    the window holds 8128 words; a read past them returned EIO registers as
+    samples."""
+
+    PAGE = (0x8000 - 0x0100) // 4
+
+    def test_samples_past_the_eio_are_paged(self):
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True)
+        result = capture(t)
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(8192)])
+        self.assertEqual(t.offsets_written, [0, 0, self.PAGE, 0])
+        self.assertEqual(t.offset, 0)
+
+    def test_window_below_the_eio_is_not_paged(self):
+        t = ElaWindowTransport(sample_w=8, depth=4096, eio=True)
+        capture(t)
+        self.assertEqual(t.offsets_written, [0])  # configure only
+
+    def test_wide_sample_across_the_eio(self):
+        """160-bit samples: word 8128 is inside sample 1625."""
+        t = ElaWindowTransport(sample_w=160, depth=2048, eio=True)
+        result = capture(t)
+        self.assertEqual(result.samples, [
+            sum((0x1000_0000 + s * 5 + w) << (32 * w) for w in range(5)) for s in range(2048)
+        ])
+        self.assertEqual(t.offset, 0)
+
+    def test_timestamps_across_and_past_the_eio(self):
+        """The timestamp window starts at 0x4100 and runs past 0x8000 (depth
+        4096), or starts past it (depth 8192 and up)."""
+        for depth in (4096, 8192, 16384):
+            for timestamp_w in (32, 48):
+                with self.subTest(depth=depth, timestamp_w=timestamp_w):
+                    t = ElaWindowTransport(sample_w=8, depth=depth,
+                                           timestamp_w=timestamp_w, eio=True)
+                    result = capture(t)
+                    self.assertEqual(result.samples,
+                                     [(0x1000_0000 + k) & 0xFF for k in range(depth)])
+                    words = [0x1000_0000 + depth + k for k in range(depth * t.ts_words)]
+                    if timestamp_w == 48:
+                        words = [(lo | (hi << 32)) & ((1 << 48) - 1)
+                                 for lo, hi in zip(words[::2], words[1::2])]
+                    self.assertEqual(result.timestamps, words)
+                    self.assertEqual(t.offset, 0)
+
+    def test_run_lengths_past_the_eio(self):
+        t = ElaWindowTransport(sample_w=8, depth=8192, rle_w=16, eio=True)
+        result = capture(t, rle=True)
+        self.assertEqual(result.run_lengths,
+                         [((8192 + k) & 0xFFFF) + 1 for k in range(8192)])
+        self.assertEqual(t.offset, 0)
+
+    def test_burst_is_not_paged(self):
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True, managed=False)
+        t.bursting = True
+        result = capture(t)
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(8192)])
+        self.assertEqual((t.burst_reads, t.window_reads), (1, []))
+
+    def test_without_an_eio_reads_the_same(self):
+        t = ElaWindowTransport(sample_w=8, depth=8192, timestamp_w=32)
+        result = capture(t)
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(8192)])
+        self.assertEqual(result.timestamps, [0x1000_0000 + 8192 + k for k in range(8192)])
+
+    def test_eio_registers_still_read_after_a_capture(self):
+        t = ElaWindowTransport(sample_w=8, depth=8192, eio=True)
+        capture(t)
+        self.assertEqual(t.read_reg(0x8010), 0xA5)
+
+    def test_core_without_data_offset_refuses_past_an_eio(self):
+        """A core older than DATA_OFFSET cannot page, so the capture is an
+        error and not EIO registers."""
+        t = ElaWindowTransport(sample_w=8, depth=8192, data_offset=False, eio=True)
+        t.window = True
+        with self.assertRaises(DataWindowError):
+            capture(t)
+
+    def test_core_without_data_offset_or_eio_reads_to_the_address_limit(self):
+        for samples_zero in (False, True):
+            t = ElaWindowTransport(sample_w=8, depth=8192, data_offset=False)
+            t.window = True
+            if samples_zero:
+                t._window_word = lambda addr: 0  # type: ignore[method-assign]
+            result = capture(t)
+            self.assertEqual(len(result.samples), 8192)
+            self.assertEqual(
+                result.samples,
+                [0 if samples_zero else (0x1000_0000 + k) & 0xFF for k in range(8192)],
+            )
 
 
 class NoDataWindowTests(unittest.TestCase):

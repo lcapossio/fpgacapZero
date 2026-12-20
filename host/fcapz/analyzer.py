@@ -211,6 +211,9 @@ _STREAM_STATUS_GAP = 1 << 5
 _STREAM_STATUS_CURRENT = 1 << 6  # the state shown is from after the latest arm / reset
 _STREAM_SEQ_MASK = 0xFF_FFFF
 _ADDR_DATA_BASE = 0x0100
+# Wrappers built with EIO_EN=1 (fcapz_regbus_mux) send every address with bit
+# 15 set to the EIO, so the ELA's windows end here.
+_ADDR_SHARED_EIO = 0x8000
 
 _STATUS_ARMED = 1 << 0
 _STATUS_TRIGGERED = 1 << 1
@@ -1367,7 +1370,13 @@ class Analyzer:
         """Tell the transport where DATA / timestamp window reads must stop.
 
         Register addresses are 16 bits.  Behind a core manager the window also
-        ends at the manager block.  A core without COMPARE_CAPS bit 19 decodes
+        ends at the manager block.  A standalone core may share its register
+        bus with an EIO at ``0x8000`` (``EIO_EN=1``), which answers there
+        instead of the window, and no ELA register says so.  A core that can
+        page (DATA_OFFSET) is therefore always read in pages below
+        ``0x8000``; one that cannot stops there only if an EIO answers.
+
+        A core without COMPARE_CAPS bit 19 decodes
         a timestamp window base past 0x10000 at its low 16 bits, which turns
         every DATA read from there on into a timestamp read, so the window
         stops there on such cores.
@@ -1381,7 +1390,12 @@ class Analyzer:
         if self._no_data_window():
             self.transport.data_window_end = _ADDR_DATA_BASE
             return
-        end = _ADDR_MGR_VERSION if self._behind_manager() else REG_ADDR_SPACE_END
+        if self._behind_manager():
+            end = _ADDR_MGR_VERSION
+        elif self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET or self._eio_ends_window():
+            end = _ADDR_SHARED_EIO
+        else:
+            end = REG_ADDR_SPACE_END
         if (
             self._hw_timestamp_w
             and self._config is not None
@@ -1392,6 +1406,23 @@ class Analyzer:
             if ts_base >= REG_ADDR_SPACE_END:
                 end = min(end, max(_ADDR_DATA_BASE, ts_base & 0xFFFF))
         self.transport.data_window_end = end
+
+    def _eio_ends_window(self) -> bool:
+        """Whether the configured windows reach ``0x8000`` and an EIO answers
+        there.
+
+        An ELA window decodes ``(addr - 0x0100) / 4``, so ``0x8001`` reads the
+        same word as ``0x8000``.  An EIO has its ID at ``0x8000`` and nothing,
+        so 0, at ``0x8001``.
+        """
+        if self._config is None:
+            return False
+        aux_w = self._hw_timestamp_w or self._hw_rle_w
+        words = (self._config.sample_width + 31) // 32 + (aux_w + 31) // 32
+        if _ADDR_DATA_BASE + 4 * self._config.depth * words <= _ADDR_SHARED_EIO:
+            return False
+        read = self.transport.read_reg_stable
+        return int(read(_ADDR_SHARED_EIO)) != 0 and int(read(_ADDR_SHARED_EIO + 1)) == 0
 
     @_selected_transaction
     @_burst_epoch_checked

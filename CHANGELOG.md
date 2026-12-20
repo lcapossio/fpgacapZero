@@ -99,6 +99,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Deep captures behind a shared EIO returned EIO registers as samples.**
+  ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
+  register window the host reads.  A window read of more than 8128 words
+  (e.g. `DEPTH=8192`, 8-bit) returned EIO registers for the rest, with no
+  error; so did timestamps and run lengths past that point.  The host now
+  reads a standalone core in `DATA_OFFSET` pages that stop at `0x8000`.  A
+  core without `DATA_OFFSET` cannot page: if an EIO answers at `0x8000`, such
+  a read now raises `DataWindowError`, and without an EIO it reads as before.
+  Burst readout was never affected.
+- **A TAP bridge with a burst DR narrower than the samples** now has them
+  read through the register window in pages; it claimed to burst them, so a
+  read past the window's end failed.
 - **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
   `burst_start` and `burst_timestamp` had no initial value.  In simulation
   without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.

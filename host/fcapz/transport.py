@@ -1153,7 +1153,9 @@ class Transport(ABC):
 
     #: One past the last address a DATA / timestamp window read may touch.
     #: :class:`~fcapz.analyzer.Analyzer` lowers it to the manager block
-    #: (``0xF000``) for a core behind a core manager.
+    #: (``0xF000``) for a core behind a core manager, and to ``0x8000``, where
+    #: an ``EIO_EN=1`` wrapper puts its EIO, for a standalone one that can page
+    #: (``DATA_OFFSET``) or that does share its bus with an EIO.
     data_window_end: int = REG_ADDR_SPACE_END
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
@@ -2607,9 +2609,11 @@ class TapBridgeTransport(Transport):
         return [self.read_reg(addr + i * 4) for i in range(words)]
 
     def bursts_data_window(self, *, timestamp: bool = False) -> bool:
-        """``read_block`` bursts the DATA window at any sample width, and
-        ``read_timestamp_block`` the timestamps at any width up to the DR."""
-        return self._burst_available
+        """``read_block`` bursts the DATA window, and ``read_timestamp_block``
+        the timestamps, at any width up to the DR."""
+        if timestamp or not self._burst_available:
+            return self._burst_available
+        return 1 <= int(self.read_reg(self.ADDR_SAMPLE_W)) <= self._burst_dr_bits
 
     #: Every burst runs on the bridge's data chain, which a core manager never
     #: answers: :class:`~fcapz.analyzer.Analyzer` reads a managed slot through

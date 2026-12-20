@@ -336,8 +336,11 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
 - **Paging (`DATA_OFFSET`, `COMPARE_CAPS` bit 20).** Window address `A` reads
   word `(A - 0x0100) / 4 + DATA_OFFSET` of those DATA and auxiliary words, or
   0 past them.  A host that needs words the 16-bit address cannot reach (past
-  `0xFFFF`, or past `0xF000` behind a core manager) sets `DATA_OFFSET` to the
+  `0xFFFF`, past `0xF000` behind a core manager, or past `0x7FFF` when the
+  wrapper's `EIO_EN=1` puts an EIO at `0x8000`) sets `DATA_OFFSET` to the
   first word of a page, reads the page from `0x0100`, and sets it back to 0.
+  No ELA register tells whether an EIO is there, so the host pages every
+  standalone core at `0x8000`.
   Reads have no side effects, so a transport may repeat a read scan.
 
 [↑ Top](#regmap-top)
