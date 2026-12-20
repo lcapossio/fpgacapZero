@@ -117,20 +117,22 @@ def synthesize(top: str, files: list[Path], generics: dict[str, int], *flags: st
     return result.stdout
 
 
-def used_entities(netlist: str, files: list[Path]) -> set[str]:
+def used_entities(netlist: str, top: str, files: list[Path]) -> set[str]:
     """Entities in a netlist whose module names are the entity name plus a suffix."""
+    # The wrapper's own name starts with the name of its core, so it must match first.
+    candidates = [top, *map(entity, files)]
     used = set()
     for module in re.findall(r"^\s*module\s+(\w+)", netlist, re.MULTILINE):
-        names = [entity(f) for f in files if f"{module}_".lower().startswith(f"{entity(f)}_")]
+        names = [name for name in candidates if f"{module}_".lower().startswith(f"{name}_")]
         if names:
             used.add(max(names, key=len))
-    return used
+    return used - {top}
 
 
 def check(top: str, source: Path, generics: dict[str, int], files: list[Path]) -> set[str]:
     """Check one configuration and return the entities it uses."""
     netlist = synthesize(top, [*PACKAGES, *files, source], generics, "-Werror=binding")
-    used = used_entities(netlist, files)
+    used = used_entities(netlist, top, files)
     expected = ALWAYS[top] | optional_blocks(generics)
     # The second run cannot treat unbound components as errors, because GHDL
     # also reports those in branches that are off. So the file list must be right.
@@ -141,6 +143,10 @@ def check(top: str, source: Path, generics: dict[str, int], files: list[Path]) -
         )
     synthesize(top, [*PACKAGES, *(f for f in files if entity(f) in used), source], generics)
     return used
+
+
+def strip_comments(text: str) -> str:
+    return re.sub(r"--[^\n]*|/\*.*?\*/", " ", text, flags=re.DOTALL)
 
 
 def edit(pattern: str, replacement: str, text: str, what: str) -> str:
@@ -162,10 +168,10 @@ def direct_instance(text: str, block: str) -> str:
 
 
 def without_timestamp_width(text: str, block: str) -> str:
-    """The wrapper with one instance that keeps the default TIMESTAMP_W."""
+    """The wrapper with TIMESTAMP_W at its default of 0 on one instance."""
     return edit(
-        rf"(:\s*(?:component\s+)?{block}\s+generic\s+map\s*\([^;]*?)\bTIMESTAMP_W\s*=>\s*\w+\s*,",
-        r"\1",
+        rf"(:\s*(?:component\s+)?{block}\s+generic\s+map\s*\([^;]*?\bTIMESTAMP_W\s*=>\s*)\w+",
+        r"\g<1>0",
         text,
         f"TIMESTAMP_W on {block}",
     )
@@ -180,7 +186,7 @@ def run_self_test(workdir: Path) -> bool:
     ok = True
     for top in WRAPPERS:
         source = VHDL / f"{top}.vhd"
-        text = source.read_text(encoding="utf-8")
+        text = strip_comments(source.read_text(encoding="utf-8"))
         for block in sorted(set().union(*map(optional_blocks, configurations(top)))):
             unbound = [f for f in ENTITIES if entity(f) != block]
             faults = [

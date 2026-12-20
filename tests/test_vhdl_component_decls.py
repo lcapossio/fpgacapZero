@@ -98,6 +98,15 @@ def test_optional_blocks_are_components(wrapper: Path) -> None:
     assert not optional, f"{wrapper.name}: instantiate {sorted(optional)} as components"
 
 
+@pytest.mark.parametrize("block", ["jtag_pipe_iface", "jtag_burst_read"])
+def test_readout_blocks_get_the_auxiliary_width(block: str) -> None:
+    """AUX_W also covers the RLE run counts, which the elaboration check cannot build."""
+    code = _code(VHDL / "fcapz_ela_polarfire.vhd")
+    generics = re.findall(rf": (?:component )?{block} generic map \( ([^;]*?) \) port map", code)
+    assert len(generics) == 1
+    assert "timestamp_w => aux_w" in generics[0].split(" , ")
+
+
 def test_wrappers_with_optional_blocks_are_covered() -> None:
     declared = {p.stem: set(_components(_code(p))) for p in WRAPPERS}
     interfaces = {"jtag_pipe_iface", "jtag_reg_iface", "jtag_burst_read"}
@@ -162,13 +171,26 @@ def test_elaboration_check_needs_every_active_entity(
     monkeypatch.setattr(
         elab,
         "synthesize",
-        lambda *_: "\n".join(f"  module  {name}_8_5ba93c9d\n" for name in sorted(shown)),
+        lambda *_: "\n".join(
+            f"  module  {name}\n"
+            for name in [top, *(f"{name}_8_5ba93c9d" for name in sorted(shown))]
+        ),
     )
     source = VHDL / f"{top}.vhd"
     assert elab.check(top, source, generics, list(elab.ENTITIES)) == active
     shown.remove(lost)
     with pytest.raises(elab.ElabError, match=rf"missing \['{lost}'\]"):
         elab.check(top, source, generics, list(elab.ENTITIES))
+
+
+def test_elaboration_self_test_finds_the_timestamp_width(elab: ModuleType) -> None:
+    last = """
+        u : blk -- generic map (TIMESTAMP_W => OLD,
+            generic map (A => 1, TIMESTAMP_W => AUX_W)
+            port map (a);
+    """
+    faulty = elab.without_timestamp_width(elab.strip_comments(last), "blk")
+    assert "A => 1, TIMESTAMP_W => 0)" in faulty
 
 
 def test_elaboration_self_test_recognizes_spellings(elab: ModuleType) -> None:

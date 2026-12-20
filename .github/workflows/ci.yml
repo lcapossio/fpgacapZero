@@ -233,7 +233,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y iverilog ghdl
-      - name: Elaborate the VHDL PolarFire ELA wrappers with every block on and off
+      - name: Elaborate the VHDL PolarFire ELA wrappers with every optional block on and off
         if: matrix.hdl == 'vhdl' && matrix.shard == 'protocol'
         run: python3 sim/run_vhdl_elab.py --self-test
       - uses: actions/setup-python@v5
