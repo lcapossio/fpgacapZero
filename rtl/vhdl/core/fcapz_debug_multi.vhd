@@ -135,7 +135,9 @@ architecture rtl of fcapz_debug_multi is
     signal any_sample_rst : std_logic;
     signal sample_rst     : std_logic_vector(ELA_PORT_COUNT - 1 downto 0);
     signal por_rst, proto_rst, tlr_sync : std_logic;
-    signal jtag_clk, pipe_reg_rst, jtag_wr_en, jtag_rd_en : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers on TCK, and reads fail (issue 108).
+    signal pipe_reg_rst, jtag_wr_en, jtag_rd_en : std_logic;
     signal jtag_addr : std_logic_vector(15 downto 0);
     signal jtag_wdata, jtag_rdata : std_logic_vector(31 downto 0);
     signal burst_rd_addr : std_logic_vector(PTR_W - 1 downto 0);
@@ -178,7 +180,7 @@ begin
             tck => tck, tdi => tdi, tdo => tdo, tdo_next => tdo_next,
             capture => capture, shift_en => shift,
             update => update, sel => sel,
-            reg_clk => jtag_clk, reg_rst => pipe_reg_rst,
+            reg_clk => open, reg_rst => pipe_reg_rst,
             reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
             reg_addr => jtag_addr, reg_wdata => jtag_wdata,
             reg_rdata => jtag_rdata,
@@ -228,7 +230,7 @@ begin
             ela_probe_in => ela_probe_in, ela_trigger_in => ela_trigger_in,
             ela_trigger_out => ela_trigger_out, ela_armed_out => ela_armed_out,
             eio_probe_in => eio_probe_in, eio_probe_out => eio_probe_out,
-            jtag_clk => jtag_clk, jtag_rst => por_rst,
+            jtag_clk => tck, jtag_rst => por_rst,
             proto_rst => proto_rst, tlr => tlr_sync,
             jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
             jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,

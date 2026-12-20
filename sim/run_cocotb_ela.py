@@ -92,6 +92,26 @@ RLE_TESTS = (
     "arm_takes_the_settings_written_before_it",
 )
 
+# Resets of one clock domain alone, and the first arm after a reset
+# (BUG-336); run on both cores.
+RESET_DOMAIN_TESTS = (
+    "sample_reset_alone_does_not_replay_an_arm",
+    "jtag_reset_alone_does_not_replay_an_arm",
+    "sample_reset_alone_clears_done",
+    "first_arm_uses_the_idle_history",
+    "ctrl_arm_and_reset_together_resets_then_arms",
+    "ctrl_write_right_after_reset_is_kept",
+    "jtag_reset_during_ctrl3_keeps_its_settings",
+    "command_in_flight_at_sample_reset_is_dropped",
+    "full_reset_between_sample_edges_drops_the_command",
+    "sample_reset_between_edges_keeps_a_later_command",
+    "no_snapshot_is_sent_during_a_sample_reset",
+    "full_reset_drops_the_snapshot_in_flight",
+    "jtag_reset_lets_a_crossing_arm_run",
+    "handshakes_realign_after_a_full_reset",
+    "first_arm_history_has_no_reset_padding",
+)
+
 TARGETS: tuple[CocotbTarget, ...] = (
     CocotbTarget(
         "base",
@@ -124,6 +144,7 @@ TARGETS: tuple[CocotbTarget, ...] = (
             "startup_arm_written_just_before_reset_rearms",
             "rearm_mid_capture_restarts_cleanly",
             "capture_gen_counts_restarts",
+            *RESET_DOMAIN_TESTS,
         ),
     ),
     CocotbTarget("timestamp32", {"DECIM_EN": 1, "TIMESTAMP_W": 32},
@@ -135,7 +156,29 @@ TARGETS: tuple[CocotbTarget, ...] = (
                   "segment_restart_keeps_the_first_sample",
                   "rearm_mid_capture_restarts_cleanly",
                   "capture_gen_counts_restarts",
-                  "soft_reset_clears_segment_metadata")),
+                  "soft_reset_clears_segment_metadata",
+                  "sample_reset_alone_does_not_replay_a_release",
+                  "release_in_flight_at_sample_reset_is_dropped",
+                  "full_reset_between_sample_edges_drops_the_command",
+                  "full_reset_drops_the_snapshot_in_flight",
+                  "full_reset_drops_a_crossing_release",
+                  "release_after_a_sample_reset_is_refused",
+                  "jtag_reset_lets_a_crossing_arm_run",
+                  "jtag_reset_lets_a_crossing_release_run",
+                  "dropped_arm_leaves_a_current_stream_status",
+                  "handshakes_realign_after_a_full_reset",
+                  "jtag_reset_done_describes_the_buffer",
+                  "no_snapshot_is_sent_during_a_sample_reset",
+                  "ctrl3_stream_session_is_the_armed_one")),
+    CocotbTarget("segments_first_arm_no_reset", {"NUM_SEGMENTS": 2},
+                 ("first_segmented_arm_is_reported",)),
+    *(
+        CocotbTarget(f"startup_arm_few_clocks_{name}", {"STARTUP_ARM": 1, **params},
+                     ("boot_capture_needs_few_sample_clocks",))
+        for name, params in (
+            ("pipe0", {}), ("pipe1", {"INPUT_PIPE": 1}), ("segments2", {"NUM_SEGMENTS": 2}),
+        )
+    ),
     *(
         CocotbTarget(name, params,
                      ("stream_caps_and_registers", "stream_raw_blocks_are_gapless",
@@ -188,7 +231,50 @@ TARGETS: tuple[CocotbTarget, ...] = (
     ),
     CocotbTarget("full_depth", {"DEPTH": 8}, ("full_depth_capture",)),
     CocotbTarget("startup_arm_boot", {"STARTUP_ARM": 1},
-                 ("boot_startup_arm_holds_status4",)),
+                 ("boot_startup_arm_holds_status4", "boot_done_survives_a_late_jtag_reset",
+                  "boot_done_survives_a_dropped_command",
+                  "boot_done_survives_a_dropped_snapshot")),
+    # The startup arm of a sequencer build fires from the reset values.
+    CocotbTarget("startup_arm_boot_seq2", {"STARTUP_ARM": 1, "TRIG_STAGES": 2},
+                 ("boot_done_survives_a_late_jtag_reset",)),
+    # Alone in their simulation: they need time 0 without a reset.
+    *(
+        CocotbTarget(name + suffix, {"STARTUP_ARM": 1, **params},
+                     (test,))
+        for suffix, test in (("", "boot_capture_without_reset_reads_back"),
+                             ("_clk_stops", "boot_capture_outlives_sample_clk"))
+        for name, params in (
+            ("startup_arm_no_reset", {}),
+            ("startup_arm_no_reset_wide64", {"SAMPLE_W": 64, "WIDE_TRIG": 1}),
+            ("startup_arm_no_reset_seq2", {"TRIG_STAGES": 2}),
+            ("startup_arm_no_reset_pipe1", {"INPUT_PIPE": 1}),
+            ("startup_arm_no_reset_pipe2", {"INPUT_PIPE": 2}),
+        )
+    ),
+    *(
+        CocotbTarget(name, params, ("power_up_state_is_the_reset_state",))
+        for name, params in (
+            ("power_up_is_reset", {}),
+            ("power_up_is_reset_features",
+             {"SAMPLE_W": 40, "WIDE_TRIG": 1, "TRIG_STAGES": 2, "INPUT_PIPE": 2,
+              "STARTUP_ARM": 1, "STOR_QUAL": 1, "DECIM_EN": 1, "EXT_TRIG_EN": 1,
+              "TIMESTAMP_W": 32, "NUM_SEGMENTS": 2, "DEFAULT_TRIG_EXT": 1}),
+            ("power_up_is_reset_ext3",
+             {"SAMPLE_W": 64, "TRIG_STAGES": 3, "DUAL_COMPARE": 0, "EXT_TRIG_EN": 1,
+              "DEFAULT_TRIG_EXT": 3, "RLE_W": 8}),
+            ("power_up_is_reset_ext2_w1",
+             {"SAMPLE_W": 1, "TRIG_STAGES": 4, "EXT_TRIG_EN": 1, "DEFAULT_TRIG_EXT": 2}),
+        )
+    ),
+    CocotbTarget("startup_arm_ext_and_no_reset",
+                 {"STARTUP_ARM": 1, "EXT_TRIG_EN": 1, "DEFAULT_TRIG_EXT": 2},
+                 ("boot_capture_waits_for_the_external_trigger",)),
+    CocotbTarget("burst_start_no_reset", {}, ("burst_start_without_reset",)),
+    *(
+        CocotbTarget(f"reset_flush_pipe{pipe}", {"INPUT_PIPE": pipe},
+                     ("first_arm_history_has_no_reset_padding",))
+        for pipe in (1, 3)
+    ),
     CocotbTarget("decim_anchor", {"DECIM_EN": 1},
                  ("decimated_trigger_anchor", "early_pretrigger_waits_for_fill")),
     *(
@@ -318,6 +404,7 @@ TINY_SHARED_TESTS = (
     "arm_takes_the_settings_written_before_it",
     "startup_arm_written_just_before_reset_rearms",
     "rearm_mid_capture_restarts_cleanly",
+    *RESET_DOMAIN_TESTS,
 )
 TINY_OWN_TESTS = (
     "tiny_identity_and_caps",
@@ -336,16 +423,31 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_prefill", {"DEPTH": 128}, ("soft_reset_drops_idle_prefill_credit",),
                  top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_no_reset", {"STARTUP_ARM": 1},
+                 ("boot_capture_without_reset_reads_back",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_no_reset_clk_stops", {"STARTUP_ARM": 1},
+                 ("boot_capture_outlives_sample_clk",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_startup_arm_few_clocks", {"STARTUP_ARM": 1},
+                 ("boot_capture_needs_few_sample_clocks",), top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_burst_start_no_reset", {}, ("burst_start_without_reset",),
+                 top="fcapz_ela_tiny"),
+    CocotbTarget("tiny_power_up_is_reset_w32_sa1", {"SAMPLE_W": 32, "STARTUP_ARM": 1},
+                 ("power_up_state_is_the_reset_state",), top="fcapz_ela_tiny"),
     CocotbTarget("tiny_full_depth", {"DEPTH": 8}, ("full_depth_capture",),
                  top="fcapz_ela_tiny"),
     CocotbTarget("tiny_startup_arm_boot", {"STARTUP_ARM": 1},
-                 ("boot_startup_arm_holds_status4", "tiny_identity_and_caps",
+                 ("boot_startup_arm_holds_status4", "boot_done_survives_a_late_jtag_reset",
+                  "boot_done_survives_a_dropped_command",
+                  "boot_done_survives_a_dropped_snapshot",
+                  "tiny_identity_and_caps",
                   "tiny_sample_reset_startup_arms_from_reset_values"),
                  top="fcapz_ela_tiny"),
     # Alone in their simulation: they read the state before any reset.
     *(
-        CocotbTarget(f"tiny_power_up_sa{sa}", {"STARTUP_ARM": sa}, ("tiny_power_up_values",),
+        CocotbTarget(f"tiny_power_up_{name}_sa{sa}", {"STARTUP_ARM": sa}, (test,),
                      top="fcapz_ela_tiny")
+        for name, test in (("values", "tiny_power_up_values"),
+                           ("is_reset", "power_up_state_is_the_reset_state"))
         for sa in (0, 1)
     ),
     CocotbTarget("tiny_w1_d4", {"SAMPLE_W": 1, "DEPTH": 4},

@@ -114,7 +114,9 @@ module fcapz_axi_mon_gowin #(
     wire [1:0] tap_shift_in, tap_shift_out;
 
     // Register bus
-    wire        jtag_clk, jtag_rst;
+    // Do not clock the core from the interface's reg_clk output: without flattening,
+    // yosys can chain two clock buffers, and reads fail (issue 108).
+    wire        jtag_rst;
     wire        jtag_wr_en, jtag_rd_en;
     wire [15:0] jtag_addr;
     wire [31:0] jtag_wdata, jtag_rdata;
@@ -159,7 +161,7 @@ module fcapz_axi_mon_gowin #(
         .shift_out_en(tap_shift_out[CHAIN_IDX]),
         .update(tap_update[CHAIN_IDX]),
         .sel(tap_sel[CHAIN_IDX]),
-        .reg_clk(jtag_clk),
+        .reg_clk(),
         .reg_rst(jtag_rst),
         .reg_wr_en(jtag_wr_en),
         .reg_rd_en(jtag_rd_en),
@@ -184,7 +186,7 @@ module fcapz_axi_mon_gowin #(
         .ARADDR(ARADDR), .ARPROT(ARPROT), .ARVALID(ARVALID), .ARREADY(ARREADY),
         .RDATA(RDATA), .RRESP(RRESP), .RVALID(RVALID), .RREADY(RREADY),
         .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
-        .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
+        .jtag_clk(clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
         .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata), .jtag_rdata(jtag_rdata),
         .burst_rd_active(1'b0),

@@ -93,7 +93,8 @@ architecture rtl of fcapz_axi_mon_gowin is
     signal tap_shift_in, tap_shift_out : std_logic_vector(1 downto 0);
 
     -- Register bus
-    signal jtag_clk   : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers, and reads fail (issue 108).
     signal jtag_rst   : std_logic;
     signal jtag_wr_en : std_logic;
     signal jtag_rd_en : std_logic;
@@ -154,7 +155,7 @@ begin
             shift_out_en => tap_shift_out(CHAIN_IDX),
             update => tap_update(CHAIN_IDX),
             sel => tap_sel(CHAIN_IDX),
-            reg_clk => jtag_clk,
+            reg_clk => open,
             reg_rst => jtag_rst,
             reg_wr_en => jtag_wr_en,
             reg_rd_en => jtag_rd_en,
@@ -208,7 +209,7 @@ begin
             trigger_in => trigger_in,
             trigger_out => trigger_out,
             armed_out => armed_out,
-            jtag_clk => jtag_clk,
+            jtag_clk => clk,
             jtag_rst => jtag_rst,
             jtag_wr_en => jtag_wr_en,
             jtag_rd_en => jtag_rd_en,

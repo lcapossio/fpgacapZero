@@ -48,7 +48,8 @@ architecture rtl of fcapz_ela_tiny_efinix is
     signal tap2_tck, tap2_tdi, tap2_tdo : std_logic;
     signal tap2_capture, tap2_shift, tap2_update, tap2_sel : std_logic;
 
-    signal jtag_clk   : std_logic;
+    -- Do not clock the core from the interface's reg_clk output: without flattening,
+    -- yosys can chain two clock buffers on TCK, and reads fail (issue 108).
     signal jtag_rst   : std_logic;
     signal jtag_wr_en : std_logic;
     signal jtag_rd_en : std_logic;
@@ -100,7 +101,7 @@ begin
             tck => tap1_tck, tdi => tap1_tdi, tdo => tap1_tdo,
             capture => tap1_capture, shift_en => tap1_shift,
             update => tap1_update, sel => tap1_sel,
-            reg_clk => jtag_clk, reg_rst => jtag_rst,
+            reg_clk => open, reg_rst => jtag_rst,
             reg_wr_en => jtag_wr_en, reg_rd_en => jtag_rd_en,
             reg_addr => jtag_addr, reg_wdata => jtag_wdata,
             reg_rdata => jtag_rdata
@@ -112,7 +113,7 @@ begin
             sample_clk => sample_clk, sample_rst => sample_rst,
             probe_in => probe_in,
             trigger_in => '0', trigger_out => open, armed_out => armed_out,
-            jtag_clk => jtag_clk, jtag_rst => jtag_rst,
+            jtag_clk => tap1_tck, jtag_rst => jtag_rst,
             jtag_wr_en => jtag_wr_en, jtag_rd_en => jtag_rd_en,
             jtag_addr => jtag_addr, jtag_wdata => jtag_wdata,
             jtag_rdata => jtag_rdata,

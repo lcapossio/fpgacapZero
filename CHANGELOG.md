@@ -76,9 +76,75 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ValueError` before any write.  The core dropped those settings and
   captured every sample, ignored `trigger_in`, kept the fixed probe or
   fired on `TRIG_VALUE` / `TRIG_MASK` instead.
+- **The ELA powers up in its reset state.**  Before its first reset, where
+  the flow keeps initial values, every register of `fcapz_ela` and
+  `fcapz_ela_tiny` with a reset starts at its reset value, in Verilog and
+  VHDL alike, except the sequencer's value and mask tables, which have no
+  power-up value and still read X in simulation until a reset or a write.
+  On a core that was never reset, an `ARM` with no trigger register written
+  now waits for the default trigger (probe bits 31:0 equal to 0, combined
+  with `trigger_in` if `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` is 1 or 2)
+  instead of firing at once, and so does the arm after a soft reset with
+  `STARTUP_ARM`; the `STARTUP_ARM` capture at power-up still fires at once
+  (with `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` = 2, once `trigger_in` is
+  high).  With `TRIG_STAGES` > 1, write the sequencer tables or reset the
+  core before the first `ARM` or soft reset.
+  The values must match for ECP5, Gowin, Nexus and Cyclone V, whose
+  flip-flops cannot power up to one value and reset asynchronously to the
+  other: yosys stops on such a register.  CI runs `sim/run_yosys_synth.py`,
+  which compares the two values in the Verilog cores and wrappers and in
+  the VHDL ELA cores, and runs yosys' synthesis for those families
+  on both ELA cores (ECP5 and Gowin in VHDL too), the ECP5 wrappers and
+  the Gowin example.
 
 ### Fixed
 
+- **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
+  `burst_start` and `burst_timestamp` had no initial value.  In simulation
+  without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.
+- **The Arty A7 VHDL and MicroBlaze builds place with
+  `ExtraNetDelay_high`.**  With the default setting the VHDL build could miss
+  timing at 150 MHz by 0.08 ns, on the ELA's stream release check.
+- **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
+  `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
+- **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
+  ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
+  clock from the register interface's `reg_clk` output.  A non-flattened
+  yosys build for Xilinx, Intel or Efinix then put two clock buffers in
+  series on TCK.  On an Arty A7, register reads returned old or mixed data
+  at any JTAG rate, and `fcapz probe` failed with VERSION 0x0000.  All
+  Verilog and VHDL wrappers now clock the core from the TAP's TCK (Gowin:
+  from the system clock).  So does the burst engine on the second JTAG chain
+  in Xilinx `SINGLE_CHAIN_BURST=0` builds and in the Intel wrappers.  CI
+  checks the mapped clock trees of the Verilog wrappers with
+  `sim/run_yosys_clock_tree.py`.  On older versions, pass `-flatten` to
+  `synth_xilinx`, and do not pass `-noflatten` to the Intel and Efinix flows.
+- **Verilog capture memories deeper than 2000 words build in more tools.**
+  `dpram` cleared its memory in one long loop, which tools reject above a
+  limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000
+  in Quartus Prime Pro.  It now clears in blocks of 1024 words.  The
+  power-up contents are still zero.
+- **ELA resets of one clock domain, and the first arm after a reset.**
+  The ARM / RESET and stream-release toggles and their synchronizers no
+  longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
+  replay an ARM or release the other side had sent nor make one from reset
+  skew.  A reset of both drops a command, a stream release or a finished
+  capture's `DONE` still crossing, even when no clock edge falls in it; a
+  `jtag_rst` alone lets a command or release run as it was written.
+  `DONE` / `CAPTURE_LEN` no longer keep reporting the capture from before a
+  sample reset once both clocks run.  `STREAM_STATUS` bit 6 sets again after a reset that dropped an
+  ARM; it stayed clear, and a host waiting for it timed out.  The first arm
+  after a reset uses the history stored since then, from when the probe
+  pipeline has refilled, instead of refilling the pre-trigger window
+  because the idle count stopped at the previous arm's length; an arm with
+  decimation or storage qualification on, or that turns either off, drops
+  that history.  `CTRL = 3` always resets then arms (it used to depend on
+  which of two toggles crossed first), and the first `STREAM_STATUS` with
+  bit 6 set after it names the session the ring runs in.  A `STARTUP_ARM`
+  build whose `jtag_rst` releases after the boot capture still reports
+  it, and a `STARTUP_ARM` sequencer build (`TRIG_STAGES` > 1) now fires its
+  startup capture: stage 0 reset to non-final on the sample side, so it
+  never triggered.  Full and tiny cores, Verilog and VHDL.
 - **`fcapz_ela`'s all-features formal parity set closes by induction.**
   Its Verilog and VHDL state didn't line up, so induction left over a
   hundred points open and the bounded fallback ran for hours.  The runner
@@ -161,7 +227,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   running when the window closes is kept alive instead of being destroyed
   mid-run.  The GUI tests use a plain fake transport and free leftover Qt
   objects on the GUI thread after each test, fixing an intermittent CI
-  segfault.
+  segfault.  *Scan targets* also waits for its thread to exit now: it could
+  delete the scan worker twice and crash the GUI when a scan ended.
 - **FTDI long writes on FT2232-compatible clones.**  Write-only scans go
   out as commands of at most 1 KB: the BRS-100's adapter silently loses data
   from one command of about 2 KB or more.
