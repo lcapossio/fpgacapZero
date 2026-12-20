@@ -493,10 +493,12 @@ The analyzer picks the readout path per capture:
   control chain.
 - Otherwise, if the slot has a burst path, the transport bursts the
   DATA window, and the timestamp is no wider than the transport's
-  timestamp burst (32 bits on the JTAG transports), it uses
-  `transport.read_timestamp_block()`.
+  timestamp burst, it uses `transport.read_timestamp_block()`.  On the
+  JTAG transports that is 32 bits, or the whole burst DR on a core built
+  with `USER1_DATA_EN=0`, which has no window to read instead.
 - Everything else (no burst path, `--no-burst`, a 48-bit timestamp on
-  a JTAG transport where the single-chain helper does not apply, a
+  a JTAG transport from a core with the window where the single-chain
+  helper does not apply, a
   transport without these methods, or a burst the transport reports
   unavailable) reads the timestamp words through the
   USER1 DATA window (in `DATA_OFFSET` pages past the end of the
