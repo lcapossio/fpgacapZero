@@ -487,10 +487,10 @@ carry a core-manager header instead) and the transport discards it.
 
 The analyzer picks the readout path per capture:
 
-- A wide core (`SAMPLE_W > 32`) with a burst path, or a managed slot
-  that the two-chain burst cannot reach, uses the transport's
-  single-chain helper (`read_timestamp_block_single_chain()`) on the
-  control chain.
+- A wide core (`SAMPLE_W > 32`) with a burst path uses the transport's
+  `read_timestamp_block_single_chain()`, on the chain its samples burst
+  on.  So does a managed slot or a standalone AXI monitor that the
+  two-chain burst cannot reach, on its control chain.
 - Otherwise, if the slot has a burst path, the transport bursts the
   DATA window, and the timestamp is no wider than the transport's
   timestamp burst (32 bits on the JTAG transports), it uses

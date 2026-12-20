@@ -163,6 +163,28 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   enable bypass was already applied where it is read.  The ELA
   feature-matrix manifest gets the same state map, so its timestamp,
   segment, trigger-stage and combined sets close too.
+- **USB-Blaster bursts of samples wider than 32 bits scan the right chain.**
+  `QuartusStpTransport` read them, and their timestamps, on the register
+  instance, but a standalone ELA on Intel parts bursts on its data-chain
+  instance at every width, so the capture was register readback.  The host
+  now picks the chain from the core: an AXI monitor or a managed slot bursts
+  on its own instance, any other ELA on the data chain.  Calling
+  `QuartusStpTransport.read_sample_block()` or
+  `read_timestamp_block_single_chain()` directly now scans the data chain
+  unless you pass `on_control_chain=True`, as on the other transports.
+- **A two-chain burst no longer starts at the wrong sample after an
+  interrupted one.**  When a session stopped between the `BURST_PTR` write and
+  the first data scan, the next burst missed its start.  Samples then came
+  from the wrong position, beside correct timestamps.  Every burst on a
+  separate data chain now syncs its start first, which costs one more scan.
+- **Captures from older bitstreams no longer come back wrong without notice.**
+  v0.3.0 cores are read through the register window, since a burst from them
+  lost the first scan and returned samples as timestamps.  Timestamps wider
+  than 32 bits log a warning there, because those cores return only the low
+  32 bits.  v0.4.x cores built with `USER1_DATA_EN=0` cannot report it, so a
+  window read returned zeros.  When the capture's timestamps prove it, the
+  host raises `DataWindowError`.  Without timestamps it logs a warning if
+  every sample reads 0.
 - **Deep captures behind a shared EIO returned EIO registers as samples.**
   ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
   register window the host reads.  A window read of more than 8128 words

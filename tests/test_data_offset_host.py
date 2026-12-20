@@ -89,6 +89,8 @@ class ElaWindowTransport(Transport):
     def _window_word(self, addr: int) -> int:
         if self.eio is not None and addr & 0x8000:
             return self.eio.get(addr & 0x7FFF, 0)
+        if not self.window:
+            return 0
         k = (addr - 0x0100) // 4 + self.offset
         return 0x1000_0000 + k if k < self.total_words else 0
 
@@ -355,11 +357,87 @@ class NoDataWindowTests(unittest.TestCase):
         result = capture(t)
         self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(1024)])
 
+    def test_timestamps_prove_an_unreported_missing_window(self):
+        """v0.4.x with USER1_DATA_EN=0 sets neither bit 20 nor 21 (BUG-353).
+        No two samples share a timestamp, so two that read 0 mean no window."""
+        for timestamp_w in (32, 48):
+            for bursting in (False, True):
+                with self.subTest(timestamp_w=timestamp_w, bursting=bursting):
+                    t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=timestamp_w,
+                                           data_offset=False, bursting=bursting)
+                    with self.assertRaisesRegex(DataWindowError, "USER1_DATA_EN=0"):
+                        capture(t)
+                    self.assertEqual(t.window_reads, [])
+
+    def test_a_first_timestamp_of_zero_does_not_condemn_the_window(self):
+        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+        t.window = True
+        word = t._window_word
+        ts_base = 0x0100 + 4 * 1024
+        t._window_word = (  # type: ignore[method-assign]
+            lambda addr: 0 if addr == ts_base else word(addr)
+        )
+        result = capture(t)
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(1024)])
+        self.assertEqual(result.timestamps[:2], [0, 0x1000_0000 + 1025])
+
+    def test_one_sample_proves_nothing(self):
+        t = ElaWindowTransport(sample_w=8, depth=1024, timestamp_w=32, data_offset=False)
+        t.window = True
+        t.regs[0x001C] = 1
+        word = t._window_word
+        t._window_word = (  # type: ignore[method-assign]
+            lambda addr: word(addr) if addr == 0x0100 else 0
+        )
+        self.assertEqual(capture(t).timestamps, [0])
+
+    def test_all_zero_samples_without_timestamps_warn(self):
+        """Nothing proves these wrong, so they are returned with a warning."""
+        t = ElaWindowTransport(sample_w=8, depth=1024, data_offset=False)
+        with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
+            result = capture(t)
+        self.assertEqual(result.samples, [0] * 1024)
+        self.assertIn("USER1_DATA_EN=0", logs.output[0])
+
     def test_check_data_window_at_base(self):
         with self.assertRaisesRegex(DataWindowError, "USER1_DATA_EN=0"):
             check_data_window(0x0100, 1, 0x0100)
         check_data_window(0x0100, 0, 0x0100)
         check_data_window(0x0040, 4, 0x0100)
+
+
+class FirstBurstEngineTests(unittest.TestCase):
+    """v0.3.0 has no COMPARE_CAPS (it reads 0).  Its burst returns samples from
+    the first scan, which the host discards, and never timestamps (BUG-353);
+    its register window always works."""
+
+    @staticmethod
+    def _core(**kwargs):
+        t = ElaWindowTransport(depth=1024, data_offset=False, bursting=True, **kwargs)
+        t.regs[0x00E0] = 0
+        t.window = True
+        return t
+
+    def test_it_is_read_through_the_window(self):
+        for sample_w in (8, 64):
+            with self.subTest(sample_w=sample_w):
+                t = self._core(sample_w=sample_w, timestamp_w=32)
+                wps = (sample_w + 31) // 32
+                result = capture(t)
+                self.assertEqual(t.burst_reads, 0)
+                self.assertEqual(
+                    [s & 0xFF for s in result.samples],
+                    [(0x1000_0000 + wps * k) & 0xFF for k in range(1024)],
+                )
+                self.assertEqual(
+                    result.timestamps,
+                    [0x1000_0000 + wps * 1024 + k for k in range(1024)],
+                )
+
+    def test_wide_timestamps_warn_that_the_upper_bits_are_missing(self):
+        with self.assertLogs("fcapz.analyzer", "WARNING") as logs:
+            capture(self._core(sample_w=8, timestamp_w=48))
+        self.assertIn("low 32 bits", logs.output[0])
 
 
 if __name__ == "__main__":

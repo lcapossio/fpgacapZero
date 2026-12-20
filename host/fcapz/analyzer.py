@@ -620,6 +620,7 @@ class Analyzer:
         self._hw_rle_w: int = 0
         self._hw_num_segments: int = 1
         self._hw_compare_caps: int = 0
+        self._window_dead = False  # see _window_answers_zeros
         # (MGR_CAPS, MGR_COUNT), read once per session.
         self._manager_caps: tuple[int, int] | None = None
         # MGR_DESC_CAPS per slot index.
@@ -1363,9 +1364,40 @@ class Analyzer:
     def _no_data_window(self) -> bool:
         """Return whether the core was built without the DATA / timestamp
         register window (``USER1_DATA_EN=0``): COMPARE_CAPS has bit 21, so it
-        reports bit 20, and bit 20 is clear."""
+        reports bit 20, and bit 20 is clear.  v0.4.x cores have neither bit;
+        there :meth:`_set_data_window_end` looks at the last capture."""
         caps = self._hw_compare_caps
-        return bool(caps & _COMPARE_CAPS_CAPTURE_GEN) and not caps & _COMPARE_CAPS_DATA_OFFSET
+        if caps & _COMPARE_CAPS_CAPTURE_GEN:
+            return not caps & _COMPARE_CAPS_DATA_OFFSET
+        return self._window_dead
+
+    def _window_unreported(self) -> bool:
+        """Whether the core may lack the window and cannot say so (v0.4.x).
+        Cores without COMPARE_CAPS are older than ``USER1_DATA_EN``."""
+        caps = self._hw_compare_caps
+        return bool(caps) and not caps & (_COMPARE_CAPS_CAPTURE_GEN | _COMPARE_CAPS_DATA_OFFSET)
+
+    def _window_answers_zeros(self, end: int) -> bool:
+        """Whether the finished capture proves that a core which cannot say so
+        has no window: its first two timestamps both read 0.  The counter
+        behind them advances every sample clock, so no two samples share one.
+        Without timestamps below *end* nothing proves it."""
+        if not self._window_unreported() or not self._hw_timestamp_w or self._config is None:
+            return False
+        words_per_sample = (self._config.sample_width + 31) // 32
+        ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
+        words = 2 * ((self._hw_timestamp_w + 31) // 32)
+        read = self.transport.read_reg_stable
+        if ts_base + 4 * words > end or int(read(_ADDR_CAPTURE_LEN)) < 2:
+            return False
+        return not any(int(read(ts_base + 4 * i)) for i in range(words))
+
+    def _has_first_burst_engine(self) -> bool:
+        """Whether the core predates COMPARE_CAPS (v0.3.0).  Its burst engine
+        returns samples from the first scan on, which every later one uses for
+        priming, and has no timestamp lane.  Such a core always has the
+        register window, so it is read there."""
+        return self._config is not None and not self._hw_compare_caps
 
     def _set_data_window_end(self) -> None:
         """Tell the transport where DATA / timestamp window reads must stop.
@@ -1385,9 +1417,11 @@ class Analyzer:
         A core built with ``USER1_DATA_EN=0`` has no window at all and answers
         it with zeros, so the window ends at its base and any read of it
         raises :class:`DataWindowError` (a burst is not limited by it).  Such
-        a core reports COMPARE_CAPS bit 21 without bit 20; a core older than
-        bit 21 cannot say, and is read as before.
+        a core reports COMPARE_CAPS bit 21 without bit 20; on one older than
+        bit 21 the timestamps of the capture can prove it
+        (:meth:`_window_answers_zeros`).
         """
+        self._window_dead = False
         if self._no_data_window():
             self.transport.data_window_end = _ADDR_DATA_BASE
             return
@@ -1406,6 +1440,9 @@ class Analyzer:
             ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
             if ts_base >= REG_ADDR_SPACE_END:
                 end = min(end, max(_ADDR_DATA_BASE, ts_base & 0xFFFF))
+        if self._window_answers_zeros(end):
+            self._window_dead = True
+            end = _ADDR_DATA_BASE
         self.transport.data_window_end = end
 
     def _eio_ends_window(self) -> bool:
@@ -1438,6 +1475,12 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
+        if self._hw_timestamp_w > 32 and self._has_first_burst_engine():
+            _log.warning(
+                "this core (v0.3.0 or older) returns only the low 32 bits of its "
+                "%d-bit timestamps: they wrap every 2**32 sample clocks",
+                self._hw_timestamp_w,
+            )
 
         # Read the timestamps the way the samples were (see _read_data_words):
         # whole, for a core with wide samples, and on the control chain for one
@@ -1503,7 +1546,19 @@ class Analyzer:
         """
         end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
-            return read(addr, words)
+            out = read(addr, words)
+            if (
+                addr == _ADDR_DATA_BASE
+                and not self._hw_timestamp_w
+                and self._window_unreported()
+                and not any(out)
+            ):
+                _log.warning(
+                    "every sample reads 0: either the probes were 0, or this v0.4.x "
+                    "core was built with USER1_DATA_EN=0, which it cannot report, "
+                    "and must be read with burst readout"
+                )
+            return out
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
@@ -1703,7 +1758,7 @@ class Analyzer:
             self.transport.burst_start_sync = False
             self.transport.burst_expect = None
             if not self._behind_manager():
-                return True
+                return not self._has_first_burst_engine()
             read = self.transport.read_reg
             if self._manager_caps is None:
                 self._manager_caps = (int(read(_ADDR_MGR_CAPS)), int(read(_ADDR_MGR_COUNT)))

@@ -46,9 +46,17 @@ fault mid-burst would otherwise come back as a slow, silent re-read.
 The frontends do not pass these options to every backend: the serial TAP
 bridge takes `burst=False` from Python only (the CLI and RPC build it from
 the port and baud rate alone), and `QuartusStpTransport` picks its burst path
-per core (the ELA's separate data chain for a legacy build, the core's own
-instance for a wide single-chain core or a managed slot), so it ignores
+per core (the separate data chain for a standalone ELA of any sample width,
+the core's own instance for an AXI monitor or a managed slot), so it ignores
 `single_chain_burst` / CLI `--two-chain-burst`.
+
+Two kinds of older bitstream are read differently.  A v0.3.0 core (it has no
+`COMPARE_CAPS`) is always read through the register window, because its burst
+engine returns data in the scan that newer ones use for priming.  A v0.4.x
+core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
+say so: the host raises `DataWindowError` when the first two timestamps of a
+capture both read 0, and on a core without timestamps logs a warning when
+every sample does.
 
 The 256-bit burst DR packs **whole samples** per scan, so `read_block`
 uses it only when a sample fits one 32-bit word (`SAMPLE_W <= 32`); it
@@ -67,6 +75,11 @@ returns the wrong number of samples raises `BurstIntegrityError`. Feeding a
 wide core's 32-bit *word* count to the burst engine would build a
 multi-hundred-KB single-line TCL scan sequence that xsdb never
 completes — a hard readback hang, not a throughput issue.
+
+A burst on a separate data chain first writes `BURST_PTR` and runs one
+discarded scan, then writes `BURST_PTR` again.  Its engine sees the start only
+during a data-chain scan, so a pointer write left behind by an interrupted
+session would otherwise hide it.
 
 Every burst readback is a single pass.  The `BURST_PTR` write, the
 staging-fill idle (real TCKs) and every burst scan run as one JTAG
@@ -627,9 +640,7 @@ DR; `timestamp_burst_max_width` tells `Analyzer` how wide that is, so a
 The Python UART backend reads RLE run counts through the auxiliary register
 window using `RLE_CTRL[1]`. Keep `USER1_DATA_EN=1` for UART run-count
 readout.
-`burst_start_sync` is honoured too: behind an older multi-slot core manager
-the burst writes `BURST_PTR`, runs one discarded burst scan, and writes it
-again before the prime.  Those are separate bridge commands rather than one
+The start sync above applies here too.  Those are separate bridge commands rather than one
 JTAG sequence; the link has a single host, so nothing can come between them.
 
 > **Bandwidth.** A capture readback is bounded by the sample buffer, not the
