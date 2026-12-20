@@ -306,6 +306,11 @@ class ManagerDetectionTests(unittest.TestCase):
         """One slot leaves no DESC_INDEX to write: only 0xF001 tells."""
         self.assertFalse(Analyzer(self._one_slot_block_in_samples())._behind_manager())
 
+    def test_the_manager_probe_refuses_samples(self):
+        """The GUI and list-cores take the answer of probe() as a manager."""
+        with self.assertRaisesRegex(RuntimeError, "not a manager"):
+            CoreManager(self._one_slot_block_in_samples()).probe()
+
     def test_the_transport_does_not_select_a_slot_in_samples(self):
         t = self._one_slot_block_in_samples()
         writes: list[int] = []
@@ -955,8 +960,9 @@ class AnalyzerTests(unittest.TestCase):
             t.events.clear()
             action()
             ctrl_at = t.events.index(f"ctrl:{ctrl}")
-            self.assertEqual(t.events[:3], ["status:1", "status:1", "status:0"])
-            self.assertGreaterEqual(ctrl_at, 3)
+            self.assertEqual(
+                t.events[ctrl_at - 3:ctrl_at], ["status:1", "status:1", "status:0"]
+            )
 
     def test_ctrl_command_wait_refuses_on_a_stopped_sample_clock(self):
         t = FakeTransport()

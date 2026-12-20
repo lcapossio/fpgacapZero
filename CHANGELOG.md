@@ -191,14 +191,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   check now also covers transports that do not check the window themselves.
   Two faults in v0.4.x cores, fixed in v0.5.0, can put old samples in a
   capture: before the trigger when the core is armed again without a reset, or
-  in segment 0 when a segmented core is armed from idle.  The host now logs a
+  in segment 0 unless a segmented core is armed with a finished capture in it.
+  The host now logs a
   warning on captures that may have them, which says how to avoid it
   (`docs/14_transports.md`).
 - **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
   digits missing or added, a second value in a register reply, an extra scan
   in a USB-Blaster burst reply, or an extra scan or one of the wrong length
   from `xsdb`, was decoded as data.  They now raise `BurstIntegrityError` or
-  `RuntimeError`.
+  `RuntimeError`.  The long hex scans of `raw_dr_capture()` still take the last
+  value of the right length.
   `QuartusStpTransport.read_sample_block()` refuses a base address other than
   the start of the capture, which it ignored.
 - **A failed register write could spoil a later readout.**  A paged window read

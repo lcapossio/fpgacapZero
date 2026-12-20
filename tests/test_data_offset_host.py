@@ -640,7 +640,7 @@ class NoDataWindowTests(unittest.TestCase):
 class OldCoreHistoryTests(unittest.TestCase):
     """v0.4.x cores can put old samples in a capture, depending on the state
     they are armed in.  Checked against their RTL: one segment goes wrong when
-    armed while DONE, segment 0 of several when armed from idle."""
+    armed while DONE, segment 0 of several unless armed while DONE."""
 
     OLD_HISTORY = "before the trigger can be old"
     OLD_SEGMENT = "segment 0 can hold old samples"
@@ -719,19 +719,87 @@ class OldCoreHistoryTests(unittest.TestCase):
         a.arm()  # while DONE
         self.check(None, lambda: a.capture_segment(0))
 
-    def test_current_cores_read_no_status_and_do_not_warn(self):
+    def test_several_segments_armed_before_they_all_finished(self):
+        a = self.analyzer(segments=2)
+        a.transport.regs[0x0008] = 0x1  # segment 1 still waits
+        a.arm()
+        self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
+
+    def test_done_right_after_a_reset_is_not_trusted(self):
+        """It is a startup_arm capture, or a STATUS from before the reset."""
+        for segments, warning in ((1, self.OLD_HISTORY), (2, self.OLD_SEGMENT)):
+            with self.subTest(segments=segments):
+                a = self.analyzer(segments=segments)
+                a.reset()
+                a.transport.regs[0x0008] = 0x4
+                a.arm()
+                self.check(warning, lambda: a.capture_segment(0))
+
+    def test_a_failed_command_leaves_the_arm_unknown(self):
+        """The capture before it may still be the one read."""
+        for segments, warning in ((1, self.OLD_HISTORY), (2, self.OLD_SEGMENT)):
+            for command in ("reset", "force_idle", "arm"):
+                with self.subTest(segments=segments, command=command):
+                    a = self.analyzer(segments=segments)
+                    status = 0x0 if (segments, command) == (1, "arm") else 0x4
+                    a.transport.regs[0x0008] = status
+                    write_reg = a.transport.write_reg
+
+                    def refuse(addr, value, write_reg=write_reg):
+                        if addr == 0x0004:
+                            raise RuntimeError("rejected")
+                        write_reg(addr, value)
+
+                    a.transport.write_reg = refuse
+                    with self.assertRaisesRegex(RuntimeError, "rejected"):
+                        getattr(a, command)()
+                    a.transport.write_reg = write_reg
+                    self.check(warning, lambda: a.capture_segment(0))
+
+    def test_a_new_connection_forgets_the_arm(self):
+        for connect in ("connect", "attach"):
+            with self.subTest(connect=connect):
+                a = self.analyzer()
+                a.reset()
+                a.arm()
+                self.check(None, a.capture)
+                config = a._config
+                getattr(a, connect)()
+                a.configure(config)
+                self.check(self.OLD_HISTORY, a.capture)
+
+    def test_arm_reads_status_once(self):
+        """On these cores the time from a RESET to the ARM decides which
+        samples are lost, so the check must not add an access."""
+        for caps in (0x3_01FF, 0x7A_01FF):
+            with self.subTest(caps=hex(caps)):
+                a = self.analyzer(caps=caps)
+                a.reset()
+                ops = []
+                read_reg, write_reg = a.transport.read_reg, a.transport.write_reg
+
+                def read(addr, ops=ops, read_reg=read_reg):
+                    ops.append(addr)
+                    return read_reg(addr)
+
+                def write(addr, value, ops=ops, write_reg=write_reg):
+                    ops.append(addr)
+                    write_reg(addr, value)
+
+                a.transport.read_reg, a.transport.write_reg = read, write
+                a.arm()
+                ctrl = ops.index(0x0004)
+                self.assertEqual(ops[:ctrl].count(0x0008), 1)
+                self.assertEqual(ops[ctrl - 1], 0x0008)
+
+    def test_current_cores_do_not_warn(self):
         """v0.5 without and with the window, and the tiny ELA."""
         for caps in (0x6A_01FF, 0x7A_01FF, 0x4A_01C3):
             for segments in (1, 2):
                 with self.subTest(caps=hex(caps), segments=segments):
                     a = self.analyzer(segments=segments, caps=caps)
                     a.transport.bursting = True
-                    reads = []
-                    a.transport.read_reg_stable = lambda addr, a=a: (
-                        reads.append(addr) or a.transport.read_reg(addr)
-                    )
                     a.arm()
-                    self.assertNotIn(0x0008, reads)
                     self.check(None, lambda: a.capture_segment(0))
 
     def test_another_slot_forgets_the_arm(self):

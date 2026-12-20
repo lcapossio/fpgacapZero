@@ -79,14 +79,24 @@ the core when it arms, and warns on each capture that may be affected:
 
 - **One segment, with pre-trigger samples**, armed while the core still holds a
   finished capture: samples before the trigger can be from before that
-  capture.  Call `reset()` before `arm()` to avoid it.
+  capture.  Call `reset()` before `arm()` to avoid it, with
+  `CaptureConfig.startup_arm` off: otherwise the reset itself starts a capture,
+  and `arm()` can find it finished.
 - **Several segments**, armed from idle (the first arm, or the first after a
-  reset): segment 0 can start at the wrong address and hold old samples.  Arm
-  again after a finished capture to avoid it.  The Verilog core of v0.4.9 does
-  not have this fault, but cannot say so, so it gets the warning too.
+  reset) or before all segments were captured: segment 0 can start at the wrong
+  address and hold old samples.  Arm again after a finished capture to avoid
+  it.  The Verilog core of v0.4.9 does not have this fault when idle, but
+  cannot say so, so it gets the warning too.
 
-A capture that the session did not arm gets either warning, because the host
-cannot know.  Rebuild the design with a current release to remove both faults.
+A capture that the session did not arm, or armed before it reconnected, gets
+either warning, because the host cannot know.
+
+A third fault gets **no warning**, because nothing tells which cores have it:
+in the Verilog core of v0.4.9 with `INPUT_PIPE` of 1 or more, the sample stored
+as the core is armed keeps its old value.  It is in the capture when the trigger
+comes within `pretrigger` samples of the arm, also after a `reset()`.
+
+Rebuild the design with a current release to remove these faults.
 
 A v0.4.x
 core built with `USER1_DATA_EN=0` answers the window with zeros and cannot

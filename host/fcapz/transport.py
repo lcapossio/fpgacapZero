@@ -5799,19 +5799,30 @@ class XilinxHwServerTransport(Transport):
         ``run -bits`` returns exactly the bits asked for (read in xsdb 2025.2;
         a reply padded at its end to whole bytes is taken too).  Any other
         length raises :class:`BurstIntegrityError`, since the data could start
-        anywhere in it.  Short binary words are not scans and are skipped.
+        anywhere in it.
         """
         total = self._user_dr_bits(frame_bits)
-        tokens = [t for t in self._bit_strings(output) if len(t) >= 32]
+        tokens = self._bit_strings(output, 32)
         for token in tokens:
             self._check_scan_length(token, total)
         return tokens
 
     @staticmethod
-    def _bit_strings(output: str) -> list[str]:
-        """The words of *output* that are only 0s and 1s."""
-        words = output.replace("{", " ").replace("}", " ").split()
-        return [word for word in words if set(word) <= {"0", "1"}]
+    def _bit_strings(output: str, shortest: int) -> list[str]:
+        """The elements of the ``run -bits`` results in *output*.
+
+        A result is a line of its own with nothing but bit strings; a line
+        with any other text is a message.  A line whose strings are all
+        shorter than *shortest* bits is not a result either.
+        """
+        tokens: list[str] = []
+        for line in output.splitlines():
+            words = line.replace("{", " ").replace("}", " ").split()
+            if set("".join(words)) <= {"0", "1"} and any(
+                len(word) >= shortest for word in words
+            ):
+                tokens += words
+        return tokens
 
     @staticmethod
     def _check_scan_length(token: str, total: int) -> None:
@@ -5865,8 +5876,7 @@ class XilinxHwServerTransport(Transport):
         totals: List[int],
     ) -> List[int]:
         """Extract raw DR scan results with per-scan widths from XSDB output."""
-        shortest = min(totals, default=0)
-        tokens = [t for t in self._bit_strings(output) if len(t) >= shortest]
+        tokens = self._bit_strings(output, min(totals, default=0))
         if len(tokens) != len(widths):
             raise RuntimeError(
                 f"xsdb: expected {len(widths)} raw scan results, got {len(tokens)}. "

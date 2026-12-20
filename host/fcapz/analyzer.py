@@ -637,9 +637,9 @@ class Analyzer:
         # and whether it returned anything else (see _read_window).
         self._window_zero_lanes: list[str] = []
         self._window_seen = False
-        # What the core was when last armed: "idle", "busy" (armed, or still
-        # holding a capture), or None when this analyzer did not arm it.  Kept
-        # for v0.4.x cores only (see _warn_old_capture).
+        # What the core was when last armed: "idle", "done" (it held a finished
+        # capture), or None when not known; "reset" while nothing but a reset
+        # has armed it since.  For v0.4.x cores (see _warn_old_capture).
         self._armed_from: str | None = None
         # Registers a window read changes for its own duration, with the value
         # they go back to: those not known to be back (see _window_register).
@@ -817,6 +817,7 @@ class Analyzer:
             self._manager_caps = None
             self._manager_slot_caps = {}
             self._manager_found = None
+            self._armed_from = None  # another session may have armed it since
             if self._slot_bound_by_type:
                 bound, self._instance = self._instance, None
                 try:
@@ -839,8 +840,9 @@ class Analyzer:
                 return
         self.transport.close()
 
-    def _wait_ctrl_cmd_idle(self, deadline: float | None = None) -> None:
-        """Wait until the core has taken the last CTRL ARM / RESET.
+    def _wait_ctrl_cmd_idle(self, deadline: float | None = None) -> int:
+        """Wait until the core has taken the last CTRL ARM / RESET, and return
+        the STATUS that shows it.
 
         The core snapshots the settings on each ARM / RESET write, and the
         sample side reads that snapshot when the command reaches it; a second
@@ -851,7 +853,7 @@ class Analyzer:
         first, as with a stopped sample clock, without writing.
         """
         start = limit = None
-        while self.transport.read_reg(_ADDR_STATUS) & _STATUS_CMD_BUSY:
+        while (status := int(self.transport.read_reg(_ADDR_STATUS))) & _STATUS_CMD_BUSY:
             now = time.monotonic()
             if start is None:
                 start = now
@@ -865,6 +867,7 @@ class Analyzer:
                     "is the sample clock running and out of reset?"
                 )
             time.sleep(_CTRL_CMD_POLL_S)
+        return status
 
     @_selected_transaction
     def reset(self) -> None:
@@ -879,8 +882,9 @@ class Analyzer:
         state = self._slot_state()
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
-        self._armed_from = "idle"  # also by the core itself, with startup_arm
+        self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._armed_from = "reset"  # by the core itself, with startup_arm
         if state is not None:
             after = self._slot_state()
             if after != state:
@@ -963,8 +967,9 @@ class Analyzer:
             with self._selected():
                 self._wait_ctrl_cmd_idle(deadline)
                 self._armed_gen = None
-                self._armed_from = "idle"
+                self._armed_from = None
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+                self._armed_from = "reset"
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
             attempt_deadline = time.monotonic() + _FORCE_IDLE_SETTLE_S
@@ -1326,14 +1331,19 @@ class Analyzer:
         """
         state = self._check_configured_state("at arm")
         before = self._capture_gen()
-        self._wait_ctrl_cmd_idle()
+        # No further access before the ARM write: on a v0.4.x core the time
+        # between a RESET and the ARM decides which samples are overwritten.
+        status = self._wait_ctrl_cmd_idle()
+        after_reset = self._armed_from == "reset"
         self._armed_gen = None
         self._armed_from = None
-        if self._window_unreported():
-            held = _STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE
-            status = int(self.transport.read_reg_stable(_ADDR_STATUS))
-            self._armed_from = "busy" if status & held else "idle"
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
+        if not status & (_STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE):
+            self._armed_from = "idle"
+        elif status & _STATUS_DONE and not status & _STATUS_ARMED and not after_reset:
+            # After a reset, DONE is a startup_arm capture or a STATUS from
+            # before the reset: not known.
+            self._armed_from = "done"
         # Read before the slot check, so it covers this read too.
         after = None if before is None else self._capture_gen()
         if state is not None:
@@ -2225,29 +2235,29 @@ class Analyzer:
         - One segment: the core stops storing while it holds a finished
           capture, yet still counts the samples from before as pre-trigger
           history of the next one.  A reset clears that count.
-        - Several segments, armed from idle: the idle core's write pointer
+        - Several segments: the write pointer of an idle or unfinished core
           overrides the one the arm sets, so segment 0 starts elsewhere.
-          (The Verilog core of v0.4.9 is fixed, but reports nothing to tell
-          it by.)
+          (The Verilog core of v0.4.9 is fixed for an idle core, but reports
+          nothing to tell it by.)
 
         A capture that this analyzer did not arm can have either.
         """
         if not self._window_unreported():
             return
         if self._hw_num_segments > 1:
-            if self._armed_from != "busy" and not seg_idx:
+            if self._armed_from != "done" and not seg_idx:
                 _log.warning(
                     "segment 0 can hold old samples: this v0.4.x core can start "
-                    "it at the wrong address when it is armed from idle. Arm it "
-                    "again after a finished capture to avoid that, or rebuild "
-                    "the design with a current release"
+                    "it at the wrong address unless it is armed while it holds "
+                    "a finished capture. Arm it again after this one to avoid "
+                    "that, or rebuild the design with a current release"
                 )
-        elif self._config.pretrigger and self._armed_from != "idle":
+        elif self._config.pretrigger and self._armed_from not in ("idle", "reset"):
             _log.warning(
                 "samples before the trigger can be old: this v0.4.x core can "
                 "keep them from before its previous capture. Call reset() "
-                "before arm() to avoid that, or rebuild the design with a "
-                "current release"
+                "before arm(), with startup_arm off, to avoid that, or rebuild "
+                "the design with a current release"
             )
 
     def _read_capture(self, seg_idx: int | None) -> CaptureResult:
@@ -3162,6 +3172,13 @@ class CoreManager:
                     f"core manager identity check failed at VERSION[15:0]: "
                     f"expected 0x{_CORE_MANAGER_CORE_ID:04X} ('CM'), got 0x{core_id:04X}. "
                     f"Wrong JTAG chain, old single-core bitstream, or manager not loaded?"
+                )
+            # A manager has nothing at 0xF001.  A deep standalone ELA answers
+            # there with the same sample again.
+            if int(read(_ADDR_MGR_VERSION + 1)) != 0:
+                raise RuntimeError(
+                    "core manager identity check failed: 0xF001 repeats 0xF000, so "
+                    "these are captured samples of a standalone core, not a manager"
                 )
             caps = int(self.transport.read_reg(_ADDR_MGR_CAPS))
             info = {

@@ -2458,6 +2458,28 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             parse("0" * bad)
 
+    def test_only_a_line_of_bit_strings_is_a_result(self):
+        """A message can quote a bit string; a result has nothing else in it,
+        and every element of it counts."""
+        t = XilinxHwServerTransport()
+        t._burst_sample_width = lambda: 32
+        for parse, width in (
+            (t._parse_bits_u32, 49),
+            (lambda out: t._parse_block_bits(out, 1), 49),
+            (lambda out: t._parse_burst_bits(out, 8, expected_scans=1), 256),
+            (lambda out: t._parse_scan_bits(out, 49, 49), 49),
+        ):
+            with self.subTest(width=width):
+                scan = "0" * width
+                good = parse(scan)
+                for message in ("0" * 32, "1" * width):
+                    self.assertEqual(parse(f"Info: {message}\n{{{scan}}}\n0"), good)
+                    with self.assertRaises(RuntimeError):
+                        parse(f"Error getting TDO for {message}")
+                for short in ("0" * 31, "0" * (width - 1)):
+                    with self.assertRaises(RuntimeError):
+                        parse(f"{short} {scan}")
+
     def test_a_raw_batch_refuses_an_extra_scan(self):
         t = XilinxHwServerTransport()
         scans = ["1" + "0" * 48, "01" + "0" * 47]
