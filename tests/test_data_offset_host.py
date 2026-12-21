@@ -745,23 +745,44 @@ class OldCoreHistoryTests(unittest.TestCase):
         """The core arms itself after the reset, maybe after the STATUS read
         that arm() takes as idle; also before configure() sets STARTUP_ARM."""
         for configured in (True, False):
-            with self.subTest(configured=configured):
+            for command in ("reset", "force_idle"):
+                for status in (0x0, 0x4):
+                    with self.subTest(configured=configured, command=command,
+                                      status=hex(status)):
+                        a = self.analyzer()
+                        if configured:
+                            a.configure(replace(a._config, startup_arm=True))
+                            getattr(a, command)()
+                        else:
+                            config = a._config
+                            a._config = None
+                            getattr(a, command)()
+                            a.configure(config)
+                        self.assertEqual(a._armed_from, "startup")
+                        a.transport.regs[0x0008] = 0x4
+                        self.check(None, a.capture)  # its own arm, from idle
+                        a.transport.regs[0x0008] = status
+                        a.arm()
+                        self.assertIsNone(a._armed_from)
+                        self.check(self.OLD_HISTORY, a.capture)
+
+    def test_segments_after_a_startup_arm_reset_warn(self):
+        a = self.analyzer(segments=2)
+        a.configure(replace(a._config, startup_arm=True))
+        a.reset()
+        a.transport.regs[0x0008] = 0x4
+        self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
+
+    def test_the_startup_arm_written_counts_not_the_config_object(self):
+        """The caller can change the config object after configure()."""
+        for written in (True, False):
+            with self.subTest(written=written):
                 a = self.analyzer()
-                if configured:
-                    a.configure(replace(a._config, startup_arm=True))
-                    a.reset()
-                else:
-                    config = a._config
-                    a._config = None
-                    a.reset()
-                    a.configure(config)
-                self.assertEqual(a._armed_from, "startup")
-                a.transport.regs[0x0008] = 0x4
-                self.check(None, a.capture)  # its own arm, from idle
-                a.transport.regs[0x0008] = 0x0
-                a.arm()
-                self.assertIsNone(a._armed_from)
-                self.check(self.OLD_HISTORY, a.capture)
+                config = replace(a._config, startup_arm=written)
+                a.configure(config)
+                config.startup_arm = not written
+                a.reset()
+                self.assertEqual(a._armed_from, "startup" if written else "reset")
 
     def test_a_failed_command_leaves_the_arm_unknown(self):
         """The capture before it may still be the one read."""

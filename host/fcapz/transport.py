@@ -4349,6 +4349,19 @@ class QuartusStpTransport(Transport):
         return int(bits, 2)
 
 
+def _braces_balanced(text: str) -> bool:
+    """Whether every ``}`` in *text* closes an earlier ``{`` and all close."""
+    depth = 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 class XilinxHwServerTransport(Transport):
     """
     Xilinx hw_server transport using a persistent XSDB session.
@@ -5823,7 +5836,7 @@ class XilinxHwServerTransport(Transport):
             if set("".join(words)) <= {"0", "1"} and any(
                 len(word) >= shortest for word in words
             ):
-                if re.search(r"\{\s*\}", line) or line.count("{") != line.count("}"):
+                if re.search(r"\{\s*\}", line) or not _braces_balanced(line):
                     raise BurstIntegrityError(
                         f"xsdb returned an empty or malformed scan list: {line!r}"
                     )

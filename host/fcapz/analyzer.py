@@ -642,6 +642,8 @@ class Analyzer:
         # may be set, see _reset_origin) while nothing but a reset has armed
         # it since.  For v0.4.x cores (see _warn_old_capture).
         self._armed_from: str | None = None
+        # The STARTUP_ARM value the last configure() wrote (see _reset_origin).
+        self._startup_arm_written: bool | None = None
         # Registers a window read changes for its own duration, with the value
         # they go back to: those not known to be back (see _window_register).
         self._window_dirty: dict[int, int] = {}
@@ -872,11 +874,12 @@ class Analyzer:
 
     def _reset_origin(self) -> str:
         """What a reset leaves for :meth:`arm` to classify: ``"reset"``, or
-        ``"startup"`` when STARTUP_ARM may be set (configured on, or not
-        configured yet).  The core then arms itself, and a STATUS of 0 read
-        later can be that arm still on its way, so the next arm is not known
-        to start from idle."""
-        if self._config is not None and not self._config.startup_arm:
+        ``"startup"`` when STARTUP_ARM may be set (configure() wrote it on,
+        or the analyzer is not configured).  The core then arms itself, and a
+        STATUS of 0 read later can be that arm still on its way, so the next
+        arm is not known to start from idle.  Taken from the value written,
+        not from the config object, which the caller can change later."""
+        if self._config is not None and self._startup_arm_written is False:
             return "reset"
         return "startup"
 
@@ -1049,6 +1052,7 @@ class Analyzer:
         self._config = None
         self._config_state = None
         self._armed_gen = None
+        self._startup_arm_written = None
         if config.pretrigger < 0 or config.posttrigger < 0:
             raise ValueError("pretrigger/posttrigger must be >= 0")
         if config.pretrigger + config.posttrigger + 1 > config.depth:
@@ -1223,6 +1227,7 @@ class Analyzer:
         self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
         self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
         self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
+        self._startup_arm_written = bool(config.startup_arm)
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
         # No capability bit says a core has them: fcapz_ela reads both back,

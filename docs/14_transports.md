@@ -80,8 +80,11 @@ the core when it arms, and warns on each capture that may be affected:
 - **One segment, with pre-trigger samples**, armed while the core still holds a
   finished capture: samples before the trigger can be from before that
   capture.  Call `reset()` before `arm()` to avoid it, after `configure()` and
-  with `CaptureConfig.startup_arm` off: otherwise the reset itself starts a
-  capture, which `arm()` can find finished, so the host keeps warning.
+  with `CaptureConfig.startup_arm` off: otherwise the reset may itself start a
+  capture, which `arm()` can find finished, so the host keeps warning.  When
+  `configure()` has just turned `startup_arm` off, give the sample clock a few
+  cycles before the reset (a slow or paused clock may not have them yet): a
+  reset in the first two cycles can still start that capture, with no warning.
 - **Several segments**, armed from idle (the first arm, or the first after a
   reset) or before all segments were captured: segment 0 can start at the wrong
   address and hold old samples.  Arm again after a finished capture to avoid

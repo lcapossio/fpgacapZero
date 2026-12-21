@@ -2479,7 +2479,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                 for short in ("0" * 31, "0" * (width - 1)):
                     with self.assertRaises(RuntimeError):
                         parse(f"{short} {scan}")
-                for broken in (f"{scan} {{}}", f"{{}} {scan}", f"{{{scan}"):
+                for broken in (f"{scan} {{}}", f"{{}} {scan}", f"{{{scan}", f"}}{scan}{{"):
                     with self.assertRaises(BurstIntegrityError):
                         parse(broken)
 

@@ -197,8 +197,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`docs/14_transports.md`).
 - **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
   digits missing or added, a second value in a register reply, an extra scan
-  in a USB-Blaster burst reply, or an extra, empty or wrong-length scan from
-  `xsdb`, was decoded as data.  They now raise `BurstIntegrityError` or
+  in a USB-Blaster burst reply, or an extra or wrong-length scan from `xsdb`
+  (or an empty element in its result line), was decoded as data.  They now raise `BurstIntegrityError` or
   `RuntimeError`.  The long hex scans of `raw_dr_capture()` still take the last
   value of the right length.
   `QuartusStpTransport.read_sample_block()` refuses a base address other than
