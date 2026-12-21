@@ -1923,28 +1923,27 @@ read_sample_block(
 ) -> List[int]
 ```
 
-Read *n_samples* whole samples via single-chain burst on the active chain.
-
-*on_control_chain* is accepted for the shared signature; this reader
-always bursts on the active chain.
+Read *n_samples* whole samples through the single-chain burst on the
+active instance (a core manager's slot, a standalone AXI monitor), or
+with `on_control_chain=False` through the DATA_CHAIN burst (any other
+standalone ELA).
 
 Returns `ceil(sample_width / 32)` little-endian 32-bit words per
 sample — the exact flat layout `Analyzer.capture()` reassembles.
 
-This is the fast path for a wide, single-chain core such as the 160-bit
-AXI monitor, whose burst DR shares one BSCAN instance with its control
-frames (`jtag_pipe_iface`).  One 256-bit scan carries
-`256 // sample_width` samples (one, for the 160-bit monitor), so the
+This is the fast path for samples wider than 32 bits.  One 256-bit scan
+carries `256 // sample_width` samples (one, for an AXI monitor), so the
 whole buffer streams in ~`n_samples` DR scans instead of
 `n_samples * ceil(width/32)` per-word register reads — ~15x fewer
 quartus_stp commands, which is where the readback time actually goes.
 
-The two-chain `_read_block_burst` shifts on `burst_data_chain`
-(the ELA's legacy DATA_CHAIN); a single-chain core has no such chain, so
-the burst scans go on the control chain itself.  Raises
-`BurstUnavailableError`, before any scan, when burst readout is
-off, and `BurstIntegrityError` when a burst ran but returned the
-wrong number of samples; that is never read around.
+The standalone ELA wrappers have their burst engine on
+`burst_data_chain` at every sample width, with only the 49-bit
+register interface on the control instance.  A single-chain core
+(`jtag_pipe_iface`) bursts on its control instance.  Raises
+`BurstUnavailableError`, before any scan, when this transport
+cannot burst the request, and `BurstIntegrityError` when a burst
+ran but returned the wrong number of samples; that is never read around.
 
 #### `QuartusStpTransport.read_timestamp_block_single_chain`
 
@@ -1958,14 +1957,11 @@ read_timestamp_block_single_chain(
 ) -> List[int]
 ```
 
-Read per-sample timestamps via single-chain burst on the active chain.
+Read per-sample timestamps for a core read by `read_sample_block`,
+on the same chain as its samples (see there for *on_control_chain*).
 
-The wide, single-chain cores handled by `read_sample_block` keep
-their timestamp window behind the *same* BSCAN instance, so the
-two-chain `read_timestamp_block` (which shifts on the ELA's
-separate `burst_data_chain`) can never reach them.  This mirrors the
-sample burst but asserts the timestamp-select bit in the burst pointer,
-returning one value per captured sample.  Raises
+This mirrors the sample burst but asserts the timestamp-select bit in
+the burst pointer, returning one value per captured sample.  Raises
 `BurstUnavailableError`, before any scan, when burst readout is
 off, and `BurstIntegrityError` when a burst ran but returned the
 wrong number of timestamps.

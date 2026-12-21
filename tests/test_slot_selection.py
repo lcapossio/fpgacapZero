@@ -191,11 +191,11 @@ class FakeManagedOpenOcd(FakeManagedXsdb):
         for m in self.SCAN.finditer(tcl):
             if int(m.group(2)) == 2:
                 # A capture returns the previous command's response.
-                result = f"{self.last:013x}"
+                result = f"{self.last:014x}"
                 v = int(m.group(3), 16)
                 self._apply((v >> 32) & 0xFFFF, v & 0xFFFFFFFF, bool(v >> 48))
             else:
-                result = "0" * 13
+                result = "0" * 14
             if m.group(1):
                 values[m.group(1)] = result
         self.runs += 1
@@ -1245,8 +1245,10 @@ class QuartusAtomicSelectionTests(_AtomicBackendContract, unittest.TestCase):
         with a command scan and a fill's worth of idle."""
         n = 8
         cases = (
-            ("samples", lambda t: t.read_sample_block(0x0100, n, 32), 0x0),
-            ("timestamps", lambda t: t.read_timestamp_block_single_chain(0x0100, n, 32), 0x8),
+            ("samples", lambda t: t.read_sample_block(
+                0x0100, n, 32, on_control_chain=True), 0x0),
+            ("timestamps", lambda t: t.read_timestamp_block_single_chain(
+                0x0100, n, 32, on_control_chain=True), 0x8),
             ("run lengths", lambda t: t.read_run_length_block(n, 32, on_control_chain=True), 0xC),
         )
         for name, read, ptr_top in cases:

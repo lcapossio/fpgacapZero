@@ -35,6 +35,7 @@ class FakeTransport(Transport):
             0x0010: 64,  # DEPTH
             0x001C: 0,
             0x00A4: 6,  # NUM_CHANNELS
+            0x00E0: 0x3_01FF,  # COMPARE_CAPS
             0x8000: (4 << 16) | 0x494F,  # EIO VERSION ('IO')
             0x8004: 2,  # EIO IN_W
             0x8008: 6,  # EIO OUT_W
