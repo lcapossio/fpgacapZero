@@ -95,6 +95,38 @@ class _BurstEngineModel:
         return word
 
 
+class _DataChainEngineModel(_BurstEngineModel):
+    """The engine on its own data chain (``jtag_burst_read``): a ``BURST_PTR``
+    write flips a toggle, which the engine compares with its copy only in a
+    data-chain capture, so two writes with no capture between them cancel."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.start = self.seen = False
+        self._pos = 0
+
+    def run(self, ops):
+        out = []
+        for op in ops:
+            if op[0] != "dr":
+                continue
+            _, value, width, capture = op
+            if width == 49:
+                if value >> 48 == 1 and (value >> 32) & 0xFFFF == 0x2C:
+                    self.start = not self.start
+                    self._ts = bool(value & 0x80000000)
+                continue
+            if self.start != self.seen:
+                self.seen = self.start
+                self._pos = 0
+                word = (1 << 256) - 1  # priming junk
+            else:
+                word = self._pack()
+            if capture:
+                out.append(word)
+        return out
+
+
 class _FakeScanTransport(_ScanBurstMixin, Transport):
     def __init__(self, model, *, burst=True, single_chain=True, sample_w=8):
         self.model = model
@@ -211,7 +243,23 @@ class ScanBurstMixinTests(unittest.TestCase):
     def test_two_chain_burst_scans_on_data_chain(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(40))), single_chain=False)
         t.read_block(0x0100, 40)
-        self.assertEqual(t.model.irs, [1, 2])
+        # BURST_PTR and one scan that syncs the start toggle, then the burst.
+        self.assertEqual(t.model.irs, [1, 2, 1, 2])
+
+    def test_an_abandoned_burst_pointer_write_does_not_hide_the_next_start(self):
+        """A session that died between BURST_PTR and its first data scan
+        leaves the start toggle flipped (BUG-354)."""
+        samples, stamps = list(range(40)), [1000 + i for i in range(40)]
+        for abandoned in (0, 1):
+            with self.subTest(abandoned=abandoned):
+                t = _FakeScanTransport(
+                    _DataChainEngineModel(samples, stamps), single_chain=False
+                )
+                for _ in range(abandoned):
+                    t.model.run([("dr", (1 << 48) | (0x2C << 32), 49, False)])
+                for _ in range(2):
+                    self.assertEqual(t.read_block(0x0100, 40), samples)
+                    self.assertEqual(t.read_timestamp_block(0x0500, 40, 32), stamps)
 
     def test_single_chain_burst_stays_on_control_chain(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(40))))
@@ -410,7 +458,7 @@ class OpenOcdBurstTests(unittest.TestCase):
 
         def fake_cmd(tcl):
             sent.append((tcl.split()[0], list(t._sock.timeouts)))
-            return "0" if tcl.startswith("drscan") else ""
+            return "0" * (width // 4) if tcl.startswith("drscan") else ""
 
         t._cmd = fake_cmd  # type: ignore[method-assign]
         width = 16384 * 33
@@ -456,6 +504,37 @@ class OpenOcdBurstTests(unittest.TestCase):
         t._cmd = lambda tcl: "invalid command name"  # type: ignore[method-assign]
         with self.assertRaisesRegex(RuntimeError, "OpenOCD scan batch failed.*--no-burst"):
             t.read_block(0x0100, 8)
+
+    def test_a_scan_value_of_the_wrong_length_is_an_integrity_error(self):
+        """drscan pads to the whole register: 64 digits for 256 bits."""
+        t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
+        t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
+        for digits in (63, 64, 65):
+            t._cmd = lambda tcl, n=digits: f"{'0' * 64} {'1' * n}"  # type: ignore[method-assign]
+            with self.subTest(digits=digits):
+                if digits == 64:
+                    self.assertEqual(t.read_block(0x0100, 8), [0x11] * 8)
+                    continue
+                with self.assertRaisesRegex(BurstIntegrityError, f"{digits} hex digits"):
+                    t.read_block(0x0100, 8)
+        t._cmd = lambda tcl: f"{'0' * 64} {'1' * 60}_{'1' * 3}"  # type: ignore[method-assign]
+        with self.assertRaisesRegex(RuntimeError, "scan batch failed"):
+            t.read_block(0x0100, 8)
+
+    def test_a_register_reply_of_the_wrong_length_is_an_integrity_error(self):
+        """49 bits are 14 hex digits: OpenOCD formats a scan in whole bytes."""
+        t = OpenOcdTransport(tap="MPFS095T.tap")
+        for reply in ("0", "1" * 12, "1" * 13, "1" * 14, "1" * 15):
+            t._cmd = lambda tcl, r=reply: r  # type: ignore[method-assign]
+            with self.subTest(digits=len(reply)):
+                if len(reply) == 14:
+                    self.assertEqual(t.read_reg(0x0040), 0x1111_1111)
+                    continue
+                with self.assertRaisesRegex(BurstIntegrityError, "49-bit scan"):
+                    t.read_reg(0x0040)
+        t._cmd = lambda tcl: f"{'0' * 14} {'1' * 14}"  # type: ignore[method-assign]
+        with self.assertRaisesRegex(BurstIntegrityError, "2 values, expected 1"):
+            t.read_reg(0x0040)
 
 
 if __name__ == "__main__":

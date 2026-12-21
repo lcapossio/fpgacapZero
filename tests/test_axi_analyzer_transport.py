@@ -94,7 +94,13 @@ class FakeAxiEla:
     ARMED, TRIGGERED, DONE = 0x1, 0x2, 0x4
     C_ARM, C_RESET = 0x1, 0x2
 
-    def __init__(self, base: int, *, sample_w: int = 8, depth: int = 16) -> None:
+    # COMPARE_CAPS of a current fcapz_ela_axi (rtl/fcapz_ela.v, no relational
+    # compare): its compare modes plus bits 17 and 19-22.
+    CURRENT_COMPARE_CAPS = 0x0002_01C3 | (0xF << 19)
+    CAPTURE_GEN = 0x00F8
+
+    def __init__(self, base: int, *, sample_w: int = 8, depth: int = 16,
+                 current: bool = False) -> None:
         self.base = int(base)
         self.connected = 0
         self.attached = 0
@@ -112,6 +118,11 @@ class FakeAxiEla:
             self.STATUS: 0,
             self.CAPTURE_LEN: 0,
         }
+        if current:
+            # A v0.5 core: the host reads it as such, not as a v0.3.0 one.
+            self.regs[0x0000] = 0x0005_4C41
+            self.regs[0x00E0] = self.CURRENT_COMPARE_CAPS
+            self.regs[self.CAPTURE_GEN] = 0
 
     # -- lifecycle --
     def connect(self) -> dict:
@@ -141,6 +152,8 @@ class FakeAxiEla:
         off = self._off(abs_addr)
         value &= 0xFFFFFFFF
         if off == self.CTRL:
+            if value & (self.C_ARM | self.C_RESET) and self.CAPTURE_GEN in self.regs:
+                self.regs[self.CAPTURE_GEN] = (self.regs[self.CAPTURE_GEN] + 1) & 0xFFFF
             if value & self.C_RESET:
                 self.regs[self.STATUS] = 0
                 self.regs[self.CAPTURE_LEN] = 0
@@ -166,8 +179,8 @@ class BurstFakeAxiEla(FakeAxiEla):
     """
 
     def __init__(self, base: int, *, sample_w: int = 8, depth: int = 16,
-                 fifo_depth: int = 16) -> None:
-        super().__init__(base, sample_w=sample_w, depth=depth)
+                 fifo_depth: int = 16, current: bool = False) -> None:
+        super().__init__(base, sample_w=sample_w, depth=depth, current=current)
         self._fifo_depth = int(fifo_depth)
 
     def burst_read(self, base_addr: int, count: int) -> list[int]:
@@ -357,7 +370,7 @@ class AnalyzerOverAxiTest(unittest.TestCase):
 
         # Model a split ELA with RLE support to exercise the host fallback.
         control_base = 0x10000
-        ela = SplitAxiEla(control_base)
+        ela = SplitAxiEla(control_base, current=True)
         ela.regs[0x00C4] = 16  # TIMESTAMP_W
         ela.regs[0x00CC] = 8   # RLE_W
         analyzer = Analyzer(AxiAnalyzerTransport(ela, control_base, sample_base=sample_base))
@@ -576,7 +589,7 @@ class FakeMcpAxiBridge(BurstFakeAxiEla):
     CAPTURE = [0x21, 0x22, 0x23]
 
     def __init__(self, transport, *, split: bool = True, addr_w: int = 32):
-        super().__init__(self.ELA)
+        super().__init__(self.ELA, current=True)
         self._transport = transport
         self.split = split
         self.addr_w = addr_w

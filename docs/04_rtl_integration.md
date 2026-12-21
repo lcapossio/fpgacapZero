@@ -737,6 +737,11 @@ eio.write_outputs(0x1)
 - A standalone `fcapz_eio_xilinx7` / `_xilinxus` must not reuse the same
   USER chain (two BSCANE2s on one chain).  On another unused chain, such
   as USER3, it works alongside the shared one.
+- The EIO takes the upper half of the ELA's register window, which leaves
+  8128 words (samples, then timestamps) below `0x8000`.  The host reads the
+  rest in `DATA_OFFSET` pages.  A core without `DATA_OFFSET` cannot page, so
+  a larger capture needs burst readout there; the host raises
+  `DataWindowError` otherwise.
 - For multiple ELAs plus EIO on one chain, prefer the
   `fcapz_debug_multi_<vendor>` hub (`xilinx7`, `xilinxus`, `intel`, `ecp5`,
   `polarfire`, `efinix`, `gowin`); it uses

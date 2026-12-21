@@ -351,6 +351,7 @@ def test_read_data_words_wide_core_uses_read_block():
     )
     a._selected_slot_has_burst = lambda: False  # non-burst manager slot
     a._behind_manager = lambda: True
+    a._hw_compare_caps = 0x3B_01FF  # a current core
 
     a._read_data_words(8)
 
@@ -376,6 +377,7 @@ def test_read_data_words_narrow_core_keeps_per_word_on_nonburst_slot():
     )
     a._selected_slot_has_burst = lambda: False
     a._behind_manager = lambda: True
+    a._hw_compare_caps = 0x3B_01FF  # a current core
 
     a._read_data_words(4)
 
