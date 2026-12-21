@@ -1192,13 +1192,8 @@ class Transport(ABC):
     #: The header of the last checked burst, for the epoch check after it.
     last_burst_header: BurstHeader | None = None
 
-    #: Shifted, below :attr:`BURST_ECHO_GUARD` zero bits, into the scan before
-    #: a burst's priming scan on a data chain of its own; a burst reader there
-    #: returns it in the priming scan.  Arbitrary bits, no text or pattern a
-    #: register is likely to hold.
-    BURST_ECHO = 0x9F4482B4A828D7F9DB4999665CD25936AE8D17E6A0CA35
-
-    #: The last bits of that scan stay zero, as they were before the marker:
+    #: The last bits of the marker scan (:meth:`_burst_echo`) stay zero, as
+    #: they were before the marker:
     #: a core with a shorter DR on the chain (a register interface, an
     #: EJTAG-AXI or EJTAG-UART bridge, 72 bits at most) keeps the last bits
     #: shifted in, and zeros decode there as a read of address 0 or a NOP.
@@ -1219,29 +1214,36 @@ class Transport(ABC):
     #: for diagnostics and test models.
     last_burst_echo: int | None = None
 
-    def _burst_echo(self, burst_bits: int | None = None, salt: int = 0) -> int:
-        """The marker for a data-chain burst of *burst_bits* bits, with
-        *salt* in its low bits.
+    @staticmethod
+    def _nonzero_bits(bits: int) -> int:
+        """A random value of *bits* bits, never zero."""
+        return 1 + secrets.randbelow((1 << bits) - 1)
 
-        Below the guard the marker keeps 32 bits of :attr:`BURST_ECHO` that no
-        salt touches, so it is never zero (a chain with no reader returns
-        zeros); the salt fills at most 32 bits under them, and none in a scan
-        of 104 bits or fewer.  Zero for a scan of :attr:`BURST_ECHO_GUARD`
-        bits or fewer, which has no room for it."""
+    def _burst_echo(self, burst_bits: int | None = None) -> int:
+        """A new marker for a data-chain burst of *burst_bits* bits.
+
+        The room below the :attr:`BURST_ECHO_GUARD` zero bits holds two
+        random fields, each never zero: the low 32 bits (fewer if the room is
+        smaller), and whatever room is above them.  A chain with no reader
+        returns zeros, which never match.  The low word has a field of its
+        own because another core's single-chain pipe there keeps the upper
+        bits and loads its register reply into the low 32.  A marker left by
+        an attempt cut short, or a reply that does not depend on the marker,
+        matches a scan of 104 bits or more at most once in 2**32 - 1; at 73
+        bits the only marker is 1.  Zero, and not checked, for a scan of
+        :attr:`BURST_ECHO_GUARD` bits or fewer."""
         room = self._burst_bits(burst_bits) - self.BURST_ECHO_GUARD
         if room <= 0:
             return 0
-        salt_bits = min(32, max(0, room - 32))
-        salt &= (1 << salt_bits) - 1
-        return (self.BURST_ECHO & ((1 << room) - 1)) ^ salt
+        low = self._nonzero_bits(min(room, 32))
+        if room <= 32:
+            return low
+        return low | (self._nonzero_bits(room - 32) << 32)
 
     def _fresh_burst_echo(self, burst_bits: int | None = None) -> int:
-        """A marker for the next data-chain burst, with a new random low word.
-
-        An attempt cut short can leave its marker in the reader, where a
-        later scan of the wrong width would shift it back out as the priming
-        scan; a new one each burst does not match it."""
-        echo = self._burst_echo(burst_bits, secrets.randbits(32))
+        """Draw the marker for the next data-chain burst (:meth:`_burst_echo`)
+        and keep it in :attr:`last_burst_echo`."""
+        echo = self._burst_echo(burst_bits)
         self.last_burst_echo = echo
         return echo
 
@@ -1292,7 +1294,8 @@ class Transport(ABC):
     ) -> None:
         """Check the priming scan of a burst on a data chain of its own.
 
-        The scan before it shifted :meth:`_burst_echo` into the burst reader,
+        The scan before it shifted *expected*, the marker from
+        :meth:`_fresh_burst_echo`, into the burst reader,
         and the priming capture leaves its register as it is, so the reader
         returns the marker.  A chain with no burst reader (a core built with
         ``SINGLE_CHAIN_BURST=1``, the default, or with ``SINGLE_CHAIN_BURST=0``
@@ -1302,7 +1305,7 @@ class Transport(ABC):
         if self._burst_bits(burst_bits) <= self.BURST_ECHO_GUARD:
             return  # no room for a marker: not checked
         if expected is None:
-            expected = self._burst_echo(burst_bits)
+            expected = self.last_burst_echo
         if prime_scan == expected:
             return
         raise BurstIntegrityError(
@@ -2923,8 +2926,10 @@ class TapBridgeTransport(Transport):
         if self.burst_data_chain == self._active_chain:
             # A pipe takes a scan of 49 bits up to BURST_W as a command, so a
             # burst on the control chain needs a wider one.  The bridge's DR
-            # must equal the pipe's BURST_W, which the host cannot read: a
-            # pipe of another width is caught by the priming check.
+            # must also equal the pipe's BURST_W, which the host cannot read
+            # and the priming check does not establish: a pipe of another
+            # width can keep earlier register writes, or a hub header, where
+            # the check looks for the BURST_PTR write.
             return self._burst_dr_bits > 49
         return self._burst_dr_bits >= 32
 

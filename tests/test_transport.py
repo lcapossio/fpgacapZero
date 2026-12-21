@@ -1282,7 +1282,7 @@ class QuartusStpTransportTests(unittest.TestCase):
                 return quartus_primed(script, out)
 
         t = FakeQuartus()
-        t._fresh_burst_echo = t._burst_echo  # one marker, so scripts compare
+        t._nonzero_bits = lambda bits: 1  # one marker, so scripts compare
         t.burst_start_sync = sync
         if single_chain:
             t.read_sample_block(0x0100, n, 256)

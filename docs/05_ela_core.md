@@ -515,44 +515,60 @@ The analyzer picks the readout path per capture:
   bursts them there; over a TAP bridge, which bursts only on its data
   chain, the analyzer reads such a slot through the window.
 
-The host checks the priming scan of every burst, so a session whose chains
-do not match the build raises `BurstIntegrityError` instead of returning
-something else as samples, within the limits listed below:
+The host checks the priming scan of every burst to catch the common chain
+configuration errors: single-chain mode on a core built with
+`SINGLE_CHAIN_BURST=0`, and `--two-chain-burst` on a core built with
+`SINGLE_CHAIN_BURST=1`.  Those raise `BurstIntegrityError` instead of
+returning register replies or zeros as samples.  The check assumes the
+burst scan width is the reader's `BURST_W` (always 256 bits on the JTAG
+transports and behind a core manager); it does not establish that.
 
 - On the control chain the pipe leaves the `BURST_PTR` write in the top 49
   bits of that scan, or a core manager loads its header there (one with a
   nonzero sample width, from a 256-bit scan: a hub's pipe is 256 bits).  A
   core built with `SINGLE_CHAIN_BURST=0` has only the register interface on
-  that chain and returns a register reply; a `BURST_W` other than 256
-  leaves the write elsewhere.  The error names `--two-chain-burst`, and
-  `--no-burst` for a build that also has `BURST_EN=0`.  Over a TAP bridge,
-  a burst on the control chain needs a DR wider than 49 bits, which the
-  pipe would otherwise take as commands, and equal to the pipe's
-  `BURST_W`; with a narrower one the bridge reads the window instead.
+  that chain and returns a register reply.  The error names
+  `--two-chain-burst`, and `--no-burst` for a build that also has
+  `BURST_EN=0`.  Over a TAP bridge, a burst on the control chain needs a
+  DR wider than 49 bits, which the pipe would otherwise take as commands;
+  with a narrower one the bridge reads the window instead.  The DR must
+  also equal the pipe's `BURST_W`, which the host cannot read.
 - On a data chain of its own the host shifts a marker into the scan before
   the priming scan, and the burst reader returns it there.  A core built
   with `SINGLE_CHAIN_BURST=1` (the default), or with `SINGLE_CHAIN_BURST=0`
   and `BURST_EN=0`, has no reader on that chain.  The error says not to
-  pass `--two-chain-burst`, or to pass `--no-burst`.  Up to 32 of the
-  marker's low bits are new for each burst, so a marker left in the reader
-  by an attempt cut short does not pass for the next one; 32 bits above
-  them are fixed, so the marker is never zero.  The last 72 bits of the
-  marker scan are zeros, as before, so a shorter register on that chain (a
-  register interface, an EJTAG-AXI or EJTAG-UART bridge) decodes a read of
-  address 0 or a NOP.  An EJTAG-AXI bridge in the middle of a stream ends
-  it on any 1 shifted in, so a session pointed at such a chain by mistake
-  stops the stream before the error.
+  pass `--two-chain-burst`, or to pass `--no-burst`.  The last 72 bits of
+  the marker scan are zeros, as before, so a shorter register on that chain
+  (a register interface, an EJTAG-AXI or EJTAG-UART bridge) decodes a read
+  of address 0 or a NOP.  An EJTAG-AXI bridge in the middle of a stream
+  ends it on any 1 shifted in, so a session pointed at such a chain by
+  mistake stops the stream before the error.
 
-The check has limits.  A data-chain burst of 72 bits or fewer has no room
-for the marker and is not checked, and one of 104 bits or fewer has no
-room for the per-burst bits, so a marker left by an attempt cut short can
-pass there.  Another core's single-chain pipe on the data chain returns
-the marker with its last register read in the low 32 bits, so it passes
-only if that read equals the marker's low word.  A pipe whose `BURST_W` is
-not the scan width can still return a `BURST_PTR` write left by an attempt
-cut short, or register writes that happen to look like a header, where
-the check expects them.  The analyzer bursts a slot behind a core manager
-on its control chain whatever the session's chains.
+The marker is drawn new for each burst: the bits below the 72 zeros hold a
+random low word of up to 32 bits and, in a wider scan, a random field
+above it, neither ever zero.  How much that protects depends on the burst
+width:
+
+- 72 bits or fewer (the UART wrapper's default 64-bit data chain, for
+  one): no room for a marker, not checked.
+- 73 bits: the marker is always 1.  Zeros are caught; a reader that
+  returns 1 passes.
+- 74 to 104 bits: zeros are caught, and a marker left by an attempt cut
+  short, or a reply that does not depend on the marker, passes at most
+  once in 2^(width - 72) - 1 tries (2^32 - 1 at 104 bits).
+- 105 bits and more: as at 104 bits, and a reply confined to the low 32
+  bits, such as another core's single-chain pipe loading its register
+  reply there, never passes; at 256 bits a stale marker passes about once
+  in 2^184.
+
+Outside those guarantees the check can miss a wrong setup.  A pipe whose
+`BURST_W` is not the scan width can keep earlier register writes, a
+`BURST_PTR` write left by an attempt cut short, or a hub header where the
+check looks for the `BURST_PTR` write, and then return register data.
+Another burst reader on the data chain whose samples happen to equal the
+marker passes.  The analyzer bursts a slot behind a core manager on its
+control chain whatever the session's chains, except over a TAP bridge,
+which reads such a slot through the window.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)

@@ -329,22 +329,20 @@ class ScanBurstMixinTests(unittest.TestCase):
         EJTAG-AXI bridge (72 bits) decodes its command from the top nibble,
         an EJTAG-UART (32) too, a register interface (49) its write bit."""
         t = _FakeScanTransport(_DataChainEngineModel([0]), single_chain=False)
-        for width in (73, 96, 104, 128, 200, 256, 512):
-            echo = t._burst_echo(width)
-            self.assertNotEqual(echo, 0)
-            self.assertEqual(echo >> (width - t.BURST_ECHO_GUARD), 0, width)
         for width in range(73, 1025):
-            for salt in (0, 0xFFFF_FFFF, t.BURST_ECHO):
-                # Never zero, whatever the salt: zeros are what a chain with
-                # no reader returns.
-                self.assertNotEqual(t._burst_echo(width, salt), 0, width)
-        # Up to 104 bits the marker has no room for salt; above, the bits a
-        # salt can reach stay under 32 fixed ones.
-        self.assertEqual(t._burst_echo(104, 0xFFFF_FFFF), t._burst_echo(104))
-        self.assertEqual(t._burst_echo(105, 0xFFFF_FFFF) ^ t._burst_echo(105), 1)
-        self.assertEqual(
-            t._burst_echo(256, 0xFFFF_FFFF) ^ t._burst_echo(256), 0xFFFF_FFFF
-        )
+            for draw in (lambda bits: 1, lambda bits: (1 << bits) - 1, None):
+                if draw is not None:
+                    t._nonzero_bits = draw
+                else:
+                    del t._nonzero_bits  # the real random draw
+                echo = t._burst_echo(width)
+                # Never zero: zeros are what a chain with no reader returns.
+                self.assertNotEqual(echo, 0, width)
+                self.assertEqual(echo >> (width - t.BURST_ECHO_GUARD), 0, width)
+                self.assertNotEqual(echo & 0xFFFF_FFFF, 0, width)
+                if width > 104:
+                    # Another pipe's register reply fills only the low word.
+                    self.assertNotEqual(echo >> 32, 0, width)
         for width in (32, 64, 72):
             self.assertEqual(t._burst_echo(width), 0)
             # No room for a marker: not checked.
@@ -355,6 +353,8 @@ class ScanBurstMixinTests(unittest.TestCase):
         scan of the wrong width can shift it back out as the next priming
         scan: it must not pass."""
         t = _FakeScanTransport(_DataChainEngineModel(list(range(8))), single_chain=False)
+        draws = iter(range(1, 100))
+        t._nonzero_bits = lambda bits: next(draws)  # distinct, not left to chance
         self.assertEqual(t.read_block(0x0100, 8), list(range(8)))
         old = t.last_burst_echo
         self.assertEqual(old >> (256 - t.BURST_ECHO_GUARD), 0)
@@ -362,6 +362,32 @@ class ScanBurstMixinTests(unittest.TestCase):
         with self.assertRaisesRegex(BurstIntegrityError, "did not return"):
             t.read_block(0x0100, 8)
         self.assertNotEqual(t.last_burst_echo, old)
+
+    def test_the_marker_fields_at_each_width(self):
+        """The fields a draw fills, at the widths where they change."""
+        t = _FakeScanTransport(_DataChainEngineModel([0]), single_chain=False)
+        drawn = []
+
+        def draw(bits):
+            drawn.append(bits)
+            return 1
+
+        t._nonzero_bits = draw
+        for width, fields, marker in (
+            (73, [1], 1),
+            (104, [32], 1),
+            (105, [32, 1], 1 | 1 << 32),
+            (136, [32, 32], 1 | 1 << 32),
+            (256, [32, 152], 1 | 1 << 32),
+        ):
+            drawn.clear()
+            with self.subTest(width=width):
+                self.assertEqual(t._burst_echo(width), marker)
+                self.assertEqual(drawn, fields)
+        for bits in (1, 2, 32, 152):
+            # The real draw never returns zero, nor a value past its field.
+            for _ in range(200):
+                self.assertTrue(1 <= type(t)._nonzero_bits(bits) < 1 << bits)
 
     def test_a_scope_selecting_transport_adds_no_select(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(8))))
@@ -563,7 +589,7 @@ class OpenOcdBurstTests(unittest.TestCase):
         """drscan pads to the whole register: 64 digits for 256 bits."""
         t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
         t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
-        t._fresh_burst_echo = t._burst_echo  # a fixed marker, which the
+        t._nonzero_bits = lambda bits: 1  # a fixed marker, which the
         echo = f"{t._burst_echo():064x}"  # priming scan returns
         for digits in (63, 64, 65):
             t._cmd = lambda tcl, n=digits: f"{echo} {'1' * n}"  # type: ignore[method-assign]
