@@ -821,6 +821,9 @@ class Analyzer:
             self._manager_slot_caps = {}
             self._manager_found = None
             self._armed_from = None  # another session may have armed it since
+            # Or reconfigured it, or the connect reprogrammed it to its build
+            # default: STARTUP_ARM is not known until configure() writes it.
+            self._startup_arm_written = None
             if self._slot_bound_by_type:
                 bound, self._instance = self._instance, None
                 try:
@@ -1226,8 +1229,9 @@ class Analyzer:
         self.transport.write_reg(_ADDR_DECIM, config.decimation)
         self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
         self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
-        self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
-        self._startup_arm_written = bool(config.startup_arm)
+        startup_arm = bool(config.startup_arm)
+        self.transport.write_reg(_ADDR_STARTUP_ARM, int(startup_arm))
+        self._startup_arm_written = startup_arm
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
         # No capability bit says a core has them: fcapz_ela reads both back,

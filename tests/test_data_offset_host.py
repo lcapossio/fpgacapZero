@@ -784,6 +784,38 @@ class OldCoreHistoryTests(unittest.TestCase):
                 a.reset()
                 self.assertEqual(a._armed_from, "startup" if written else "reset")
 
+    def test_the_startup_arm_is_read_once_in_configure(self):
+        """The value saved is the one written, even if the object changes
+        during the write."""
+        a = self.analyzer()
+        config = replace(a._config, startup_arm=True)
+        write_reg = a.transport.write_reg
+
+        def write(addr, value):
+            write_reg(addr, value)
+            if addr == 0x00D8:
+                config.startup_arm = False
+
+        a.transport.write_reg = write
+        a.configure(config)
+        a.transport.write_reg = write_reg
+        config.startup_arm = True
+        a.reset()
+        self.assertEqual(a._armed_from, "startup")
+
+    def test_a_reconnect_forgets_the_startup_arm_written(self):
+        """The connect may have reprogrammed the FPGA to its build default."""
+        for connect in ("connect", "attach"):
+            with self.subTest(connect=connect):
+                a = self.analyzer()  # configured with startup_arm off
+                getattr(a, connect)()
+                self.assertIsNotNone(a._config)  # same slot: kept
+                a.reset()
+                self.assertEqual(a._armed_from, "startup")
+                a.configure(a._config)
+                a.reset()
+                self.assertEqual(a._armed_from, "reset")
+
     def test_a_failed_command_leaves_the_arm_unknown(self):
         """The capture before it may still be the one read."""
         for segments, warning in ((1, self.OLD_HISTORY), (2, self.OLD_SEGMENT)):
