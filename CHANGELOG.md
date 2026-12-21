@@ -120,15 +120,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A burst on the wrong chain is refused.**  A session whose chains did not
   match the build read register replies or zeros as samples and
   timestamps, without an error: single-chain mode (the default) on a core
-  built with `SINGLE_CHAIN_BURST=0`, `--two-chain-burst` on a core built
-  with `SINGLE_CHAIN_BURST=1` or on a core manager, or a data chain set to
-  the control chain.  The host now checks the priming scan of every burst:
-  on the control chain it must hold the `BURST_PTR` write or a core
-  manager's header, and on a data chain a marker shifted in just before it,
-  ending in 72 zero bits so a bridge on that chain sees a NOP.  Otherwise
-  the read raises `BurstIntegrityError` naming the option to change.  Over
-  a TAP bridge, a `BURST_W` of 49 bits or fewer on the control chain now
-  reads the window instead of register replies.
+  built with `SINGLE_CHAIN_BURST=0`, or `--two-chain-burst` on a core built
+  with `SINGLE_CHAIN_BURST=1`.  The host now checks the priming scan of
+  every burst: on the control chain it must hold the `BURST_PTR` write or,
+  from a 256-bit scan, a core manager's header; on a data chain, a marker
+  shifted in just before it, new for each burst and ending in 72 zero bits
+  so a bridge on that chain sees a NOP.  Otherwise the read raises
+  `BurstIntegrityError` naming the option to change.  A data-chain burst of
+  72 bits or fewer is not checked.  Over a TAP bridge, a burst on the
+  control chain now runs only at 256 bits, reading the window at other
+  widths, and a hub's header is checked there too.  Its
+  `read_timestamp_block` window fallback returns whole timestamps wider
+  than 32 bits instead of their 32-bit halves.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened

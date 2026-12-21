@@ -335,6 +335,21 @@ class ScanBurstMixinTests(unittest.TestCase):
             self.assertEqual(echo >> (width - t.BURST_ECHO_GUARD), 0, width)
         for width in (32, 64, 72):
             self.assertEqual(t._burst_echo(width), 0)
+            # No room for a marker: not checked.
+            t._check_burst_echo(0x1234, chain=2, burst_bits=width, expected=0)
+
+    def test_each_burst_has_a_fresh_marker(self):
+        """An attempt cut short can leave its marker in the reader, and a
+        scan of the wrong width can shift it back out as the next priming
+        scan: it must not pass."""
+        t = _FakeScanTransport(_DataChainEngineModel(list(range(8))), single_chain=False)
+        self.assertEqual(t.read_block(0x0100, 8), list(range(8)))
+        old = t.last_burst_echo
+        self.assertEqual(old >> (256 - t.BURST_ECHO_GUARD), 0)
+        t._run_scans = lambda ops: [old, sum(i << (8 * i) for i in range(8))]
+        with self.assertRaisesRegex(BurstIntegrityError, "did not return"):
+            t.read_block(0x0100, 8)
+        self.assertNotEqual(t.last_burst_echo, old)
 
     def test_a_scope_selecting_transport_adds_no_select(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(8))))
@@ -536,7 +551,8 @@ class OpenOcdBurstTests(unittest.TestCase):
         """drscan pads to the whole register: 64 digits for 256 bits."""
         t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
         t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
-        echo = f"{t._burst_echo():064x}"  # the priming scan returns the marker
+        t._fresh_burst_echo = t._burst_echo  # a fixed marker, which the
+        echo = f"{t._burst_echo():064x}"  # priming scan returns
         for digits in (63, 64, 65):
             t._cmd = lambda tcl, n=digits: f"{echo} {'1' * n}"  # type: ignore[method-assign]
             with self.subTest(digits=digits):

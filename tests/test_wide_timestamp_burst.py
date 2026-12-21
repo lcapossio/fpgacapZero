@@ -93,7 +93,7 @@ class _Ela:
         if two_chain:
             if self.wrong_chain:
                 return [0] * (len(scans) + 1)
-            return [self._burst_echo()] + scans
+            return [self.last_burst_echo] + scans
         if self.wrong_chain:
             reply = (frame & ~0xFFFF_FFFF) | self.regs[0x0000]
             return [reply] * (len(scans) + 1)

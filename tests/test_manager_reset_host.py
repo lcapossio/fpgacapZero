@@ -160,6 +160,23 @@ class HwServerHeaderCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
             self.parse()
 
+    def test_a_header_from_a_scan_of_another_width_is_refused(self):
+        """The 160-bit header fits a 192- or 320-bit scan whole, but a hub's
+        pipe is 256 bits: it takes a narrower scan as a command and pads a
+        wider one."""
+        header = make_header()
+        for bits in (192, 320):
+            with self.subTest(bits=bits):
+                with self.assertRaisesRegex(BurstIntegrityError, "BURST_PTR"):
+                    self.t._check_standalone_prime(header, timestamp=False, burst_bits=bits)
+                self.t.burst_expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
+                try:
+                    with self.assertRaisesRegex(BurstIntegrityError, "256 bits wide"):
+                        self.t._check_burst_header(header, timestamp=False, burst_bits=bits)
+                finally:
+                    self.t.burst_expect = None
+        self.t._check_standalone_prime(header, timestamp=False, burst_bits=256)
+
     def test_no_expectation_refuses_a_register_reply_ending_in_the_magic(self):
         """A reply whose data is the header magic (a capture of 0x4248
         samples) decodes as a header with no sample width."""
