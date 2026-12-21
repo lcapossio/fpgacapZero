@@ -102,9 +102,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   user chain, but an ECP5 has a single `JTAGG` site, so place and route
   stopped in Verilog and VHDL alike.  Registers and burst readout now share
   one `JTAGG` on `CTRL_CHAIN`, as in `fcapz_ela_tiny_ecp5`, and the
-  `DATA_CHAIN` parameter is gone.  The host's default single-chain burst
-  reads it; `--two-chain-burst` does not.  `sim/run_yosys_check.py` now
-  rejects a wrapper with more JTAG primitives than the device has sites.
+  `DATA_CHAIN` parameter is gone.  Bursts go to `CTRL_CHAIN`, which the
+  host's default single-chain burst does; `--two-chain-burst` sends them to
+  ER2, which reaches the wrapper only with `CTRL_CHAIN=2`.
+  `sim/run_yosys_check.py` now rejects a Verilog design with more JTAG
+  primitives than the device has sites, and the VHDL wrapper's simulation
+  counts its elaborated `JTAGG`s.
   yosys and nextpnr-ecp5 build the wrapper in Verilog and VHDL.  Simulated
   through the `JTAGG` model; not yet run on ECP5 hardware.
 - **The VHDL `fcapz_ela` burst outputs are defined at power-up.**

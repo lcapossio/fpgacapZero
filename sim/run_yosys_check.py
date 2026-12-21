@@ -112,7 +112,9 @@ def yosys_script(run: CheckRun, report: Path, sites: Path) -> str:
     lines += [hierarchy, "proc", f"tee -q -o {quoted(report)} check"]
     cells = single_site_cells(run)
     if cells:
-        lines.append("flatten")
+        # flatten skips a kept module, and two instances of one would then
+        # count as a single cell.
+        lines += ["setattr -unset keep_hierarchy", "setattr -mod -unset keep_hierarchy", "flatten"]
         lines += [f"tee -q -a {quoted(sites)} select -count t:{cell}" for cell in cells]
     return "\n".join(lines) + "\n"
 

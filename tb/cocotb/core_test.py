@@ -1807,15 +1807,16 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
 
     sim/jtagg_stub.v models JTAGG's timing (TDI registered on the rising edge,
     TDO on the falling edge), so a full TAP walk is the only way in: each scan
-    selects ER<CTRL_CHAIN> with an instruction scan first.
+    selects ER<er_chain> with an instruction scan first.
     """
 
     _IR_ER = {1: 0x32, 2: 0x38}
     _IR_BYPASS = 0xFF
 
-    def __init__(self, dut) -> None:
+    def __init__(self, dut, er_chain: int = _DEBUG_MULTI_ER_CHAIN) -> None:
         self.dut = dut
         self.prim = getattr(dut, "u_hub", dut).u_tap_ctrl.u_jtagg
+        self.er_chain = er_chain
         self.pin = {}
         self.chain_param = None
         self.intel = False
@@ -1858,7 +1859,7 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
     async def scan(self, bits: int, frame: int = 0, ours: bool = True) -> int:
         """One DR scan; *ours* False scans BYPASS instead, whose Update-DR
         JTAGG still flags on JUPDATE."""
-        ir = self._IR_ER[_DEBUG_MULTI_ER_CHAIN] if ours else self._IR_BYPASS
+        ir = self._IR_ER[self.er_chain] if ours else self._IR_BYPASS
         if self.ir != ir:
             await self._load_ir(ir)
         for tms in (1, 0, 0):  # Select-DR, Capture-DR, Shift-DR
@@ -2471,13 +2472,43 @@ async def fcapz_axi_mon_vendor(dut):
         assert packet & width_mask(_AXI_MON_SAMPLE_W) == expected, f"burst sample {i}"
 
 
+# Pins only the JTAGG model (sim/jtagg_stub.v / .vhd) has.
+_JTAGG_MODEL_PINS = {"tck_pin", "tms_pin", "tdi_pin", "tdo_pin", "JCE1", "JCE2"}
+
+
+def _jtagg_count(handle) -> int:
+    """Elaborated JTAGG models below *handle*.
+
+    Icarus names an instance's module; GHDL does not, so an instance is also
+    recognized by the model's own pins.
+    """
+    count = 0
+    for child in handle:
+        if isinstance(child, cocotb.handle.HierarchyArrayObject):
+            count += _jtagg_count(child)
+        elif isinstance(child, cocotb.handle.HierarchyObject):
+            def_name = child._def_name or ""
+            if def_name:
+                is_jtagg = def_name.upper() == "JTAGG"
+            else:
+                names = {c._name for c in child}
+                is_jtagg = {n.lower() for n in _JTAGG_MODEL_PINS} <= {n.lower() for n in names}
+            count += 1 if is_jtagg else _jtagg_count(child)
+    return count
+
+
 @cocotb.test()
 async def fcapz_ela_ecp5_wrapper(dut):
     """fcapz_ela_ecp5 through the pins of its one JTAGG: registers, the DATA
     window and the burst readout (samples, and timestamps in the *_timestamp
-    target) all on CTRL_CHAIN, with the EIO at 0x8000 in the *_eio target."""
+    target) all on CTRL_CHAIN, with the EIO at 0x8000 in the *_eio target.
+    The other user chain must not reach the wrapper."""
     target = os.environ.get("FCAPZ_COCOTB_TARGET", "")
-    tb = _Ecp5DebugMultiBench(dut)
+    # The wrapper's CTRL_CHAIN as the target builds it (its default is ER1).
+    chain = int(os.environ.get("FCAPZ_COCOTB_CTRL_CHAIN", "1"))
+    # An ECP5 has one JTAGG site, so the elaborated wrapper has one JTAGG.
+    assert _jtagg_count(dut) == 1
+    tb = _Ecp5DebugMultiBench(dut, er_chain=chain)
     tb._tap_init()
     has_eio = target.endswith("_eio")
     dut.sample_rst.value = 1
@@ -2502,6 +2533,11 @@ async def fcapz_ela_ecp5_wrapper(dut):
 
     assert await tb.read(0x0000) & 0xFFFF == 0x4C41
     assert await tb.read(0x0010) == 64  # DEPTH
+    # The same read on the other ER reaches nothing.
+    tb.er_chain = 3 - chain
+    assert await tb.read(0x0000) & 0xFFFF != 0x4C41, f"ER{3 - chain} reached the wrapper"
+    tb.er_chain = chain
+    assert await tb.read(0x0000) & 0xFFFF == 0x4C41
 
     pretrig, posttrig = 8, 40
     await tb.write(0x0014, pretrig)
@@ -2543,6 +2579,9 @@ async def fcapz_ela_ecp5_wrapper(dut):
     if target.endswith("_timestamp"):
         stamps = await burst(32, 1 << 31)
         assert [b - a for a, b in zip(stamps, stamps[1:])] == [1] * (capture_len - 1), stamps
+        # The burst lane carries the timestamp window's values, not just a count.
+        ts_base = 0x0100 + 64 * 4  # after DEPTH one-word samples
+        assert stamps == [await tb.read(ts_base + 4 * i) for i in range(capture_len)]
     if has_eio:
         assert await tb.read(0x8000) & 0xFFFF == 0x494F
         await tb.write(0x8100, 0x5C)
