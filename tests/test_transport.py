@@ -2691,7 +2691,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         come back little-endian per sample."""
         t = XilinxHwServerTransport()
         n = 600  # + 1 prime scan = 601 scans -> 256 + 256 + 89
-        tokens = [self._burst_token([0xDEAD], 256)] + [
+        tokens = [self._burst_token([(1 << 255) | 0xDEAD], 256)] + [
             self._burst_token([(s << 224) | (0xA5 << 32) | s], 256) for s in range(n)
         ]
         sent: list[str] = []
@@ -2912,7 +2912,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                     t.burst_start_sync = flag
                     sync = flag or not single_chain
                     n = 4
-                    tokens = [self._burst_token([0xEE], 256)] + [
+                    tokens = [self._burst_token([(1 << 255) | 0xEE], 256)] + [
                         self._burst_token([s], 256) for s in range(n)
                     ]
                     sent: list[str] = []
@@ -2958,7 +2958,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             with self.subTest(single_chain=single_chain):
                 t = XilinxHwServerTransport(single_chain_burst=single_chain)
                 n = 2
-                tokens = [self._burst_token([0xEE], 256)] + [
+                tokens = [self._burst_token([(1 << 255) | 0xEE], 256)] + [
                     self._burst_token([s], 256) for s in range(n)
                 ]
                 sent: list[str] = []

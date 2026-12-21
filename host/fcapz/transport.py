@@ -1192,6 +1192,26 @@ class Transport(ABC):
     #: The header of the last checked burst, for the epoch check after it.
     last_burst_header: BurstHeader | None = None
 
+    def _check_standalone_prime(self, prime_scan: int, *, timestamp: bool) -> None:
+        """Check the priming scan of a burst on the control chain with no
+        header expected.  The pipe leaves the BURST_PTR write it decoded in
+        the top bits of that scan (or loads a header).  A core built with
+        ``SINGLE_CHAIN_BURST=0`` has only the 49-bit register interface on
+        that chain: the scan returns a register reply in its low 49 bits and
+        the zeros shifted in above them, and every later scan another reply,
+        which would be read as samples."""
+        del timestamp  # the same either way
+        dr_bits = getattr(self, "DR_BITS", 49)
+        if not isinstance(dr_bits, int) or isinstance(dr_bits, bool):
+            dr_bits = 49
+        if prime_scan and not prime_scan >> dr_bits:
+            raise BurstIntegrityError(
+                f"burst priming scan ({prime_scan:#x}) is a register reply: the "
+                "scans reached the register interface, not a burst path. If this "
+                "bitstream was built with SINGLE_CHAIN_BURST=0, pass "
+                "--two-chain-burst (single_chain_burst=False)"
+            )
+
     def _check_burst_header(self, prime_scan: int, *, timestamp: bool) -> None:
         """Check a burst's priming scan against :attr:`burst_expect`.
 
@@ -1202,6 +1222,7 @@ class Transport(ABC):
         """
         expect = self.burst_expect
         if expect is None:
+            self._check_standalone_prime(prime_scan, timestamp=timestamp)
             return
         header = BurstHeader.parse(prime_scan)
         if header is None:

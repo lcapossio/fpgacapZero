@@ -493,17 +493,28 @@ The analyzer picks the readout path per capture:
   two-chain burst cannot reach, on its control chain.
 - Otherwise, if the slot has a burst path, the transport bursts the
   DATA window, and the timestamp is no wider than the transport's
-  timestamp burst, it uses `transport.read_timestamp_block()`.  On the
-  JTAG transports that is 32 bits, or the whole burst DR on a core built
-  with `USER1_DATA_EN=0`, which has no window to read instead.
+  timestamp burst, it uses `transport.read_timestamp_block()`.  A
+  transport can declare that width (`timestamp_burst_max_width`, as the
+  byte-stream TAP bridge does); on the JTAG transports, which declare
+  none, it is 32 bits, or the whole burst DR on a core that reports it
+  has no window (built with `USER1_DATA_EN=0`, v0.5.0 and later).
 - Everything else (no burst path, `--no-burst`, a 48-bit timestamp on
   a JTAG transport from a core with the window where the single-chain
   helper does not apply, a
   transport without these methods, or a burst the transport reports
   unavailable) reads the timestamp words through the
   USER1 DATA window (in `DATA_OFFSET` pages past the end of the
-  16-bit window, on cores that have it).  That is correct but
-  significantly slower.
+  16-bit window).  That is correct but significantly slower.  A core
+  without the window has no such fallback: with burst off, or a timestamp
+  the burst cannot carry, the read raises `DataWindowError`.  So does a
+  v0.4.x core built with `USER1_DATA_EN=0` and timestamps wider than 32
+  bits, which cannot report that it has no window.
+
+On a single-chain session the host checks the priming scan: a core built
+with `SINGLE_CHAIN_BURST=0` has only the register interface on that
+chain, so the scan holds a register reply and nothing above its 49 bits.
+The read then raises `BurstIntegrityError`, naming `--two-chain-burst`,
+instead of returning register replies as samples.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)

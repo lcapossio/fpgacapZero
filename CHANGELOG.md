@@ -108,11 +108,21 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
   `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
 - **Timestamps wider than 32 bits could not be read from a burst-only
-  core.**  With `SAMPLE_W <= 32`, `TIMESTAMP_W > 32` and `USER1_DATA_EN=0`,
-  the OpenOCD, FTDI, hw_server and Quartus transports burst the samples but
-  went to the missing register window for the timestamps, and the capture
-  ended in `DataWindowError`.  They now burst those timestamps too.  Cores
-  with the window read wide timestamps through it as before.
+  core.**  With `SAMPLE_W <= 32`, `TIMESTAMP_W > 32` and `USER1_DATA_EN=0`
+  on a v0.5.0 or later core, the OpenOCD, FTDI, hw_server and Quartus
+  transports burst the samples but went to the missing register window for
+  the timestamps, and the capture ended in `DataWindowError`.  With burst
+  on and the chains set to match the build, they now burst those
+  timestamps too.  Cores with the window read wide timestamps as before.
+  A v0.4.x core built this way cannot report that it has no window and
+  still fails, and a transport that declares its own timestamp burst width
+  keeps it.
+- **A burst on the wrong chain is refused.**  On a core built with
+  `SINGLE_CHAIN_BURST=0`, a session left in single-chain mode (the
+  default) sent its burst scans to the register interface and returned the
+  register replies as samples and timestamps, without an error.  The
+  priming scan shows it, so the read now raises `BurstIntegrityError`
+  naming `--two-chain-burst`.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened

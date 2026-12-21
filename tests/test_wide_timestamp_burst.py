@@ -15,6 +15,7 @@ import pytest
 from fcapz import _version_tuple
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.transport import (
+    BurstIntegrityError,
     DataWindowError,
     OpenOcdTransport,
     QuartusStpTransport,
@@ -45,6 +46,7 @@ class _Ela:
         }
         self.window = window
         self.bursts: list[bool] = []
+        self.wrong_chain = False
         return self
 
     def connect(self):
@@ -69,14 +71,24 @@ class _Ela:
             self.regs[addr] = value
 
     def lane(self, timestamp):
-        """The burst's scans: the priming one, then the packed elements."""
+        """The burst's scans: the priming one, then the packed elements.
+
+        The pipe leaves the BURST_PTR write it decoded in the top 49 bits of
+        the priming scan.  A core built with SINGLE_CHAIN_BURST=0 answers on
+        that chain with its 49-bit register interface: every scan is a
+        register reply (here the write, echoed with VERSION read data)."""
         self.bursts.append(timestamp)
         data, width = (self.stamps, self.ts_w) if timestamp else (self.samples, 8)
         per = 256 // width
-        return [0] + [
+        frame = (1 << 48) | (0x002C << 32) | (0x8000_0000 if timestamp else 0)
+        scans = [
             sum(v << (width * i) for i, v in enumerate(data[start:start + per]))
             for start in range(0, len(data), per)
         ]
+        if self.wrong_chain:
+            reply = (frame & ~0xFFFF_FFFF) | self.regs[0x0000]
+            return [reply] * (len(scans) + 1)
+        return [frame << (256 - 49)] + scans
 
 
 class _OpenOcd(_Ela, OpenOcdTransport):
@@ -132,7 +144,7 @@ def _capture(transport):
     return analyzer.capture(timeout=0.01)
 
 
-@pytest.mark.parametrize("timestamp_w", [32, 48, 64])
+@pytest.mark.parametrize("timestamp_w", [32, 33, 40, 48, 64])
 @pytest.mark.parametrize("cls", _TRANSPORTS)
 def test_burst_only_core_bursts_its_timestamps(cls, timestamp_w):
     t = cls().model(timestamp_w=timestamp_w)
@@ -156,3 +168,38 @@ def test_burst_off_still_raises():
     t = _OpenOcd(burst=False).model(timestamp_w=48)
     with pytest.raises(DataWindowError, match="USER1_DATA_EN=0"):
         _capture(t)
+
+
+@pytest.mark.parametrize("cls", _TRANSPORTS)
+def test_a_burst_on_the_register_interface_is_refused(cls):
+    """A single-chain session on a core built with SINGLE_CHAIN_BURST=0
+    (BUG-355): its scans return register replies, never samples."""
+    # Quartus bursts on the control chain only with burst_data_chain=1.
+    t = (cls(burst_data_chain=1) if cls is _Quartus else cls()).model(timestamp_w=48)
+    t.wrong_chain = True
+    with pytest.raises(BurstIntegrityError, match="--two-chain-burst"):
+        _capture(t)
+
+
+def test_a_transport_keeps_the_timestamp_width_it_declares():
+    """An explicit timestamp_burst_max_width is the limit, even on a core
+    with no window: the analyzer does not widen it to the burst DR."""
+
+    class Narrow(_OpenOcd):
+        timestamp_burst_max_width = 32
+
+    t = Narrow().model(timestamp_w=48)
+    with pytest.raises(DataWindowError, match="USER1_DATA_EN=0"):
+        _capture(t)
+    assert t.bursts == [False]
+
+
+def test_a_v04_core_without_a_window_is_not_burst():
+    """A v0.4.x core cannot report it has no window, so a wide timestamp is
+    not burst there (it may lack the burst lane); the docs say it fails."""
+    t = _OpenOcd().model(timestamp_w=48)
+    t.regs[0x0000] = 0x0004_4C41
+    t.regs[0x00E0] &= ~(1 << 21)
+    with pytest.raises(DataWindowError):
+        _capture(t)
+    assert t.bursts == [False]
