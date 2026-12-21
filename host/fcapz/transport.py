@@ -2961,10 +2961,11 @@ class TapBridgeTransport(Transport):
         if not scans:
             raise BurstIntegrityError("TAP bridge burst returned no scans")
         if on_ctrl:
-            if self.burst_expect is None:  # a hub's header is not checked here
-                self._check_standalone_prime(
-                    scans[0], timestamp=timestamp, burst_bits=dr_bits
-                )
+            # A core manager loads the burst header into the priming scan; a
+            # scan narrower than its pipe returns register replies instead.
+            self._check_burst_header(
+                scans[0], timestamp=timestamp, burst_bits=dr_bits
+            )
         else:
             self._check_burst_echo(
                 scans[0], chain=self.burst_data_chain, burst_bits=dr_bits

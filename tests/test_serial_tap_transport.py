@@ -18,6 +18,8 @@ from unittest import mock
 import pytest
 
 from fcapz.transport import (
+    BurstExpectation,
+    BurstIntegrityError,
     BurstUnavailableError,
     DataWindowError,
     SerialTapTransport,
@@ -460,6 +462,38 @@ def test_a_burst_too_narrow_for_the_control_chain_is_not_used(fake_serial):
     assert t.read_block(ADDR_DATA_BASE, 4) == window
     with pytest.raises(BurstUnavailableError, match="wider than 49 bits"):
         t._read_block_burst(4, element_width=8)
+
+
+def _control_chain_burst(fake_serial, prime, expect=None):
+    """A burst on the control chain whose priming scan returns *prime*."""
+    fake_serial["obj"] = FakeTapPort(burst_chain=1)
+    t, port = _connect(fake_serial, burst_data_chain=1)
+    port.mem[ADDR_SAMPLE_W] = 8
+    port.samples = list(range(40))
+    port._burst_sr = prime  # the pipe's priming scan, see _do_scan
+    t.burst_expect = expect
+    return t, port
+
+
+def test_a_control_chain_burst_checks_the_pointer_write(fake_serial):
+    t, port = _control_chain_burst(fake_serial, ((1 << 48) | (0x2C << 32)) << 207)
+    assert t._read_block_burst(40, element_width=8) == port.samples
+    t, port = _control_chain_burst(fake_serial, (1 << 48) | (0x2C << 32) | 8)
+    with pytest.raises(BurstIntegrityError, match="--two-chain-burst"):
+        t._read_block_burst(40, element_width=8)
+
+
+def test_a_hub_burst_checks_its_header(fake_serial):
+    """A scan narrower than the hub's pipe is a command, and returns a
+    register reply where the header belongs."""
+    expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
+    header = 0x4248 | (1 << 16) | (8 << 144)
+    t, port = _control_chain_burst(fake_serial, header, expect)
+    assert t._read_block_burst(40, element_width=8) == port.samples
+    assert t.last_burst_header is not None and t.last_burst_header.slot == 1
+    t, port = _control_chain_burst(fake_serial, 0x1_0000_0001_4C41, expect)
+    with pytest.raises(BurstIntegrityError, match="not a burst header"):
+        t._read_block_burst(40, element_width=8)
 
 
 @pytest.mark.parametrize("sample_w", [20, 24, 30, 31])

@@ -510,9 +510,9 @@ The analyzer picks the readout path per capture:
   core built with `USER1_DATA_EN=0` cannot report that it has no window,
   so its timestamps wider than 32 bits (with `SAMPLE_W <= 32`) are read
   from the window and come back as zeros; the host then raises or warns as
-  [the transport guide](14_transports.md) describes.  A slot behind a core
-  manager bursts on its control chain whatever the session's chains, and
-  still bursts them there.
+  [the transport guide](14_transports.md) describes.  On a session with
+  two chains, a slot behind a core manager bursts on its control chain, and
+  bursts them there.
 
 The host checks the priming scan of every burst, so a session whose chains
 do not match the build raises `BurstIntegrityError` instead of returning
