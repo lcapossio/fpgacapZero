@@ -107,6 +107,34 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   timing at 150 MHz by 0.08 ns, on the ELA's stream release check.
 - **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
   `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
+- **Timestamps wider than 32 bits could not be read from a burst-only
+  core.**  With `SAMPLE_W <= 32`, `TIMESTAMP_W > 32` and `USER1_DATA_EN=0`
+  on a v0.5.0 or later core, the OpenOCD, FTDI, hw_server and Quartus
+  transports burst the samples but went to the missing register window for
+  the timestamps, and the capture ended in `DataWindowError`.  With burst
+  on and the chains set to match the build, they now burst those
+  timestamps too.  Cores with the window read wide timestamps as before.
+  A v0.4.x core built this way cannot report that it has no window, so
+  its wide timestamps are still read from the window, and a transport that
+  declares its own timestamp burst width keeps it.
+- **Detect common burst chain configuration errors.**  A session whose
+  chains did not match the build read register replies or zeros as samples
+  and timestamps, without an error: single-chain mode (the default) on a
+  core built with `SINGLE_CHAIN_BURST=0`, or `--two-chain-burst` on a core
+  built with `SINGLE_CHAIN_BURST=1`.  The host now checks the priming scan
+  of every burst and raises `BurstIntegrityError` naming the option to
+  change.  On the control chain the scan must hold the `BURST_PTR` write
+  or, from a 256-bit scan, a core manager's header.  On a data chain it
+  must return a random nonzero marker drawn for that burst, shifted in just
+  before it and followed by 72 zero bits, so a register or bridge on that
+  chain decodes a NOP (an EJTAG-AXI stream in progress still ends).  The
+  check assumes the scan width is the reader's `BURST_W`.  A data-chain
+  burst of 72 bits or fewer is not checked, and narrower markers protect
+  less; the ELA guide lists what each width catches.  Over a TAP bridge, a
+  burst of 49 bits or fewer on the control chain now reads the window
+  instead of register replies, and the `read_timestamp_block` window
+  fallback returns whole timestamps wider than 32 bits instead of their
+  32-bit halves.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened

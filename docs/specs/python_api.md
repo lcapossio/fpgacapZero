@@ -682,6 +682,8 @@ All methods should raise:
 Class constants:
 
 ```python
+BURST_ECHO_GUARD = 72
+PIPE_BURST_BITS = 256
 BURST_DRAIN_IDLE_CYCLES = 258
 ```
 

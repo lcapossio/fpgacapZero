@@ -144,10 +144,45 @@ class HwServerHeaderCheckTests(unittest.TestCase):
             with self.assertNoLogs("fcapz.transport", level="WARNING"):
                 self.parse()
 
-    def test_no_expectation_no_check(self):
-        self.output = f"{lsb_first(0)} {self.output.split()[1]}"
-        self.assertEqual(self.parse(), [0, 1, 2, 3])
-        self.assertIsNone(self.t.last_burst_header)
+    def test_no_expectation_no_header_check(self):
+        """With no header expected the scan is the pipe's register as the
+        BURST_PTR write left it, or a header nobody asked to check."""
+        ptr = (1 << 48) | (0x002C << 32)
+        for prime in (ptr << (256 - 49), make_header()):
+            self.output = f"{lsb_first(prime)} {self.output.split()[1]}"
+            self.assertEqual(self.parse(), [0, 1, 2, 3])
+            self.assertIsNone(self.t.last_burst_header)
+
+    def test_no_expectation_refuses_a_register_reply(self):
+        """A core built with SINGLE_CHAIN_BURST=0 answers with its 49-bit
+        register interface (BUG-355)."""
+        self.output = f"{lsb_first(0x1_002C_0005_4C41)} {self.output.split()[1]}"
+        with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
+            self.parse()
+
+    def test_a_header_from_a_scan_of_another_width_is_refused(self):
+        """The 160-bit header fits a 192- or 320-bit scan whole, but a hub's
+        pipe is 256 bits: it takes a narrower scan as a command and pads a
+        wider one."""
+        header = make_header()
+        for bits in (192, 320):
+            with self.subTest(bits=bits):
+                with self.assertRaisesRegex(BurstIntegrityError, "BURST_PTR"):
+                    self.t._check_standalone_prime(header, timestamp=False, burst_bits=bits)
+                self.t.burst_expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
+                try:
+                    with self.assertRaisesRegex(BurstIntegrityError, "256 bits wide"):
+                        self.t._check_burst_header(header, timestamp=False, burst_bits=bits)
+                finally:
+                    self.t.burst_expect = None
+        self.t._check_standalone_prime(header, timestamp=False, burst_bits=256)
+
+    def test_no_expectation_refuses_a_register_reply_ending_in_the_magic(self):
+        """A reply whose data is the header magic (a capture of 0x4248
+        samples) decodes as a header with no sample width."""
+        self.output = f"{lsb_first(0x1_002C_0000_4248)} {self.output.split()[1]}"
+        with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
+            self.parse()
 
 
 class ManagerTransport(Transport):

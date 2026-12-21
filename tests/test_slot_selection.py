@@ -16,6 +16,7 @@ import re
 import threading
 import unittest
 
+from burst_primes import quartus_primed, xsdb_primed
 from fcapz.analyzer import Analyzer, CoreManager
 from fcapz.eio import EioController
 from fcapz.transport import (
@@ -388,10 +389,10 @@ class HwServerAtomicSelectionTests(unittest.TestCase):
                     t.burst_start_sync = sync
                     sent: list[str] = []
                     n = 600  # several sends for one sequence
-                    t._send = lambda tcl, check=False, **kw: (  # type: ignore[method-assign]
+                    t._send = xsdb_primed(t, lambda tcl, check=False, **kw: (  # type: ignore[method-assign]
                         sent.append(tcl),
                         " ".join(["0" * 256] * (n + 1)) if "run -bits" in tcl else "",
-                    )[1]
+                    )[1])
                     select = t._pad_dr(t._frame_bits(addr=_MGR_ACTIVE, data=1, write=True))
                     _identified(t, 1)
                     with t.slot_scope(SlotSelection(1, _MGR_ACTIVE, 1)):
@@ -1215,7 +1216,13 @@ class QuartusAtomicSelectionTests(_AtomicBackendContract, unittest.TestCase):
 
     def spy(self, t, fake):
         sent: list[str] = []
-        t._send = lambda script, **kw: (sent.append(script), fake.send(script))[1]  # type: ignore[method-assign]
+
+        def send(script, **kw):
+            sent.append(script)
+            out = fake.send(script)
+            return quartus_primed(script, out) if "-length 256" in script else out
+
+        t._send = send  # type: ignore[method-assign]
         return sent
 
     def select_text(self, t, slot):
