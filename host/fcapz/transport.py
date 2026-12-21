@@ -1211,8 +1211,8 @@ class Transport(ABC):
             burst_bits = 256
         return burst_bits
 
-    #: The width of a core manager's pipe (``fcapz_debug_multi`` refuses any
-    #: other ``BURST_W``), and of every control-chain burst the host runs.
+    #: The width of a core manager's pipe: ``fcapz_debug_multi`` refuses any
+    #: other ``BURST_W``, so a header from a scan of another width is not one.
     PIPE_BURST_BITS = 256
 
     #: The marker of the last data-chain burst (:meth:`_fresh_burst_echo`),
@@ -1221,14 +1221,19 @@ class Transport(ABC):
 
     def _burst_echo(self, burst_bits: int | None = None, salt: int = 0) -> int:
         """The marker for a data-chain burst of *burst_bits* bits, with
-        *salt* in its low 32 bits.
+        *salt* in its low bits.
 
-        Zero for a scan of :attr:`BURST_ECHO_GUARD` bits or fewer, which has
-        no room for it below the guard."""
+        Below the guard the marker keeps 32 bits of :attr:`BURST_ECHO` that no
+        salt touches, so it is never zero (a chain with no reader returns
+        zeros); the salt fills at most 32 bits under them, and none in a scan
+        of 104 bits or fewer.  Zero for a scan of :attr:`BURST_ECHO_GUARD`
+        bits or fewer, which has no room for it."""
         room = self._burst_bits(burst_bits) - self.BURST_ECHO_GUARD
         if room <= 0:
             return 0
-        return (self.BURST_ECHO ^ (salt & 0xFFFF_FFFF)) & ((1 << room) - 1)
+        salt_bits = min(32, max(0, room - 32))
+        salt &= (1 << salt_bits) - 1
+        return (self.BURST_ECHO & ((1 << room) - 1)) ^ salt
 
     def _fresh_burst_echo(self, burst_bits: int | None = None) -> int:
         """A marker for the next data-chain burst, with a new random low word.
@@ -2916,10 +2921,11 @@ class TapBridgeTransport(Transport):
         if self.num_chains is None or self.num_chains < self.burst_data_chain:
             return False
         if self.burst_data_chain == self._active_chain:
-            # A pipe takes a scan of 49 bits up to BURST_W as a command, and a
-            # wider one pads its scans: the host bursts the control chain at
-            # the pipe width only, as on the JTAG transports.
-            return self._burst_dr_bits == self.PIPE_BURST_BITS
+            # A pipe takes a scan of 49 bits up to BURST_W as a command, so a
+            # burst on the control chain needs a wider one.  The bridge's DR
+            # must equal the pipe's BURST_W, which the host cannot read: a
+            # pipe of another width is caught by the priming check.
+            return self._burst_dr_bits > 49
         return self._burst_dr_bits >= 32
 
     def _core_sample_width(self) -> int:
@@ -2979,11 +2985,12 @@ class TapBridgeTransport(Transport):
             self._runtest(self.BURST_PREFILL_IDLE_CYCLES)
 
         on_ctrl = self.burst_data_chain == self._active_chain
-        if on_ctrl and dr_bits != self.PIPE_BURST_BITS:
-            # See _burst_available.
+        if on_ctrl and dr_bits <= 49:
+            # See _burst_available: this narrow, it would return the register
+            # interface's replies, the first one the BURST_PTR write.
             raise BurstUnavailableError(
                 f"a {dr_bits}-bit burst cannot run on the control chain: the "
-                f"host bursts a pipe at {self.PIPE_BURST_BITS} bits only"
+                "pipe needs a BURST_W wider than 49 bits"
             )
         echo = self._fresh_burst_echo(dr_bits)
         write_ptr()

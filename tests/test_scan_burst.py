@@ -333,6 +333,18 @@ class ScanBurstMixinTests(unittest.TestCase):
             echo = t._burst_echo(width)
             self.assertNotEqual(echo, 0)
             self.assertEqual(echo >> (width - t.BURST_ECHO_GUARD), 0, width)
+        for width in range(73, 1025):
+            for salt in (0, 0xFFFF_FFFF, t.BURST_ECHO):
+                # Never zero, whatever the salt: zeros are what a chain with
+                # no reader returns.
+                self.assertNotEqual(t._burst_echo(width, salt), 0, width)
+        # Up to 104 bits the marker has no room for salt; above, the bits a
+        # salt can reach stay under 32 fixed ones.
+        self.assertEqual(t._burst_echo(104, 0xFFFF_FFFF), t._burst_echo(104))
+        self.assertEqual(t._burst_echo(105, 0xFFFF_FFFF) ^ t._burst_echo(105), 1)
+        self.assertEqual(
+            t._burst_echo(256, 0xFFFF_FFFF) ^ t._burst_echo(256), 0xFFFF_FFFF
+        )
         for width in (32, 64, 72):
             self.assertEqual(t._burst_echo(width), 0)
             # No room for a marker: not checked.

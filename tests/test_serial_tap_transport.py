@@ -450,18 +450,39 @@ def _connect_narrow(fake_serial, max_dr_bits=64):
     return _connect(fake_serial)
 
 
-@pytest.mark.parametrize("dr_bits", [49, 109, 192, 320])
-def test_a_control_chain_burst_of_another_width_is_not_used(fake_serial, dr_bits):
-    """A pipe takes a scan of 49 bits up to BURST_W as a command and a wider
-    one pads, while the priming scan can still hold the BURST_PTR write or a
-    whole 160-bit hub header.  The bridge reads the window instead."""
-    fake_serial["obj"] = FakeTapPort(max_dr_bits=dr_bits, burst_chain=1)
+def test_a_burst_too_narrow_for_the_control_chain_is_not_used(fake_serial):
+    """A pipe takes a scan of 49 bits up to BURST_W as a command: a 49-bit
+    burst there returns register replies, the first one the BURST_PTR write
+    that passes the priming check.  The bridge reads the window instead."""
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=49, burst_chain=1)
     t, port = _connect(fake_serial, burst_data_chain=1)
     port.mem[ADDR_SAMPLE_W] = 8
     assert not t._burst_available
     window = [port.mem.get(ADDR_DATA_BASE + 4 * i, 0) for i in range(4)]
     assert t.read_block(ADDR_DATA_BASE, 4) == window
-    with pytest.raises(BurstUnavailableError, match="at 256 bits only"):
+    with pytest.raises(BurstUnavailableError, match="wider than 49 bits"):
+        t._read_block_burst(4, element_width=8)
+
+
+@pytest.mark.parametrize("dr_bits", [128, 256])
+def test_a_control_chain_pipe_bursts_at_its_own_width(fake_serial, dr_bits):
+    """A standalone pipe whose BURST_W equals the bridge's DR bursts on the
+    control chain, as on main: its priming scan holds the pointer write."""
+    t, _port = _control_chain_burst(
+        fake_serial, ((1 << 48) | (0x2C << 32)) << (dr_bits - 49), dr_bits=dr_bits
+    )
+    assert t._burst_available
+    t._read_block_burst(4, element_width=8)
+
+
+@pytest.mark.parametrize("dr_bits", [192, 320])
+def test_a_hub_header_at_another_width_is_refused(fake_serial, dr_bits):
+    """The 160-bit header fits these scans whole, but a hub's pipe is 256
+    bits: it takes a narrower scan as a command and pads a wider one."""
+    t, _port = _control_chain_burst(
+        fake_serial, 0x4248 | (1 << 16) | (8 << 144), dr_bits=dr_bits
+    )
+    with pytest.raises(BurstIntegrityError, match="BURST_PTR"):
         t._read_block_burst(4, element_width=8)
 
 
@@ -477,9 +498,9 @@ def test_wide_timestamps_from_the_window_come_back_whole(fake_serial):
     assert t.read_timestamp_block(0x0500, 2, 48) == stamps
 
 
-def _control_chain_burst(fake_serial, prime, expect=None):
+def _control_chain_burst(fake_serial, prime, expect=None, dr_bits=256):
     """A burst on the control chain whose priming scan returns *prime*."""
-    fake_serial["obj"] = FakeTapPort(burst_chain=1)
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=dr_bits, burst_chain=1)
     t, port = _connect(fake_serial, burst_data_chain=1)
     port.mem[ADDR_SAMPLE_W] = 8
     port.samples = list(range(40))

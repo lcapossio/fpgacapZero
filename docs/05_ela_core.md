@@ -512,7 +512,8 @@ The analyzer picks the readout path per capture:
   from the window and come back as zeros; the host then raises or warns as
   [the transport guide](14_transports.md) describes.  On a session with
   two chains, a slot behind a core manager bursts on its control chain, and
-  bursts them there.
+  bursts them there; over a TAP bridge, which bursts only on its data
+  chain, the analyzer reads such a slot through the window.
 
 The host checks the priming scan of every burst, so a session whose chains
 do not match the build raises `BurstIntegrityError` instead of returning
@@ -525,26 +526,33 @@ something else as samples, within the limits listed below:
   that chain and returns a register reply; a `BURST_W` other than 256
   leaves the write elsewhere.  The error names `--two-chain-burst`, and
   `--no-burst` for a build that also has `BURST_EN=0`.  Over a TAP bridge,
-  whose DR width is set by the build, a burst on the control chain runs
-  only at 256 bits, as on the JTAG transports; at any other width the
-  bridge reads the window instead.
+  a burst on the control chain needs a DR wider than 49 bits, which the
+  pipe would otherwise take as commands, and equal to the pipe's
+  `BURST_W`; with a narrower one the bridge reads the window instead.
 - On a data chain of its own the host shifts a marker into the scan before
   the priming scan, and the burst reader returns it there.  A core built
   with `SINGLE_CHAIN_BURST=1` (the default), or with `SINGLE_CHAIN_BURST=0`
   and `BURST_EN=0`, has no reader on that chain.  The error says not to
-  pass `--two-chain-burst`, or to pass `--no-burst`.  The low 32 bits of
-  the marker are new for each burst, so a marker left in the reader by an
-  attempt cut short does not pass for the next one.  The last 72 bits of
-  the marker scan are zeros, as before, so a shorter register on that chain
-  (a register interface, an EJTAG-AXI or EJTAG-UART bridge) decodes a read
-  of address 0 or a NOP.
+  pass `--two-chain-burst`, or to pass `--no-burst`.  Up to 32 of the
+  marker's low bits are new for each burst, so a marker left in the reader
+  by an attempt cut short does not pass for the next one; 32 bits above
+  them are fixed, so the marker is never zero.  The last 72 bits of the
+  marker scan are zeros, as before, so a shorter register on that chain (a
+  register interface, an EJTAG-AXI or EJTAG-UART bridge) decodes a read of
+  address 0 or a NOP.  An EJTAG-AXI bridge in the middle of a stream ends
+  it on any 1 shifted in, so a session pointed at such a chain by mistake
+  stops the stream before the error.
 
 The check has limits.  A data-chain burst of 72 bits or fewer has no room
-for the marker and is not checked.  Another core's single-chain pipe on
-the data chain returns the marker with its last register read in the low
-32 bits, so it passes only if that read equals the marker's low word.  The
-analyzer bursts a slot behind a core manager on its control chain whatever
-the session's chains.
+for the marker and is not checked, and one of 104 bits or fewer has no
+room for the per-burst bits, so a marker left by an attempt cut short can
+pass there.  Another core's single-chain pipe on the data chain returns
+the marker with its last register read in the low 32 bits, so it passes
+only if that read equals the marker's low word.  A pipe whose `BURST_W` is
+not the scan width can still return a `BURST_PTR` write left by an attempt
+cut short, or register writes that happen to look like a header, where
+the check expects them.  The analyzer bursts a slot behind a core manager
+on its control chain whatever the session's chains.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)
