@@ -1817,6 +1817,8 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
         self.dut = dut
         self.prim = getattr(dut, "u_hub", dut).u_tap_ctrl.u_jtagg
         self.er_chain = er_chain
+        # An ECP5 has one JTAGG site, so the elaborated design has one JTAGG.
+        assert _jtagg_count(dut) == 1, "more than one JTAGG"
         self.pin = {}
         self.chain_param = None
         self.intel = False
@@ -2479,15 +2481,16 @@ _JTAGG_MODEL_PINS = {"tck_pin", "tms_pin", "tdi_pin", "tdo_pin", "JCE1", "JCE2"}
 def _jtagg_count(handle) -> int:
     """Elaborated JTAGG models below *handle*.
 
-    Icarus names an instance's module; GHDL does not, so an instance is also
-    recognized by the model's own pins.
+    Icarus names an instance's module; GHDL does not (and logs each query),
+    so there an instance is recognized by the model's own pins.
     """
+    named = "ghdl" not in (cocotb.SIM_NAME or "").lower()
     count = 0
     for child in handle:
         if isinstance(child, cocotb.handle.HierarchyArrayObject):
             count += _jtagg_count(child)
         elif isinstance(child, cocotb.handle.HierarchyObject):
-            def_name = child._def_name or ""
+            def_name = (child._def_name or "") if named else ""
             if def_name:
                 is_jtagg = def_name.upper() == "JTAGG"
             else:
@@ -2506,8 +2509,6 @@ async def fcapz_ela_ecp5_wrapper(dut):
     target = os.environ.get("FCAPZ_COCOTB_TARGET", "")
     # The wrapper's CTRL_CHAIN as the target builds it (its default is ER1).
     chain = int(os.environ.get("FCAPZ_COCOTB_CTRL_CHAIN", "1"))
-    # An ECP5 has one JTAGG site, so the elaborated wrapper has one JTAGG.
-    assert _jtagg_count(dut) == 1
     tb = _Ecp5DebugMultiBench(dut, er_chain=chain)
     tb._tap_init()
     has_eio = target.endswith("_eio")
