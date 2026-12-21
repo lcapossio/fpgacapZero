@@ -336,8 +336,12 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
 - **Paging (`DATA_OFFSET`, `COMPARE_CAPS` bit 20).** Window address `A` reads
   word `(A - 0x0100) / 4 + DATA_OFFSET` of those DATA and auxiliary words, or
   0 past them.  A host that needs words the 16-bit address cannot reach (past
-  `0xFFFF`, or past `0xF000` behind a core manager) sets `DATA_OFFSET` to the
+  `0xFFFF`, past `0xF000` behind a core manager, or past `0x7FFF` when the
+  wrapper's `EIO_EN=1` puts an EIO at `0x8000`) sets `DATA_OFFSET` to the
   first word of a page, reads the page from `0x0100`, and sets it back to 0.
+  No ELA register tells whether an EIO is there.  When the windows reach
+  `0x8000` the host reads `0x8000` and `0x8001`: an ELA window returns the
+  same word at both, an EIO its ID and then 0.
   Reads have no side effects, so a transport may repeat a read scan.
 
 [↑ Top](#regmap-top)
@@ -482,9 +486,14 @@ Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
   whole samples packed LSB-first at a stride of `SAMPLE_W` bits. The first scan after the
   `BURST_PTR` write is a priming scan that carries no samples, on the separate
   burst chain and on the single-chain pipe alike: read `1 + N` scans and
-  discard the first to get `N × floor(BURST_W / SAMPLE_W)` samples. The priming scan
-  holds the stale staging word, or the burst header on a manager with
-  `MGR_CAPS[4]` (below), which the host checks before discarding it.  Sample
+  discard the first to get `N × floor(BURST_W / SAMPLE_W)` samples. On the
+  separate burst chain, first do a `BURST_PTR` write and one discarded scan,
+  then write `BURST_PTR` again: the engine sees the start as a toggle, only
+  during a burst-chain scan, so a write left without a scan would cancel the
+  next one. The priming scan's
+  Capture-DR starts the first staging fill, which ends during that scan. What
+  the scan shifts out is unspecified, except on a manager with `MGR_CAPS[4]`
+  (below): there it is the burst header, which the host checks.  Sample
   payloads carry no CRC. Reads through the DATA window use the control
   interface's register-read pipeline.
 - **Timestamp mode** (`bit[31]=1`): each scan returns `floor(BURST_W / TIMESTAMP_W)` timestamps
@@ -499,7 +508,7 @@ Build those capture slots with `USER1_DATA_EN=1` (exposed as the slot's
 
 <a id="regmap-burst-header"></a>
 - **Burst header** (`MGR_CAPS[4]=1`): a core manager that sets this bit loads a
-  160-bit header into the priming scan instead of the stale staging word, so
+  160-bit header into the priming scan, so
   the host can check which burst it is about to read.  Bits `[255:160]` are 0.
 
   | Bits | Field |

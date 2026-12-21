@@ -353,6 +353,9 @@ REG_ADDR_SPACE_END = 0x10000
 # First DATA window address; see check_data_window.
 _DATA_WINDOW_BASE = 0x0100
 
+# One OpenOCD ``drscan`` value.  int(x, 16) alone would also take "_" and signs.
+_HEX_VALUE = re.compile(r"(?:0x)?([0-9A-Fa-f]+)")
+
 
 class DataWindowError(RuntimeError):
     """A DATA / timestamp window read would leave the addressable window."""
@@ -807,7 +810,11 @@ class Transport(ABC):
         if chain not in managers:
             if (int(self.read_reg(0x0000)) & 0xFFFF) not in REGISTER_PIPE_CORE_IDS:
                 return
-            if (int(self.read_reg(base)) & 0xFFFF) != _CORE_MANAGER_ID:
+            # A deep standalone ELA can hold a sample that reads as the ID.  It
+            # ignores the low two address bits, and a manager returns 0 there.
+            if (
+                int(self.read_reg(base)) & 0xFFFF
+            ) != _CORE_MANAGER_ID or int(self.read_reg(base + 1)):
                 standalone.add(chain)
                 return
             managers.add(chain)
@@ -1153,7 +1160,9 @@ class Transport(ABC):
 
     #: One past the last address a DATA / timestamp window read may touch.
     #: :class:`~fcapz.analyzer.Analyzer` lowers it to the manager block
-    #: (``0xF000``) for a core behind a core manager.
+    #: (``0xF000``) for a core behind a core manager and, for the length of a
+    #: readout, to ``0x8000`` for a standalone one that shares its bus with an
+    #: EIO (``EIO_EN=1``), which answers from there on.
     data_window_end: int = REG_ADDR_SPACE_END
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
@@ -1165,6 +1174,12 @@ class Transport(ABC):
     #: writes ``BURST_PTR``, runs one burst scan (its capture makes the
     #: engine's copy match the new owner's toggle), and writes ``BURST_PTR``
     #: again: that second toggle the engine cannot miss.
+    #:
+    #: A burst on a separate data chain syncs whatever this says.  There the
+    #: engine sees the toggle only in a data-chain capture, so a ``BURST_PTR``
+    #: write that no burst followed (a session that died in between, a manual
+    #: write) hides the next start the same way, and nothing the host can read
+    #: shows it.
     burst_start_sync: bool = False
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst through a core
@@ -1177,7 +1192,134 @@ class Transport(ABC):
     #: The header of the last checked burst, for the epoch check after it.
     last_burst_header: BurstHeader | None = None
 
-    def _check_burst_header(self, prime_scan: int, *, timestamp: bool) -> None:
+    #: The last bits of the marker scan (:meth:`_burst_echo`) stay zero, as
+    #: they were before the marker:
+    #: a core with a shorter DR on the chain (a register interface, an
+    #: EJTAG-AXI or EJTAG-UART bridge, 72 bits at most) keeps the last bits
+    #: shifted in, and zeros decode there as a read of address 0 or a NOP.
+    BURST_ECHO_GUARD = 72
+
+    def _burst_bits(self, burst_bits: int | None) -> int:
+        if burst_bits is None:
+            burst_bits = getattr(self, "BURST_DR_BITS", 256)
+        if not isinstance(burst_bits, int) or isinstance(burst_bits, bool):
+            burst_bits = 256
+        return burst_bits
+
+    #: The width of a core manager's pipe: ``fcapz_debug_multi`` refuses any
+    #: other ``BURST_W``, so a header from a scan of another width is not one.
+    PIPE_BURST_BITS = 256
+
+    #: The marker of the last data-chain burst (:meth:`_fresh_burst_echo`),
+    #: for diagnostics and test models.
+    last_burst_echo: int | None = None
+
+    @staticmethod
+    def _nonzero_bits(bits: int) -> int:
+        """A random value of *bits* bits, never zero."""
+        return 1 + secrets.randbelow((1 << bits) - 1)
+
+    def _burst_echo(self, burst_bits: int | None = None) -> int:
+        """A new marker for a data-chain burst of *burst_bits* bits.
+
+        The room below the :attr:`BURST_ECHO_GUARD` zero bits holds two
+        random fields, each never zero: the low 32 bits (fewer if the room is
+        smaller), and whatever room is above them.  A chain with no reader
+        returns zeros, which never match.  The low word has a field of its
+        own because another core's single-chain pipe there keeps the upper
+        bits and loads its register reply into the low 32, so it passes only
+        when that reply equals the low word.  A marker left by an attempt cut
+        short, or a reply that does not depend on the marker, matches a scan
+        of 104 bits or more with a chance of at most 1 in 2**32 - 1 per burst;
+        at 73 bits the only marker is 1.  Zero, and not checked, for a scan of
+        :attr:`BURST_ECHO_GUARD` bits or fewer."""
+        room = self._burst_bits(burst_bits) - self.BURST_ECHO_GUARD
+        if room <= 0:
+            return 0
+        low = self._nonzero_bits(min(room, 32))
+        if room <= 32:
+            return low
+        return low | (self._nonzero_bits(room - 32) << 32)
+
+    def _fresh_burst_echo(self, burst_bits: int | None = None) -> int:
+        """Draw the marker for the next data-chain burst (:meth:`_burst_echo`)
+        and keep it in :attr:`last_burst_echo`."""
+        echo = self._burst_echo(burst_bits)
+        self.last_burst_echo = echo
+        return echo
+
+    def _check_standalone_prime(
+        self, prime_scan: int, *, timestamp: bool, burst_bits: int | None = None,
+    ) -> None:
+        """Check the priming scan of a burst on the control chain with no
+        header expected.
+
+        The pipe leaves the BURST_PTR write it decoded in the top 49 bits of
+        that scan, or loads a hub's header there.  A core built with
+        ``SINGLE_CHAIN_BURST=0`` has only the 49-bit register interface on
+        that chain: the scan returns a register reply in its low bits, and
+        every later scan another reply, which would be read as samples.  A
+        pipe with a ``BURST_W`` other than the host's leaves the write
+        elsewhere, and packs other widths."""
+        burst_bits = self._burst_bits(burst_bits)
+        dr_bits = getattr(self, "DR_BITS", 49)
+        if not isinstance(dr_bits, int) or isinstance(dr_bits, bool):
+            dr_bits = 49
+        addr = getattr(self, "ADDR_BURST_PTR", 0x002C)
+        expected = (1 << 48) | (addr << 32) | (0x80000000 if timestamp else 0)
+        top = prime_scan >> (burst_bits - dr_bits)
+        if top & ~0x40000000 == expected:  # bit 30: run counts
+            return
+        header = BurstHeader.parse(prime_scan)
+        # A hub's header the analyzer did not ask to check.  Every hub fills
+        # in its SAMPLE_W; a register reply ending in the magic does not.  The
+        # header fills 160 bits, so a scan of another width than the hub's
+        # pipe can return it whole, while the pipe takes the scan as a command.
+        if (
+            header is not None and header.sample_w
+            and burst_bits == self.PIPE_BURST_BITS
+        ):
+            return
+        raise BurstIntegrityError(
+            f"burst priming scan ({prime_scan:#x}) does not hold the BURST_PTR "
+            f"write in its top {dr_bits} bits: no {burst_bits}-bit burst path "
+            "answers on the control chain. If this bitstream was built with "
+            "SINGLE_CHAIN_BURST=0, pass --two-chain-burst (single_chain_burst="
+            "False), or --no-burst (burst=False) if it was also built with "
+            f"BURST_EN=0; a BURST_W other than {burst_bits} is not supported"
+        )
+
+    def _check_burst_echo(
+        self, prime_scan: int, *, chain: int, burst_bits: int | None = None,
+        expected: int | None = None,
+    ) -> None:
+        """Check the priming scan of a burst on a data chain of its own.
+
+        The scan before it shifted *expected*, the marker from
+        :meth:`_fresh_burst_echo`, into the burst reader,
+        and the priming capture leaves its register as it is, so the reader
+        returns the marker.  A chain with no burst reader (a core built with
+        ``SINGLE_CHAIN_BURST=1``, the default, or with ``SINGLE_CHAIN_BURST=0``
+        and ``BURST_EN=0``) returns something else, mostly zeros, which would
+        be read as samples.  Checked with a header expected too: only the
+        control-chain pipe loads one, so a hub's burst never answers here."""
+        if self._burst_bits(burst_bits) <= self.BURST_ECHO_GUARD:
+            return  # no room for a marker: not checked
+        if expected is None:
+            expected = self.last_burst_echo
+        if prime_scan == expected:
+            return
+        raise BurstIntegrityError(
+            f"burst priming scan on chain {chain} ({prime_scan:#x}) did not return "
+            "what the scan before it shifted in: no burst reader answers there. "
+            "If this bitstream was built with SINGLE_CHAIN_BURST=1 (the default), "
+            "do not pass --two-chain-burst; if it was built with "
+            "SINGLE_CHAIN_BURST=0 and BURST_EN=0, pass --no-burst (burst=False)"
+        )
+
+    def _check_burst_header(
+        self, prime_scan: int, *, timestamp: bool, burst_bits: int | None = None,
+    ) -> None:
         """Check a burst's priming scan against :attr:`burst_expect`.
 
         Raises :class:`BurstIntegrityError` when the scan is not the header of
@@ -1187,7 +1329,16 @@ class Transport(ABC):
         """
         expect = self.burst_expect
         if expect is None:
+            self._check_standalone_prime(
+                prime_scan, timestamp=timestamp, burst_bits=burst_bits
+            )
             return
+        bits = self._burst_bits(burst_bits)
+        if bits != self.PIPE_BURST_BITS:
+            raise BurstIntegrityError(
+                f"a {bits}-bit burst cannot read a core manager: its pipe is "
+                f"{self.PIPE_BURST_BITS} bits wide"
+            )
         header = BurstHeader.parse(prime_scan)
         if header is None:
             raise BurstIntegrityError(
@@ -1229,7 +1380,8 @@ class Transport(ABC):
     #: True when :meth:`read_block` and ``read_timestamp_block`` burst on a
     #: separate data chain (the unmanaged two-chain ELA's DATA_CHAIN).  A core
     #: manager answers bursts only on its own chain, so
-    #: :class:`~fcapz.analyzer.Analyzer` then reads a managed slot through the
+    #: :class:`~fcapz.analyzer.Analyzer` then reads a managed slot, or a
+    #: standalone AXI monitor (single-chain too), through the
     #: single-chain ``read_sample_block`` / ``read_timestamp_block_single_chain``,
     #: passing ``on_control_chain=True`` so they burst on the active chain.
     burst_on_data_chain: bool = False
@@ -1482,13 +1634,17 @@ class _ScanBurstMixin:
 
     def _burst_ops(
         self, n_scans: int, *, timestamp: bool, run_lengths: bool = False,
-        on_control_chain: bool = False,
+        on_control_chain: bool = False, echo: int | None = None,
     ) -> tuple[list[ScanOp], int, bool]:
         """Return the op batch for a burst of *n_scans* data scans, the
         number of leading captures (priming scans) to discard, and whether
-        the burst runs on the control chain."""
+        the burst runs on the control chain.  *echo* is the marker a burst on
+        a data chain of its own shifts in (a fresh one when ``None``)."""
         ctrl = self._active_chain
-        on_ctrl = self.single_chain_burst or on_control_chain
+        on_ctrl = (
+            self.single_chain_burst or on_control_chain
+            or self.burst_data_chain == ctrl
+        )
         burst_chain = ctrl if on_ctrl else self.burst_data_chain
         frame = (
             (1 << 48)
@@ -1504,11 +1660,16 @@ class _ScanBurstMixin:
         # Select the slot before BURST_PTR, which makes it the burst owner;
         # never between burst scans, where any command scan ends burst mode.
         ops = [*self._slot_select_ops(self.ADDR_BURST_PTR), *write_ptr]
-        if self.burst_start_sync:
+        if self.burst_start_sync or burst_chain != ctrl:
             # See Transport.burst_start_sync: one burst scan whose capture
             # matches the engine's copy to the new owner's start toggle, then
             # a second BURST_PTR write the engine cannot miss.
-            ops += [("ir", burst_chain), ("dr", 0, self.BURST_DR_BITS, False)]
+            # On a data chain of its own it shifts in the marker that the
+            # priming scan must return (_check_burst_echo).
+            if echo is None:
+                echo = self._fresh_burst_echo()
+            sync = 0 if on_ctrl else echo
+            ops += [("ir", burst_chain), ("dr", sync, self.BURST_DR_BITS, False)]
             ops += write_ptr
         ops.append(("ir", burst_chain))
         prime = 1
@@ -1534,9 +1695,10 @@ class _ScanBurstMixin:
         """Read *count* elements of *element_width* bits via the burst DR."""
         per_scan = max(1, self.BURST_DR_BITS // element_width)
         n_scans = (count + per_scan - 1) // per_scan
+        echo = self._fresh_burst_echo()
         ops, prime, on_ctrl = self._burst_ops(
             n_scans, timestamp=timestamp, run_lengths=run_lengths,
-            on_control_chain=on_control_chain,
+            on_control_chain=on_control_chain, echo=echo,
         )
         scans = self._run_scans(ops)
         if len(scans) != n_scans + prime:
@@ -1546,6 +1708,10 @@ class _ScanBurstMixin:
         if on_ctrl:
             # A core manager loads the burst header into the priming scan.
             self._check_burst_header(scans[0], timestamp=timestamp)
+        else:
+            self._check_burst_echo(
+                scans[0], chain=self.burst_data_chain, expected=echo
+            )
         mask = (1 << element_width) - 1
         values: List[int] = []
         for scan in scans[prime:]:
@@ -1891,14 +2057,29 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         pass
 
     def _parse_drscan_result(self, result: str, *, command: str, width: int) -> int:
-        token = result.split()[0] if result.split() else ""
-        try:
-            return int(token, 16)
-        except ValueError as exc:
+        tokens = result.split()
+        if not tokens or not all(_HEX_VALUE.fullmatch(t) for t in tokens):
             raise RuntimeError(
                 f"OpenOCD {command} failed or returned non-hex data "
                 f"for tap {self.tap!r}, width {width}: {result!r}"
-            ) from exc
+            )
+        if len(tokens) != 1:
+            raise BurstIntegrityError(
+                f"OpenOCD {command} returned {len(tokens)} values, expected 1"
+            )
+        return self._scan_value(tokens[0], width)
+
+    @staticmethod
+    def _scan_value(token: str, width: int) -> int:
+        """The value of one ``drscan`` reply.  OpenOCD formats a scan in whole
+        bytes (checked from 0.10 on), so any other length means the reply was
+        cut or run together."""
+        token = token.removeprefix("0x")
+        if len(token) != (width + 7) // 8 * 2:
+            raise BurstIntegrityError(
+                f"OpenOCD returned {len(token)} hex digits for a {width}-bit scan"
+            )
+        return int(token, 16)
 
     # Each access is one Tcl command line, the slot selection at its head:
     # OpenOCD's Tcl server runs a whole line before it serves another client.
@@ -2034,6 +2215,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         """
         cmds = ["set __fcapz_r {}"]
         expected = 0
+        widths: list[int] = []
         i = 0
         while i < len(ops):
             op = ops[i]
@@ -2067,6 +2249,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                             f"{{$__fcapz_i < {repeats}}} {{incr __fcapz_i}} {{{body}}}"
                         )
                     expected += repeats
+                    widths += [width] * repeats
                     i += repeats * len(unit)
                     continue
             else:
@@ -2077,17 +2260,16 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
             self._BATCH_TIMEOUT_SEC + self._BATCH_TIMEOUT_PER_SCAN_SEC * expected
         ):
             result = self._run_line(cmds)
-        try:
-            values = [int(t, 16) for t in result.split()]
-        except ValueError as exc:
+        tokens = result.split()
+        if not all(_HEX_VALUE.fullmatch(t) for t in tokens):
             raise RuntimeError(
                 f"OpenOCD scan batch failed for tap {self.tap!r}: {result!r}"
-            ) from exc
-        if len(values) != expected:
-            raise BurstIntegrityError(
-                f"OpenOCD scan batch returned {len(values)} values, expected {expected}"
             )
-        return values
+        if len(tokens) != expected:
+            raise BurstIntegrityError(
+                f"OpenOCD scan batch returned {len(tokens)} values, expected {expected}"
+            )
+        return [self._scan_value(t, w) for t, w in zip(tokens, widths)]
 
 def openocd_burst_default(ir_table: dict[int, int] | None) -> bool:
     """Whether an OpenOCD session with *ir_table* reads captures by burst
@@ -2166,9 +2348,9 @@ class TapBridgeTransport(Transport):
     ADDR_DATA_BASE = 0x0100
 
     # Enough tck for the BURST_PTR update to cross into the burst reader and
-    # for the first wide staging word to fill before the next CAPTURE samples
-    # it.  The raw memory-fill latency is ~33 tck; the rest is margin, and on
-    # this link it costs one four-byte command either way.
+    # before the priming scan, whose CAPTURE starts the first staging fill.
+    # Far more than that needs, but on this link it costs one four-byte
+    # command either way.
     BURST_PREFILL_IDLE_CYCLES = 160
 
     # After a transaction goes wrong -- no reply, a short one, bad framing --
@@ -2607,9 +2789,11 @@ class TapBridgeTransport(Transport):
         return [self.read_reg(addr + i * 4) for i in range(words)]
 
     def bursts_data_window(self, *, timestamp: bool = False) -> bool:
-        """``read_block`` bursts the DATA window at any sample width, and
-        ``read_timestamp_block`` the timestamps at any width up to the DR."""
-        return self._burst_available
+        """``read_block`` bursts the DATA window, and ``read_timestamp_block``
+        the timestamps, at any width up to the DR."""
+        if timestamp or not self._burst_available:
+            return self._burst_available
+        return 1 <= int(self.read_reg(self.ADDR_SAMPLE_W)) <= self._burst_dr_bits
 
     #: Every burst runs on the bridge's data chain, which a core manager never
     #: answers: :class:`~fcapz.analyzer.Analyzer` reads a managed slot through
@@ -2651,9 +2835,11 @@ class TapBridgeTransport(Transport):
         """Widest timestamp :meth:`read_timestamp_block` can return whole.
 
         The burst engine packs whole timestamps into one DR, so anything up to
-        the burst width works; the JTAG transports stop at one 32-bit word.
-        ``Analyzer`` checks this before reading wide timestamps through the
-        window instead.
+        the burst width works.  ``Analyzer`` checks this before reading wide
+        timestamps through the window instead.  The JTAG transports declare no
+        such limit: there ``Analyzer`` reads timestamps wider than 32 bits
+        through the window, or by burst up to the DR when the core reports
+        no window.
         """
         return self._burst_dr_bits if self._burst_available else 0
 
@@ -2675,7 +2861,16 @@ class TapBridgeTransport(Transport):
                 )
             except BurstUnavailableError:
                 pass
-        return self.read_window_block(addr, words)
+        # One value per timestamp: a wide one fills several window words.
+        per = max(1, (timestamp_width + 31) // 32)
+        raw = self.read_window_block(addr, words * per)
+        if per == 1:
+            return raw
+        mask = (1 << timestamp_width) - 1
+        return [
+            sum((raw[i + j] & 0xFFFF_FFFF) << (32 * j) for j in range(per)) & mask
+            for i in range(0, len(raw), per)
+        ]
 
     def read_timestamp_block_single_chain(
         self, base_addr: int, n_timestamps: int, timestamp_width: int,
@@ -2731,6 +2926,14 @@ class TapBridgeTransport(Transport):
             return False
         if self.num_chains is None or self.num_chains < self.burst_data_chain:
             return False
+        if self.burst_data_chain == self._active_chain:
+            # A pipe takes a scan of 49 bits up to BURST_W as a command, so a
+            # burst on the control chain needs a wider one.  The bridge's DR
+            # must also equal the pipe's BURST_W, which the host cannot read
+            # and the priming check does not establish: a pipe of another
+            # width can keep earlier register writes, or a hub header, where
+            # the check looks for the BURST_PTR write.
+            return self._burst_dr_bits > 49
         return self._burst_dr_bits >= 32
 
     def _core_sample_width(self) -> int:
@@ -2785,20 +2988,32 @@ class TapBridgeTransport(Transport):
 
         def write_ptr() -> None:
             self.raw_dr_scan(burst_frame, 49, chain=self._active_chain)
-            # 2. Let the update cross into the reader and the first staging
-            #    word fill before the next CAPTURE samples it.
+            # 2. Let the update cross into the reader before the next CAPTURE,
+            #    which starts the staging fill.
             self._runtest(self.BURST_PREFILL_IDLE_CYCLES)
 
+        on_ctrl = self.burst_data_chain == self._active_chain
+        if on_ctrl and dr_bits <= 49:
+            # See _burst_available: this narrow, it would return the register
+            # interface's replies, the first one the BURST_PTR write.
+            raise BurstUnavailableError(
+                f"a {dr_bits}-bit burst cannot run on the control chain: the "
+                "pipe needs a BURST_W wider than 49 bits"
+            )
+        echo = self._fresh_burst_echo(dr_bits)
         write_ptr()
-        if self.burst_start_sync:
+        if self.burst_start_sync or not on_ctrl:
             # See Transport.burst_start_sync: one burst scan, whose capture
             # brings the engine's copy of the start toggle level with the new
             # owner's, then a second BURST_PTR write the engine cannot miss.
-            self.raw_dr_scan(0, dr_bits, chain=self.burst_data_chain)
+            # On a data chain of its own it shifts in the marker that the
+            # priming scan must return (_check_burst_echo).
+            sync = 0 if on_ctrl else echo
+            self.raw_dr_scan(sync, dr_bits, chain=self.burst_data_chain)
             write_ptr()
 
-        # 3. One priming scan (staging is not loaded yet, so its CAPTURE is
-        #    meaningless), then the real ones.  A version-2 bridge takes all of
+        # 3. One priming scan (its CAPTURE starts the first staging fill, so it
+        #    carries no samples), then the real ones.  A version-2 bridge takes all of
         #    them as a single command, which is what removes the per-scan round
         #    trip; older ones are driven one scan at a time.
         if self._supports_batched_scans:
@@ -2811,6 +3026,19 @@ class TapBridgeTransport(Transport):
                 for _ in range(n_scans + 1)
             ]
 
+        if not scans:
+            raise BurstIntegrityError("TAP bridge burst returned no scans")
+        if on_ctrl:
+            # A core manager loads the burst header into the priming scan; a
+            # scan narrower than its pipe returns register replies instead.
+            self._check_burst_header(
+                scans[0], timestamp=timestamp, burst_bits=dr_bits
+            )
+        else:
+            self._check_burst_echo(
+                scans[0], chain=self.burst_data_chain, burst_bits=dr_bits,
+                expected=echo,
+            )
         values: list[int] = []
         for scan_value in scans[1:]:
             for idx in range(per_scan):
@@ -3678,7 +3906,8 @@ class QuartusStpTransport(Transport):
                 element_width = 32
             per_scan = max(1, self.BURST_DR_BITS // element_width)
         else:
-            element_width = self._burst_sample_width()
+            if element_width is None:
+                element_width = self._burst_sample_width()
             per_scan = max(1, self.BURST_DR_BITS // element_width)
         n_scans = (words + per_scan - 1) // per_scan
         prime_scans = 1
@@ -3706,12 +3935,16 @@ class QuartusStpTransport(Transport):
             *self._slot_select_body(ctrl_chain, [self.ADDR_BURST_PTR]),
             *write_ptr(),
         ]
-        if self.burst_start_sync:
+        echo = self._fresh_burst_echo()
+        if self.burst_start_sync or self.burst_data_chain != ctrl_chain:
             # See Transport.burst_start_sync.
             body += [
                 self._virtual_ir_tcl(self.burst_data_chain),
                 self._dr_shift_tcl(
-                    self.burst_data_chain, 0, self.BURST_DR_BITS, "__fcapz_burst_sync"
+                    self.burst_data_chain,
+                    0 if self.burst_data_chain == ctrl_chain else echo,
+                    self.BURST_DR_BITS,
+                    "__fcapz_burst_sync",
                 ),
                 *write_ptr(),
             ]
@@ -3735,17 +3968,33 @@ class QuartusStpTransport(Transport):
             )
         )
         tokens = captured.split()
-        if tokens and self.burst_data_chain == ctrl_chain:
-            self._check_burst_header(
-                self._shift_string_to_int(tokens[0], self.BURST_DR_BITS),
-                timestamp=timestamp,
-            )
+        if tokens:
+            prime = self._shift_string_to_int(tokens[0], self.BURST_DR_BITS)
+            if self.burst_data_chain == ctrl_chain:
+                self._check_burst_header(prime, timestamp=timestamp)
+            else:
+                self._check_burst_echo(
+                    prime, chain=self.burst_data_chain, expected=echo
+                )
         return self._parse_burst_tokens(
             tokens,
             words,
             skip_scans=prime_scans,
             element_width=element_width,
         )
+
+    @staticmethod
+    def _check_burst_scans(
+        tokens: list[str], skip_scans: int, n_elements: int, per_scan: int
+    ) -> None:
+        """Refuse a reply with a missing or an extra scan: either shifts the
+        samples."""
+        expected = skip_scans + (n_elements + per_scan - 1) // per_scan
+        if len(tokens) != expected:
+            raise BurstIntegrityError(
+                f"Quartus burst returned {len(tokens)} scans, expected {expected}: "
+                f"{tokens!r}"
+            )
 
     def _parse_burst_tokens(
         self,
@@ -3758,6 +4007,7 @@ class QuartusStpTransport(Transport):
         values: list[int] = []
         mask = (1 << element_width) - 1
         per_scan = max(1, self.BURST_DR_BITS // element_width)
+        self._check_burst_scans(tokens, skip_scans, total_words, per_scan)
         for scan_idx, token in enumerate(tokens):
             if scan_idx < skip_scans:
                 continue
@@ -3767,7 +4017,7 @@ class QuartusStpTransport(Transport):
                     break
                 values.append((scan_value >> (sample_idx * element_width)) & mask)
         if len(values) != total_words:
-            raise RuntimeError(
+            raise BurstIntegrityError(
                 f"Quartus DATA_CHAIN burst returned {len(values)} values, "
                 f"expected {total_words}: {tokens!r}"
             )
@@ -3777,34 +4027,47 @@ class QuartusStpTransport(Transport):
         self, base_addr: int, n_samples: int, sample_width: int,
         *, on_control_chain: bool = True,
     ) -> List[int]:
-        """Read *n_samples* whole samples via single-chain burst on the active chain.
-
-        *on_control_chain* is accepted for the shared signature; this reader
-        always bursts on the active chain.
+        """Read *n_samples* whole samples through the single-chain burst on the
+        active instance (a core manager's slot, a standalone AXI monitor), or
+        with ``on_control_chain=False`` through the DATA_CHAIN burst (any other
+        standalone ELA).
 
         Returns ``ceil(sample_width / 32)`` little-endian 32-bit words per
         sample — the exact flat layout ``Analyzer.capture()`` reassembles.
 
-        This is the fast path for a wide, single-chain core such as the 160-bit
-        AXI monitor, whose burst DR shares one BSCAN instance with its control
-        frames (``jtag_pipe_iface``).  One 256-bit scan carries
-        ``256 // sample_width`` samples (one, for the 160-bit monitor), so the
+        This is the fast path for samples wider than 32 bits.  One 256-bit scan
+        carries ``256 // sample_width`` samples (one, for an AXI monitor), so the
         whole buffer streams in ~``n_samples`` DR scans instead of
         ``n_samples * ceil(width/32)`` per-word register reads — ~15x fewer
         quartus_stp commands, which is where the readback time actually goes.
 
-        The two-chain :meth:`_read_block_burst` shifts on ``burst_data_chain``
-        (the ELA's legacy DATA_CHAIN); a single-chain core has no such chain, so
-        the burst scans go on the control chain itself.  Raises
-        :class:`BurstUnavailableError`, before any scan, when burst readout is
-        off, and :class:`BurstIntegrityError` when a burst ran but returned the
-        wrong number of samples; that is never read around.
+        The standalone ELA wrappers have their burst engine on
+        ``burst_data_chain`` at every sample width, with only the 49-bit
+        register interface on the control instance.  A single-chain core
+        (``jtag_pipe_iface``) bursts on its control instance.  Raises
+        :class:`BurstUnavailableError`, before any scan, when this transport
+        cannot burst the request, and :class:`BurstIntegrityError` when a burst
+        ran but returned the wrong number of samples; that is never read around.
         """
+        if n_samples <= 0:
+            return []
         if not self._burst_available:
             raise BurstUnavailableError("burst readout is off for this transport")
-        elements = self._single_chain_burst(
-            n_samples, sample_width, timestamp=False
-        )
+        if base_addr != _DATA_WINDOW_BASE:
+            raise BurstUnavailableError(
+                f"sample burst needs the DATA base, got 0x{base_addr:04X}"
+            )
+        if not 1 <= sample_width <= self.BURST_DR_BITS:
+            raise BurstUnavailableError(
+                f"sample width {sample_width} does not fit the "
+                f"{self.BURST_DR_BITS}-bit burst DR"
+            )
+        if on_control_chain:
+            elements = self._single_chain_burst(
+                n_samples, sample_width, timestamp=False
+            )
+        else:
+            elements = self._read_block_burst(n_samples, element_width=sample_width)
         # Split each whole sample into little-endian 32-bit words -- the flat
         # layout Analyzer.capture() reassembles.
         words_per_sample = (sample_width + 31) // 32
@@ -3818,22 +4081,25 @@ class QuartusStpTransport(Transport):
         self, base_addr: int, n_timestamps: int, timestamp_width: int,
         *, on_control_chain: bool = True,
     ) -> List[int]:
-        """Read per-sample timestamps via single-chain burst on the active chain.
+        """Read per-sample timestamps for a core read by :meth:`read_sample_block`,
+        on the same chain as its samples (see there for *on_control_chain*).
 
-        The wide, single-chain cores handled by :meth:`read_sample_block` keep
-        their timestamp window behind the *same* BSCAN instance, so the
-        two-chain :meth:`read_timestamp_block` (which shifts on the ELA's
-        separate ``burst_data_chain``) can never reach them.  This mirrors the
-        sample burst but asserts the timestamp-select bit in the burst pointer,
-        returning one value per captured sample.  Raises
+        This mirrors the sample burst but asserts the timestamp-select bit in
+        the burst pointer, returning one value per captured sample.  Raises
         :class:`BurstUnavailableError`, before any scan, when burst readout is
         off, and :class:`BurstIntegrityError` when a burst ran but returned the
         wrong number of timestamps.
         """
         if not self._burst_available:
             raise BurstUnavailableError("burst readout is off for this transport")
-        return self._single_chain_burst(
-            n_timestamps, timestamp_width, timestamp=True
+        if n_timestamps <= 0:
+            return []
+        if on_control_chain:
+            return self._single_chain_burst(
+                n_timestamps, timestamp_width, timestamp=True
+            )
+        return self._read_block_burst(
+            n_timestamps, timestamp=True, element_width=timestamp_width
         )
 
     def _single_chain_burst(
@@ -3920,6 +4186,7 @@ class QuartusStpTransport(Transport):
         skip_scans: int,
     ) -> List[int]:
         per_scan = max(1, self.BURST_DR_BITS // element_width)
+        self._check_burst_scans(tokens, skip_scans, n_elements, per_scan)
         mask = (1 << element_width) - 1
         values: list[int] = []
         for scan_idx, token in enumerate(tokens):
@@ -4281,6 +4548,19 @@ class QuartusStpTransport(Transport):
                 f"{value!r}"
             )
         return int(bits, 2)
+
+
+def _braces_balanced(text: str) -> bool:
+    """Whether every ``}`` in *text* closes an earlier ``{`` and all close."""
+    depth = 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 class XilinxHwServerTransport(Transport):
@@ -4982,7 +5262,7 @@ class XilinxHwServerTransport(Transport):
     def write_reg(self, addr: int, value: int) -> None:
         frame = self._frame_bits(addr=addr, data=value, write=True)
         tcl = self._write_reg_tcl(frame, addr=addr)
-        self._send(tcl)
+        self._send(tcl, check=True)  # a write prints nothing to tell by
 
     _BLOCK_CHUNK = 512  # max reads per single jtag sequence
 
@@ -5067,7 +5347,7 @@ class XilinxHwServerTransport(Transport):
         ``timestamp`` reads the timestamp lane instead; with ``run_lengths``
         too it carries the run counts of a run-length capture.
 
-        The BURST_PTR write, the staging-fill idle and every 256-bit DR scan
+        The BURST_PTR write, its idle and every 256-bit DR scan
         are ONE ``jtag sequence``, run once.  Nothing else can reach the chain
         from the write to the last scan: between two runs hw_server can put
         a scan of its own through the PL with the USER chain still selected,
@@ -5107,10 +5387,10 @@ class XilinxHwServerTransport(Transport):
         ir_burst_cmd = self._irshift_tcl("_bq", chain=burst_chain)
 
         # The BURST_PTR write ends in an explicit UPDATE-DR, like every
-        # command scan, then idle TCKs so the update crosses into the burst
-        # reader (TCK-clocked) and the first 256-bit staging word fills before
-        # the first burst CAPTURE samples it.  Register mode also needs the
-        # longer register-write settle.
+        # command scan, then idle TCKs so the update reaches the burst reader
+        # (TCK-clocked) before the priming scan's CAPTURE, which starts the
+        # first staging fill.  Register mode also needs the longer
+        # register-write settle.
         write_idle = self.BURST_PREFILL_IDLE_CYCLES
         if self.use_register_ir:
             write_idle = max(self.WRITE_IDLE_CYCLES_REGISTER, write_idle)
@@ -5126,15 +5406,23 @@ class XilinxHwServerTransport(Transport):
             *self._slot_select_tcl("_bq", [self.ADDR_BURST_PTR]),
             *write_ptr,
         ]
-        if self.burst_start_sync:
+        echo = self._fresh_burst_echo()
+        if self.burst_start_sync or burst_chain != ctrl_chain:
             # See Transport.burst_start_sync: one burst scan whose capture
             # matches the engine's copy to the new owner's start toggle, then
             # a second BURST_PTR write the engine cannot miss.  The TAP
             # passes Capture-DR either way; without ``-capture`` xsdb just
             # does not print the scan, so the burst output is unchanged.
+            # On a data chain of its own the scan shifts in the marker that
+            # the priming scan must return (_check_burst_echo).
+            sync_bits = burst_zeros
+            if burst_chain != ctrl_chain:
+                sync_bits = self._pad_dr(
+                    "".join("1" if (echo >> i) & 1 else "0" for i in range(dr_bits))
+                )
             head += [
                 f"{ir_burst_cmd}; $_bq drshift -state DRUPDATE "
-                f"-bits {burst_total} {burst_zeros}",
+                f"-bits {burst_total} {sync_bits}",
                 *write_ptr,
             ]
         tail: list[str] = []
@@ -5151,7 +5439,7 @@ class XilinxHwServerTransport(Transport):
                 f"{ir1_cmd}; $_bq drshift -state DRUPDATE -bits {user_total} {neutral}",
                 f"$_bq state IDLE {self.BURST_DRAIN_IDLE_CYCLES}",
             ]
-        # The first wide scan primes/fills staging and is discarded.
+        # Staging fills during the first wide scan, which is discarded.
         tcls = self._burst_sequence_sends(
             head, ir_burst_cmd, burst_total, burst_zeros, n_scans + prime_scans, tail
         )
@@ -5169,6 +5457,8 @@ class XilinxHwServerTransport(Transport):
             element_width=element_width,
             expected_scans=n_scans + prime_scans,
             header_timestamp=timestamp if burst_chain == ctrl_chain else None,
+            echo_chain=None if burst_chain == ctrl_chain else burst_chain,
+            echo=echo,
         )
 
     # Wide scans per xsdb send.  A deep wide-sample burst is thousands of
@@ -5344,6 +5634,8 @@ class XilinxHwServerTransport(Transport):
         element_width: int | None = None,
         expected_scans: int | None = None,
         header_timestamp: bool | None = None,
+        echo_chain: int | None = None,
+        echo: int | None = None,
     ) -> List[int]:
         """Parse burst DR output: each token is a 256-bit string packing
         samples (SAMPLE_W bits each, LSB first).
@@ -5352,7 +5644,8 @@ class XilinxHwServerTransport(Transport):
         :class:`BurstIntegrityError` rather than returning a short or
         misaligned burst.  With *header_timestamp* (the burst ran on the
         hub's chain), the first skipped scan is checked as the burst header
-        (:meth:`_check_burst_header`).
+        (:meth:`_check_burst_header`); with *echo_chain* (it ran on that data
+        chain), as the echo of the marker *echo* (:meth:`_check_burst_echo`).
         """
         if element_width is None:
             element_width = self._burst_sample_width()
@@ -5361,18 +5654,18 @@ class XilinxHwServerTransport(Transport):
         values: list[int] = []
         scan_idx = 0
         burst_offset = self._dr_data_offset()
-        min_len = burst_offset + self.BURST_DR_BITS
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if not token or len(token) < min_len:
-                continue
-            if set(token) - {"0", "1"}:
-                continue
+        for token in self._scan_tokens(output, self.BURST_DR_BITS):
             if scan_idx < skip_scans:
                 if scan_idx == 0 and header_timestamp is not None:
                     self._check_burst_header(
                         self._bits_to_int(token, burst_offset, self.BURST_DR_BITS),
                         timestamp=header_timestamp,
+                    )
+                elif scan_idx == 0 and echo_chain is not None:
+                    self._check_burst_echo(
+                        self._bits_to_int(token, burst_offset, self.BURST_DR_BITS),
+                        chain=echo_chain,
+                        expected=echo,
                     )
                 scan_idx += 1
                 continue
@@ -5733,19 +6026,64 @@ class XilinxHwServerTransport(Transport):
                 result |= 1 << i
         return result
 
+    def _scan_tokens(self, output: str, frame_bits: int) -> list[str]:
+        """The bit strings in *output*, one per captured scan of *frame_bits*.
+
+        ``run -bits`` returns exactly the bits asked for (read in xsdb 2025.2;
+        a reply padded at its end to whole bytes is taken too).  Any other
+        length raises :class:`BurstIntegrityError`, since the data could start
+        anywhere in it.
+        """
+        total = self._user_dr_bits(frame_bits)
+        tokens = self._bit_strings(output, 32)
+        for token in tokens:
+            self._check_scan_length(token, total)
+        return tokens
+
+    @staticmethod
+    def _bit_strings(output: str, shortest: int) -> list[str]:
+        """The elements of the ``run -bits`` results in *output*.
+
+        A result is a line of its own with nothing but bit strings; a line
+        with any other text is a message.  A line whose strings are all
+        shorter than *shortest* bits is not a result either.  An empty list
+        element (``{}``) or unbalanced braces in a result raise
+        :class:`BurstIntegrityError`: that scan is missing.
+        """
+        tokens: list[str] = []
+        for line in output.splitlines():
+            words = line.replace("{", " ").replace("}", " ").split()
+            if set("".join(words)) <= {"0", "1"} and any(
+                len(word) >= shortest for word in words
+            ):
+                if re.search(r"\{\s*\}", line) or not _braces_balanced(line):
+                    raise BurstIntegrityError(
+                        f"xsdb returned an empty or malformed scan list: {line!r}"
+                    )
+                tokens += words
+        return tokens
+
+    @staticmethod
+    def _check_scan_length(token: str, total: int) -> None:
+        if len(token) not in (total, (total + 7) // 8 * 8):
+            raise BurstIntegrityError(
+                f"xsdb returned a scan of {len(token)} bits, expected {total}"
+            )
+
     def _parse_bits_u32(self, output: str) -> int:
-        """Extract a 32-bit value from the last bit-string line in *output*."""
-        offset = self._dr_data_offset()
-        min_len = offset + 32
-        for line in reversed(output.strip().splitlines()):
-            line = line.strip()
-            if line and set(line) <= {"0", "1"} and len(line) >= min_len:
-                return self._bits_to_int(line, offset, 32)
-        raise RuntimeError(
-            "xsdb: no bit string in output. "
-            f"stdout={output!r}; "
-            f"recent stderr={self._stderr_lines[-10:]!r}"
-        )
+        """Extract the 32-bit value of the one register scan in *output*."""
+        tokens = self._scan_tokens(output, self.DR_BITS)
+        if not tokens:
+            raise RuntimeError(
+                "xsdb: no bit string in output. "
+                f"stdout={output!r}; "
+                f"recent stderr={self._stderr_lines[-10:]!r}"
+            )
+        if len(tokens) > 1:
+            raise BurstIntegrityError(
+                f"a register read returned {len(tokens)} scans, expected 1"
+            )
+        return self._bits_to_int(tokens[0], self._dr_data_offset(), 32)
 
     def _parse_block_bits(
         self,
@@ -5755,26 +6093,15 @@ class XilinxHwServerTransport(Transport):
         skip_words: int = 0,
     ) -> List[int]:
         """Extract *expected* 32-bit values from bit-string tokens."""
-        values: list[int] = []
-        seen = 0
         offset = self._dr_data_offset()
-        min_len = offset + 32
-        # Split on whitespace and braces (TCL list elements)
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if token and set(token) <= {"0", "1"} and len(token) >= min_len:
-                if seen < skip_words:
-                    seen += 1
-                    continue
-                seen += 1
-                values.append(self._bits_to_int(token, offset, 32))
-        if len(values) < expected:
+        tokens = self._scan_tokens(output, self.DR_BITS)
+        if len(tokens) != skip_words + expected:
             raise RuntimeError(
-                f"xsdb: expected {expected} results, got {len(values)}. "
+                f"xsdb: expected {skip_words + expected} results, got {len(tokens)}. "
                 f"stdout={output[:500]!r}; "
                 f"recent stderr={self._stderr_lines[-10:]!r}"
             )
-        return values[:expected]
+        return [self._bits_to_int(t, offset, 32) for t in tokens[skip_words:]]
 
     def _parse_scan_bits(self, output: str, width: int, total: int) -> int:
         """Extract one raw DR scan result of *width* bits from XSDB output."""
@@ -5788,26 +6115,18 @@ class XilinxHwServerTransport(Transport):
         totals: List[int],
     ) -> List[int]:
         """Extract raw DR scan results with per-scan widths from XSDB output."""
-        tokens: list[str] = []
-        for token in output.replace("{", " ").replace("}", " ").split():
-            token = token.strip()
-            if token and set(token) <= {"0", "1"}:
-                tokens.append(token)
+        tokens = self._bit_strings(output, min(totals, default=0))
+        if len(tokens) != len(widths):
+            raise RuntimeError(
+                f"xsdb: expected {len(widths)} raw scan results, got {len(tokens)}. "
+                f"stdout={output[:500]!r}; "
+                f"recent stderr={self._stderr_lines[-10:]!r}"
+            )
         offset = self._dr_data_offset()
         out: list[int] = []
-        token_idx = 0
-        for width, total in zip(widths, totals):
-            min_len = max(total, offset + width)
-            while token_idx < len(tokens) and len(tokens[token_idx]) < min_len:
-                token_idx += 1
-            if token_idx >= len(tokens):
-                raise RuntimeError(
-                    f"xsdb: expected {len(widths)} raw scan results, got {len(out)}. "
-                    f"stdout={output[:500]!r}; "
-                    f"recent stderr={self._stderr_lines[-10:]!r}"
-                )
-            out.append(self._bits_to_int(tokens[token_idx], offset, width))
-            token_idx += 1
+        for token, width, total in zip(tokens, widths, totals):
+            self._check_scan_length(token, total)
+            out.append(self._bits_to_int(token, offset, width))
         return out
 
     # -- process I/O ---------------------------------------------------------
@@ -5905,9 +6224,14 @@ class XilinxHwServerTransport(Transport):
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tdo> {out!r}\n")
                 sys.stderr.flush()
-            if check and out.lstrip().startswith(self._ERR_MARKER):
-                detail = out.lstrip()[len(self._ERR_MARKER):].strip()
-                raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
+            if check:
+                # xsdb can print other lines first.  Only a line that starts
+                # with the marker counts: the command itself contains it.
+                for i, line in enumerate(lines):
+                    if line.lstrip().startswith(self._ERR_MARKER):
+                        detail = "\n".join([line.lstrip()[len(self._ERR_MARKER):],
+                                            *lines[i + 1:]]).strip()
+                        raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
             return out
 
     def _poison_after_timeout(self) -> None:

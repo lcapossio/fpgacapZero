@@ -46,9 +46,69 @@ fault mid-burst would otherwise come back as a slow, silent re-read.
 The frontends do not pass these options to every backend: the serial TAP
 bridge takes `burst=False` from Python only (the CLI and RPC build it from
 the port and baud rate alone), and `QuartusStpTransport` picks its burst path
-per core (the ELA's separate data chain for a legacy build, the core's own
-instance for a wide single-chain core or a managed slot), so it ignores
+per core (the separate data chain for a standalone ELA of any sample width,
+the core's own instance for an AXI monitor or a managed slot), so it ignores
 `single_chain_burst` / CLI `--two-chain-burst`.
+
+Two kinds of older bitstream are read differently.  A v0.3.0 core (it has no
+`COMPARE_CAPS`) is always read through the register window, because its burst
+engine returns data in the scan that newer ones use for priming.  That core's
+window reads cross into the sample clock and back, so the host reads each word
+twice and keeps the second value.  This makes the readout slower.  Nothing in
+the data shows whether a v0.3.0 capture is right, so the host logs a warning
+on every one.  Rebuild the design with a current release.  The limits are:
+
+- With the sample clock stopped, every window read returns the same old value.
+- With a sample clock far slower than JTAG, reading twice is not enough and
+  words come back late.  In simulation with a 16.7 MHz TCK, 1.25 MHz was read
+  correctly and 500 kHz was not.
+- Timestamps wider than 32 bits lose their upper bits.
+- It stores one sample more than the capture length.  A capture that fills the
+  buffer, or a segment, therefore loses its first sample, and the first sample
+  and timestamp read are the last ones stored.
+- With storage qualification, a trigger on a sample that the qualifier rejects
+  is missing from the capture, and the first sample is the one after it.
+- The last segment of a segmented capture is overwritten at its base.
+- A trigger before the pre-trigger samples are stored is not held back, so
+  those samples are whatever the buffer held.
+- With decimation, a trigger on a skipped sample clock is missing from the
+  capture.
+
+v0.4.x cores can put old samples in a capture.  The host looks at the state of
+the core when it arms, and warns on each capture that may be affected:
+
+- **One segment, with pre-trigger samples**, armed while the core still holds a
+  finished capture: samples before the trigger can be from before that
+  capture.  Call `reset()` before `arm()` to avoid it, after `configure()` and
+  with `CaptureConfig.startup_arm` off: otherwise the reset may itself start a
+  capture, which `arm()` can find finished, so the host keeps warning.  When
+  `configure()` has just turned `startup_arm` off, give the sample clock a few
+  cycles before the reset (a slow or paused clock may not have them yet): a
+  reset in the first two cycles can still start that capture, with no warning.
+- **Several segments**, armed from idle (the first arm, or the first after a
+  reset) or before all segments were captured: segment 0 can start at the wrong
+  address and hold old samples.  Arm again after a finished capture to avoid
+  it.  The Verilog core of v0.4.9 does not have this fault when idle, but
+  cannot say so, so it gets the warning too.
+
+A capture that the session did not arm, or armed before it reconnected, gets
+either warning, because the host cannot know.
+
+A third fault gets **no warning**, because nothing tells which cores have it:
+in the Verilog core of v0.4.9 with `INPUT_PIPE` of 1 or more, the sample stored
+as the core is armed keeps its old value.  It is in the capture when the trigger
+comes within `pretrigger` samples of the arm, also after a `reset()`.  Another
+`reset()` of the idle core shortly before can leave a second such sample.
+
+Rebuild the design with a current release to remove these faults.
+
+A v0.4.x
+core built with `USER1_DATA_EN=0` answers the window with zeros and cannot
+say so.  The host raises `DataWindowError` when the timestamps of the trigger
+sample and the one after it both read 0.  Where that proves nothing (no
+timestamps, no sample after the trigger, storage qualification on), it logs a
+warning when everything read
+through the window is 0.
 
 The 256-bit burst DR packs **whole samples** per scan, so `read_block`
 uses it only when a sample fits one 32-bit word (`SAMPLE_W <= 32`); it
@@ -68,10 +128,15 @@ wide core's 32-bit *word* count to the burst engine would build a
 multi-hundred-KB single-line TCL scan sequence that xsdb never
 completes — a hard readback hang, not a throughput issue.
 
-Every burst readback is a single pass.  The `BURST_PTR` write, the
-staging-fill idle (real TCKs) and every burst scan run as one JTAG
-transaction, so nothing else can reach the chain mid-burst, and the first
-scan, which primes the staging register, is not returned as data.  Behind a
+A burst on a separate data chain first writes `BURST_PTR` and runs one
+discarded scan, then writes `BURST_PTR` again.  Its engine sees the start only
+during a data-chain scan, so a pointer write left behind by an interrupted
+session would otherwise hide it.
+
+Every burst readback is a single pass.  The `BURST_PTR` write, its
+idle (real TCKs) and every burst scan run as one JTAG
+transaction, so nothing else can reach the chain mid-burst.  The first scan
+starts the fill of the staging register and is not returned as data.  Behind a
 core manager that advertises the burst header (`MGR_CAPS` bit 4), that
 priming scan carries a header (slot, start pointer, sample width, epochs)
 which the host checks, raising `BurstIntegrityError` on a mismatch; otherwise
@@ -578,9 +643,11 @@ like any other byte.  The timeout recovers lost bytes, not wrong ones.
 #### Burst readback
 
 `read_block()` on the DATA window (`0x0100`) uses the ELA's burst chain, the
-same way the Xilinx and Intel transports do: one control-chain write to
-`BURST_PTR`, an idle for the staging word to fill, one priming scan that is
-discarded, then one wide scan per group of samples.  With a 64-bit DR and an
+same way the Xilinx and Intel transports do.  First comes the start sync: a
+control-chain write to `BURST_PTR`, an idle, and one wide scan that is
+discarded.  Then the burst itself: `BURST_PTR` again, an idle, one priming
+scan whose capture starts the staging fill and which is discarded too, and one
+wide scan per group of samples.  With a 64-bit DR and an
 8-bit core that is 8 samples per scan instead of one 32-bit word per *two*
 49-bit scans — about 1.05 bytes per sample on the wire against ~48.
 
@@ -591,7 +658,8 @@ wider is fractionally *worse* on the wire as well as costing buffer in the
 fabric.  `fcapz_ela_uart` therefore defaults `BURST_W` to 64; the hard-TAP
 wrappers keep 256, where the scan engine is free silicon.
 
-All of those wide scans travel as **one** `CMD_BREAD` command and one reply
+The sync scan is a command of its own.  The priming scan and the data scans
+travel as **one** `CMD_BREAD` command and one reply
 (bridge protocol 2 and later).  That is not mainly a byte saving — it removes a
 USB CDC round trip per scan, and a 1024-sample 8-bit readback on the default
 64-bit DR is 129 of them (128 data scans plus the prime; about 33 on a 256-bit
@@ -628,10 +696,9 @@ DR; `timestamp_burst_max_width` tells `Analyzer` how wide that is, so a
 The Python UART backend reads RLE run counts through the auxiliary register
 window using `RLE_CTRL[1]`. Keep `USER1_DATA_EN=1` for UART run-count
 readout.
-`burst_start_sync` is honoured too: behind an older multi-slot core manager
-the burst writes `BURST_PTR`, runs one discarded burst scan, and writes it
-again before the prime.  Those are separate bridge commands rather than one
-JTAG sequence; the link has a single host, so nothing can come between them.
+The start sync of a data-chain burst applies here too.  Its pointer writes and
+scans are separate bridge commands rather than one JTAG sequence; the link has
+a single host, so nothing can come between them.
 
 > **Bandwidth.** A capture readback is bounded by the sample buffer, not the
 > link: a 15 kB buffer at 1 Mbaud drains in well under a second with burst

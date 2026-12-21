@@ -121,6 +121,7 @@ class AnalyzerValidationTests(unittest.TestCase):
             data=[0x55667788, 0x11223344, 0xEEFF0011, 0xAABBCCDD],
         )
         transport.regs[0x001C] = 2
+        transport.regs[0x00E0] = 0x13_01FF  # COMPARE_CAPS; 0 is a v0.3.0 core
         analyzer = Analyzer(transport)
         analyzer.connect()
         analyzer.configure(
