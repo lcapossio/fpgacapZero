@@ -487,21 +487,91 @@ carry a core-manager header instead) and the transport discards it.
 
 The analyzer picks the readout path per capture:
 
-- A wide core (`SAMPLE_W > 32`) with a burst path, or a managed slot
-  that the two-chain burst cannot reach, uses the transport's
-  single-chain helper (`read_timestamp_block_single_chain()`) on the
-  control chain.
+- A wide core (`SAMPLE_W > 32`) with a burst path uses the transport's
+  `read_timestamp_block_single_chain()`, on the chain its samples burst
+  on.  So does a managed slot or a standalone AXI monitor that the
+  two-chain burst cannot reach, on its control chain.
 - Otherwise, if the slot has a burst path, the transport bursts the
   DATA window, and the timestamp is no wider than the transport's
-  timestamp burst (32 bits on the JTAG transports), it uses
-  `transport.read_timestamp_block()`.
+  timestamp burst, it uses `transport.read_timestamp_block()`.  A
+  transport can declare that width (`timestamp_burst_max_width`, as the
+  byte-stream TAP bridge does); on the JTAG transports, which declare
+  none, it is 32 bits, or the whole burst DR on a core that reports it
+  has no window (built with `USER1_DATA_EN=0`, v0.5.0 and later).
 - Everything else (no burst path, `--no-burst`, a 48-bit timestamp on
-  a JTAG transport where the single-chain helper does not apply, a
+  a JTAG transport from a core with the window where the single-chain
+  helper does not apply, a
   transport without these methods, or a burst the transport reports
   unavailable) reads the timestamp words through the
   USER1 DATA window (in `DATA_OFFSET` pages past the end of the
-  16-bit window, on cores that have it).  That is correct but
-  significantly slower.
+  16-bit window).  That is correct but significantly slower.  A core
+  without the window has no such fallback: with burst off, or a timestamp
+  the burst cannot carry, the read raises `DataWindowError`.  A v0.4.x
+  core built with `USER1_DATA_EN=0` cannot report that it has no window,
+  so its timestamps wider than 32 bits (with `SAMPLE_W <= 32`) are read
+  from the window and come back as zeros; the host then raises or warns as
+  [the transport guide](14_transports.md) describes.  On a session with
+  two chains, a slot behind a core manager bursts on its control chain, and
+  bursts them there; over a TAP bridge, which bursts only on its data
+  chain, the analyzer reads such a slot through the window.
+
+The host checks the priming scan of every burst to catch the common chain
+configuration errors: single-chain mode on a core built with
+`SINGLE_CHAIN_BURST=0`, and `--two-chain-burst` on a core built with
+`SINGLE_CHAIN_BURST=1`.  Those raise `BurstIntegrityError` instead of
+returning register replies or zeros as samples.  The check assumes the
+burst scan width is the reader's `BURST_W` (always 256 bits on the JTAG
+transports and behind a core manager); it does not establish that.
+
+- On the control chain the pipe leaves the `BURST_PTR` write in the top 49
+  bits of that scan, or a core manager loads its header there (one with a
+  nonzero sample width, from a 256-bit scan: a hub's pipe is 256 bits).  A
+  core built with `SINGLE_CHAIN_BURST=0` has only the register interface on
+  that chain and returns a register reply.  The error names
+  `--two-chain-burst`, and `--no-burst` for a build that also has
+  `BURST_EN=0`.  Over a TAP bridge, a burst on the control chain needs a
+  DR wider than 49 bits, which the pipe would otherwise take as commands;
+  with a narrower one the bridge reads the window instead.  The DR must
+  also equal the pipe's `BURST_W`, which the host cannot read.
+- On a data chain of its own the host shifts a marker into the scan before
+  the priming scan, and the burst reader returns it there.  A core built
+  with `SINGLE_CHAIN_BURST=1` (the default), or with `SINGLE_CHAIN_BURST=0`
+  and `BURST_EN=0`, has no reader on that chain.  The error says not to
+  pass `--two-chain-burst`, or to pass `--no-burst`.  The last 72 bits of
+  the marker scan are zeros, as before, so a shorter register on that chain
+  (a register interface, an EJTAG-AXI or EJTAG-UART bridge) decodes a read
+  of address 0 or a NOP.  An EJTAG-AXI bridge in the middle of a stream
+  ends it on any 1 shifted in, so a session pointed at such a chain by
+  mistake stops the stream before the error.
+
+The marker is drawn new for each burst: the bits below the 72 zeros hold a
+random low word of up to 32 bits and, in a wider scan, a random field
+above it, neither ever zero.  How much that protects depends on the burst
+width:
+
+- 72 bits or fewer (the UART wrapper's default 64-bit data chain, for
+  one): no room for a marker, not checked.
+- 73 bits: the marker is always 1.  Zeros are caught; a reader that
+  returns 1 passes.
+- 74 to 104 bits: zeros are caught, and a marker left by an attempt cut
+  short, or a reply that does not depend on the marker, passes with a
+  chance of at most 1 in 2^(width - 72) - 1 per burst (1 in 2^32 - 1 at 104
+  bits).
+- 105 bits and more: as at 104 bits, and a 32-bit reply with zeros above
+  it never passes.  Another core's single-chain pipe on the data chain
+  keeps the marker's upper bits and loads its register reply into the low
+  32, so it passes when that reply equals the marker's low word: a chance
+  of at most 1 in 2^32 - 1 per burst.  At 256 bits a stale marker passes
+  with a chance of about 1 in 2^184.
+
+Outside those guarantees the check can miss a wrong setup.  A pipe whose
+`BURST_W` is not the scan width can keep earlier register writes, a
+`BURST_PTR` write left by an attempt cut short, or a hub header where the
+check looks for the `BURST_PTR` write, and then return register data.
+Another burst reader on the data chain whose samples happen to equal the
+marker passes.  The analyzer bursts a slot behind a core manager on its
+control chain whatever the session's chains, except over a TAP bridge,
+which reads such a slot through the window.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)

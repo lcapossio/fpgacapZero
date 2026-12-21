@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from burst_primes import quartus_primed, xsdb_primed
 from fcapz.transport import (
     BurstIntegrityError,
     BurstUnavailableError,
@@ -635,7 +636,7 @@ class OpenOcdConnectFailureTests(unittest.TestCase):
         def fake_cmd(tcl: str) -> str:
             cmds.append(tcl)
             # Return a plausible hex word for drscan responses
-            return "0x000000000000"
+            return "0" * 14
 
         t = OpenOcdTransport()
         t._cmd = fake_cmd  # type: ignore[method-assign]
@@ -651,7 +652,7 @@ class OpenOcdConnectFailureTests(unittest.TestCase):
 
         def fake_cmd(tcl: str) -> str:
             cmds.append(tcl)
-            return "0x000000000000"
+            return "0" * 14
 
         t = OpenOcdTransport()
         t._cmd = fake_cmd  # type: ignore[method-assign]
@@ -702,7 +703,7 @@ class QuartusStpTransportTests(unittest.TestCase):
                         return w if addr == 0x000C else 0
 
                     def _send(self, script, out=" ".join(tokens)):
-                        return out
+                        return quartus_primed(script, out)
 
                 self.assertEqual(FakeQuartus()._read_block_burst(len(values)), values)
 
@@ -780,7 +781,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 self.last_script = script
-                return payload
+                return quartus_primed(script, payload)
 
         t = FakeQuartus()
         t.select_chain(5)  # the monitor's single BSCAN instance
@@ -810,7 +811,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 self.last_script = script
-                return payload
+                return quartus_primed(script, payload)
 
         t = FakeQuartus()
         t.select_chain(1)  # the manager's instance
@@ -818,18 +819,85 @@ class QuartusStpTransportTests(unittest.TestCase):
         self.assertNotIn("-instance_index 2", t.last_script)
         self.assertEqual(t.last_script.count("-length 256"), 3)
 
-    def test_read_sample_block_single_chain_short_reply_is_an_integrity_error(self):
-        # Prime scan plus one sample scan, but two samples requested.
-        payload = " ".join(["0" * 256, "1" * 256])
-
+    def test_read_sample_block_wrong_scan_count_is_an_integrity_error(self):
+        # Two 160-bit samples are a prime scan plus two.  One scan too many
+        # shifts the samples as one too few does.
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
-                return payload
+                self.last_script = script
+                return " ".join(["0" * 256] * self.n_scans)
 
         t = FakeQuartus()
         t.select_chain(5)
-        with self.assertRaises(BurstIntegrityError):
-            t.read_sample_block(0x0100, 2, 160)
+        for on_control_chain, instance in ((False, 2), (True, 5)):
+            for t.n_scans in (2, 4):
+                with self.subTest(on_control_chain=on_control_chain, scans=t.n_scans):
+                    with self.assertRaises(BurstIntegrityError):
+                        t.read_sample_block(0x0100, 2, 160, on_control_chain=on_control_chain)
+                    for line in t.last_script.splitlines():
+                        if "-length 256" in line:
+                            self.assertIn(f"-instance_index {instance} ", line)
+
+    def test_wide_standalone_ela_bursts_on_the_data_chain(self):
+        # fcapz_ela_intel has its burst engine on DATA_CHAIN at every width
+        # (BUG-352): four 64-bit samples or five 48-bit timestamps per scan.
+        for timestamp, width in ((False, 64), (True, 48)):
+            with self.subTest(timestamp=timestamp):
+                values = [(0xA0 + i) << (width - 8) | i for i in range(6)]
+                per = 256 // width
+                scans = [0] + [
+                    sum(v << (width * i) for i, v in enumerate(values[k:k + per]))
+                    for k in range(0, len(values), per)
+                ]
+
+                class FakeQuartus(QuartusStpTransport):
+                    def _send(self, script):
+                        self.last_script = script
+                        return quartus_primed(script, " ".join(f"{v:0256b}" for v in scans))
+
+                t = FakeQuartus()
+                if timestamp:
+                    out = t.read_timestamp_block_single_chain(
+                        0x1100, 6, width, on_control_chain=False
+                    )
+                    self.assertEqual(out, values)
+                else:
+                    out = t.read_sample_block(0x0100, 6, width, on_control_chain=False)
+                    self.assertEqual(
+                        out, [w for v in values for w in (v & 0xFFFF_FFFF, v >> 32)]
+                    )
+                for line in t.last_script.splitlines():
+                    if "-length 256" in line:
+                        self.assertIn("-instance_index 2 ", line)
+                    elif "-length 49" in line:
+                        self.assertIn("-instance_index 1 ", line)
+                # Both BURST_PTR writes ask for the right lane: bit 31 for
+                # timestamps, and never bit 30, which adds run counts.
+                frames = re.findall(r"-length 49 .*?-dr_value ([01]{49})", t.last_script)
+                pointers = [
+                    int(f, 2) for f in frames if int(f, 2) >> 32 & 0xFFFF == 0x002C
+                ]
+                self.assertEqual([p >> 48 for p in pointers], [1, 1])
+                self.assertEqual([p >> 30 & 3 for p in pointers], [2 * timestamp] * 2)
+
+    def test_a_sample_burst_past_the_data_base_is_refused_before_any_scan(self):
+        # A burst always starts at the capture's first sample.
+        t = QuartusStpTransport()
+        t._send = MagicMock()  # type: ignore[method-assign]
+        for on_control_chain in (False, True):
+            with self.subTest(on_control_chain=on_control_chain):
+                with self.assertRaises(BurstUnavailableError):
+                    t.read_sample_block(0x0108, 1, 64, on_control_chain=on_control_chain)
+        t._send.assert_not_called()
+
+    def test_sample_width_outside_the_burst_dr_is_refused_before_any_scan(self):
+        class FakeQuartus(QuartusStpTransport):
+            def _send(self, script):
+                raise AssertionError("no scan may run")
+
+        for width in (0, 257):
+            with self.subTest(width=width), self.assertRaises(BurstUnavailableError):
+                FakeQuartus().read_sample_block(0x0100, 2, width)
 
     def test_read_timestamp_block_single_chain_sets_timestamp_bit(self):
         # Four 32-bit timestamps pack into one 256-bit scan (8 per scan), plus
@@ -843,7 +911,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 self.last_script = script
-                return payload
+                return quartus_primed(script, payload)
 
         t = FakeQuartus()
         t.select_chain(5)  # the monitor's single BSCAN instance
@@ -1099,7 +1167,7 @@ class QuartusStpTransportTests(unittest.TestCase):
 
             def _send(self, script):
                 scripts.append(script)
-                return f"{0:0256b} {packed:0256b}"
+                return quartus_primed(script, f"{0:0256b} {packed:0256b}")
 
         t = FakeQuartus(burst_data_chain=7, burst_prefill_idle_cycles=123)
         t.select_chain(5)
@@ -1120,13 +1188,13 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 scripts.append(script)
-                return f"{stale} {fresh0} {fresh1}"
+                return quartus_primed(script, f"{stale} {fresh0} {fresh1}")
 
         t = FakeQuartus()
         t._burst_sample_width = lambda: 8
         self.assertEqual(t._read_block_burst(33), list(range(33)))
         self.assertEqual(len(scripts), 1)  # one pass, no repeat
-        self.assertEqual(scripts[0].count("-length 256"), 3)
+        self.assertEqual(scripts[0].count("-length 256"), 4)  # sync, prime, 2 data
 
     def test_quartus_timestamp_burst_primes_and_selects_timestamp_stream(self):
         scripts: list[str] = []
@@ -1136,7 +1204,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 scripts.append(script)
-                return f"{stale} {fresh}"
+                return quartus_primed(script, f"{stale} {fresh}")
 
         t = FakeQuartus()
         self.assertEqual(
@@ -1145,7 +1213,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         )
         timestamp_frame = (1 << 48) | (t.ADDR_BURST_PTR << 32) | 0x80000000
         self.assertIn(t._int_to_shift_string(timestamp_frame, t.DR_BITS), scripts[0])
-        self.assertEqual(scripts[0].count("-length 256"), 2)
+        self.assertEqual(scripts[0].count("-length 256"), 3)  # sync, prime, 1 data
 
     def test_quartus_run_length_burst_selects_the_count_stream(self):
         """Run counts burst on the timestamp lane with BURST_PTR[31:30] = 0b11."""
@@ -1156,7 +1224,7 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 scripts.append(script)
-                return f"{stale} {fresh}"
+                return quartus_primed(script, f"{stale} {fresh}")
 
         t = FakeQuartus()
         self.assertEqual(t.read_run_length_block(16, 16), list(range(16)))
@@ -1210,9 +1278,11 @@ class QuartusStpTransportTests(unittest.TestCase):
         class FakeQuartus(QuartusStpTransport):
             def _send(self, script):
                 scripts.append(script)
-                return " ".join(["0" * 256] * (n + 1))
+                out = " ".join(["0" * 256] * (n + 1 if single_chain else 2))
+                return quartus_primed(script, out)
 
         t = FakeQuartus()
+        t._nonzero_bits = lambda bits: 1  # one marker, so scripts compare
         t.burst_start_sync = sync
         if single_chain:
             t.read_sample_block(0x0100, n, 256)
@@ -1224,23 +1294,27 @@ class QuartusStpTransportTests(unittest.TestCase):
 
     def test_quartus_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one unreturned burst scan and a second
-        BURST_PTR write ahead of the prime; the returned scans are unchanged."""
+        BURST_PTR write ahead of the prime; the returned scans are unchanged.
+        A burst on the data chain has them whatever the flag says."""
         for single_chain in (False, True):
             with self.subTest(single_chain=single_chain):
                 plain = self._quartus_sync_script(sync=False, single_chain=single_chain)
                 synced = self._quartus_sync_script(sync=True, single_chain=single_chain)
-                self.assertNotIn("_sync", plain)
 
                 def ptr_writes(script: str) -> int:
                     # The single-chain burst ends in a 49-bit drain read.
                     return script.count("-length 49") - script.count("_drain_discard")
 
-                self.assertEqual(ptr_writes(plain), 1)
+                if single_chain:
+                    self.assertNotIn("_sync", plain)
+                    self.assertEqual(ptr_writes(plain), 1)
+                    self.assertEqual(
+                        synced.count("-length 256"), plain.count("-length 256") + 1
+                    )
+                    self.assertEqual(synced.count("lappend"), plain.count("lappend"))
+                else:
+                    self.assertEqual(plain, synced)
                 self.assertEqual(ptr_writes(synced), 2)
-                self.assertEqual(
-                    synced.count("-length 256"), plain.count("-length 256") + 1
-                )
-                self.assertEqual(synced.count("lappend"), plain.count("lappend"))
                 sync_at = synced.index("_sync")
                 ptr_writes = [m.start() for m in re.finditer("-length 49", synced)]
                 self.assertLess(ptr_writes[0], sync_at)
@@ -2333,20 +2407,23 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
     def test_parse_bits_u32_extracts_value(self):
         """_parse_bits_u32() correctly decodes a 32-bit value from LSB-first string."""
         t = XilinxHwServerTransport()
-        # LSB-first: "10000000000000000000000000000000" = bit0=1 = value 1
-        bits = "1" + "0" * 31  # bit[0]=1, rest=0 → value=1
+        # A 49-bit scan, LSB first, with the data in its first 32 bits.
+        bits = "1" + "0" * 48  # bit[0]=1, rest=0 → value=1
         self.assertEqual(t._parse_bits_u32(bits), 1)
 
         # 0xA5A5A5A5 = 1010_0101_1010_0101_1010_0101_1010_0101 LSB-first
         val = 0xA5A5A5A5
-        bit_str = "".join("1" if (val >> i) & 1 else "0" for i in range(32))
+        bit_str = "".join("1" if (val >> i) & 1 else "0" for i in range(49))
         self.assertEqual(t._parse_bits_u32(bit_str), val)
+        self.assertEqual(t._parse_bits_u32(bit_str + "0" * 7), val)  # whole bytes
+        with self.assertRaisesRegex(BurstIntegrityError, "2 scans"):
+            t._parse_bits_u32(f"{bit_str} {bit_str}")
 
     def test_parse_block_bits_raises_on_too_few(self):
         """_parse_block_bits() raises when fewer results than expected."""
         t = XilinxHwServerTransport()
-        # Only one 32-bit token but we expect 4
-        bit_str = "0" * 32
+        # Only one scan but we expect 4
+        bit_str = "0" * 49
         with self.assertRaises(RuntimeError):
             t._parse_block_bits(bit_str, 4)
 
@@ -2355,12 +2432,68 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         t = XilinxHwServerTransport()
         tokens = []
         for value in [0xDEAD_BEEF, 1, 2, 3]:
-            tokens.append("".join("1" if (value >> i) & 1 else "0" for i in range(32)))
+            tokens.append("".join("1" if (value >> i) & 1 else "0" for i in range(49)))
 
         self.assertEqual(
             t._parse_block_bits(" ".join(tokens), 3, skip_words=1),
             [1, 2, 3],
         )
+        with self.assertRaisesRegex(RuntimeError, "expected 4 results, got 5"):
+            t._parse_block_bits(" ".join(["0" * 49, *tokens]), 3, skip_words=1)
+
+    def test_a_scan_of_the_wrong_length_is_refused(self):
+        """Its data could start at any bit, so it must not be decoded."""
+        for extra, position in ((0, "tdo"), (1, "tdo"), (1, "tdi")):
+            t = XilinxHwServerTransport(dr_extra_bits=extra, dr_extra_position=position)
+            t._burst_sample_width = lambda: 32
+            for parse, width in (
+                (t._parse_bits_u32, 49),
+                (lambda out, t=t: t._parse_block_bits(out, 1), 49),
+                (lambda out, t=t: t._parse_burst_bits(out, 8), 256),
+                (lambda out, t=t, n=256 + extra: t._parse_scan_bits(out, 256, n), 256),
+            ):
+                total = width + extra
+                parse("0" * total)
+                for bad in (total - 1, total + 1):
+                    with self.subTest(extra=extra, position=position, bad=bad):
+                        if bad == (total + 7) // 8 * 8:
+                            continue
+                        with self.assertRaises(RuntimeError):
+                            parse("0" * bad)
+
+    def test_only_a_line_of_bit_strings_is_a_result(self):
+        """A message can quote a bit string; a result has nothing else in it,
+        and every element of it counts."""
+        t = XilinxHwServerTransport()
+        t._burst_sample_width = lambda: 32
+        for parse, width in (
+            (t._parse_bits_u32, 49),
+            (lambda out: t._parse_block_bits(out, 1), 49),
+            (lambda out: t._parse_burst_bits(out, 8, expected_scans=1), 256),
+            (lambda out: t._parse_scan_bits(out, 49, 49), 49),
+        ):
+            with self.subTest(width=width):
+                scan = "0" * width
+                good = parse(scan)
+                for message in ("0" * 32, "1" * width):
+                    self.assertEqual(parse(f"Info: {message}\n{{{scan}}}\n0"), good)
+                    with self.assertRaises(RuntimeError):
+                        parse(f"Error getting TDO for {message}")
+                for short in ("0" * 31, "0" * (width - 1)):
+                    with self.assertRaises(RuntimeError):
+                        parse(f"{short} {scan}")
+                for broken in (f"{scan} {{}}", f"{{}} {scan}", f"{{{scan}", f"}}{scan}{{"):
+                    with self.assertRaises(BurstIntegrityError):
+                        parse(broken)
+
+    def test_a_raw_batch_refuses_an_extra_scan(self):
+        t = XilinxHwServerTransport()
+        scans = ["1" + "0" * 48, "01" + "0" * 47]
+        self.assertEqual(t._parse_scan_bits_list(" ".join(scans), [49, 49], [49, 49]), [1, 2])
+        with self.assertRaisesRegex(RuntimeError, "expected 2 raw scan results, got 3"):
+            t._parse_scan_bits_list(" ".join(["0" * 49, *scans]), [49, 49], [49, 49])
+        with self.assertRaises(BurstIntegrityError):
+            t._parse_scan_bits_list(" ".join([*scans, "{}"]), [49, 49], [49, 49])
 
     @staticmethod
     def _burst_token(values: list[int], sample_w: int = 8) -> str:
@@ -2422,7 +2555,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {fresh0} {fresh1}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
 
         vals = t._read_block_burst(33)
 
@@ -2447,7 +2580,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {fresh}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
         user2 = t._irshift_tcl("_bq", chain=2)
         user3 = t._irshift_tcl("_bq", chain=3)
 
@@ -2475,7 +2608,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {fresh}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
 
         vals = t._read_block_burst(8)
 
@@ -2496,7 +2629,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {fresh}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
 
         vals = t._read_block_burst(8)
 
@@ -2565,7 +2698,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             self._burst_token([(s << 224) | (0xA5 << 32) | s], 256) for s in range(n)
         ]
         sent: list[str] = []
-        t._send = self._fake_xsdb_sequence(tokens, sent)  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, self._fake_xsdb_sequence(tokens, sent))  # type: ignore[method-assign]
         words = t.read_sample_block(0x0100, n, 256)
 
         self.assertEqual(len(sent), 3)  # one pass, no repeat
@@ -2588,7 +2721,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                 n = 600
                 tokens = [self._burst_token([s], 256) for s in range(n + 1)]
                 sent: list[str] = []
-                t._send = self._fake_xsdb_sequence(tokens, sent)  # type: ignore[method-assign]
+                t._send = xsdb_primed(t, self._fake_xsdb_sequence(tokens, sent))  # type: ignore[method-assign]
                 t.read_sample_block(0x0100, n, 256)
 
                 self.assertEqual(len(sent), 3)
@@ -2755,21 +2888,38 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                 t.read_sample_block(base, 2, width)
         t._read_block_burst.assert_not_called()
 
+    def test_a_rejected_register_write_raises(self):
+        """xsdb prints an error and carries on: a lost DATA_OFFSET write would
+        return the first page again."""
+        t = XilinxHwServerTransport()
+        _install_fake_xsdb(t, [f"{t._ERR_MARKER} no jtag target", t._SENTINEL])
+        with self.assertRaisesRegex(RuntimeError, "no jtag target"):
+            t.write_reg(0x00F4, 8128)
+        # Also after another line, and with a message of several lines.
+        _install_fake_xsdb(t, ["Info: cable", f"{t._ERR_MARKER} rejected", "more", t._SENTINEL])
+        with self.assertRaisesRegex(RuntimeError, "rejected\\nmore"):
+            t.write_reg(0x00F4, 0)
+        # An echo of the command contains the marker, and is not an error.
+        _install_fake_xsdb(t, [f'puts "{t._ERR_MARKER} $err"', t._SENTINEL])
+        t.write_reg(0x00F4, 0)
+
     def test_burst_start_sync_rewrites_the_pointer(self):
         """burst_start_sync adds one uncaptured burst scan and a second
         BURST_PTR write ahead of the prime, in the same sequence; the captured
-        scans, and so the parse, are unchanged."""
+        scans, and so the parse, are unchanged.  A burst on the data chain has
+        them whatever the flag says."""
         for single_chain in (True, False):
-            for sync in (False, True):
-                with self.subTest(single_chain=single_chain, sync=sync):
+            for flag in (False, True):
+                with self.subTest(single_chain=single_chain, flag=flag):
                     t = XilinxHwServerTransport(single_chain_burst=single_chain)
-                    t.burst_start_sync = sync
+                    t.burst_start_sync = flag
+                    sync = flag or not single_chain
                     n = 4
                     tokens = [self._burst_token([0xEE], 256)] + [
                         self._burst_token([s], 256) for s in range(n)
                     ]
                     sent: list[str] = []
-                    t._send = self._fake_xsdb_sequence(tokens, sent)  # type: ignore[method-assign]
+                    t._send = xsdb_primed(t, self._fake_xsdb_sequence(tokens, sent))  # type: ignore[method-assign]
                     words = t.read_sample_block(0x0100, n, 256)
                     self.assertEqual(words[::8], list(range(n)))
                     body = "; ".join(sent)
@@ -2791,6 +2941,16 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                         self.assertLess(first_burst, ptr[1])
                         self.assertLess(ptr[1], body.index("-capture"))
 
+                        def ir_before(pos):
+                            at = body.rindex("irshift", 0, pos)
+                            return body[at:body.index(";", at)]
+
+                        ctrl = ir_before(ptr[0])
+                        self.assertEqual(ir_before(ptr[1]), ctrl)
+                        data = ir_before(body.index("-capture"))
+                        self.assertEqual(data == ctrl, single_chain)
+                        self.assertEqual(ir_before(first_burst), data)
+
     def test_single_chain_burst_ends_with_a_drain(self):
         """A single-chain burst leaves the pipe out of burst mode with its
         staging fill drained: otherwise the core manager ignores an
@@ -2805,7 +2965,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                     self._burst_token([s], 256) for s in range(n)
                 ]
                 sent: list[str] = []
-                t._send = self._fake_xsdb_sequence(tokens, sent)  # type: ignore[method-assign]
+                t._send = xsdb_primed(t, self._fake_xsdb_sequence(tokens, sent))  # type: ignore[method-assign]
                 words = t.read_sample_block(0x0100, n, 256)
                 self.assertEqual(words[::8], list(range(n)))
                 body = "; ".join(sent)
@@ -2832,7 +2992,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {first}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
 
         vals = t._read_block_burst(8, timestamp=True, element_width=32)
 
@@ -2850,7 +3010,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
             sent.append(tcl)
             return f"{stale} {first}"
 
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
 
         self.assertEqual(t.read_run_length_block(32, 8), list(range(32)))
         count_frame = t._pad_dr(
@@ -2863,7 +3023,7 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         # A core manager's slot on a two-chain session: the counts burst on
         # the control chain, not USER2.
         t = XilinxHwServerTransport(single_chain_burst=False)
-        t._send = fake_send  # type: ignore[method-assign]
+        t._send = xsdb_primed(t, fake_send)  # type: ignore[method-assign]
         sent.clear()
         t.read_run_length_block(32, 8, on_control_chain=True)
         self.assertIn(count_frame, sent[0])
@@ -2979,7 +3139,8 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
 
             def send(tcl, scripts=scripts, t=t, check=False):
                 scripts.append(tcl)
-                return " ".join(["0" * t._user_dr_bits(t.BURST_DR_BITS)] * 4)
+                bits = [int(n) for n in re.findall(r"-capture -bits (\d+)", tcl)]
+                return " ".join("0" * n for n in bits)
 
             t._send = send  # type: ignore[method-assign]
             t.raw_dr_scan(0, 49)

@@ -16,6 +16,7 @@ import re
 import threading
 import unittest
 
+from burst_primes import quartus_primed, xsdb_primed
 from fcapz.analyzer import Analyzer, CoreManager
 from fcapz.eio import EioController
 from fcapz.transport import (
@@ -191,11 +192,11 @@ class FakeManagedOpenOcd(FakeManagedXsdb):
         for m in self.SCAN.finditer(tcl):
             if int(m.group(2)) == 2:
                 # A capture returns the previous command's response.
-                result = f"{self.last:013x}"
+                result = f"{self.last:014x}"
                 v = int(m.group(3), 16)
                 self._apply((v >> 32) & 0xFFFF, v & 0xFFFFFFFF, bool(v >> 48))
             else:
-                result = "0" * 13
+                result = "0" * 14
             if m.group(1):
                 values[m.group(1)] = result
         self.runs += 1
@@ -388,10 +389,10 @@ class HwServerAtomicSelectionTests(unittest.TestCase):
                     t.burst_start_sync = sync
                     sent: list[str] = []
                     n = 600  # several sends for one sequence
-                    t._send = lambda tcl, check=False, **kw: (  # type: ignore[method-assign]
+                    t._send = xsdb_primed(t, lambda tcl, check=False, **kw: (  # type: ignore[method-assign]
                         sent.append(tcl),
                         " ".join(["0" * 256] * (n + 1)) if "run -bits" in tcl else "",
-                    )[1]
+                    )[1])
                     select = t._pad_dr(t._frame_bits(addr=_MGR_ACTIVE, data=1, write=True))
                     _identified(t, 1)
                     with t.slot_scope(SlotSelection(1, _MGR_ACTIVE, 1)):
@@ -1215,7 +1216,13 @@ class QuartusAtomicSelectionTests(_AtomicBackendContract, unittest.TestCase):
 
     def spy(self, t, fake):
         sent: list[str] = []
-        t._send = lambda script, **kw: (sent.append(script), fake.send(script))[1]  # type: ignore[method-assign]
+
+        def send(script, **kw):
+            sent.append(script)
+            out = fake.send(script)
+            return quartus_primed(script, out) if "-length 256" in script else out
+
+        t._send = send  # type: ignore[method-assign]
         return sent
 
     def select_text(self, t, slot):
@@ -1245,8 +1252,10 @@ class QuartusAtomicSelectionTests(_AtomicBackendContract, unittest.TestCase):
         with a command scan and a fill's worth of idle."""
         n = 8
         cases = (
-            ("samples", lambda t: t.read_sample_block(0x0100, n, 32), 0x0),
-            ("timestamps", lambda t: t.read_timestamp_block_single_chain(0x0100, n, 32), 0x8),
+            ("samples", lambda t: t.read_sample_block(
+                0x0100, n, 32, on_control_chain=True), 0x0),
+            ("timestamps", lambda t: t.read_timestamp_block_single_chain(
+                0x0100, n, 32, on_control_chain=True), 0x8),
             ("run lengths", lambda t: t.read_run_length_block(n, 32, on_control_chain=True), 0xC),
         )
         for name, read, ptr_top in cases:

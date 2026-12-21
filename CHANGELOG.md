@@ -107,6 +107,34 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   timing at 150 MHz by 0.08 ns, on the ELA's stream release check.
 - **`DEFAULT_TRIG_EXT` takes a one-bit override.**  With `1'b1` the Verilog
   `fcapz_ela` reset bit 1 of `TRIG_EXT` to X.
+- **Timestamps wider than 32 bits could not be read from a burst-only
+  core.**  With `SAMPLE_W <= 32`, `TIMESTAMP_W > 32` and `USER1_DATA_EN=0`
+  on a v0.5.0 or later core, the OpenOCD, FTDI, hw_server and Quartus
+  transports burst the samples but went to the missing register window for
+  the timestamps, and the capture ended in `DataWindowError`.  With burst
+  on and the chains set to match the build, they now burst those
+  timestamps too.  Cores with the window read wide timestamps as before.
+  A v0.4.x core built this way cannot report that it has no window, so
+  its wide timestamps are still read from the window, and a transport that
+  declares its own timestamp burst width keeps it.
+- **Detect common burst chain configuration errors.**  A session whose
+  chains did not match the build read register replies or zeros as samples
+  and timestamps, without an error: single-chain mode (the default) on a
+  core built with `SINGLE_CHAIN_BURST=0`, or `--two-chain-burst` on a core
+  built with `SINGLE_CHAIN_BURST=1`.  The host now checks the priming scan
+  of every burst and raises `BurstIntegrityError` naming the option to
+  change.  On the control chain the scan must hold the `BURST_PTR` write
+  or, from a 256-bit scan, a core manager's header.  On a data chain it
+  must return a random nonzero marker drawn for that burst, shifted in just
+  before it and followed by 72 zero bits, so a register or bridge on that
+  chain decodes a NOP (an EJTAG-AXI stream in progress still ends).  The
+  check assumes the scan width is the reader's `BURST_W`.  A data-chain
+  burst of 72 bits or fewer is not checked, and narrower markers protect
+  less; the ELA guide lists what each width catches.  Over a TAP bridge, a
+  burst of 49 bits or fewer on the control chain now reads the window
+  instead of register replies, and the `read_timestamp_block` window
+  fallback returns whole timestamps wider than 32 bits instead of their
+  32-bit halves.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened
@@ -171,6 +199,70 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   enable bypass was already applied where it is read.  The ELA
   feature-matrix manifest gets the same state map, so its timestamp,
   segment, trigger-stage and combined sets close too.
+- **USB-Blaster bursts of samples wider than 32 bits scan the right chain.**
+  `QuartusStpTransport` read them, and their timestamps, on the register
+  instance, but a standalone ELA on Intel parts bursts on its data-chain
+  instance at every width, so the capture was register readback.  The host
+  now picks the chain from the core: an AXI monitor or a managed slot bursts
+  on its own instance, any other ELA on the data chain.  Direct calls of
+  `QuartusStpTransport.read_sample_block()` and
+  `read_timestamp_block_single_chain()` still scan the register instance;
+  pass `on_control_chain=False` for the data chain.
+- **A two-chain burst no longer starts at the wrong sample after an
+  interrupted one.**  When a session stopped between the `BURST_PTR` write and
+  the first data scan, the next burst missed its start.  Samples then came
+  from the wrong position, beside correct timestamps.  Every burst on a
+  separate data chain now syncs its start first, which costs one more burst
+  scan, pointer write and idle per burst.
+- **More captures from older bitstreams are read right, or warned about.**
+  v0.3.0 cores are read through the register window, since a burst from them
+  lost the first scan and returned samples as timestamps.  Each word is read
+  twice, because the first read can return the previous word when the sample
+  clock is much slower than JTAG.  Every capture from such a core also logs a
+  warning: it has capture errors that the host can neither see nor repair
+  (`docs/14_transports.md`), so rebuild the design.
+  v0.4.x cores built with `USER1_DATA_EN=0` cannot report it, so a window read
+  returned zeros.  When the capture's timestamps prove it, the host raises
+  `DataWindowError`; otherwise it logs a warning if everything reads 0.  The
+  check now also covers transports that do not check the window themselves.
+  Two faults in v0.4.x cores, fixed in v0.5.0, can put old samples in a
+  capture: before the trigger when the core is armed again without a reset, or
+  in segment 0 unless a segmented core is armed with a finished capture in it.
+  The host now logs a
+  warning on captures that may have them, which says how to avoid it
+  (`docs/14_transports.md`).
+- **JTAG replies of the wrong length are refused.**  An OpenOCD scan value with
+  digits missing or added, a second value in a register reply, an extra scan
+  in a USB-Blaster burst reply, or an extra or wrong-length scan from `xsdb`
+  (or an empty element in its result line), was decoded as data.  They now raise `BurstIntegrityError` or
+  `RuntimeError`.  The long hex scans of `raw_dr_capture()` still take the last
+  value of the right length.
+  `QuartusStpTransport.read_sample_block()` refuses a base address other than
+  the start of the capture, which it ignored.
+- **A failed register write could spoil a later readout.**  A paged window read
+  that lost the link before it reset `DATA_OFFSET`, or a run-length read before
+  it reset `RLE_CTRL`, left the register changed, and the next short readout
+  returned another page, or counts as timestamps.  The next readout now resets
+  them first.  On `hw_server`, a register write that `xsdb` rejects now raises
+  `RuntimeError`, also when `xsdb` prints something else first; it was ignored.
+- **Samples that read like a core manager are no longer taken for one.**  On a
+  deep standalone ELA, a captured sample at `0xF000` can equal the manager's
+  ID, and on an Intel ELA with more samples that match its registers, bursts
+  then went to the wrong chain.  The host now also reads `0xF001`, where a
+  manager returns 0 and an ELA the same sample again.
+- **Deep captures behind a shared EIO returned EIO registers as samples.**
+  ELA wrappers built with `EIO_EN=1` put the EIO at `0x8000`, inside the
+  register window the host reads.  A window read of more than 8128 words
+  (e.g. `DEPTH=8192`, 8-bit) returned EIO registers for the rest, with no
+  error; so did timestamps and run lengths past that point.  The host now
+  looks for an EIO at `0x8000` when a read would reach it, and then reads in
+  `DATA_OFFSET` pages that stop there.  A core without `DATA_OFFSET` cannot
+  page, so there such a read raises `DataWindowError`.  Without an EIO
+  nothing changes.
+  Burst readout was never affected.
+- **A TAP bridge with a burst DR narrower than the samples** now has them
+  read through the register window in pages; it claimed to burst them, so a
+  read past the window's end failed.
 - **Formal parity checks the induction's base case.**  `equiv_induct`
   only proves that sides which agree for N cycles keep agreeing, so a
   difference from power-up, such as an unpaired startup register, could
@@ -235,7 +327,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   running when the window closes is kept alive instead of being destroyed
   mid-run.  The GUI tests use a plain fake transport and free leftover Qt
   objects on the GUI thread after each test, fixing an intermittent CI
-  segfault.
+  segfault.  *Scan targets* also waits for its thread to exit now: it could
+  delete the scan worker twice and crash the GUI when a scan ended.
 - **FTDI long writes on FT2232-compatible clones.**  Write-only scans go
   out as commands of at most 1 KB: the BRS-100's adapter silently loses data
   from one command of about 2 KB or more.
@@ -282,6 +375,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   programming above are unreleased), copyable commands that no longer
   parsed, the waveform, register-map and transport specs, troubleshooting
   advice and the RPC, web, MCP and GUI references now match the code.
+- **The VHDL PolarFire ELA wrappers build in Libero.**
+  `fcapz_ela_polarfire.vhd` and `fcapz_ela_tiny_polarfire.vhd` stopped in
+  Synplify with `CD590 Instantiated entity ... has not been analyzed`.
+  Libero leaves out the files of blocks that the chosen generics switch
+  off, while the wrappers named those entities directly.  The wrappers now
+  use component declarations for these blocks.  Source lists stay the same.
+  CI elaborates both wrappers with every optional block on and off, with
+  `sim/run_vhdl_elab.py`.
 
 ## [0.5.2] — 2026-11-24
 

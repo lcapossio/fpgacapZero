@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
 from ..analyzer import ELA_CORE_ID, Analyzer, CaptureConfig, ElaManager
 from ..transport import (
@@ -23,6 +24,18 @@ from .transport_from_settings import transport_from_connection
 
 _log = logging.getLogger("fcapz.gui.capture")
 _conn_log = logging.getLogger("fcapz.gui.connect")
+
+
+def start_thread(thread: QThread) -> bool:
+    """Start *thread*; False if Qt could not (it emits no ``finished``).
+
+    Some Qt versions mark a thread that failed to start as finished, so a
+    direct ``started`` flag tells a fast run from one that never started.
+    """
+    started = threading.Event()
+    thread.started.connect(started.set, Qt.ConnectionType.DirectConnection)
+    thread.start()
+    return thread.isRunning() or started.is_set()
 
 
 class CaptureWorker(QObject):

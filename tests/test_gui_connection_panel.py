@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +22,8 @@ except ImportError:
     _HAVE_PYSIDE = False
 
 if _HAVE_PYSIDE:
+    import shiboken6
+    from PySide6.QtCore import Qt, QThread
     from PySide6.QtWidgets import QApplication
 
     from fcapz.gui.connection_panel import ConnectionPanel, _find_quartus_stp_dir
@@ -261,6 +265,91 @@ class TestConnectionPanel(unittest.TestCase):
 
         self.assertEqual(p._status.text(), "Scan failed: xsdb not found")
         warning_box.assert_called_once()
+
+    @patch("fcapz.gui.connection_panel.QMessageBox.information")
+    @patch("fcapz.gui.connection_panel.QMessageBox.warning")
+    def test_scan_worker_is_dropped_only_after_its_thread_exits(self, *_boxes) -> None:
+        """The panel must still hold the worker while its thread deletes it.
+
+        Dropping it then can destroy it from two threads at once and crash.
+        """
+        p = ConnectionPanel()
+        p._backend.setCurrentIndex(p._backend.findData("hw_server"))
+        go = threading.Event()
+        finishing = threading.Event()
+        joining = threading.Event()
+        pending_delete: list[bool] = []
+        joins: list[tuple[bool, tuple[object, ...]]] = []
+        thread = QThread()  # the panel's, owned here so that it is always joined
+
+        def scan(**_kw: object) -> list[str]:
+            go.wait(10)
+            return ["xck26"]
+
+        def hold_finish() -> None:
+            # On the scan thread, after ``finished`` and before the delete.
+            pending_delete.append(shiboken6.isValid(worker))
+            finishing.set()
+            joining.wait(10)
+
+        def join(*args: object) -> bool:
+            joins.append((p._scan_worker is worker, args))
+            joining.set()
+            return QThread.wait(thread, 10_000)
+
+        with (
+            patch("fcapz.gui.worker.list_xilinx_hw_server_targets", side_effect=scan),
+            patch.object(p, "_replace_scanned_targets"),
+            patch.object(p._tap, "showPopup"),
+            patch(
+                "fcapz.gui.connection_panel.QThread",
+                side_effect=[thread, AssertionError("started a second scan")],
+            ),
+        ):
+            try:
+                p._scan_targets()
+                # Held here too, so an early drop fails a check, not the process.
+                worker = p._scan_worker
+                self.assertIsNotNone(worker)
+                self.assertIs(p._scan_thread, thread)
+                thread.wait = join
+                thread.finished.connect(hold_finish, Qt.ConnectionType.DirectConnection)
+                # Quit first: the thread then never runs its event loop, which
+                # leaves the delete pending until after ``finished``.
+                thread.quit()
+                go.set()
+                self.assertTrue(finishing.wait(10))
+                # The panel has not seen ``finished`` yet: no second scan.
+                p._scan_targets()
+                deadline = time.monotonic() + 10
+                while p._scan_thread is not None and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                self.assertIsNone(p._scan_thread)
+                self.assertIsNone(p._scan_worker)
+                self.assertEqual(pending_delete, [True])
+                # Joined once, with no time limit, while still holding the worker.
+                self.assertEqual(joins, [(True, ())])
+                self.assertFalse(shiboken6.isValid(worker))
+            finally:
+                go.set()
+                joining.set()
+                if shiboken6.isValid(thread):
+                    thread.quit()
+                    self.assertTrue(QThread.wait(thread, 10_000))
+
+    @patch("fcapz.gui.connection_panel.QMessageBox.warning")
+    def test_scan_can_be_retried_when_its_thread_does_not_start(self, warning_box) -> None:
+        p = ConnectionPanel()
+        p._backend.setCurrentIndex(p._backend.findData("hw_server"))
+
+        with patch.object(QThread, "start", lambda *_args: None):
+            p._scan_targets()
+
+        warning_box.assert_called_once()
+        self.assertIn("could not start", p._status.text())
+        self.assertIsNone(p._scan_thread)
+        self.assertIsNone(p._scan_worker)
+        self.assertTrue(p._scan_targets_btn.isEnabled())
 
 
 if __name__ == "__main__":
