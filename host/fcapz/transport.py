@@ -1227,10 +1227,11 @@ class Transport(ABC):
         smaller), and whatever room is above them.  A chain with no reader
         returns zeros, which never match.  The low word has a field of its
         own because another core's single-chain pipe there keeps the upper
-        bits and loads its register reply into the low 32.  A marker left by
-        an attempt cut short, or a reply that does not depend on the marker,
-        matches a scan of 104 bits or more at most once in 2**32 - 1; at 73
-        bits the only marker is 1.  Zero, and not checked, for a scan of
+        bits and loads its register reply into the low 32, so it passes only
+        when that reply equals the low word.  A marker left by an attempt cut
+        short, or a reply that does not depend on the marker, matches a scan
+        of 104 bits or more with a chance of at most 1 in 2**32 - 1 per burst;
+        at 73 bits the only marker is 1.  Zero, and not checked, for a scan of
         :attr:`BURST_ECHO_GUARD` bits or fewer."""
         room = self._burst_bits(burst_bits) - self.BURST_ECHO_GUARD
         if room <= 0:
@@ -2834,9 +2835,11 @@ class TapBridgeTransport(Transport):
         """Widest timestamp :meth:`read_timestamp_block` can return whole.
 
         The burst engine packs whole timestamps into one DR, so anything up to
-        the burst width works; the JTAG transports stop at one 32-bit word.
-        ``Analyzer`` checks this before reading wide timestamps through the
-        window instead.
+        the burst width works.  ``Analyzer`` checks this before reading wide
+        timestamps through the window instead.  The JTAG transports declare no
+        such limit: there ``Analyzer`` reads timestamps wider than 32 bits
+        through the window, or by burst up to the DR when the core reports
+        no window.
         """
         return self._burst_dr_bits if self._burst_available else 0
 

@@ -554,12 +554,15 @@ width:
 - 73 bits: the marker is always 1.  Zeros are caught; a reader that
   returns 1 passes.
 - 74 to 104 bits: zeros are caught, and a marker left by an attempt cut
-  short, or a reply that does not depend on the marker, passes at most
-  once in 2^(width - 72) - 1 tries (2^32 - 1 at 104 bits).
-- 105 bits and more: as at 104 bits, and a reply confined to the low 32
-  bits, such as another core's single-chain pipe loading its register
-  reply there, never passes; at 256 bits a stale marker passes about once
-  in 2^184.
+  short, or a reply that does not depend on the marker, passes with a
+  chance of at most 1 in 2^(width - 72) - 1 per burst (1 in 2^32 - 1 at 104
+  bits).
+- 105 bits and more: as at 104 bits, and a 32-bit reply with zeros above
+  it never passes.  Another core's single-chain pipe on the data chain
+  keeps the marker's upper bits and loads its register reply into the low
+  32, so it passes when that reply equals the marker's low word: a chance
+  of at most 1 in 2^32 - 1 per burst.  At 256 bits a stale marker passes
+  with a chance of about 1 in 2^184.
 
 Outside those guarantees the check can miss a wrong setup.  A pipe whose
 `BURST_W` is not the scan width can keep earlier register writes, a
