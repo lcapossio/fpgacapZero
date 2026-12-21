@@ -288,8 +288,8 @@ is first read only at `0x0000`, which the bridges see as a NOP, and is read
 further only once it answers as an ELA or EIO; see
 [chapter 5](05_ela_core.md).  A manager's active slot is left as it was.
 Captured samples of a deep ELA that happen to read as an EIO identity at
-`0x8000` are not listed as one; `fcapz_ela` bitstreams older than
-`DATA_OFFSET` cannot be checked for this.
+`0x8000` are not listed as one: an EIO reads 0 at `0x8001`, the ELA's DATA
+window repeats the word there.
 
 ```bash
 fcapz --backend hw_server --tap xc7a100t discover

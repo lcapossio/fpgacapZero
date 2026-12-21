@@ -3269,6 +3269,8 @@ class FakeDiscoveryTransport(Transport):
             return 2  # IN_W
         if addr == (self.eio_base | 0x0008):
             return 6  # OUT_W
+        if self._active_chain == self.eio_chain and self.eio_base <= addr < self.eio_base + 0x0100:
+            return 0  # an EIO reads 0 at addresses it does not decode
         return 0x00004C41  # ELA 'LA' magic elsewhere — not EIO
 
     def write_reg(self, addr: int, value: int) -> None:

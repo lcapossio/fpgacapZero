@@ -2798,7 +2798,10 @@ control and EIO share USER1), pass `base_addr` equal to the address
 offset the mux assigns to EIO — typically `0x8000`.  Every register
 access gets `base_addr` OR'd in before hitting the transport, so
 the on-chip mux routes to the EIO core while the core still sees its
-own 0x0000-based address space.
+own 0x0000-based address space.  With a nonzero `base_addr`,
+`attach` also checks that `base_addr + 1` reads 0, as an EIO's
+does and a deep ELA's DATA window (which repeats the identity word
+there) does not.
 
 #### `EioController.bscan_chain`
 
