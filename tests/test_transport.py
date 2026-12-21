@@ -2479,6 +2479,9 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
                 for short in ("0" * 31, "0" * (width - 1)):
                     with self.assertRaises(RuntimeError):
                         parse(f"{short} {scan}")
+                for broken in (f"{scan} {{}}", f"{{}} {scan}", f"{{{scan}"):
+                    with self.assertRaises(BurstIntegrityError):
+                        parse(broken)
 
     def test_a_raw_batch_refuses_an_extra_scan(self):
         t = XilinxHwServerTransport()
@@ -2486,6 +2489,8 @@ class XilinxHwServerConnectFailureTests(unittest.TestCase):
         self.assertEqual(t._parse_scan_bits_list(" ".join(scans), [49, 49], [49, 49]), [1, 2])
         with self.assertRaisesRegex(RuntimeError, "expected 2 raw scan results, got 3"):
             t._parse_scan_bits_list(" ".join(["0" * 49, *scans]), [49, 49], [49, 49])
+        with self.assertRaises(BurstIntegrityError):
+            t._parse_scan_bits_list(" ".join([*scans, "{}"]), [49, 49], [49, 49])
 
     @staticmethod
     def _burst_token(values: list[int], sample_w: int = 8) -> str:

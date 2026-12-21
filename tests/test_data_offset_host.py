@@ -7,6 +7,7 @@ space (or the core manager's 0xF000) are paged."""
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from fcapz import _version_tuple
 from fcapz.analyzer import (
@@ -720,10 +721,14 @@ class OldCoreHistoryTests(unittest.TestCase):
         self.check(None, lambda: a.capture_segment(0))
 
     def test_several_segments_armed_before_they_all_finished(self):
-        a = self.analyzer(segments=2)
-        a.transport.regs[0x0008] = 0x1  # segment 1 still waits
-        a.arm()
-        self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
+        """DONE with ARMED set: segments still wait (0x1 none finished yet)."""
+        for status in (0x1, 0x5, 0x7):
+            with self.subTest(status=hex(status)):
+                a = self.analyzer(segments=2)
+                a.transport.regs[0x0008] = status
+                a.arm()
+                self.assertIsNone(a._armed_from)
+                self.check(self.OLD_SEGMENT, lambda: a.capture_segment(0))
 
     def test_done_right_after_a_reset_is_not_trusted(self):
         """It is a startup_arm capture, or a STATUS from before the reset."""
@@ -733,7 +738,30 @@ class OldCoreHistoryTests(unittest.TestCase):
                 a.reset()
                 a.transport.regs[0x0008] = 0x4
                 a.arm()
+                self.assertIsNone(a._armed_from)
                 self.check(warning, lambda: a.capture_segment(0))
+
+    def test_a_reset_with_startup_arm_is_not_idle(self):
+        """The core arms itself after the reset, maybe after the STATUS read
+        that arm() takes as idle; also before configure() sets STARTUP_ARM."""
+        for configured in (True, False):
+            with self.subTest(configured=configured):
+                a = self.analyzer()
+                if configured:
+                    a.configure(replace(a._config, startup_arm=True))
+                    a.reset()
+                else:
+                    config = a._config
+                    a._config = None
+                    a.reset()
+                    a.configure(config)
+                self.assertEqual(a._armed_from, "startup")
+                a.transport.regs[0x0008] = 0x4
+                self.check(None, a.capture)  # its own arm, from idle
+                a.transport.regs[0x0008] = 0x0
+                a.arm()
+                self.assertIsNone(a._armed_from)
+                self.check(self.OLD_HISTORY, a.capture)
 
     def test_a_failed_command_leaves_the_arm_unknown(self):
         """The capture before it may still be the one read."""
@@ -743,6 +771,8 @@ class OldCoreHistoryTests(unittest.TestCase):
                     a = self.analyzer(segments=segments)
                     status = 0x0 if (segments, command) == (1, "arm") else 0x4
                     a.transport.regs[0x0008] = status
+                    # Trusted before, so the failed write must clear it.
+                    a._armed_from = "idle" if segments == 1 else "done"
                     write_reg = a.transport.write_reg
 
                     def refuse(addr, value, write_reg=write_reg):
@@ -779,18 +809,20 @@ class OldCoreHistoryTests(unittest.TestCase):
                 read_reg, write_reg = a.transport.read_reg, a.transport.write_reg
 
                 def read(addr, ops=ops, read_reg=read_reg):
-                    ops.append(addr)
+                    ops.append(("r", addr))
                     return read_reg(addr)
 
                 def write(addr, value, ops=ops, write_reg=write_reg):
-                    ops.append(addr)
+                    ops.append(("w", addr, value))
                     write_reg(addr, value)
 
                 a.transport.read_reg, a.transport.write_reg = read, write
                 a.arm()
-                ctrl = ops.index(0x0004)
-                self.assertEqual(ops[:ctrl].count(0x0008), 1)
-                self.assertEqual(ops[ctrl - 1], 0x0008)
+                # As at 2f108203: CAPTURE_GEN (0xF8) only where caps bit 21 has it.
+                gen = [("r", 0x00F8)] if caps & (1 << 21) else []
+                self.assertEqual(
+                    ops, [*gen, ("r", 0x0008), ("w", 0x0004, 0x1), *gen]
+                )
 
     def test_current_cores_do_not_warn(self):
         """v0.5 without and with the window, and the tiny ELA."""

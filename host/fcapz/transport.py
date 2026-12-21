@@ -5813,7 +5813,9 @@ class XilinxHwServerTransport(Transport):
 
         A result is a line of its own with nothing but bit strings; a line
         with any other text is a message.  A line whose strings are all
-        shorter than *shortest* bits is not a result either.
+        shorter than *shortest* bits is not a result either.  An empty list
+        element (``{}``) or unbalanced braces in a result raise
+        :class:`BurstIntegrityError`: that scan is missing.
         """
         tokens: list[str] = []
         for line in output.splitlines():
@@ -5821,6 +5823,10 @@ class XilinxHwServerTransport(Transport):
             if set("".join(words)) <= {"0", "1"} and any(
                 len(word) >= shortest for word in words
             ):
+                if re.search(r"\{\s*\}", line) or line.count("{") != line.count("}"):
+                    raise BurstIntegrityError(
+                        f"xsdb returned an empty or malformed scan list: {line!r}"
+                    )
                 tokens += words
         return tokens
 

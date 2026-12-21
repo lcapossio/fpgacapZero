@@ -311,6 +311,12 @@ class ManagerDetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not a manager"):
             CoreManager(self._one_slot_block_in_samples()).probe()
 
+    def test_the_manager_probe_names_a_nonzero_0xf001(self):
+        t = self._transport(depth=16384, sample_w=32)
+        t._manager_regs[0xF001] = 1
+        with self.assertRaisesRegex(RuntimeError, "0xF001 reads 0x00000001"):
+            CoreManager(t).probe()
+
     def test_the_transport_does_not_select_a_slot_in_samples(self):
         t = self._one_slot_block_in_samples()
         writes: list[int] = []

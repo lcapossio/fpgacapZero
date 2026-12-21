@@ -638,8 +638,9 @@ class Analyzer:
         self._window_zero_lanes: list[str] = []
         self._window_seen = False
         # What the core was when last armed: "idle", "done" (it held a finished
-        # capture), or None when not known; "reset" while nothing but a reset
-        # has armed it since.  For v0.4.x cores (see _warn_old_capture).
+        # capture), or None when not known; "reset" or "startup" (STARTUP_ARM
+        # may be set, see _reset_origin) while nothing but a reset has armed
+        # it since.  For v0.4.x cores (see _warn_old_capture).
         self._armed_from: str | None = None
         # Registers a window read changes for its own duration, with the value
         # they go back to: those not known to be back (see _window_register).
@@ -869,6 +870,16 @@ class Analyzer:
             time.sleep(_CTRL_CMD_POLL_S)
         return status
 
+    def _reset_origin(self) -> str:
+        """What a reset leaves for :meth:`arm` to classify: ``"reset"``, or
+        ``"startup"`` when STARTUP_ARM may be set (configured on, or not
+        configured yet).  The core then arms itself, and a STATUS of 0 read
+        later can be that arm still on its way, so the next arm is not known
+        to start from idle."""
+        if self._config is not None and not self._config.startup_arm:
+            return "reset"
+        return "startup"
+
     @_selected_transaction
     def reset(self) -> None:
         """Soft-reset the ELA capture state (CTRL reset bit).
@@ -884,7 +895,7 @@ class Analyzer:
         self._armed_gen = None
         self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
-        self._armed_from = "reset"  # by the core itself, with startup_arm
+        self._armed_from = self._reset_origin()
         if state is not None:
             after = self._slot_state()
             if after != state:
@@ -969,7 +980,7 @@ class Analyzer:
                 self._armed_gen = None
                 self._armed_from = None
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
-                self._armed_from = "reset"
+                self._armed_from = self._reset_origin()
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
             attempt_deadline = time.monotonic() + _FORCE_IDLE_SETTLE_S
@@ -1334,15 +1345,17 @@ class Analyzer:
         # No further access before the ARM write: on a v0.4.x core the time
         # between a RESET and the ARM decides which samples are overwritten.
         status = self._wait_ctrl_cmd_idle()
-        after_reset = self._armed_from == "reset"
+        previous = self._armed_from
         self._armed_gen = None
         self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
-        if not status & (_STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE):
+        if previous == "startup":
+            # The reset may have armed the core after the STATUS read: not known.
+            pass
+        elif not status & (_STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE):
             self._armed_from = "idle"
-        elif status & _STATUS_DONE and not status & _STATUS_ARMED and not after_reset:
-            # After a reset, DONE is a startup_arm capture or a STATUS from
-            # before the reset: not known.
+        elif status & _STATUS_DONE and not status & _STATUS_ARMED and previous != "reset":
+            # After a reset, DONE is a STATUS from before the reset: not known.
             self._armed_from = "done"
         # Read before the slot check, so it covers this read too.
         after = None if before is None else self._capture_gen()
@@ -2252,7 +2265,9 @@ class Analyzer:
                     "a finished capture. Arm it again after this one to avoid "
                     "that, or rebuild the design with a current release"
                 )
-        elif self._config.pretrigger and self._armed_from not in ("idle", "reset"):
+        elif self._config.pretrigger and self._armed_from not in (
+            "idle", "reset", "startup"
+        ):
             _log.warning(
                 "samples before the trigger can be old: this v0.4.x core can "
                 "keep them from before its previous capture. Call reset() "
@@ -3175,10 +3190,16 @@ class CoreManager:
                 )
             # A manager has nothing at 0xF001.  A deep standalone ELA answers
             # there with the same sample again.
-            if int(read(_ADDR_MGR_VERSION + 1)) != 0:
+            following = int(read(_ADDR_MGR_VERSION + 1))
+            if following == version:
                 raise RuntimeError(
                     "core manager identity check failed: 0xF001 repeats 0xF000, so "
                     "these are captured samples of a standalone core, not a manager"
+                )
+            if following != 0:
+                raise RuntimeError(
+                    "core manager identity check failed: 0xF001 reads "
+                    f"0x{following:08X}, a manager reads 0 there"
                 )
             caps = int(self.transport.read_reg(_ADDR_MGR_CAPS))
             info = {
