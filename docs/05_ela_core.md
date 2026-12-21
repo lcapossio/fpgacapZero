@@ -510,23 +510,35 @@ The analyzer picks the readout path per capture:
   core built with `USER1_DATA_EN=0` cannot report that it has no window,
   so its timestamps wider than 32 bits (with `SAMPLE_W <= 32`) are read
   from the window and come back as zeros; the host then raises or warns as
-  [the transport guide](14_transports.md) describes.
+  [the transport guide](14_transports.md) describes.  A slot behind a core
+  manager bursts on its control chain whatever the session's chains, and
+  still bursts them there.
 
 The host checks the priming scan of every burst, so a session whose chains
 do not match the build raises `BurstIntegrityError` instead of returning
 something else as samples:
 
 - On the control chain the pipe leaves the `BURST_PTR` write in the top 49
-  bits of that scan (or a core manager loads its header there).  A core
-  built with `SINGLE_CHAIN_BURST=0` or `BURST_EN=0` has only the register
-  interface on that chain and returns a register reply; a `BURST_W` other
-  than 256 leaves the write elsewhere.  The error names `--two-chain-burst`
-  and `--no-burst`.
+  bits of that scan, or a core manager loads its header there (one with a
+  nonzero sample width).  A core built with `SINGLE_CHAIN_BURST=0` has only
+  the register interface on that chain and returns a register reply; a
+  `BURST_W` other than 256 leaves the write elsewhere.  The error names
+  `--two-chain-burst`, and `--no-burst` for a build that also has
+  `BURST_EN=0`.  Over a TAP bridge, a burst on the control chain needs a
+  `BURST_W` wider than 49 bits, which the pipe would otherwise take as
+  commands; with a narrower one the bridge reads the window instead.
 - On a data chain of its own the host shifts a marker into the scan before
   the priming scan, and the burst reader returns it there.  A core built
-  with `SINGLE_CHAIN_BURST=1` (the default) or `BURST_EN=0` has no reader
-  on that chain, and the error says not to pass `--two-chain-burst`, or to
-  pass `--no-burst`.
+  with `SINGLE_CHAIN_BURST=1` (the default), or with `SINGLE_CHAIN_BURST=0`
+  and `BURST_EN=0`, has no reader on that chain; neither has a core
+  manager, whose header comes only on the control chain.  The error says
+  not to pass `--two-chain-burst`, or to pass `--no-burst`.  The last 72
+  bits of the marker scan are zeros, as before, so a shorter register on
+  that chain (a register interface, an EJTAG-AXI or EJTAG-UART bridge)
+  decodes a read of address 0 or a NOP.  A burst of 72 bits or fewer has
+  no room for the marker and is not checked.  Another core's single-chain
+  pipe on that chain returns the marker with its last register read in the
+  low 32 bits, so it passes only if that read equals the marker's low word.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)

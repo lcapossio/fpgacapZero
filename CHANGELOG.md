@@ -120,12 +120,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A burst on the wrong chain is refused.**  A session whose chains did not
   match the build read register replies or zeros as samples and
   timestamps, without an error: single-chain mode (the default) on a core
-  built with `SINGLE_CHAIN_BURST=0` or `BURST_EN=0`, `--two-chain-burst` on
-  a core built with `SINGLE_CHAIN_BURST=1`, or a data chain set to the
-  control chain.  The host now checks the priming scan of every burst: on
-  the control chain it must hold the `BURST_PTR` write, and on a data chain
-  the marker shifted in just before it.  Otherwise the read raises
-  `BurstIntegrityError` naming the option to change.
+  built with `SINGLE_CHAIN_BURST=0`, `--two-chain-burst` on a core built
+  with `SINGLE_CHAIN_BURST=1` or on a core manager, or a data chain set to
+  the control chain.  The host now checks the priming scan of every burst:
+  on the control chain it must hold the `BURST_PTR` write or a core
+  manager's header, and on a data chain a marker shifted in just before it,
+  ending in 72 zero bits so a bridge on that chain sees a NOP.  Otherwise
+  the read raises `BurstIntegrityError` naming the option to change.  Over
+  a TAP bridge, a `BURST_W` of 49 bits or fewer on the control chain now
+  reads the window instead of register replies.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened

@@ -448,6 +448,20 @@ def _connect_narrow(fake_serial, max_dr_bits=64):
     return _connect(fake_serial)
 
 
+def test_a_burst_too_narrow_for_the_control_chain_is_not_used(fake_serial):
+    """A pipe takes a scan of 49 bits up to BURST_W as a command: a 49-bit
+    burst there returns register replies, the first one the BURST_PTR echo
+    that passes the priming check.  The bridge reads the window instead."""
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=49, burst_chain=1)
+    t, port = _connect(fake_serial, burst_data_chain=1)
+    port.mem[ADDR_SAMPLE_W] = 8
+    assert not t._burst_available
+    window = [port.mem.get(ADDR_DATA_BASE + 4 * i, 0) for i in range(4)]
+    assert t.read_block(ADDR_DATA_BASE, 4) == window
+    with pytest.raises(BurstUnavailableError, match="wider than 49 bits"):
+        t._read_block_burst(4, element_width=8)
+
+
 @pytest.mark.parametrize("sample_w", [20, 24, 30, 31])
 def test_burst_unpacks_at_the_sample_width(fake_serial, sample_w):
     """The stride is SAMPLE_W, even when it does not divide the DR.

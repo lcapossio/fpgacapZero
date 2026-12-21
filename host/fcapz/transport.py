@@ -1192,9 +1192,17 @@ class Transport(ABC):
     #: The header of the last checked burst, for the epoch check after it.
     last_burst_header: BurstHeader | None = None
 
-    #: Shifted into the scan before a burst's priming scan on a data chain of
-    #: its own; a burst reader there returns it in the priming scan.
-    BURST_ECHO = int.from_bytes(b"fcapz two-chain burst echo 0x5A!", "little")
+    #: Shifted, below :attr:`BURST_ECHO_GUARD` zero bits, into the scan before
+    #: a burst's priming scan on a data chain of its own; a burst reader there
+    #: returns it in the priming scan.  Arbitrary bits, no text or pattern a
+    #: register is likely to hold.
+    BURST_ECHO = 0x9F4482B4A828D7F9DB4999665CD25936AE8D17E6A0CA35
+
+    #: The last bits of that scan stay zero, as they were before the marker:
+    #: a core with a shorter DR on the chain (a register interface, an
+    #: EJTAG-AXI or EJTAG-UART bridge, 72 bits at most) keeps the last bits
+    #: shifted in, and zeros decode there as a read of address 0 or a NOP.
+    BURST_ECHO_GUARD = 72
 
     def _burst_bits(self, burst_bits: int | None) -> int:
         if burst_bits is None:
@@ -1204,8 +1212,12 @@ class Transport(ABC):
         return burst_bits
 
     def _burst_echo(self, burst_bits: int | None = None) -> int:
-        """The marker for a data-chain burst of *burst_bits* bits."""
-        return self.BURST_ECHO & ((1 << self._burst_bits(burst_bits)) - 1)
+        """The marker for a data-chain burst of *burst_bits* bits.
+
+        Zero for a scan of :attr:`BURST_ECHO_GUARD` bits or fewer, which has
+        no room for it below the guard: such a burst is not checked."""
+        room = self._burst_bits(burst_bits) - self.BURST_ECHO_GUARD
+        return self.BURST_ECHO & ((1 << room) - 1) if room > 0 else 0
 
     def _check_standalone_prime(
         self, prime_scan: int, *, timestamp: bool, burst_bits: int | None = None,
@@ -1215,11 +1227,11 @@ class Transport(ABC):
 
         The pipe leaves the BURST_PTR write it decoded in the top 49 bits of
         that scan, or loads a hub's header there.  A core built with
-        ``SINGLE_CHAIN_BURST=0`` or ``BURST_EN=0`` has only the 49-bit register
-        interface on that chain: the scan returns a register reply in its low
-        bits, and every later scan another reply, which would be read as
-        samples.  A pipe with a ``BURST_W`` other than the host's leaves the
-        write elsewhere, and packs other widths."""
+        ``SINGLE_CHAIN_BURST=0`` has only the 49-bit register interface on
+        that chain: the scan returns a register reply in its low bits, and
+        every later scan another reply, which would be read as samples.  A
+        pipe with a ``BURST_W`` other than the host's leaves the write
+        elsewhere, and packs other widths."""
         burst_bits = self._burst_bits(burst_bits)
         dr_bits = getattr(self, "DR_BITS", 49)
         if not isinstance(dr_bits, int) or isinstance(dr_bits, bool):
@@ -1229,15 +1241,18 @@ class Transport(ABC):
         top = prime_scan >> (burst_bits - dr_bits)
         if top & ~0x40000000 == expected:  # bit 30: run counts
             return
-        if BurstHeader.parse(prime_scan) is not None:
-            return  # a hub's header the analyzer did not ask to check
+        header = BurstHeader.parse(prime_scan)
+        # A hub's header the analyzer did not ask to check.  Every hub fills
+        # in its SAMPLE_W; a register reply ending in the magic does not.
+        if header is not None and header.sample_w:
+            return
         raise BurstIntegrityError(
             f"burst priming scan ({prime_scan:#x}) does not hold the BURST_PTR "
             f"write in its top {dr_bits} bits: no {burst_bits}-bit burst path "
             "answers on the control chain. If this bitstream was built with "
             "SINGLE_CHAIN_BURST=0, pass --two-chain-burst (single_chain_burst="
-            "False); if it was built with BURST_EN=0, pass --no-burst "
-            f"(burst=False); a BURST_W other than {burst_bits} is not supported"
+            "False), or --no-burst (burst=False) if it was also built with "
+            f"BURST_EN=0; a BURST_W other than {burst_bits} is not supported"
         )
 
     def _check_burst_echo(
@@ -1248,18 +1263,18 @@ class Transport(ABC):
         The scan before it shifted :meth:`_burst_echo` into the burst reader,
         and the priming capture leaves its register as it is, so the reader
         returns the marker.  A chain with no burst reader (a core built with
-        ``SINGLE_CHAIN_BURST=1``, the default, or ``BURST_EN=0``) returns
-        something else, mostly zeros, which would be read as samples."""
-        if self.burst_expect is not None:
-            return  # a hub's header is checked where it is loaded
+        ``SINGLE_CHAIN_BURST=1``, the default, or with ``SINGLE_CHAIN_BURST=0``
+        and ``BURST_EN=0``) returns something else, mostly zeros, which would
+        be read as samples.  Checked with a header expected too: only the
+        control-chain pipe loads one, so a hub's burst never answers here."""
         if prime_scan == self._burst_echo(burst_bits):
             return
         raise BurstIntegrityError(
             f"burst priming scan on chain {chain} ({prime_scan:#x}) did not return "
             "what the scan before it shifted in: no burst reader answers there. "
             "If this bitstream was built with SINGLE_CHAIN_BURST=1 (the default), "
-            "do not pass --two-chain-burst; if it was built with BURST_EN=0, pass "
-            "--no-burst (burst=False)"
+            "do not pass --two-chain-burst; if it was built with "
+            "SINGLE_CHAIN_BURST=0 and BURST_EN=0, pass --no-burst (burst=False)"
         )
 
     def _check_burst_header(
@@ -2848,6 +2863,10 @@ class TapBridgeTransport(Transport):
             return False
         if self.num_chains is None or self.num_chains < self.burst_data_chain:
             return False
+        if self.burst_data_chain == self._active_chain:
+            # The pipe takes a scan of 49 bits up to BURST_W as a command, so a
+            # burst on the control chain needs a wider one.
+            return self._burst_dr_bits > 49
         return self._burst_dr_bits >= 32
 
     def _core_sample_width(self) -> int:
@@ -2906,8 +2925,15 @@ class TapBridgeTransport(Transport):
             #    which starts the staging fill.
             self._runtest(self.BURST_PREFILL_IDLE_CYCLES)
 
-        write_ptr()
         on_ctrl = self.burst_data_chain == self._active_chain
+        if on_ctrl and dr_bits <= 49:
+            # See _burst_available: this narrow, it would return the register
+            # interface's replies, the first one the BURST_PTR echo.
+            raise BurstUnavailableError(
+                f"a {dr_bits}-bit burst cannot run on the control chain: the "
+                "pipe needs a BURST_W wider than 49 bits"
+            )
+        write_ptr()
         if self.burst_start_sync or not on_ctrl:
             # See Transport.burst_start_sync: one burst scan, whose capture
             # brings the engine's copy of the start toggle level with the new

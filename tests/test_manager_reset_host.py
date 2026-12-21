@@ -160,6 +160,13 @@ class HwServerHeaderCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
             self.parse()
 
+    def test_no_expectation_refuses_a_register_reply_ending_in_the_magic(self):
+        """A reply whose data is the header magic (a capture of 0x4248
+        samples) decodes as a header with no sample width."""
+        self.output = f"{lsb_first(0x1_002C_0000_4248)} {self.output.split()[1]}"
+        with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
+            self.parse()
+
 
 class ManagerTransport(Transport):
     """One chain with an ELA behind a core manager."""

@@ -312,9 +312,29 @@ class ScanBurstMixinTests(unittest.TestCase):
             t.read_block(0x0100, 8)
 
     def test_a_data_chain_burst_has_no_header_to_check(self):
-        t = _FakeScanTransport(_BurstEngineModel(list(range(8))), single_chain=False)
+        t = _FakeScanTransport(_DataChainEngineModel(list(range(8))), single_chain=False)
         t.burst_expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
         self.assertEqual(t.read_block(0x0100, 8), list(range(8)))
+
+    def test_a_header_expected_on_a_data_chain_still_needs_the_echo(self):
+        """Only the control-chain pipe loads a header: a hub's design run with
+        two chains has no reader on the data chain, and returns zeros."""
+        t = _FakeScanTransport(_BurstEngineModel(list(range(8))), single_chain=False)
+        t.burst_expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
+        with self.assertRaisesRegex(BurstIntegrityError, "--two-chain-burst"):
+            t.read_block(0x0100, 8)
+
+    def test_the_marker_ends_in_zeros_at_every_width(self):
+        """A shorter DR on the data chain keeps the last bits shifted in: an
+        EJTAG-AXI bridge (72 bits) decodes its command from the top nibble,
+        an EJTAG-UART (32) too, a register interface (49) its write bit."""
+        t = _FakeScanTransport(_DataChainEngineModel([0]), single_chain=False)
+        for width in (73, 96, 104, 128, 200, 256, 512):
+            echo = t._burst_echo(width)
+            self.assertNotEqual(echo, 0)
+            self.assertEqual(echo >> (width - t.BURST_ECHO_GUARD), 0, width)
+        for width in (32, 64, 72):
+            self.assertEqual(t._burst_echo(width), 0)
 
     def test_a_scope_selecting_transport_adds_no_select(self):
         t = _FakeScanTransport(_BurstEngineModel(list(range(8))))
