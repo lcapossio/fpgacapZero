@@ -506,15 +506,27 @@ The analyzer picks the readout path per capture:
   USER1 DATA window (in `DATA_OFFSET` pages past the end of the
   16-bit window).  That is correct but significantly slower.  A core
   without the window has no such fallback: with burst off, or a timestamp
-  the burst cannot carry, the read raises `DataWindowError`.  So does a
-  v0.4.x core built with `USER1_DATA_EN=0` and timestamps wider than 32
-  bits, which cannot report that it has no window.
+  the burst cannot carry, the read raises `DataWindowError`.  A v0.4.x
+  core built with `USER1_DATA_EN=0` cannot report that it has no window,
+  so its timestamps wider than 32 bits (with `SAMPLE_W <= 32`) are read
+  from the window and come back as zeros; the host then raises or warns as
+  [the transport guide](14_transports.md) describes.
 
-On a single-chain session the host checks the priming scan: a core built
-with `SINGLE_CHAIN_BURST=0` has only the register interface on that
-chain, so the scan holds a register reply and nothing above its 49 bits.
-The read then raises `BurstIntegrityError`, naming `--two-chain-burst`,
-instead of returning register replies as samples.
+The host checks the priming scan of every burst, so a session whose chains
+do not match the build raises `BurstIntegrityError` instead of returning
+something else as samples:
+
+- On the control chain the pipe leaves the `BURST_PTR` write in the top 49
+  bits of that scan (or a core manager loads its header there).  A core
+  built with `SINGLE_CHAIN_BURST=0` or `BURST_EN=0` has only the register
+  interface on that chain and returns a register reply; a `BURST_W` other
+  than 256 leaves the write elsewhere.  The error names `--two-chain-burst`
+  and `--no-burst`.
+- On a data chain of its own the host shifts a marker into the scan before
+  the priming scan, and the burst reader returns it there.  A core built
+  with `SINGLE_CHAIN_BURST=1` (the default) or `BURST_EN=0` has no reader
+  on that chain, and the error says not to pass `--two-chain-burst`, or to
+  pass `--no-burst`.
 
 <a id="run-length-capture"></a>
 ## Run-length capture (`RLE_W > 0`)

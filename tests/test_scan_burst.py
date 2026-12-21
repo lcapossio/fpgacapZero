@@ -37,7 +37,8 @@ class _BurstEngineModel:
     """Python model of the ELA burst engine seen through raw scans.
 
     A ``BURST_PTR`` write (49-bit frame to 0x002C) arms the engine; the first
-    256-bit capture after it is the priming scan and returns junk, each later
+    256-bit capture after it is the priming scan, which returns the pipe's
+    register as the write left it (the frame in its top 49 bits); each later
     capture returns the next packed group of elements.
     """
 
@@ -62,6 +63,7 @@ class _BurstEngineModel:
                 _, value, width, capture = op
                 if width == 49 and value >> 48 == 1 and (value >> 32) & 0xFFFF == 0x2C:
                     self.ptr_writes.append(value & 0xFFFFFFFF)
+                    self._frame = value
                     self._ts = bool(value & 0x80000000)
                     self.run_lengths = bool(value & 0x40000000)
                     self._pos = -1  # next capture primes
@@ -75,7 +77,7 @@ class _BurstEngineModel:
                     continue
                 if width == 256 and self._pos is not None:
                     if self._pos < 0:
-                        word = (1 << 256) - 1  # priming junk
+                        word = self._frame << (256 - 49)  # priming scan
                         self._pos = 0
                     else:
                         word = self._pack()
@@ -98,16 +100,20 @@ class _BurstEngineModel:
 class _DataChainEngineModel(_BurstEngineModel):
     """The engine on its own data chain (``jtag_burst_read``): a ``BURST_PTR``
     write flips a toggle, which the engine compares with its copy only in a
-    data-chain capture, so two writes with no capture between them cancel."""
+    data-chain capture, so two writes with no capture between them cancel.
+    The priming capture leaves its register as the last scan shifted it."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.start = self.seen = False
         self._pos = 0
+        self.sr = 0
 
     def run(self, ops):
         out = []
         for op in ops:
+            if op[0] == "ir":
+                self.irs.append(op[1])
             if op[0] != "dr":
                 continue
             _, value, width, capture = op
@@ -119,9 +125,10 @@ class _DataChainEngineModel(_BurstEngineModel):
             if self.start != self.seen:
                 self.seen = self.start
                 self._pos = 0
-                word = (1 << 256) - 1  # priming junk
+                word = self.sr  # priming scan
             else:
                 word = self._pack()
+            self.sr = value
             if capture:
                 out.append(word)
         return out
@@ -241,7 +248,7 @@ class ScanBurstMixinTests(unittest.TestCase):
         self.assertEqual(t.window_reads, [(0x0500, 4)])
 
     def test_two_chain_burst_scans_on_data_chain(self):
-        t = _FakeScanTransport(_BurstEngineModel(list(range(40))), single_chain=False)
+        t = _FakeScanTransport(_DataChainEngineModel(list(range(40))), single_chain=False)
         t.read_block(0x0100, 40)
         # BURST_PTR and one scan that syncs the start toggle, then the burst.
         self.assertEqual(t.model.irs, [1, 2, 1, 2])
@@ -493,7 +500,7 @@ class OpenOcdBurstTests(unittest.TestCase):
             t.read_block(0x0100, 2)
 
     def test_two_chain_burst_selects_user2(self):
-        model = _BurstEngineModel(list(range(32)))
+        model = _DataChainEngineModel(list(range(32)))
         t, scripts = self._transport(model, burst=True, single_chain_burst=False)
         t.read_block(0x0100, 32)
         self.assertIn("irscan MPFS095T.tap 33", scripts[0])
@@ -509,15 +516,16 @@ class OpenOcdBurstTests(unittest.TestCase):
         """drscan pads to the whole register: 64 digits for 256 bits."""
         t = OpenOcdTransport(tap="MPFS095T.tap", burst=True, single_chain_burst=False)
         t.read_reg_stable = lambda addr: 8  # type: ignore[method-assign]
+        echo = f"{t._burst_echo():064x}"  # the priming scan returns the marker
         for digits in (63, 64, 65):
-            t._cmd = lambda tcl, n=digits: f"{'0' * 64} {'1' * n}"  # type: ignore[method-assign]
+            t._cmd = lambda tcl, n=digits: f"{echo} {'1' * n}"  # type: ignore[method-assign]
             with self.subTest(digits=digits):
                 if digits == 64:
                     self.assertEqual(t.read_block(0x0100, 8), [0x11] * 8)
                     continue
                 with self.assertRaisesRegex(BurstIntegrityError, f"{digits} hex digits"):
                     t.read_block(0x0100, 8)
-        t._cmd = lambda tcl: f"{'0' * 64} {'1' * 60}_{'1' * 3}"  # type: ignore[method-assign]
+        t._cmd = lambda tcl: f"{echo} {'1' * 60}_{'1' * 3}"  # type: ignore[method-assign]
         with self.assertRaisesRegex(RuntimeError, "scan batch failed"):
             t.read_block(0x0100, 8)
 

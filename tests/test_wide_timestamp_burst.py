@@ -47,6 +47,7 @@ class _Ela:
         self.window = window
         self.bursts: list[bool] = []
         self.wrong_chain = False
+        self.pipe_w = 256  # the pipe's BURST_W
         return self
 
     def connect(self):
@@ -70,13 +71,17 @@ class _Ela:
         if addr < 0x0100:
             self.regs[addr] = value
 
-    def lane(self, timestamp):
+    def lane(self, timestamp, two_chain=False):
         """The burst's scans: the priming one, then the packed elements.
 
         The pipe leaves the BURST_PTR write it decoded in the top 49 bits of
         the priming scan.  A core built with SINGLE_CHAIN_BURST=0 answers on
         that chain with its 49-bit register interface: every scan is a
-        register reply (here the write, echoed with VERSION read data)."""
+        register reply (here the write, echoed with VERSION read data).
+
+        On a data chain of its own the reader returns, in the priming scan,
+        the marker the scan before it shifted in.  A core built with
+        SINGLE_CHAIN_BURST=1 has nothing there: every scan reads zeros."""
         self.bursts.append(timestamp)
         data, width = (self.stamps, self.ts_w) if timestamp else (self.samples, 8)
         per = 256 // width
@@ -85,21 +90,28 @@ class _Ela:
             sum(v << (width * i) for i, v in enumerate(data[start:start + per]))
             for start in range(0, len(data), per)
         ]
+        if two_chain:
+            if self.wrong_chain:
+                return [0] * (len(scans) + 1)
+            return [self._burst_echo()] + scans
         if self.wrong_chain:
             reply = (frame & ~0xFFFF_FFFF) | self.regs[0x0000]
             return [reply] * (len(scans) + 1)
-        return [frame << (256 - 49)] + scans
+        return [frame << (self.pipe_w - 49)] + scans
 
 
 class _OpenOcd(_Ela, OpenOcdTransport):
     """Also the FTDI path: both use _ScanBurstMixin."""
 
-    def __init__(self, burst=True):  # off by default on this transport
-        super().__init__(burst=burst)
+    def __init__(self, burst=True, **kwargs):  # off by default on this transport
+        super().__init__(burst=burst, **kwargs)
 
     def _run_scans(self, ops):
         ptr = [op[1] for op in ops if op[0] == "dr" and op[1] >> 32 == 0x1_002C]
-        return self.lane(bool(ptr[0] & 0x8000_0000))
+        irs = [op[1] for op in ops if op[0] == "ir"]
+        # The burst scans run on the last chain selected: the control chain
+        # ends with its drain read.
+        return self.lane(bool(ptr[0] & 0x8000_0000), two_chain=irs[-1] != self._active_chain)
 
 
 class _Quartus(_Ela, QuartusStpTransport):
@@ -112,7 +124,8 @@ class _Quartus(_Ela, QuartusStpTransport):
         return [self.read_reg(addr + 4 * i) for i in range(words)]
 
     def _send(self, tcl, *args, **kwargs):
-        return " ".join(f"{scan:0256b}" for scan in self.lane(self.asked))
+        two_chain = self.burst_data_chain != self._active_chain
+        return " ".join(f"{scan:0256b}" for scan in self.lane(self.asked, two_chain))
 
 
 class _HwServer(_Ela, XilinxHwServerTransport):
@@ -127,7 +140,8 @@ class _HwServer(_Ela, XilinxHwServerTransport):
     _read_block_user1 = read_window_block
 
     def _send(self, tcl, *args, **kwargs):
-        return " ".join(f"{scan:0256b}"[::-1] for scan in self.lane(self.asked))
+        two_chain = not self.single_chain_burst
+        return " ".join(f"{scan:0256b}"[::-1] for scan in self.lane(self.asked, two_chain))
 
 
 _TRANSPORTS = [_OpenOcd, _Quartus, _HwServer]
@@ -170,6 +184,49 @@ def test_burst_off_still_raises():
         _capture(t)
 
 
+def _two_chain(cls):
+    return cls() if cls is _Quartus else cls(single_chain_burst=False)  # Quartus: its default
+
+
+@pytest.mark.parametrize("timestamp_w", [32, 48])
+@pytest.mark.parametrize("cls", _TRANSPORTS)
+def test_a_two_chain_burst_reads_through_its_data_chain(cls, timestamp_w):
+    t = _two_chain(cls).model(timestamp_w=timestamp_w)
+    result = _capture(t)
+    assert result.samples == t.samples
+    assert result.timestamps == t.stamps
+
+
+@pytest.mark.parametrize("cls", _TRANSPORTS)
+def test_a_two_chain_burst_with_no_reader_is_refused(cls):
+    """A two-chain session on a core built with SINGLE_CHAIN_BURST=1: the
+    data chain has no burst reader and reads zeros."""
+    t = _two_chain(cls).model(timestamp_w=48)
+    t.wrong_chain = True
+    with pytest.raises(BurstIntegrityError, match="do not pass --two-chain-burst"):
+        _capture(t)
+
+
+def test_a_data_chain_that_is_the_control_chain_is_checked_as_one():
+    """A two-chain session pointed at the control chain bursts there, so its
+    priming scan must hold the pointer write too."""
+    t = _OpenOcd(single_chain_burst=False, burst_data_chain=1).model(timestamp_w=48)
+    assert _capture(t).timestamps == t.stamps
+    t.wrong_chain = True
+    with pytest.raises(BurstIntegrityError, match="--two-chain-burst"):
+        _capture(t)
+
+
+@pytest.mark.parametrize("cls", _TRANSPORTS)
+def test_a_pipe_of_another_burst_width_is_refused(cls):
+    """BURST_W=128 leaves the pointer write 128 bits lower than the host's
+    256-bit scan expects, and packs other widths."""
+    t = (cls(burst_data_chain=1) if cls is _Quartus else cls()).model(timestamp_w=48)
+    t.pipe_w = 128
+    with pytest.raises(BurstIntegrityError, match="BURST_W other than 256"):
+        _capture(t)
+
+
 @pytest.mark.parametrize("cls", _TRANSPORTS)
 def test_a_burst_on_the_register_interface_is_refused(cls):
     """A single-chain session on a core built with SINGLE_CHAIN_BURST=0
@@ -177,7 +234,8 @@ def test_a_burst_on_the_register_interface_is_refused(cls):
     # Quartus bursts on the control chain only with burst_data_chain=1.
     t = (cls(burst_data_chain=1) if cls is _Quartus else cls()).model(timestamp_w=48)
     t.wrong_chain = True
-    with pytest.raises(BurstIntegrityError, match="--two-chain-burst"):
+    # Also a register-only build (BURST_EN=0): both remedies are named.
+    with pytest.raises(BurstIntegrityError, match="--two-chain-burst.*--no-burst"):
         _capture(t)
 
 

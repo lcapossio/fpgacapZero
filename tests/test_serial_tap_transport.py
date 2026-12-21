@@ -61,6 +61,7 @@ class FakeTapPort:
         self._burst_queue: list[int] = []
         self._armed: list[int] = []
         self._start, self._start_seen = 0, 0     # start toggle, engine's copy
+        self._burst_sr = 0                        # burst chain shift register
         self.breads: list[tuple[int, int, int]] = []   # (chain, width, count)
 
     # -- serial.Serial surface ---------------------------------------------
@@ -165,10 +166,10 @@ class FakeTapPort:
     def _arm_burst(self, timestamp):
         """Pack the capture RAM into wide scan values, as jtag_burst_read does.
 
-        The first entry is the priming scan: staging has not been loaded when
-        the host's first wide CAPTURE happens, so the RTL returns junk there
-        and the host must discard it.  Returning a deliberately wrong value
-        makes a host that forgets to skip it fail loudly.
+        The priming scan comes first (see _do_scan): staging has not been
+        loaded when the host's first wide CAPTURE happens, so the RTL returns
+        its shift register as the scan before left it, and the host must
+        discard it.
         """
         if timestamp:
             source, elem = self.timestamps, self.timestamp_width
@@ -178,7 +179,7 @@ class FakeTapPort:
         mask = (1 << elem) - 1
 
         self._start ^= 1
-        self._armed = [(1 << self.max_dr_bits) - 1]     # priming junk
+        self._armed = []
         for base in range(0, len(source), per_scan):
             word = 0
             for i, value in enumerate(source[base:base + per_scan]):
@@ -187,15 +188,16 @@ class FakeTapPort:
 
     def _do_scan(self, chain, width, payload, nb):
         shifted_in = int.from_bytes(payload, "little") & ((1 << width) - 1)
-        if (
-            chain == self.burst_chain
-            and width == self.max_dr_bits
-            and self._start != self._start_seen
-        ):
-            # The engine compares the toggle only here, in a data-chain
-            # capture: two BURST_PTR writes with no scan between cancel out.
-            self._start_seen = self._start
-            self._burst_queue = list(self._armed)
+        if chain == self.burst_chain and width == self.max_dr_bits:
+            previous, self._burst_sr = self._burst_sr, shifted_in
+            if self._start != self._start_seen:
+                # The engine compares the toggle only here, in a data-chain
+                # capture: two BURST_PTR writes with no scan between cancel
+                # out.  This priming capture leaves the shift register as the
+                # scan before left it.
+                self._start_seen = self._start
+                self._burst_queue = list(self._armed)
+                return previous.to_bytes(nb, "little")
         if (
             chain == self.burst_chain
             and width == self.max_dr_bits

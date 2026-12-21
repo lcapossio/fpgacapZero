@@ -114,15 +114,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the timestamps, and the capture ended in `DataWindowError`.  With burst
   on and the chains set to match the build, they now burst those
   timestamps too.  Cores with the window read wide timestamps as before.
-  A v0.4.x core built this way cannot report that it has no window and
-  still fails, and a transport that declares its own timestamp burst width
-  keeps it.
-- **A burst on the wrong chain is refused.**  On a core built with
-  `SINGLE_CHAIN_BURST=0`, a session left in single-chain mode (the
-  default) sent its burst scans to the register interface and returned the
-  register replies as samples and timestamps, without an error.  The
-  priming scan shows it, so the read now raises `BurstIntegrityError`
-  naming `--two-chain-burst`.
+  A v0.4.x core built this way cannot report that it has no window, so
+  its wide timestamps are still read from the window, and a transport that
+  declares its own timestamp burst width keeps it.
+- **A burst on the wrong chain is refused.**  A session whose chains did not
+  match the build read register replies or zeros as samples and
+  timestamps, without an error: single-chain mode (the default) on a core
+  built with `SINGLE_CHAIN_BURST=0` or `BURST_EN=0`, `--two-chain-burst` on
+  a core built with `SINGLE_CHAIN_BURST=1`, or a data chain set to the
+  control chain.  The host now checks the priming scan of every burst: on
+  the control chain it must hold the `BURST_PTR` write, and on a data chain
+  the marker shifted in just before it.  Otherwise the read raises
+  `BurstIntegrityError` naming the option to change.
 - **Wrappers work in yosys builds without `-flatten`** (issue 108).  The
   ELA, tiny ELA, EIO, AXI-monitor and managed-hub wrappers took the core
   clock from the register interface's `reg_clk` output.  A non-flattened
