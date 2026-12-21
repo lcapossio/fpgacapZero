@@ -290,6 +290,41 @@ class ManagerDetectionTests(unittest.TestCase):
         t.write_reg = standalone_write  # type: ignore[method-assign]
         self.assertFalse(Analyzer(t)._behind_manager())
 
+    def _one_slot_block_in_samples(self):
+        """16-bit samples that read like a one-slot manager, in a core that
+        ignores the low two address bits."""
+        t = self._transport(depth=16384, sample_w=16, manager_block=False)
+        samples = {0xF000: CORE_MANAGER_CORE_ID, 0xF004: 1, 0xF008: 0,
+                   0xF00C: 0, 0xF010: 1}
+        read_reg = t.read_reg
+        t.read_reg = lambda addr: (  # type: ignore[method-assign]
+            samples.get(addr & ~3, 0) if addr >= 0x0100 else read_reg(addr)
+        )
+        return t
+
+    def test_deep_standalone_mimicking_one_slot_is_not_a_manager(self):
+        """One slot leaves no DESC_INDEX to write: only 0xF001 tells."""
+        self.assertFalse(Analyzer(self._one_slot_block_in_samples())._behind_manager())
+
+    def test_the_manager_probe_refuses_samples(self):
+        """The GUI and list-cores take the answer of probe() as a manager."""
+        with self.assertRaisesRegex(RuntimeError, "not a manager"):
+            CoreManager(self._one_slot_block_in_samples()).probe()
+
+    def test_the_manager_probe_names_a_nonzero_0xf001(self):
+        t = self._transport(depth=16384, sample_w=32)
+        t._manager_regs[0xF001] = 1
+        with self.assertRaisesRegex(RuntimeError, "0xF001 reads 0x00000001"):
+            CoreManager(t).probe()
+
+    def test_the_transport_does_not_select_a_slot_in_samples(self):
+        t = self._one_slot_block_in_samples()
+        writes: list[int] = []
+        t.write_reg = lambda addr, value: writes.append(addr)  # type: ignore[method-assign]
+        Transport.select_manager_instance_cached(t, 1, 0xF008, 0)
+        self.assertFalse(t.manager_chain_known(1))
+        self.assertEqual(writes, [])
+
     def test_deep_core_behind_a_multi_slot_manager_keeps_desc_index(self):
         t = self._transport(depth=16384, sample_w=32)
         t._manager_regs.update({0xF004: 3, 0xF010: 3, 0xF014: 2})
@@ -1224,8 +1259,8 @@ class AnalyzerTests(unittest.TestCase):
             def read_reg(self, addr: int) -> int:
                 if addr == 0xF01C:
                     return 0  # selected slot has no fast burst support
-                if addr in self._manager_regs:
-                    return self._manager_regs[addr]
+                if 0xF000 <= addr < 0xF100:
+                    return self._manager_regs.get(addr, 0)
                 if addr >= 0x0100:
                     self.slow_reads.append(addr)
                     return 0x40 + ((addr - 0x0100) // 4)
@@ -1549,14 +1584,12 @@ class AnalyzerTests(unittest.TestCase):
             managed=False, capture_len=4, sample_burst=False, timestamp_w=32,
             compare_caps=0x3_01FF | (1 << 19),
         )
-        analyzer._set_data_window_end()
-        self.assertEqual(transport.data_window_end, 0x10000)
+        self.assertEqual(analyzer._core_window_end(), 0x10000)
         transport, analyzer = self._wide_capture(
             managed=False, capture_len=4, sample_burst=False, timestamp_w=32,
             compare_caps=0x3_01FF,
         )
-        analyzer._set_data_window_end()
-        self.assertEqual(transport.data_window_end, 0x0100)
+        self.assertEqual(analyzer._core_window_end(), 0x0100)
 
     def test_wide_48_bit_timestamps_use_burst_across_counter_wrap(self):
         """Multi-word timestamps take the burst too, across a counter wrap."""
@@ -1701,6 +1734,7 @@ class AnalyzerTests(unittest.TestCase):
                 super().__init__()
                 self.regs[0x001C] = 3       # CAPTURE_LEN
                 self.regs[0x00C4] = 48      # TIMESTAMP_W
+                self.regs[0x00E0] = 0x13_01FF  # COMPARE_CAPS: has the window
                 self.data = [10, 11, 12]
                 self.block_reads: list[int] = []
                 self.ts_widths: list[int] = []
@@ -1817,7 +1851,8 @@ class AnalyzerTests(unittest.TestCase):
 class DataChainBurstTransport(FakeTransport):
     """A USB-Blaster-like transport: ``read_block`` and ``read_timestamp_block``
     burst on a separate data chain, ``read_sample_block`` and
-    ``read_timestamp_block_single_chain`` on the active chain."""
+    ``read_timestamp_block_single_chain`` on the chain the caller names.  The
+    real one defaults to the active chain, so the analyzer must always say."""
 
     burst_on_data_chain = True
 
@@ -1853,7 +1888,7 @@ class DataChainBurstTransport(FakeTransport):
         self.calls.append(("ts_data_chain", addr, words, timestamp_width))
         return [100 + i for i in range(words)]
 
-    def read_sample_block(self, base_addr, n_samples, sample_width, *, on_control_chain=False):
+    def read_sample_block(self, base_addr, n_samples, sample_width, *, on_control_chain):
         if self.sample_burst_unavailable:
             raise BurstUnavailableError("burst readout is off")
         self.calls.append(("sample_burst", base_addr, n_samples, sample_width))
@@ -1862,7 +1897,7 @@ class DataChainBurstTransport(FakeTransport):
         return [s if w == 0 else 0 for s in range(n_samples) for w in range(words_per)]
 
     def read_timestamp_block_single_chain(self, base_addr, n_timestamps, timestamp_width,
-                                          *, on_control_chain=False):
+                                          *, on_control_chain):
         self.calls.append(("ts_burst", base_addr, n_timestamps, timestamp_width))
         self.on_control_chain.append(on_control_chain)
         return [200 + i for i in range(n_timestamps)]
@@ -2344,6 +2379,13 @@ class ManagedDataChainBurstTests(unittest.TestCase):
         t = DataChainBurstTransport(sample_w=64, managed=False, timestamp_w=32)
         self._capture(t, 64)
         self.assertEqual(t.on_control_chain, [False, False])
+
+    def test_standalone_axi_monitor_bursts_on_its_own_chain(self):
+        t = DataChainBurstTransport(sample_w=152, managed=False, timestamp_w=32)
+        t.regs[0x00E8] = 0x414D_0001  # AXI_MON_ID: "AM"
+        self._capture(t, 152)
+        self.assertEqual([c[0] for c in t.calls], ["sample_burst", "ts_burst"])
+        self.assertEqual(t.on_control_chain, [True, True])
 
     def test_unavailable_managed_burst_reads_the_window_not_the_data_chain(self):
         t = DataChainBurstTransport(sample_w=8, managed=True)

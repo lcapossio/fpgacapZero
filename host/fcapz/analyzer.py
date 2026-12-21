@@ -139,6 +139,7 @@ _MGR_MAX_SLOTS = 0xFFFF
 _ADDR_STARTUP_ARM = 0x00D8
 _ADDR_TRIG_HOLDOFF = 0x00DC
 _ADDR_COMPARE_CAPS = 0x00E0
+_ADDR_AXI_MON_ID = 0x00E8  # fcapz.axi_monitor.ADDR_AXI_MON_ID; 0 on a plain ELA
 # Run-length capture (RLE_W cores).  RLE_W reads 0 on cores without it.
 _ADDR_RLE_CTRL = 0x00A8
 _ADDR_RLE_W = 0x00CC
@@ -211,6 +212,11 @@ _STREAM_STATUS_GAP = 1 << 5
 _STREAM_STATUS_CURRENT = 1 << 6  # the state shown is from after the latest arm / reset
 _STREAM_SEQ_MASK = 0xFF_FFFF
 _ADDR_DATA_BASE = 0x0100
+# Wrappers built with EIO_EN=1 (fcapz_regbus_mux) send every address with bit
+# 15 set to the EIO, so the ELA's windows end here.
+_ADDR_SHARED_EIO = 0x8000
+# Register reads per batch of Analyzer._read_settled.
+_SETTLED_READ_CHUNK = 512
 
 _STATUS_ARMED = 1 << 0
 _STATUS_TRIGGERED = 1 << 1
@@ -574,6 +580,16 @@ def _burst_epoch_checked(method):
     return wrapper
 
 
+def _window_limited(method):
+    """Run *method* inside :meth:`Analyzer._window_limit`."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._window_limit():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 def _join_timestamp_words(raw: list[int], words_per: int, mask: int) -> list[int]:
     """Assemble little-endian 32-bit window words into timestamp values."""
     if words_per == 1:
@@ -616,6 +632,21 @@ class Analyzer:
         self._hw_rle_w: int = 0
         self._hw_num_segments: int = 1
         self._hw_compare_caps: int = 0
+        self._window_unproven = False  # see _window_limit
+        # Lanes of this capture that an unproven window returned as zeros,
+        # and whether it returned anything else (see _read_window).
+        self._window_zero_lanes: list[str] = []
+        self._window_seen = False
+        # What the core was when last armed: "idle", "done" (it held a finished
+        # capture), or None when not known; "reset" or "startup" (STARTUP_ARM
+        # may be set, see _reset_origin) while nothing but a reset has armed
+        # it since.  For v0.4.x cores (see _warn_old_capture).
+        self._armed_from: str | None = None
+        # The STARTUP_ARM value the last configure() wrote (see _reset_origin).
+        self._startup_arm_written: bool | None = None
+        # Registers a window read changes for its own duration, with the value
+        # they go back to: those not known to be back (see _window_register).
+        self._window_dirty: dict[int, int] = {}
         # (MGR_CAPS, MGR_COUNT), read once per session.
         self._manager_caps: tuple[int, int] | None = None
         # MGR_DESC_CAPS per slot index.
@@ -687,6 +718,7 @@ class Analyzer:
                 self._config = None
                 self._config_state = None
                 self._armed_gen = None
+                self._armed_from = None
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
@@ -788,6 +820,10 @@ class Analyzer:
             self._manager_caps = None
             self._manager_slot_caps = {}
             self._manager_found = None
+            self._armed_from = None  # another session may have armed it since
+            # Or reconfigured it, or the connect reprogrammed it to its build
+            # default: STARTUP_ARM is not known until configure() writes it.
+            self._startup_arm_written = None
             if self._slot_bound_by_type:
                 bound, self._instance = self._instance, None
                 try:
@@ -810,8 +846,9 @@ class Analyzer:
                 return
         self.transport.close()
 
-    def _wait_ctrl_cmd_idle(self, deadline: float | None = None) -> None:
-        """Wait until the core has taken the last CTRL ARM / RESET.
+    def _wait_ctrl_cmd_idle(self, deadline: float | None = None) -> int:
+        """Wait until the core has taken the last CTRL ARM / RESET, and return
+        the STATUS that shows it.
 
         The core snapshots the settings on each ARM / RESET write, and the
         sample side reads that snapshot when the command reaches it; a second
@@ -822,7 +859,7 @@ class Analyzer:
         first, as with a stopped sample clock, without writing.
         """
         start = limit = None
-        while self.transport.read_reg(_ADDR_STATUS) & _STATUS_CMD_BUSY:
+        while (status := int(self.transport.read_reg(_ADDR_STATUS))) & _STATUS_CMD_BUSY:
             now = time.monotonic()
             if start is None:
                 start = now
@@ -836,6 +873,18 @@ class Analyzer:
                     "is the sample clock running and out of reset?"
                 )
             time.sleep(_CTRL_CMD_POLL_S)
+        return status
+
+    def _reset_origin(self) -> str:
+        """What a reset leaves for :meth:`arm` to classify: ``"reset"``, or
+        ``"startup"`` when STARTUP_ARM may be set (configure() wrote it on,
+        or the analyzer is not configured).  The core then arms itself, and a
+        STATUS of 0 read later can be that arm still on its way, so the next
+        arm is not known to start from idle.  Taken from the value written,
+        not from the config object, which the caller can change later."""
+        if self._config is not None and self._startup_arm_written is False:
+            return "reset"
+        return "startup"
 
     @_selected_transaction
     def reset(self) -> None:
@@ -850,7 +899,9 @@ class Analyzer:
         state = self._slot_state()
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
+        self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._armed_from = self._reset_origin()
         if state is not None:
             after = self._slot_state()
             if after != state:
@@ -933,7 +984,9 @@ class Analyzer:
             with self._selected():
                 self._wait_ctrl_cmd_idle(deadline)
                 self._armed_gen = None
+                self._armed_from = None
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+                self._armed_from = self._reset_origin()
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
             attempt_deadline = time.monotonic() + _FORCE_IDLE_SETTLE_S
@@ -1002,6 +1055,7 @@ class Analyzer:
         self._config = None
         self._config_state = None
         self._armed_gen = None
+        self._startup_arm_written = None
         if config.pretrigger < 0 or config.posttrigger < 0:
             raise ValueError("pretrigger/posttrigger must be >= 0")
         if config.pretrigger + config.posttrigger + 1 > config.depth:
@@ -1175,7 +1229,9 @@ class Analyzer:
         self.transport.write_reg(_ADDR_DECIM, config.decimation)
         self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
         self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
-        self.transport.write_reg(_ADDR_STARTUP_ARM, int(bool(config.startup_arm)))
+        startup_arm = bool(config.startup_arm)
+        self.transport.write_reg(_ADDR_STARTUP_ARM, int(startup_arm))
+        self._startup_arm_written = startup_arm
         self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
         self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
         # No capability bit says a core has them: fcapz_ela reads both back,
@@ -1226,6 +1282,7 @@ class Analyzer:
 
         self._config_state = self._raise_if_slot_moved(state_before)
         self._config = config
+        self._window_dirty.clear()  # written above
 
     def _raise_if_slot_moved(self, state_before):
         """Return the slot state; raise if it differs from ``state_before``."""
@@ -1294,9 +1351,21 @@ class Analyzer:
         """
         state = self._check_configured_state("at arm")
         before = self._capture_gen()
-        self._wait_ctrl_cmd_idle()
+        # No further access before the ARM write: on a v0.4.x core the time
+        # between a RESET and the ARM decides which samples are overwritten.
+        status = self._wait_ctrl_cmd_idle()
+        previous = self._armed_from
         self._armed_gen = None
+        self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
+        if previous == "startup":
+            # The reset may have armed the core after the STATUS read: not known.
+            pass
+        elif not status & (_STATUS_ARMED | _STATUS_TRIGGERED | _STATUS_DONE):
+            self._armed_from = "idle"
+        elif status & _STATUS_DONE and not status & _STATUS_ARMED and previous != "reset":
+            # After a reset, DONE is a STATUS from before the reset: not known.
+            self._armed_from = "done"
         # Read before the slot check, so it covers this read too.
         after = None if before is None else self._capture_gen()
         if state is not None:
@@ -1359,12 +1428,85 @@ class Analyzer:
     def _no_data_window(self) -> bool:
         """Return whether the core was built without the DATA / timestamp
         register window (``USER1_DATA_EN=0``): COMPARE_CAPS has bit 21, so it
-        reports bit 20, and bit 20 is clear."""
+        reports bit 20, and bit 20 is clear.  v0.4.x cores have neither bit;
+        there :meth:`_window_answers` looks at the last capture."""
         caps = self._hw_compare_caps
         return bool(caps & _COMPARE_CAPS_CAPTURE_GEN) and not caps & _COMPARE_CAPS_DATA_OFFSET
 
-    def _set_data_window_end(self) -> None:
-        """Tell the transport where DATA / timestamp window reads must stop.
+    def _window_unreported(self) -> bool:
+        """Whether the core may lack the window and cannot say so (v0.4.x).
+        Cores without COMPARE_CAPS are older than ``USER1_DATA_EN``, and the
+        tiny ELA, the only core with bit 22 and not bit 21, always has it."""
+        caps = self._hw_compare_caps
+        return bool(caps) and not caps & (
+            _COMPARE_CAPS_CAPTURE_GEN
+            | _COMPARE_CAPS_DATA_OFFSET
+            | _COMPARE_CAPS_SQ_MODE_PLUS1
+        )
+
+    def _window_answers(self, end: int) -> bool | None:
+        """Whether the register window of the finished capture returns its
+        data: ``None`` when nothing proves it either way.
+
+        A v0.4.x core built without the window reads as zeros and does not say
+        so.  Two timestamps tell: their counter is at least 32 bits wide and
+        advances every sample clock, so two samples share one only a whole
+        counter period apart.  (An undocumented narrower counter is not used as
+        proof.)  The trigger sample and the next one are never
+        that far apart, unless storage qualification skips the samples between
+        them.  Samples before the trigger can be, because a core with one
+        segment keeps those of the previous capture."""
+        if not self._window_unreported():
+            return True
+        if not self._hw_timestamp_w or self._config is None:
+            return None
+        words_per_sample = (self._config.sample_width + 31) // 32
+        ts_words = (self._hw_timestamp_w + 31) // 32
+        read = self.transport.read_reg_stable
+        length = int(read(_ADDR_CAPTURE_LEN))
+        trigger = self._config.pretrigger
+        pair = trigger + 1 < length
+        first = trigger if pair else 0
+        n = 2 if pair else min(2, length)
+        ts_base = _ADDR_DATA_BASE + 4 * (
+            self._config.depth * words_per_sample + first * ts_words
+        )
+        if n < 1 or ts_base + 4 * n * ts_words > end:
+            return None
+        if any([int(read(ts_base + 4 * i)) for i in range(n * ts_words)]):
+            return True
+        if not pair or self._config.stor_qual_mode or self._hw_timestamp_w < 32:
+            return None
+        return False
+
+    def _has_first_burst_engine(self) -> bool:
+        """Whether the core predates COMPARE_CAPS (v0.3.0).  Its burst engine
+        returns samples from the first scan on, which every later one uses for
+        priming, and has no timestamp lane.  Such a core always has the
+        register window, so it is read there (:meth:`_read_settled`).  Core
+        managers came later, so this holds whatever :meth:`_behind_manager`
+        makes of the samples it finds at ``0xF000``."""
+        return self._config is not None and not self._hw_compare_caps
+
+    def _read_settled(self, addrs: list[int]) -> list[int]:
+        """Read window words of a v0.3.0 core, each twice, and keep the second
+        value.  Its window reads cross into the sample clock and back, so with
+        a sample clock much slower than JTAG the first read of an address
+        returns the previous one's word."""
+        twice = [a for a in addrs for _ in range(2)]
+        piped = getattr(self.transport, "read_regs_pipelined_user1", None)
+        if callable(piped):
+            out: list[int] = []
+            for i in range(0, len(twice), _SETTLED_READ_CHUNK):
+                out.extend(piped(twice[i:i + _SETTLED_READ_CHUNK]))
+        else:
+            read = self.transport.read_reg_stable
+            out = [read(a) for a in twice]
+        return [int(v) for v in out[1::2]]
+
+    def _core_window_end(self) -> int:
+        """Where DATA / timestamp window reads must stop, from what the core
+        and its core manager report.
 
         Register addresses are 16 bits.  Behind a core manager the window also
         ends at the manager block.  A core without COMPARE_CAPS bit 19 decodes
@@ -1375,12 +1517,10 @@ class Analyzer:
         A core built with ``USER1_DATA_EN=0`` has no window at all and answers
         it with zeros, so the window ends at its base and any read of it
         raises :class:`DataWindowError` (a burst is not limited by it).  Such
-        a core reports COMPARE_CAPS bit 21 without bit 20; a core older than
-        bit 21 cannot say, and is read as before.
+        a core reports COMPARE_CAPS bit 21 without bit 20.
         """
         if self._no_data_window():
-            self.transport.data_window_end = _ADDR_DATA_BASE
-            return
+            return _ADDR_DATA_BASE
         end = _ADDR_MGR_VERSION if self._behind_manager() else REG_ADDR_SPACE_END
         if (
             self._hw_timestamp_w
@@ -1391,49 +1531,117 @@ class Analyzer:
             ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
             if ts_base >= REG_ADDR_SPACE_END:
                 end = min(end, max(_ADDR_DATA_BASE, ts_base & 0xFFFF))
+        return end
+
+    @contextmanager
+    def _window_register(self, addr: int, restore: int):
+        """Let the block change register *addr*, which moves what the window
+        returns, and write *restore* back after.
+
+        Until that write succeeds the register counts as changed, and the next
+        readout writes it first (:meth:`_restore_window_registers`): a short
+        read that needs no page would otherwise return another page's words.
+        """
+        self._window_dirty[addr] = restore
+        try:
+            yield
+        finally:
+            self.transport.write_reg(addr, restore)
+            self._window_dirty.pop(addr, None)
+
+    def _restore_window_registers(self) -> None:
+        """Write back what a failed :meth:`_window_register` left changed."""
+        for addr, value in list(self._window_dirty.items()):
+            self.transport.write_reg(addr, value)
+            self._window_dirty.pop(addr, None)
+
+    @contextmanager
+    def _window_limit(self):
+        """Tell the transport where the window reads of one readout must stop.
+
+        That is :meth:`_core_window_end`, or less for what no register says:
+
+        - A standalone core may share its register bus with an EIO at
+          ``0x8000`` (``EIO_EN=1``), which answers there instead of the window
+          (:meth:`_eio_ends_window`).
+        - A v0.4.x core may have no window (:meth:`_window_answers`).
+
+        These two hold for this readout only.  After it the transport is also
+        used for other registers, the EIO's own among them.
+        """
+        self._restore_window_registers()
+        core_end = end = self._core_window_end()
+        self._window_unproven = False
+        if end > _ADDR_DATA_BASE:
+            if not self._behind_manager() and self._eio_ends_window():
+                end = min(end, _ADDR_SHARED_EIO)
+            answers = self._window_answers(end)
+            self._window_unproven = answers is None
+            if answers is False:
+                end = _ADDR_DATA_BASE
         self.transport.data_window_end = end
+        try:
+            yield
+        finally:
+            self.transport.data_window_end = core_end
+
+    def _eio_ends_window(self) -> bool:
+        """Whether the configured windows reach ``0x8000`` and an EIO answers
+        there.
+
+        An ELA window decodes ``(addr - 0x0100) / 4``, so ``0x8001`` reads the
+        same word as ``0x8000``.  An EIO has its ID at ``0x8000`` and nothing,
+        so 0, at ``0x8001``.
+        """
+        if self._config is None:
+            return False
+        aux_w = self._hw_timestamp_w or self._hw_rle_w
+        words = (self._config.sample_width + 31) // 32 + (aux_w + 31) // 32
+        if _ADDR_DATA_BASE + 4 * self._config.depth * words <= _ADDR_SHARED_EIO:
+            return False
+        addrs = [_ADDR_SHARED_EIO, _ADDR_SHARED_EIO + 1]
+        if self._has_first_burst_engine():
+            core_id, after = self._read_settled(addrs)
+        else:
+            core_id, after = (int(self.transport.read_reg_stable(a)) for a in addrs)
+        return core_id != 0 and after == 0
 
     @_selected_transaction
     @_burst_epoch_checked
+    @_window_limited
     def _read_timestamps(self, total: int) -> list[int]:
         """Read timestamp values for captured samples."""
         if self._hw_timestamp_w == 0:
             return []
-        self._set_data_window_end()
         sw = self._config.sample_width if self._config else 8
         words_per_sample = (sw + 31) // 32
         ts_base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
-
-        # Wide, single-chain cores (the 160-bit AXI monitor) keep their timestamp
-        # window on the same BSCAN instance as their samples, so the two-chain
-        # DATA_CHAIN burst below can never reach it -- read it the same way the
-        # samples were (see _read_data_words).  So does a managed slot behind a
-        # transport whose two-chain burst cannot reach it.  Gated exactly like
-        # that sample-path decision.
+        # Read the timestamps the way the samples were (see _read_data_words):
+        # whole, for a core with wide samples, and on the control chain for one
+        # that a two-chain burst cannot reach.
         has_burst = self._selected_slot_has_burst()
-        managed_off_chain = self._managed_burst_off_chain(has_burst)
-        if (sw > 32 and has_burst) or managed_off_chain:
+        on_control = self._burst_off_data_chain(has_burst)
+        if (sw > 32 and has_burst) or on_control:
             ts_single = getattr(
                 self.transport, "read_timestamp_block_single_chain", None
             )
             if callable(ts_single):
-                kwargs = {"on_control_chain": True} if managed_off_chain else {}
+                kwargs = self._burst_chain_kwargs(on_control)
                 try:
                     raw = ts_single(ts_base, total, self._hw_timestamp_w, **kwargs)
                 except BurstUnavailableError as exc:
                     _log.info("timestamp burst unavailable (%s); reading the window", exc)
                 else:
                     _log.info(
-                        "single-chain timestamp burst: %d timestamps (%d-bit)",
+                        "whole-sample path's timestamp burst: %d timestamps (%d-bit)",
                         total,
                         self._hw_timestamp_w,
                     )
                     return [v & mask for v in raw]
-            # The two-chain burst can't reach a single-chain core, so skip it and
-            # read the timestamp words directly (deterministic, just slower).
+            # No such burst: read the timestamp words directly (just slower).
             raw = self._read_window(
                 ts_base, ts_word_count, self.transport.read_block,
                 self.transport.read_window_block,
@@ -1479,32 +1687,55 @@ class Analyzer:
         """
         end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
-            return read(addr, words)
+            check_data_window(addr, words, self.transport.data_window_end)
+            if self._has_first_burst_engine():
+                return self._read_settled([addr + 4 * i for i in range(words)])
+            out = read(addr, words)
+            if any(out):
+                self._window_seen = True
+            elif self._window_unproven:
+                self._window_zero_lanes.append(
+                    "sample" if addr == _ADDR_DATA_BASE else "timestamp"
+                )
+            return out
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
-        try:
+        with self._window_register(_ADDR_DATA_OFFSET, 0):
             for start in range(0, words, page):
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
-        finally:
-            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
         return out
 
-    def _managed_burst_off_chain(self, has_burst: bool) -> bool:
-        """Return whether the transport's two-chain burst would miss this slot.
+    def _burst_chain_kwargs(self, on_control: bool) -> dict[str, bool]:
+        """Arguments that pick the chain of a whole-sample burst.  A transport
+        with a separate data chain is always told, whatever its default."""
+        if on_control or getattr(self.transport, "burst_on_data_chain", False):
+            return {"on_control_chain": on_control}
+        return {}
 
-        A core manager bursts on its own chain (jtag_pipe_iface).  A transport
-        whose ``read_block`` bursts on a separate data chain
-        (:attr:`Transport.burst_on_data_chain`, the USB-Blaster) never reaches
-        it, so a burst-capable managed slot takes the single-chain burst at
-        every sample width, not only the wide ones.
+    def _burst_off_data_chain(self, has_burst: bool) -> bool:
+        """Return whether the transport's two-chain burst would miss this core.
+
+        A core manager and a standalone AXI monitor burst on their own control
+        chain (jtag_pipe_iface).  A transport that bursts on a separate data
+        chain (:attr:`Transport.burst_on_data_chain`, the USB-Blaster) never
+        reaches them, so they take the control-chain burst at every sample
+        width.  A standalone ELA behind such a transport has its burst engine
+        on the data chain, also at every width: the width says nothing about
+        the chain.
         """
         return (
             has_burst
             and getattr(self.transport, "burst_on_data_chain", False)
-            and self._behind_manager()
+            and (self._behind_manager() or self._is_axi_monitor())
         )
+
+    def _is_axi_monitor(self) -> bool:
+        """Whether the selected core is an AXI monitor: its embedded ELA
+        reports the ELA's own VERSION, and an ELA reads 0 at AXI_MON_ID."""
+        raw = int(self.transport.read_reg_stable(_ADDR_AXI_MON_ID))
+        return (raw >> 16) & 0xFFFF == AXI_MON_MAGIC
 
     @_selected_transaction
     @_burst_epoch_checked
@@ -1527,11 +1758,11 @@ class Analyzer:
         burst = getattr(self.transport, "read_run_length_block", None)
         has_burst = self._selected_slot_has_burst()
         if callable(burst) and has_burst:
-            # A two-chain burst never reaches a managed slot (see
-            # _managed_burst_off_chain): burst on the control chain there.
+            # A two-chain burst never reaches a managed slot or a monitor (see
+            # _burst_off_data_chain): burst on the control chain there.
             kwargs = (
                 {"on_control_chain": True}
-                if self._managed_burst_off_chain(has_burst)
+                if self._burst_off_data_chain(has_burst)
                 else {}
             )
             try:
@@ -1541,22 +1772,22 @@ class Analyzer:
             else:
                 return [(v & mask) + 1 for v in raw]
 
-        self._set_data_window_end()
         words_per_sample = (self._config.sample_width + 31) // 32
         base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
         words_per = (lane_w + 31) // 32
         # Bit 0 is kept: it is taken on arm, and a re-arm without configure()
         # (continuous capture) must still capture run-length.
-        self.transport.write_reg(
-            _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
-        )
-        try:
+        with (
+            self._window_limit(),
+            self._window_register(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE),
+        ):
+            self.transport.write_reg(
+                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
+            )
             raw = self._read_window(
                 base, total * words_per, self.transport.read_block,
                 self.transport.read_window_block,
             )
-        finally:
-            self.transport.write_reg(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE)
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]
 
     def _behind_manager(self) -> bool:
@@ -1573,9 +1804,11 @@ class Analyzer:
         of this geometry cannot alias ``0xF000``: a standalone ELA decodes
         every address from ``0x0100`` up as its DATA/timestamp window and
         reads 0 past its capture, so ``0xF000`` returns sample data only when
-        those windows reach it (very deep cores).  Then the rest of the
-        manager block must match, and on a manager with several slots
-        ``MGR_DESC_INDEX`` must take a write, which a standalone core ignores.
+        those windows reach it (very deep cores).  Such a core ignores the low
+        two address bits and returns the same sample at ``0xF001``, where a
+        manager returns 0.  The rest of the manager block must match too, and
+        on a manager with several slots ``MGR_DESC_INDEX`` must take a write,
+        which a standalone core ignores.
         """
         if self._manager_override is not None:
             return self._manager_override
@@ -1588,8 +1821,14 @@ class Analyzer:
                 elif not self._standalone_windows_reach(_ADDR_MGR_VERSION, read):
                     found = True
                 else:
-                    found = self._manager_block_matches(read) and self._desc_index_writable(
-                        read, self.transport.write_reg, self.transport.read_regs_after_write
+                    found = (
+                        int(read(_ADDR_MGR_VERSION + 1)) == 0
+                        and self._manager_block_matches(read)
+                        and self._desc_index_writable(
+                            read,
+                            self.transport.write_reg,
+                            self.transport.read_regs_after_write,
+                        )
                     )
             self._manager_found = found
         return self._manager_found
@@ -1670,6 +1909,8 @@ class Analyzer:
         with self._selected():
             self.transport.burst_start_sync = False
             self.transport.burst_expect = None
+            if self._has_first_burst_engine():
+                return False
             if not self._behind_manager():
                 return True
             read = self.transport.read_reg
@@ -1929,28 +2170,24 @@ class Analyzer:
 
     @_selected_transaction
     @_burst_epoch_checked
+    @_window_limited
     def _read_data_words(self, total_words: int) -> list[int]:
-        self._set_data_window_end()
         sw = self._config.sample_width if self._config else 8
-        # Wide cores (e.g. the 160-bit AXI monitor) are single-chain: their burst
-        # DR shares one BSCAN instance with control frames (jtag_pipe_iface), so
-        # the two-chain read_block burst — which targets the ELA's *separate*
-        # DATA_CHAIN — can never reach them and silently falls back to a ~20s
-        # per-word read.  Read them via the single-chain sample burst on the
-        # active chain instead: one 256-bit scan per sample, ~1/15th the
-        # quartus_stp commands (~20s -> ~1-2s for 1024x160-bit).  This is checked
-        # before the burst-slot question because it holds regardless of how the
-        # core is presented (standalone or behind the core manager).
+        # read_block returns 32-bit words, so samples wider than that (e.g. the
+        # 152-bit AXI monitor) come whole from read_sample_block: one 256-bit
+        # scan per sample, ~1/15th the quartus_stp commands of a per-word read
+        # (~20s -> ~1-2s for 1024 samples).  The transport bursts them on its
+        # usual chain, or with on_control_chain on the core's own one.
         has_burst = self._selected_slot_has_burst()
-        managed_off_chain = self._managed_burst_off_chain(has_burst)
-        if sw > 32 or managed_off_chain:
+        on_control = self._burst_off_data_chain(has_burst)
+        if sw > 32 or on_control:
             # A manager slot without burst wiring reads zeros from the shared
             # burst engine, so only the window path is safe there.
             sample_burst = getattr(self.transport, "read_sample_block", None)
             if sample_burst is not None and has_burst:
                 words_per_sample = (sw + 31) // 32
                 n_samples = total_words // words_per_sample
-                kwargs = {"on_control_chain": True} if managed_off_chain else {}
+                kwargs = self._burst_chain_kwargs(on_control)
                 try:
                     words = sample_burst(_ADDR_DATA_BASE, n_samples, sw, **kwargs)
                 except BurstUnavailableError as exc:
@@ -1959,14 +2196,14 @@ class Analyzer:
                     _log.info("sample burst unavailable (%s); reading the window", exc)
                 else:
                     _log.info(
-                        "single-chain sample burst: %d samples (%d-bit)",
+                        "whole-sample burst: %d samples (%d-bit)",
                         n_samples,
                         sw,
                     )
                     return words
             # The pipelined word path (fast on hw_server; slow per-word on
-            # quartus_stp when its DATA_CHAIN burst can't reach this core).
-            if not has_burst or managed_off_chain:
+            # quartus_stp).
+            if not has_burst or on_control:
                 window_block = self.transport.read_window_block
                 return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
             return self._read_data_block(total_words)
@@ -2016,6 +2253,41 @@ class Analyzer:
             raise RuntimeError("call configure() before capture_segment()")
         return self._read_capture(seg_idx)
 
+    def _warn_old_capture(self, seg_idx: int | None) -> None:
+        """Warn when a v0.4.x core may have put old samples in this capture.
+
+        Two faults, fixed in v0.5.0, which the samples do not show:
+
+        - One segment: the core stops storing while it holds a finished
+          capture, yet still counts the samples from before as pre-trigger
+          history of the next one.  A reset clears that count.
+        - Several segments: the write pointer of an idle or unfinished core
+          overrides the one the arm sets, so segment 0 starts elsewhere.
+          (The Verilog core of v0.4.9 is fixed for an idle core, but reports
+          nothing to tell it by.)
+
+        A capture that this analyzer did not arm can have either.
+        """
+        if not self._window_unreported():
+            return
+        if self._hw_num_segments > 1:
+            if self._armed_from != "done" and not seg_idx:
+                _log.warning(
+                    "segment 0 can hold old samples: this v0.4.x core can start "
+                    "it at the wrong address unless it is armed while it holds "
+                    "a finished capture. Arm it again after this one to avoid "
+                    "that, or rebuild the design with a current release"
+                )
+        elif self._config.pretrigger and self._armed_from not in (
+            "idle", "reset", "startup"
+        ):
+            _log.warning(
+                "samples before the trigger can be old: this v0.4.x core can "
+                "keep them from before its previous capture. Call reset() "
+                "before arm(), with startup_arm off, to avoid that, or rebuild "
+                "the design with a current release"
+            )
+
     def _read_capture(self, seg_idx: int | None) -> CaptureResult:
         """Read the finished capture: segment *seg_idx* (selected through
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
@@ -2030,6 +2302,20 @@ class Analyzer:
             total = reported_total
         else:
             total = fallback_total
+        if self._has_first_burst_engine():
+            _log.warning(
+                "this core is v0.3.0 or older, and its captures can be wrong "
+                "where the host cannot tell: the first sample (or the trigger, with "
+                "storage qualification) can be missing, and a sample clock that is "
+                "stopped or far slower than JTAG returns old values%s. See "
+                "docs/14_transports.md; rebuild the design with a current release",
+                "; its timestamps wrap every 2**32 sample clocks"
+                if self._hw_timestamp_w > 32
+                else "",
+            )
+        self._warn_old_capture(seg_idx)
+        self._window_zero_lanes = []
+        self._window_seen = False
         sw = self._config.sample_width
         words_per_sample = (sw + 31) // 32
         raw = self._read_data_words(total * words_per_sample)
@@ -2048,6 +2334,13 @@ class Analyzer:
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         self._readout_end(readout)
+        if self._window_zero_lanes and not self._window_seen:
+            _log.warning(
+                "every %s reads 0: either that is what was captured, or this "
+                "v0.4.x core was built with USER1_DATA_EN=0, which it cannot "
+                "report, and must be read with burst readout",
+                " and ".join(self._window_zero_lanes),
+            )
 
         return CaptureResult(
             config=self._config,
@@ -2907,6 +3200,19 @@ class CoreManager:
                     f"core manager identity check failed at VERSION[15:0]: "
                     f"expected 0x{_CORE_MANAGER_CORE_ID:04X} ('CM'), got 0x{core_id:04X}. "
                     f"Wrong JTAG chain, old single-core bitstream, or manager not loaded?"
+                )
+            # A manager has nothing at 0xF001.  A deep standalone ELA answers
+            # there with the same sample again.
+            following = int(read(_ADDR_MGR_VERSION + 1))
+            if following == version:
+                raise RuntimeError(
+                    "core manager identity check failed: 0xF001 repeats 0xF000, so "
+                    "these are captured samples of a standalone core, not a manager"
+                )
+            if following != 0:
+                raise RuntimeError(
+                    "core manager identity check failed: 0xF001 reads "
+                    f"0x{following:08X}, a manager reads 0 there"
                 )
             caps = int(self.transport.read_reg(_ADDR_MGR_CAPS))
             info = {
