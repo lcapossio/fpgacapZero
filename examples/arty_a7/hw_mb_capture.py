@@ -272,7 +272,9 @@ def main() -> int:
                 cap_raw = ctrl.axi_read(MB_BASE + core_off + OFF_CAPLEN_RAW)
                 n = min(cap_len, DEPTH) if cap_len else 0
                 raw = ctrl.read_block(MB_BASE + samples_off, n) if n else []
-                samples = [w & mask for w in raw]
+                # Not masked: the firmware stores masked samples, and the
+                # poison written above must not pass for one.
+                samples = list(raw)
 
                 if result != expected_result:
                     want = (f" (expected {_err_str(expected_result)}: the "

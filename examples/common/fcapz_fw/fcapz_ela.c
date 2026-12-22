@@ -50,6 +50,17 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_STARTUP_ARM,  0u);
     reg_wr(base, FCAPZ_ADDR_TRIG_HOLDOFF, cfg->trigger_holdoff);
     reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);
+    // Undo what another client of a shared core, such as the JTAG host, may
+    // have left set: a sample page, which a DMA would read from, continuous
+    // capture and storage qualification.
+    uint32_t caps = reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS);
+    if ((caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u) {
+        reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, 0u);
+    }
+    if ((caps & FCAPZ_COMPARE_CAPS_STREAM) != 0u) {
+        reg_wr(base, FCAPZ_ADDR_STREAM_CTRL, 0u);
+    }
+    reg_wr(base, FCAPZ_ADDR_SQ_MODE, 0u);
 }
 
 int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins)
@@ -116,6 +127,8 @@ int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
         // owner == 0 means the claim has not landed yet, not that we lost.
         // Returning here would leak the lock, so retry.
     }
+    // The last claim may still land. Ignored if another client owns the lock.
+    reg_wr(base, FCAPZ_ADDR_LOCK_REL, token);
     return -1;
 }
 

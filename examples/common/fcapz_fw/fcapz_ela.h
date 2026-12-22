@@ -18,8 +18,9 @@
 #include <stdint.h>
 
 // Capture configuration (the subset this reference firmware drives; wide
-// comparators / storage-qual / trigger sequencer are out of scope here and left
-// at their reset values -- extend as needed, mirroring analyzer.py:464-588).
+// comparators and the trigger sequencer are out of scope here and left as they
+// are; storage qualification and continuous capture are turned off -- extend as
+// needed, mirroring configure() in host/fcapz/analyzer.py).
 typedef struct {
     uint32_t pretrigger;
     uint32_t posttrigger;

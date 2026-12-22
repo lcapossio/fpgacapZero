@@ -71,10 +71,14 @@
 #define FCAPZ_LOCK_CAPS_MAGIC   0x4C4B0001u
 #define FCAPZ_LOCK_FORCE_KEY    0x464F5243u
 
-// ---- Storage-qualification (optional; skipped when mode == 0) ----
+// ---- Storage-qualification (ignored by cores built without it) ----
 #define FCAPZ_ADDR_SQ_MODE      0x0030u
 #define FCAPZ_ADDR_SQ_VALUE     0x0034u
 #define FCAPZ_ADDR_SQ_MASK      0x0038u
+
+// ---- Continuous capture (present when COMPARE_CAPS bit 23 is set) ----
+#define FCAPZ_COMPARE_CAPS_STREAM (1u << 23)
+#define FCAPZ_ADDR_STREAM_CTRL  0x0094u
 
 // ---- Sample data window ----
 #define FCAPZ_COMPARE_CAPS_DATA_OFFSET (1u << 20)
