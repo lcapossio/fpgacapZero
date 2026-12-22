@@ -173,6 +173,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   switched chains outside the transport lock, where another thread's access
   could go to the wrong chain.  The whole search now holds the lock, as
   `discover_cores()` does.
+- **`discover_eio()` copes with a bad read, and leaves burst chains alone.**
+  A misread while it looked for a core manager could return a managed EIO
+  without its slot, whose writes then went to whichever slot was active.  It
+  also probed a TAP bridge's burst data chain, where captured samples can
+  read as an EIO, and searched only the first chain when `bases` was an
+  iterator.
 - **EIO discovery no longer takes a deep ELA's samples for an EIO.**  The
   DATA window of a deep ELA reaches `0x8000`, where `discover_eio()`,
   `discover_cores()` (`fcapz discover`, RPC, GUI) look for an EIO behind the

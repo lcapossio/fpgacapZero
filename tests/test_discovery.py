@@ -414,7 +414,8 @@ class DiscoverEioRestoresTests(unittest.TestCase):
         refusing = _Refusing(slots, active=2, descriptors=False)
         second = self._hub(2)
         t = MultiChainTransport({1: refusing, 2: second})
-        eio = discover_eio(t, chains=(1, 2), instances=(0,))
+        with self.assertLogs("fcapz.eio", "WARNING"):
+            eio = discover_eio(t, chains=(1, 2), instances=(0,))
         self.assertEqual((eio.bscan_chain, eio.instance), (2, 1))
         self.assertNotEqual(refusing.mgr[0xF008], 2)
         self.assertEqual(second.mgr[0xF008], 2)
@@ -431,6 +432,135 @@ class DiscoverEioRestoresTests(unittest.TestCase):
         with t.slot_scope(SlotSelection(1, 0xF008, 2), chain=1):
             self.assertIsNotNone(discover_eio(t, chains=(1,)))
             self.assertEqual(hub.mgr[0xF008], 2)
+
+
+class _FaultyTransport(MultiChainTransport):
+    """Spoils the *nth* read of *addr* on *chain*: returns 0, or raises *error*."""
+
+    def __init__(self, devices, *, addr: int, nth: int, chain: int = 1, error=None):
+        self._fault = (chain, addr, nth, error)
+        self._reads = 0
+        super().__init__(devices)
+
+    def read_reg(self, addr: int) -> int:
+        value = super().read_reg(addr)
+        chain, bad_addr, nth, error = self._fault
+        if (self._active_chain, addr) == (chain, bad_addr):
+            self._reads += 1
+            if self._reads == nth:
+                if error is not None:
+                    raise error
+                return 0
+        return value
+
+
+def _mux_board() -> _Plain:
+    regs = _ela_regs()
+    regs.update({0x8000 | a: v for a, v in _eio_regs(2, 6).items()})
+    return _Plain(regs)
+
+
+class DiscoverEioFaultTests(unittest.TestCase):
+    """A bad access, refused select or interrupt leaves no slot moved or unbound."""
+
+    def test_an_error_on_the_first_read_does_not_drop_the_chain(self):
+        t = _FaultyTransport({1: _mux_board()}, addr=0, nth=1, error=TimeoutError("x"))
+        eio = discover_eio(t, chains=(1,))
+        self.assertEqual((eio.bscan_chain, eio._base_addr), (1, 0x8000))  # noqa: SLF001
+
+        hub = _Hub([_ela_regs(), _eio_regs()])
+        t = _FaultyTransport({1: hub}, addr=0, nth=1, error=TimeoutError("x"))
+        self.assertEqual(discover_eio(t, chains=(), instances=(0, 1)).instance, 1)
+        self.assertEqual(hub.mgr[0xF008], 0)
+
+    def test_a_misread_first_version_does_not_drop_the_chain(self):
+        for board in (_Plain(_eio_regs()), _mux_board()):
+            t = _FaultyTransport({1: board}, addr=0, nth=1)
+            self.assertIsNotNone(discover_eio(t, chains=(1,)))
+
+    def test_a_managed_eio_always_carries_its_slot(self):
+        for addr in (0x0000, 0xF000):
+            for nth in range(1, 9):
+                for kw in ({"chains": (1,)}, {"chains": (), "instances": (1,)}):
+                    with self.subTest(addr=hex(addr), nth=nth, **kw):
+                        hub = _Hub([_eio_regs(), _eio_regs()])
+                        t = _FaultyTransport({1: hub}, addr=addr, nth=nth)
+                        eio = discover_eio(t, **kw)
+                        self.assertEqual(hub.mgr[0xF008], 0)
+                        if eio is None:
+                            continue
+                        self.assertIsNotNone(eio.instance)
+                        hub.mgr[0xF008] = 1 - eio.instance  # another controller
+                        eio.write_outputs(0x5)
+                        self.assertEqual(hub.slots[eio.instance].get(0x0100), 0x5)
+                        self.assertNotIn(0x0100, hub.slots[1 - eio.instance])
+
+    def test_a_refused_enclosing_slot_keeps_the_eio(self):
+        class _Refusing(_Hub):
+            refuse = False
+
+            def write(self, addr, value):
+                if not (self.refuse and (addr, int(value)) == (0xF008, 2)):
+                    super().write(addr, value)
+
+        hub = _Refusing([_ela_regs(), _eio_regs(), _ela_regs()])
+        t = MultiChainTransport({1: hub})
+        with t.slot_scope(SlotSelection(1, 0xF008, 2), chain=1):
+            hub.refuse = True
+            with self.assertLogs("fcapz.eio", "WARNING") as logs:
+                eio = discover_eio(t, chains=(1,))
+            self.assertIn("the caller's slot", logs.output[-1])
+        self.assertEqual(eio.instance, 1)
+
+    def test_an_interrupt_still_puts_the_other_managers_back(self):
+        for stop_on in (1, 2):
+            with self.subTest(stop_on=stop_on):
+                first = _Hub([_ela_regs(), _ela_regs()], active=0)
+                second = _Hub([_ela_regs(), _eio_regs()], active=0)
+                hubs = {1: first, 2: second}
+
+                class _Interrupted(MultiChainTransport):
+                    hit = False
+
+                    def write_reg(self, addr, value):
+                        restoring = second.mgr[0xF008] == 1 or first.mgr[0xF008] == 1
+                        if (
+                            not self.hit
+                            and restoring
+                            and (self._active_chain, addr, value) == (stop_on, 0xF008, 0)
+                        ):
+                            self.hit = True
+                            raise KeyboardInterrupt
+                        super().write_reg(addr, value)
+
+                t = _Interrupted(hubs)
+                with self.assertRaises(KeyboardInterrupt):
+                    discover_eio(t, chains=(1, 2), instances=(1,))
+                self.assertEqual(hubs[3 - stop_on].mgr[0xF008], 0)
+                self.assertEqual(t._active_chain, 1)
+
+    def test_an_interrupted_search_puts_the_slot_back(self):
+        hub = _Hub([_ela_regs(), _eio_regs()])
+        t = _FaultyTransport({1: hub}, addr=0x0004, nth=1, error=KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            discover_eio(t, chains=(1,))
+        self.assertEqual(hub.mgr[0xF008], 0)
+
+    def test_unprobeable_chains_are_not_touched(self):
+        t = MultiChainTransport({1: _Plain(_ela_regs()), 2: _Plain(_eio_regs())})
+        t.unprobeable_chains = (2,)
+        self.assertIsNone(discover_eio(t, chains=(1, 2)))
+        self.assertEqual(t.accesses(2), [])
+
+    def test_bases_may_be_an_iterator(self):
+        t = MultiChainTransport({1: _Plain(_ela_regs()), 2: _Plain(_eio_regs())})
+        eio = discover_eio(t, chains=iter((1, 2)), bases=iter((0, 0x8000)))
+        self.assertEqual(eio.bscan_chain, 2)
+
+    def test_an_unidentified_chain_is_read_only_at_0(self):
+        t = MultiChainTransport({4: _Bridge()})
+        self.assertIsNone(discover_eio(t, chains=(4,)))
+        self.assertEqual(set(t.accesses(4)), {("r", 0x0000)})
 
 
 _CAPS_FULL = 0x007A_01FF        # fcapz_ela with the DATA window: bits 20-22
