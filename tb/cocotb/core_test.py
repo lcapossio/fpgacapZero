@@ -2542,6 +2542,11 @@ async def fcapz_ela_ecp5_wrapper(dut):
 
     pretrig, posttrig = 8, 40
     await tb.write(0x0014, pretrig)
+    # Nor does a write on the other ER.
+    tb.er_chain = 3 - chain
+    await tb.write(0x0014, pretrig + 5)
+    tb.er_chain = chain
+    assert await tb.read(0x0014) == pretrig, f"a write on ER{3 - chain} reached the wrapper"
     await tb.write(0x0018, posttrig)
     await tb.write(0x0020, 1)
     await tb.write(0x0024, 0x80)
@@ -2562,10 +2567,12 @@ async def fcapz_ela_ecp5_wrapper(dut):
     assert window == expected
 
     async def burst(width: int, select: int) -> list[int]:
-        # The scan after the pointer write primes the engine.
+        # The scan after the pointer write primes the engine.  It returns that
+        # write in its top 49 bits, which the host requires.
         await tb.write(0x002C, select)
         await tb.idle(160)
-        await tb.scan(256)
+        prime = await tb.scan(256)
+        assert prime >> (256 - 49) == make_frame(0x002C, select, True), f"prime {prime:#x}"
         values: list[int] = []
         while len(values) < capture_len:
             packet = await tb.scan(256)
