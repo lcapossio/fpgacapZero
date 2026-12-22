@@ -58,7 +58,15 @@ set src_list [list \
 # The reuse branch adds any source newer than the project. Without that, a
 # reopened project rebuilds its OLD file list and silently ignores a new file,
 # which looks like a mysteriously unchanged bitstream rather than an error.
-if {[file exists $project_xpr]} {
+# A project whose block design predates the sys_rst port is built anew.
+set reuse [file exists $project_xpr]
+set bd_file $project_dir/$project_name.srcs/sources_1/bd/mb_ela_sys/mb_ela_sys.bd
+if {$reuse && [file exists $bd_file]} {
+    set fh [open $bd_file r]
+    if {[string first {"sys_rst"} [read $fh]] < 0} { set reuse 0 }
+    close $fh
+}
+if {$reuse} {
     open_project $project_xpr
     set old_ela_source [get_files -quiet $root/rtl/fcapz_ela_axil.v]
     if {[llength $old_ela_source] != 0} { remove_files $old_ela_source }

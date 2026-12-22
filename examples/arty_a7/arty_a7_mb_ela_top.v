@@ -84,6 +84,10 @@ module arty_a7_mb_ela_top (
     end
     wire axi_rst = rst_axi_pipe[3];
 
+    // Reset for all AXI logic outside the block design: axi_rst, or a system
+    // reset from the MicroBlaze debugger, which also resets the crossbar.
+    wire sys_rst;
+
     (* ASYNC_REG = "TRUE" *) reg [3:0] rst_samp_pipe = 4'hF;
     always @(posedge sample_clk or posedge rst_async) begin
         if (rst_async) rst_samp_pipe <= 4'hF;
@@ -108,7 +112,7 @@ module arty_a7_mb_ela_top (
         .TIMEOUT(4096), .DEBUG_EN(0),
         .CHAIN(4)
     ) u_ejtagaxi (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
+        .axi_clk(axi_clk), .axi_rst(sys_rst),
         .m_axi_awaddr(br_awaddr), .m_axi_awlen(br_awlen),
         .m_axi_awsize(br_awsize), .m_axi_awburst(br_awburst),
         .m_axi_awvalid(br_awvalid), .m_axi_awready(br_awready),
@@ -165,6 +169,7 @@ module arty_a7_mb_ela_top (
     mb_ela_sys_wrapper u_mb_sys (
         .Clk   (axi_clk),
         .reset (axi_rst),
+        .sys_rst (sys_rst),
         // Level "capture complete" from each core -> in-BD axi_intc -> the
         // MicroBlaze Interrupt pin. This is the P2b path: the CPU waits on an
         // interrupt, not on a STATUS poll.
@@ -271,7 +276,7 @@ module arty_a7_mb_ela_top (
     wire ela_trig, ela_armed;
 
     arty_a7_ela #(.LOCK_EN(1)) u_ela (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
+        .axi_clk(axi_clk), .axi_rst(sys_rst),
         .s_awaddr(ela_awaddr), .s_awlen(ela_awlen), .s_awsize(ela_awsize),
         .s_awburst(ela_awburst), .s_awvalid(ela_awvalid), .s_awready(ela_awready),
         .s_wdata(ela_wdata), .s_wstrb(ela_wstrb), .s_wlast(ela_wlast),
@@ -308,7 +313,7 @@ module arty_a7_mb_ela_top (
     // The driver's configure() writes ext_trigger_mode=0 and the value is
     // latched at arm, so ordinary captures are unaffected.
     arty_a7_ela #(.STARTUP_ARM(1), .DEFAULT_TRIG_EXT(2)) u_ela2 (
-        .axi_clk(axi_clk), .axi_rst(axi_rst),
+        .axi_clk(axi_clk), .axi_rst(sys_rst),
         .s_awaddr(e2_awaddr), .s_awlen(e2_awlen), .s_awsize(e2_awsize),
         .s_awburst(e2_awburst), .s_awvalid(e2_awvalid), .s_awready(e2_awready),
         .s_wdata(e2_wdata), .s_wstrb(e2_wstrb), .s_wlast(e2_wlast),
@@ -330,7 +335,7 @@ module arty_a7_mb_ela_top (
     // address modulo its size, so behind a 64 KB decode a stray access would
     // alias silently onto a live mailbox register instead of faulting.
     fcapz_axi_mailbox #(.NUM_WORDS(64)) u_mailbox (
-        .clk(axi_clk), .rst(axi_rst),
+        .clk(axi_clk), .rst(sys_rst),
         .s_axi_awaddr(mb_awaddr), .s_axi_awlen(mb_awlen),
         .s_axi_awsize(mb_awsize), .s_axi_awburst(mb_awburst),
         .s_axi_awvalid(mb_awvalid), .s_axi_awready(mb_awready),

@@ -149,6 +149,13 @@ proc fcapz_build_mb_bd {{bd_name mb_sys} {with_ela 0}} {
         _bd_conn  ela2_irq               irq_concat/In1
         _bd_conn  irq_concat/dout        axi_intc_0/intr
         _bd_conn  axi_intc_0/irq         microblaze_0/Interrupt
+
+        # A debugger's system reset (mdm_1/Debug_SYS_Rst) resets the crossbar.
+        # Everything on it outside this design must take the same reset, or a
+        # transaction cut short leaves the other side waiting forever.
+        create_bd_port -dir O -type rst sys_rst
+        set_property CONFIG.POLARITY ACTIVE_HIGH [get_bd_ports sys_rst]
+        _bd_conn  rst_ps/peripheral_reset sys_rst
     }
 
     # ---- Export the shared-bus interfaces -------------------------------
