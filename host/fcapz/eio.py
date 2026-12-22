@@ -51,7 +51,10 @@ class EioController:
     offset the mux assigns to EIO — typically ``0x8000``.  Every register
     access gets ``base_addr`` OR'd in before hitting the transport, so
     the on-chip mux routes to the EIO core while the core still sees its
-    own 0x0000-based address space.
+    own 0x0000-based address space.  With a nonzero ``base_addr``,
+    :meth:`attach` also checks that ``base_addr + 1`` reads 0, as an EIO's
+    does and a deep ELA's DATA window (which repeats the identity word
+    there) does not.
     """
 
     def __init__(
@@ -187,6 +190,12 @@ class EioController:
         """Check VERSION and read the probe widths, as one access."""
         with self._access():
             version = int(self._t.read_reg(self._abs(_ADDR_VERSION)))
+            if self._base_addr:
+                # Each address read here may be in an ELA's DATA window (see
+                # below).  With a slow sample clock, a v0.3.0 core answers the
+                # first window read of an address with the word of the read
+                # before it, so read each twice and keep the second.
+                version = int(self._t.read_reg(self._abs(_ADDR_VERSION)))
             core_id = version & 0xFFFF
             if core_id != EIO_CORE_ID:
                 raise RuntimeError(
@@ -194,6 +203,20 @@ class EioController:
                     f"expected 0x{EIO_CORE_ID:04X} ('IO'), got 0x{core_id:04X}. "
                     f"Wrong JTAG chain, wrong bitstream, or core not loaded?"
                 )
+            if self._base_addr:
+                # Behind a register core, base_addr may be a deep ELA's DATA
+                # window, where captured samples can read as this identity.
+                # The window decodes (addr - 0x0100) / 4, so base_addr + 1
+                # repeats that word; an EIO decodes whole addresses and reads
+                # 0 there.  A read, so nothing is left changed.
+                self._t.read_reg(self._abs(_ADDR_VERSION + 1))
+                after = int(self._t.read_reg(self._abs(_ADDR_VERSION + 1)))
+                if after != 0:
+                    raise RuntimeError(
+                        f"no EIO at base_addr 0x{self._base_addr:04X}: "
+                        f"0x{self._base_addr + 1:04X} reads 0x{after:08X} "
+                        f"where an EIO reads 0 (an ELA's DATA window?)"
+                    )
             version_major = (version >> 24) & 0xFF
             version_minor = (version >> 16) & 0xFF
             in_w = self._t.read_reg(self._abs(_ADDR_IN_W))
@@ -336,8 +359,10 @@ def discover_eio(
     skipped.  A base other than ``0x0000`` is read only on a chain whose
     ``0x0000`` answered as an fcapz register core: on an EJTAG-AXI bridge a
     read of ``0x8000`` is an AXI read command (see
-    :func:`~fcapz.transport.register_pipe_identity`).  Returns the attached
-    controller, or ``None`` if no EIO core responds anywhere.
+    :func:`~fcapz.transport.register_pipe_identity`).  There, captured
+    samples in a deep ELA's DATA window that read as the EIO identity are
+    skipped (see :class:`EioController`).  Returns the attached controller,
+    or ``None`` if no EIO core responds anywhere.
     """
     candidates: list[dict[str, int]] = []
     if instances:

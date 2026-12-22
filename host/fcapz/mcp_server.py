@@ -2634,8 +2634,8 @@ class FcapzMcpSession:
         one it would replace is closed.
 
         A serial bridge owns its port, so the only side core it carries is an
-        EIO in a manager slot on the ELA session's own port and chain, sharing
-        the session's transport.
+        EIO on the ELA session's own port and chain, in a manager slot or
+        behind a register mux, sharing the session's transport.
         """
         if req.get("backend") != "serial":
             return
@@ -2703,6 +2703,7 @@ class FcapzMcpSession:
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        base_addr: int | str | None = None,
     ) -> JsonDict:
         if chain is None:
             chain = (
@@ -2715,6 +2716,13 @@ class FcapzMcpSession:
             "backend": backend,
             "chain": int(chain),
         }
+        if base_addr is not None:
+            base = self._word_arg(base_addr, "base_addr")
+            if base > 0xFFFF:
+                raise ValueError(
+                    f"base_addr must be a 16-bit register address, got 0x{base:X}"
+                )
+            req["base_addr"] = base
         self._add_connection_fields(
             req,
             backend=backend,
@@ -2983,6 +2991,7 @@ class FcapzMcpSession:
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        base_addr: int | str | None = None,
     ) -> JsonDict:
         """Open one debug core; the MCP surface has a single connect tool."""
         fields: JsonDict = {
@@ -2998,6 +3007,8 @@ class FcapzMcpSession:
             "baudrate": baudrate,
             "tck_mhz": tck_mhz,
         }
+        if base_addr is not None and core in ("ela", "axi", "uart"):
+            raise ValueError("base_addr applies to core='eio' only")
         if core == "ela":
             return self.connect(
                 program=program, single_chain_burst=single_chain_burst, **fields
@@ -3020,8 +3031,9 @@ class FcapzMcpSession:
                 f"core={core!r} rides on the ELA session; call "
                 "fcapz_connect(core='ela') first"
             )
+        if core == "eio":
+            return self.eio_connect(base_addr=base_addr, **fields)
         opener = {
-            "eio": self.eio_connect,
             "axi": self.axi_connect,
             "uart": self.uart_connect,
         }[core]
@@ -3464,6 +3476,7 @@ def build_mcp_server(
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        base_addr: int | str | None = None,
     ) -> JsonDict:
         """Connect to a debug core: the ELA (default), EIO, AXI or UART bridge.
 
@@ -3473,6 +3486,10 @@ def build_mcp_server(
         `chain` is the JTAG USER chain the core sits on:
         omit it for the ELA to probe the default and autodetect; it defaults
         to 3 (0 on usb_blaster) for "eio" and to 4 for "axi"/"uart".
+        `base_addr` (EIO only) is the register offset of an EIO that shares
+        another core's chain behind a register mux, an int or a string such
+        as "0x8000" (what the ELA wrappers use); pass that core's `chain`
+        with it. Omit it for an EIO on its own chain or in a manager slot.
 
         Backends: "hw_server" (AMD/Xilinx hw_server, the default), "openocd"
         (any OpenOCD-supported adapter), "usb_blaster" (Intel/Altera via
@@ -3491,14 +3508,14 @@ def build_mcp_server(
         `serial_port` (required) names a port this machine lists, e.g. "COM5"
         or "/dev/ttyACM0", and `baudrate` defaults to 1000000. The ELA
         session holds a serial port exclusively, so on serial an EIO works
-        only in a core-manager slot on the ELA's own port and chain (its
-        `chain` defaults to the ELA's) and AXI/UART are not available. A field that does not apply
-        to the backend is rejected. `ir_table` picks the JTAG IR codes for
-        hw_server/openocd/ftdi; omit it to infer them from the tap name (gw*
-        is Gowin, xcku/xcvu/xcau UltraScale, else 7-series) or, on ftdi, from
-        the IDCODE. `program` (ELA only; hw_server, or ftdi for AMD/Xilinx
-        7-series) is disabled unless started with --allow-program and must
-        be an existing .bit file;
+        only on the ELA's own port and chain, in a core-manager slot or at a
+        `base_addr` (its `chain` defaults to the ELA's), and AXI/UART are not
+        available. A field that does not apply to the backend is rejected.
+        `ir_table` picks the JTAG IR codes for hw_server/openocd/ftdi; omit it
+        to infer them from the tap name (gw* is Gowin, xcku/xcvu/xcau
+        UltraScale, else 7-series) or, on ftdi, from the IDCODE. `program` (ELA
+        only; hw_server, or ftdi for AMD/Xilinx 7-series) is disabled unless
+        started with --allow-program and must be an existing .bit file;
         `single_chain_burst` is ELA only.
         """
 
@@ -3517,6 +3534,7 @@ def build_mcp_server(
             serial_port=serial_port,
             baudrate=baudrate,
             tck_mhz=tck_mhz,
+            base_addr=base_addr,
         )
 
     @tool(destructiveHint=False, idempotentHint=True, readOnlyHint=False)

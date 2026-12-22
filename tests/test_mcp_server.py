@@ -885,6 +885,35 @@ class FcapzMcpSessionTests(unittest.TestCase):
         self.assertEqual(rpc.requests[1], {"cmd": "eio_close"})
         self.assertEqual(rpc.requests[2]["chain"], 0)
 
+    def test_eio_connect_passes_base_addr(self):
+        for given in (0x8000, "0x8000"):
+            with self.subTest(given=given):
+                rpc = FakeRpc()
+                session = FcapzMcpSession(rpc=rpc)
+                session.connect_core("ela")
+                session.connect_core("eio", chain=1, base_addr=given)
+                self.assertEqual(rpc.requests[-1]["cmd"], "eio_connect")
+                self.assertEqual(rpc.requests[-1]["chain"], 1)
+                self.assertEqual(rpc.requests[-1]["base_addr"], 0x8000)
+                # Left out, it is the server's default, not the last one used.
+                session.connect_core("eio")
+                self.assertNotIn("base_addr", rpc.requests[-1])
+
+    def test_bad_base_addr_keeps_the_open_eio(self):
+        rpc = FakeRpc()
+        session = FcapzMcpSession(rpc=rpc)
+        session.connect_core("ela")
+        session.connect_core("eio")
+        sent = len(rpc.requests)
+        for bad in (0x10000, -1, True, "mux"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "base_addr"):
+                session.connect_core("eio", chain=1, base_addr=bad)
+        for core in ("ela", "axi", "uart"):
+            with self.subTest(core=core), self.assertRaisesRegex(ValueError, "core='eio' only"):
+                session.connect_core(core, base_addr=0x8000)
+        self.assertEqual(len(rpc.requests), sent)
+        self.assertTrue(session.eio_connected)
+
     def test_axi_tools_route_through_rpc_and_gate_writes(self):
         rpc = FakeRpc()
         session = FcapzMcpSession(
@@ -2760,6 +2789,16 @@ class ToolCallGuardTests(unittest.TestCase):
         asyncio.run(app.call_tool("fcapz_capture", {"config": {"trigger_sequence": stages}}))
 
         self.assertEqual(self.rpc.requests[-1]["trigger_sequence"], stages)
+
+    def test_connect_tool_forwards_an_eio_base_addr(self):
+        app = self._app()
+        asyncio.run(app.call_tool("fcapz_connect", {}))
+        asyncio.run(app.call_tool(
+            "fcapz_connect", {"core": "eio", "chain": 1, "base_addr": "0x8000"}
+        ))
+
+        self.assertEqual(self.rpc.requests[-1]["cmd"], "eio_connect")
+        self.assertEqual(self.rpc.requests[-1]["base_addr"], 0x8000)
 
     def test_a_misspelled_sequencer_stage_field_is_rejected(self):
         body = self._failure(

@@ -9,6 +9,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **MCP: `fcapz_connect` takes `base_addr` for an EIO.** The MCP server can
+  now attach an EIO that shares another core's chain behind a register mux
+  (`core="eio", chain=1, base_addr="0x8000"` for an ELA wrapper built with
+  `EIO_EN=1`), as the RPC server and the CLI already could.
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.
@@ -163,6 +167,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000
   in Quartus Prime Pro.  It now clears in blocks of 1024 words.  The
   power-up contents are still zero.
+- **EIO discovery no longer takes a deep ELA's samples for an EIO.**  The
+  DATA window of a deep ELA reaches `0x8000`, where `discover_eio()`,
+  `discover_cores()` (`fcapz discover`, RPC, GUI) look for an EIO behind the
+  register mux, so captured samples that looked like its identity attached
+  one that does not exist.  An identity found at a nonzero `base_addr` now
+  also needs `base_addr + 1` to read 0: an EIO decodes whole addresses, while
+  the DATA window repeats the identity word there.  The check only reads,
+  and it works on every ELA version and on `fcapz_ela_tiny`.
+  `EioController(base_addr=...).attach()` refuses such a window the same way.
 - **ELA resets of one clock domain, and the first arm after a reset.**
   The ARM / RESET and stream-release toggles and their synchronizers no
   longer reset, so a reset of `sample_rst` or `jtag_rst` alone can neither
