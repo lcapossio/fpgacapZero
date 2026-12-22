@@ -18,6 +18,8 @@ from unittest import mock
 import pytest
 
 from fcapz.transport import (
+    BurstExpectation,
+    BurstIntegrityError,
     BurstUnavailableError,
     DataWindowError,
     SerialTapTransport,
@@ -61,6 +63,7 @@ class FakeTapPort:
         self._burst_queue: list[int] = []
         self._armed: list[int] = []
         self._start, self._start_seen = 0, 0     # start toggle, engine's copy
+        self._burst_sr = 0                        # burst chain shift register
         self.breads: list[tuple[int, int, int]] = []   # (chain, width, count)
 
     # -- serial.Serial surface ---------------------------------------------
@@ -165,10 +168,10 @@ class FakeTapPort:
     def _arm_burst(self, timestamp):
         """Pack the capture RAM into wide scan values, as jtag_burst_read does.
 
-        The first entry is the priming scan: staging has not been loaded when
-        the host's first wide CAPTURE happens, so the RTL returns junk there
-        and the host must discard it.  Returning a deliberately wrong value
-        makes a host that forgets to skip it fail loudly.
+        The priming scan comes first (see _do_scan): staging has not been
+        loaded when the host's first wide CAPTURE happens, so the RTL returns
+        its shift register as the scan before left it, and the host must
+        discard it.
         """
         if timestamp:
             source, elem = self.timestamps, self.timestamp_width
@@ -178,7 +181,7 @@ class FakeTapPort:
         mask = (1 << elem) - 1
 
         self._start ^= 1
-        self._armed = [(1 << self.max_dr_bits) - 1]     # priming junk
+        self._armed = []
         for base in range(0, len(source), per_scan):
             word = 0
             for i, value in enumerate(source[base:base + per_scan]):
@@ -187,15 +190,16 @@ class FakeTapPort:
 
     def _do_scan(self, chain, width, payload, nb):
         shifted_in = int.from_bytes(payload, "little") & ((1 << width) - 1)
-        if (
-            chain == self.burst_chain
-            and width == self.max_dr_bits
-            and self._start != self._start_seen
-        ):
-            # The engine compares the toggle only here, in a data-chain
-            # capture: two BURST_PTR writes with no scan between cancel out.
-            self._start_seen = self._start
-            self._burst_queue = list(self._armed)
+        if chain == self.burst_chain and width == self.max_dr_bits:
+            previous, self._burst_sr = self._burst_sr, shifted_in
+            if self._start != self._start_seen:
+                # The engine compares the toggle only here, in a data-chain
+                # capture: two BURST_PTR writes with no scan between cancel
+                # out.  This priming capture leaves the shift register as the
+                # scan before left it.
+                self._start_seen = self._start
+                self._burst_queue = list(self._armed)
+                return previous.to_bytes(nb, "little")
         if (
             chain == self.burst_chain
             and width == self.max_dr_bits
@@ -444,6 +448,86 @@ def _connect_narrow(fake_serial, max_dr_bits=64):
     """A bridge with a BURST_W-sized DR, as fcapz_ela_uart builds it."""
     fake_serial["obj"] = FakeTapPort(max_dr_bits=max_dr_bits)
     return _connect(fake_serial)
+
+
+def test_a_burst_too_narrow_for_the_control_chain_is_not_used(fake_serial):
+    """A pipe takes a scan of 49 bits up to BURST_W as a command: a 49-bit
+    burst there returns register replies, the first one the BURST_PTR write
+    that passes the priming check.  The bridge reads the window instead."""
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=49, burst_chain=1)
+    t, port = _connect(fake_serial, burst_data_chain=1)
+    port.mem[ADDR_SAMPLE_W] = 8
+    assert not t._burst_available
+    window = [port.mem.get(ADDR_DATA_BASE + 4 * i, 0) for i in range(4)]
+    assert t.read_block(ADDR_DATA_BASE, 4) == window
+    with pytest.raises(BurstUnavailableError, match="wider than 49 bits"):
+        t._read_block_burst(4, element_width=8)
+
+
+@pytest.mark.parametrize("dr_bits", [128, 256])
+def test_a_control_chain_pipe_bursts_at_its_own_width(fake_serial, dr_bits):
+    """A standalone pipe whose BURST_W equals the bridge's DR bursts on the
+    control chain, as on main: its priming scan holds the pointer write."""
+    t, _port = _control_chain_burst(
+        fake_serial, ((1 << 48) | (0x2C << 32)) << (dr_bits - 49), dr_bits=dr_bits
+    )
+    assert t._burst_available
+    t._read_block_burst(4, element_width=8)
+
+
+@pytest.mark.parametrize("dr_bits", [192, 320])
+def test_a_hub_header_at_another_width_is_refused(fake_serial, dr_bits):
+    """The 160-bit header fits these scans whole, but a hub's pipe is 256
+    bits: it takes a narrower scan as a command and pads a wider one."""
+    t, _port = _control_chain_burst(
+        fake_serial, 0x4248 | (1 << 16) | (8 << 144), dr_bits=dr_bits
+    )
+    with pytest.raises(BurstIntegrityError, match="BURST_PTR"):
+        t._read_block_burst(4, element_width=8)
+
+
+def test_wide_timestamps_from_the_window_come_back_whole(fake_serial):
+    """With no burst, read_timestamp_block still returns one value per
+    timestamp: two window words, low first, for a 48-bit one."""
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=49, burst_chain=1)
+    t, port = _connect(fake_serial, burst_data_chain=1)
+    stamps = [0x1234_5678_9ABC, 0x1234_5678_9ABD]
+    for i, ts in enumerate(stamps):
+        port.mem[0x0500 + 8 * i] = ts & 0xFFFF_FFFF
+        port.mem[0x0504 + 8 * i] = ts >> 32
+    assert t.read_timestamp_block(0x0500, 2, 48) == stamps
+
+
+def _control_chain_burst(fake_serial, prime, expect=None, dr_bits=256):
+    """A burst on the control chain whose priming scan returns *prime*."""
+    fake_serial["obj"] = FakeTapPort(max_dr_bits=dr_bits, burst_chain=1)
+    t, port = _connect(fake_serial, burst_data_chain=1)
+    port.mem[ADDR_SAMPLE_W] = 8
+    port.samples = list(range(40))
+    port._burst_sr = prime  # the pipe's priming scan, see _do_scan
+    t.burst_expect = expect
+    return t, port
+
+
+def test_a_control_chain_burst_checks_the_pointer_write(fake_serial):
+    t, port = _control_chain_burst(fake_serial, ((1 << 48) | (0x2C << 32)) << 207)
+    assert t._read_block_burst(40, element_width=8) == port.samples
+    t, port = _control_chain_burst(fake_serial, (1 << 48) | (0x2C << 32) | 8)
+    with pytest.raises(BurstIntegrityError, match="--two-chain-burst"):
+        t._read_block_burst(40, element_width=8)
+
+
+def test_a_hub_burst_checks_its_header(fake_serial):
+    """A scan narrower than the hub's pipe is a command, and returns a
+    register reply where the header belongs."""
+    expect = BurstExpectation(slot=1, start_ptr=0, sample_w=8)
+    header = 0x4248 | (1 << 16) | (8 << 144)
+    t, port = _control_chain_burst(fake_serial, header, expect)
+    assert t._read_block_burst(40, element_width=8) == port.samples
+    assert t.last_burst_header is not None and t.last_burst_header.slot == 1
+    t, port = _control_chain_burst(fake_serial, 0x1_0000_0001_4C41, expect)
+    with pytest.raises(BurstIntegrityError, match="not a burst header"):
+        t._read_block_burst(40, element_width=8)
 
 
 @pytest.mark.parametrize("sample_w", [20, 24, 30, 31])

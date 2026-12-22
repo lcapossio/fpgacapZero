@@ -201,6 +201,41 @@ def _axi_mon_target(vendor: str) -> Target:
     )
 
 
+# fcapz_ela_ecp5 at its default 8-bit samples (and default ER1 unless the
+# target sets CTRL_CHAIN; tb/cocotb/core_test.py reads it back).
+_ELA_ECP5_PARAMS = {"DEPTH": 64}
+
+
+def _ela_ecp5_target(suffix: str = "", params: dict[str, int] | None = None) -> Target:
+    """The fcapz_ela_ecp5 wrapper driven at its JTAGG's pins."""
+    tap_v, tap_vhdl = _DEBUG_MULTI_TAP_SRC["ecp5"]
+    return Target(
+        f"fcapz_ela_ecp5{suffix}",
+        "fcapz_ela_ecp5",
+        (*tap_v,
+         RTL / "reset_sync.v",
+         RTL / "dpram.v",
+         RTL / "trig_compare.v",
+         RTL / "fcapz_ela.v",
+         RTL / "fcapz_eio.v",
+         RTL / "fcapz_regbus_mux.v",
+         RTL / "jtag_pipe_iface.v",
+         RTL / "fcapz_ela_ecp5.v"),
+        "fcapz_ela_ecp5_wrapper",
+        {**_ELA_ECP5_PARAMS, **(params or {})},
+        # The VHDL wrapper has no EIO.
+        () if "EIO_EN" in (params or {}) else (
+            *_VHDL_CORE_PKGS,
+            *tap_vhdl,
+            RTL / "vhdl" / "core" / "reset_sync.vhd",
+            RTL / "vhdl" / "core" / "fcapz_dpram.vhd",
+            RTL / "vhdl" / "core" / "trig_compare.vhd",
+            RTL / "vhdl" / "core" / "fcapz_ela.vhd",
+            RTL / "vhdl" / "core" / "jtag_pipe_iface.vhd",
+            RTL / "vhdl" / "fcapz_ela_ecp5.vhd"),
+    )
+
+
 TARGETS: tuple[Target, ...] = (
     Target(
         "fcapz_spi_reg_iface",
@@ -427,6 +462,10 @@ TARGETS: tuple[Target, ...] = (
             ("window", {"SINGLE_CHAIN_BURST": 0, "BURST_EN": 0}),
         )
     ),
+    _ela_ecp5_target(),
+    _ela_ecp5_target("_er2", {"CTRL_CHAIN": 2}),
+    _ela_ecp5_target("_timestamp", {"TIMESTAMP_W": 32}),
+    _ela_ecp5_target("_eio", {"EIO_EN": 1, "EIO_IN_W": 8, "EIO_OUT_W": 8, "CTRL_CHAIN": 2}),
     _debug_multi_target("xilinx7"),
     _debug_multi_target("xilinxus"),
     _debug_multi_target("intel"),
@@ -847,6 +886,10 @@ def run_target(target: Target, args: argparse.Namespace, hdl: str) -> tuple[str,
     }
     if "BURST_W" in target.parameters:
         extra_env["FCAPZ_COCOTB_BURST_W"] = str(target.parameters["BURST_W"])
+    built = target.parameters if hdl == "verilog" else (
+        target.vhdl_parameters if target.vhdl_parameters is not None else target.parameters)
+    if "CTRL_CHAIN" in built:
+        extra_env["FCAPZ_COCOTB_CTRL_CHAIN"] = str(built["CTRL_CHAIN"])
     if coverage_json is not None:
         assert coverage_info is not None
         _, json_env_var, run_env_var = coverage_info

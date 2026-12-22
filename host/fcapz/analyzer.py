@@ -1820,14 +1820,21 @@ class Analyzer:
             raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
             return _join_timestamp_words(raw, ts_words_per, mask)
 
-        # read_timestamp_block returns whole timestamps.  The JTAG transports
-        # burst only one-word ones; a transport that packs wider ones whole
-        # (the byte-stream TAP bridge) says how wide through
-        # timestamp_burst_max_width.
+        # read_timestamp_block returns whole timestamps.  Wider than one word
+        # they come from the window unless the transport declares a
+        # timestamp_burst_max_width (the byte-stream TAP bridge): cores up to
+        # v0.3.0 burst no timestamps, and the window reads any core that has it.
         timestamp_burst = getattr(self.transport, "read_timestamp_block", None)
-        burst_max_w = getattr(self.transport, "timestamp_burst_max_width", 32)
-        if not isinstance(burst_max_w, int):
+        burst_max_w = getattr(self.transport, "timestamp_burst_max_width", None)
+        if not isinstance(burst_max_w, int) or isinstance(burst_max_w, bool):
             burst_max_w = 32
+            if self._no_data_window() and self._hw_timestamp_w > burst_max_w:
+                # Only a burst reads these, and a core that reports no window
+                # is recent enough to burst them.  A transport that declares
+                # no limit of its own unpacks any width up to its burst DR.
+                dr_bits = getattr(self.transport, "BURST_DR_BITS", None)
+                if isinstance(dr_bits, int) and not isinstance(dr_bits, bool):
+                    burst_max_w = max(burst_max_w, dr_bits)
         if (
             self._hw_timestamp_w <= burst_max_w
             and callable(timestamp_burst)

@@ -855,9 +855,23 @@ TARGETS = (
         sources=(
             SIM / "jtagg_stub.v",
             *ELA_WRAPPER_SOURCES,
+            RTL / "jtag_pipe_iface.v",
             RTL / "jtag_tap" / "jtag_tap_ecp5.v",
             RTL / "fcapz_ela_ecp5.v",
         ),
+    ),
+    LintTarget(
+        name="fcapz_ela_ecp5_eio",
+        top="fcapz_ela_ecp5",
+        sources=(
+            SIM / "jtagg_stub.v",
+            *ELA_WRAPPER_SOURCES,
+            RTL / "jtag_pipe_iface.v",
+            RTL / "jtag_tap" / "jtag_tap_ecp5.v",
+            RTL / "fcapz_ela_ecp5.v",
+        ),
+        extra_flags=("-GEIO_EN=1", "-GEIO_IN_W=8", "-GEIO_OUT_W=8",
+                     "-GTIMESTAMP_W=32", "-GCTRL_CHAIN=2"),
     ),
     LintTarget(
         name="fcapz_eio_ecp5",
