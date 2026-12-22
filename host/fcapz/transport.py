@@ -812,9 +812,14 @@ class Transport(ABC):
                 return
             # A deep standalone ELA can hold a sample that reads as the ID.  It
             # ignores the low two address bits, and a manager returns 0 there.
-            if (
-                int(self.read_reg(base)) & 0xFFFF
-            ) != _CORE_MANAGER_ID or int(self.read_reg(base + 1)):
+            # Asked twice before it is remembered as standalone: from then on no
+            # slot is selected there, so one bad read would misroute accesses
+            # for the rest of the session.
+            if not any(
+                int(self.read_reg(base)) & 0xFFFF == _CORE_MANAGER_ID
+                and int(self.read_reg(base + 1)) == 0
+                for _ in range(2)
+            ):
                 standalone.add(chain)
                 return
             managers.add(chain)

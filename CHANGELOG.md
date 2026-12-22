@@ -179,6 +179,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   also probed a TAP bridge's burst data chain, where captured samples can
   read as an EIO, and searched only the first chain when `bases` was an
   iterator.
+- **One bad read no longer hides a core manager for the whole session.**  The
+  transport remembered the chain as a standalone core and stopped selecting
+  slots on it, so accesses reached whichever slot was active.  It now asks
+  twice before it remembers that.
 - **EIO discovery no longer takes a deep ELA's samples for an EIO.**  The
   DATA window of a deep ELA reaches `0x8000`, where `discover_eio()`,
   `discover_cores()` (`fcapz discover`, RPC, GUI) look for an EIO behind the

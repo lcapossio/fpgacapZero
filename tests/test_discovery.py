@@ -495,7 +495,45 @@ class DiscoverEioFaultTests(unittest.TestCase):
                         self.assertEqual(hub.slots[eio.instance].get(0x0100), 0x5)
                         self.assertNotIn(0x0100, hub.slots[1 - eio.instance])
 
-    def test_a_refused_enclosing_slot_keeps_the_eio(self):
+    def test_a_misread_manager_does_not_stick(self):
+        # Every read of the manager ID in turn is bad once; what follows is clean.
+        for nth in range(1, 9):
+            with self.subTest(nth=nth):
+                hub = _Hub([_eio_regs(), _eio_regs()], active=1)
+                t = _FaultyTransport({1: hub}, addr=0xF000, nth=nth)
+                while t._reads < nth:
+                    discover_eio(t, chains=(1,))
+                eio = discover_eio(t, chains=(1,))
+                self.assertEqual(eio.instance, 0)
+                explicit = EioController(t, chain=1, instance=0)
+                explicit.attach()
+                hub.mgr[0xF008] = 1
+                explicit.write_outputs(0x5)
+                self.assertEqual(hub.slots[0].get(0x0100), 0x5)
+                self.assertNotIn(0x0100, hub.slots[1])
+
+    def test_a_manager_found_late_still_binds_the_slot(self):
+        class _Twice(_FaultyTransport):
+            def read_reg(self, addr):
+                value = super().read_reg(addr)
+                return 0 if addr == 0xF000 and self._reads in (1, 3) else value
+
+        hub = _Hub([_eio_regs(), _eio_regs()])
+        t = _Twice({1: hub}, addr=0xF000, nth=1)
+        eio = discover_eio(t, chains=(1,), instances=(2,))
+        self.assertTrue(eio is None or eio.instance == 0)
+        self.assertEqual(discover_eio(t, chains=(1,)).instance, 0)
+
+    def test_one_bad_read_of_the_active_slot_does_not_skip_the_restore(self):
+        # The first read saves the slot; slot 0 makes a bad read look restored.
+        for nth in range(2, 12):
+            with self.subTest(nth=nth):
+                hub = _Hub([_ela_regs(), _eio_regs()], active=0)
+                t = _FaultyTransport({1: hub}, addr=0xF008, nth=nth)
+                discover_eio(t, chains=(1,))
+                self.assertEqual(hub.mgr[0xF008], 0)
+
+    def test_a_refused_enclosing_slot_raises(self):
         class _Refusing(_Hub):
             refuse = False
 
@@ -507,10 +545,42 @@ class DiscoverEioFaultTests(unittest.TestCase):
         t = MultiChainTransport({1: hub})
         with t.slot_scope(SlotSelection(1, 0xF008, 2), chain=1):
             hub.refuse = True
-            with self.assertLogs("fcapz.eio", "WARNING") as logs:
-                eio = discover_eio(t, chains=(1,))
-            self.assertIn("the caller's slot", logs.output[-1])
-        self.assertEqual(eio.instance, 1)
+            with self.assertLogs("fcapz.eio", "WARNING"):
+                with self.assertRaisesRegex(RuntimeError, "did not select slot 2"):
+                    discover_eio(t, chains=(1,))
+
+    def test_an_enclosing_chain_that_does_not_come_back_raises(self):
+        class _Stuck(MultiChainTransport):
+            stuck = False
+
+            def select_chain(self, chain):
+                if self.stuck and chain == 2:
+                    raise ConnectionError("chain 2 lost")
+                super().select_chain(chain)
+
+        t = _Stuck({1: _Plain(_eio_regs()), 2: _Plain(_ela_regs())})
+        with self.assertRaisesRegex(ConnectionError, "chain 2 lost"):
+            with t.slot_scope(None, chain=2):
+                real = EioController.attach
+
+                def attach(eio):
+                    real(eio)
+                    t.stuck = True
+
+                with patch.object(EioController, "attach", attach):
+                    discover_eio(t, chains=(1,))
+
+    def test_an_interrupt_wins_over_a_failed_chain_1_select(self):
+        class _Lost(_FaultyTransport):
+            def select_chain(self, chain):
+                if chain == 1 and self._reads:
+                    raise ConnectionError("lost")
+                super().select_chain(chain)
+
+        t = _Lost({2: _Plain(_eio_regs())}, chain=2, addr=0x0004, nth=1,
+                  error=KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            discover_eio(t, chains=(2,))
 
     def test_an_interrupt_still_puts_the_other_managers_back(self):
         for stop_on in (1, 2):

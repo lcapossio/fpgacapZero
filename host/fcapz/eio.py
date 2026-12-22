@@ -182,15 +182,9 @@ class EioController:
         chain 1 (ELA / USER1) before returning. Does not call :meth:`Transport.connect`
         or :meth:`Transport.close`.
         """
-        with self._t.transaction_lock():
-            try:
-                self._resolve_instance()
-                self._read_identity()
-            finally:
-                try:
-                    self._t.select_chain(1)
-                except NotImplementedError:
-                    pass
+        with self._t.transaction_lock(), _ChainOne(self._t, NotImplementedError):
+            self._resolve_instance()
+            self._read_identity()
 
     def _read_identity(self) -> None:
         """Check VERSION and read the probe widths, as one access."""
@@ -364,8 +358,10 @@ def discover_eio(
     transport is held for the whole search; afterwards chain 1 is selected and
     each core manager is back on the slot it had active, or a warning is logged
     if it refuses (the returned controller selects its own slot for each
-    access).  The transport's ``unprobeable_chains`` are skipped, even when
-    named in *chains*.
+    access).  Called inside a :meth:`~fcapz.transport.Transport.slot_scope`
+    whose own slot or chain does not come back, it raises: the caller's next
+    access would reach another core.  The transport's ``unprobeable_chains``
+    are skipped, even when named in *chains*.
     A base other than ``0x0000`` is read only on a chain whose
     ``0x0000`` answered as an fcapz register core: on an EJTAG-AXI bridge a
     read of ``0x8000`` is an AXI read command (see
@@ -381,20 +377,12 @@ def discover_eio(
         (1, 0, int(i)) for i in instances or ()
     ]
     candidates.extend((int(c), b, None) for c in chains for b in bases)
-    found = None
-    try:
-        # Unselected, and one lock for the sweep: no other thread sees the
-        # chain or the slot moved, and a caller's slot does not prefix these
-        # probes.
-        with transport.slot_scope(None):
-            found = _search_eio(
-                transport, [c for c in dict.fromkeys(candidates) if c[0] not in blocked]
-            )
-    except _SKIP as exc:
-        # The search handles its own errors: this is an enclosing scope's slot
-        # not coming back.  The scope dropped the slot cache.
-        _log.warning("EIO discovery could not restore the caller's slot: %s", exc)
-    return found
+    # Unselected, and one lock for the sweep: no other thread sees the chain or
+    # the slot moved, and a caller's slot does not prefix these probes.
+    with transport.slot_scope(None):
+        return _search_eio(
+            transport, [c for c in dict.fromkeys(candidates) if c[0] not in blocked]
+        )
 
 
 def _search_eio(
@@ -406,7 +394,7 @@ def _search_eio(
     managed: dict[int, bool | None] = {}
     # Each step runs even if another is interrupted; chain 1 comes last.
     with ExitStack() as restore:
-        restore.callback(_select_chain_1, transport)
+        restore.push(_ChainOne(transport, NotImplementedError, ValueError))
         for chain, base_addr, instance in candidates:
             try:
                 if chain not in managed:
@@ -422,6 +410,8 @@ def _search_eio(
                     managed[chain] = state
                 if managed[chain] is None:
                     continue
+                if transport.manager_chain_known(chain):
+                    managed[chain] = True  # an earlier candidate's probe found it
                 if managed[chain] and instance is None:
                     # Bound here, not by attach(), which would take the chain
                     # for a standalone EIO if its own detection misread.
@@ -467,7 +457,8 @@ def _put_back_slot(transport: Transport, chain: int, active: int) -> None:
         return  # no slot was selected
     try:
         with transport.slot_scope(None, chain=chain):
-            if int(transport.read_reg(_ADDR_MGR_ACTIVE)) != active:
+            # Both reads must agree before the select is skipped.
+            if any(int(transport.read_reg(_ADDR_MGR_ACTIVE)) != active for _ in range(2)):
                 transport.select_manager_instance_cached(chain, _ADDR_MGR_ACTIVE, active)
     except _SKIP as exc:
         transport.invalidate_manager_instance_cache()
@@ -476,8 +467,20 @@ def _put_back_slot(transport: Transport, chain: int, active: int) -> None:
         )
 
 
-def _select_chain_1(transport: Transport) -> None:
-    try:
-        transport.select_chain(1)
-    except (NotImplementedError, ValueError):
-        pass
+class _ChainOne:
+    """Selects chain 1 on exit, ignoring *ignored* errors.  An exception on its
+    way out, such as an interrupt, wins over a failed select."""
+
+    def __init__(self, transport: Transport, *ignored: type[Exception]) -> None:
+        self._transport = transport
+        self._ignored = ignored
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._transport.select_chain(1)
+        except Exception as error:
+            if exc_type is None and not isinstance(error, self._ignored):
+                raise
