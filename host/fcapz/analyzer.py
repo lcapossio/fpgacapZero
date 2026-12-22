@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import operator
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -539,6 +540,35 @@ class CaptureChangedError(RuntimeError):
     samples and timestamps read may come from different captures."""
 
 
+def _readable_settings(
+    writes: list[tuple[int, int]], sample_width: int, features: int, caps: int
+) -> list[tuple[int, int, int]]:
+    """(address, value, bits to compare) of the :meth:`Analyzer.configure`
+    writes that a core with ``CAPTURE_GEN`` reads back as written."""
+    lane = (1 << min(32, sample_width)) - 1  # some cores drop the bits above
+    bits = {
+        _ADDR_PRETRIG: 0xFFFF_FFFF, _ADDR_POSTTRIG: 0xFFFF_FFFF, _ADDR_TRIG_MODE: 0x3,
+        _ADDR_TRIG_VALUE: lane, _ADDR_TRIG_MASK: lane, _ADDR_CHAN_SEL: 0xFF,
+        _ADDR_DECIM: 0xFF_FFFF, _ADDR_TRIG_EXT: 0x3, _ADDR_PROBE_SEL: 0xFF,
+        _ADDR_STARTUP_ARM: 1, _ADDR_TRIG_HOLDOFF: 0xFFFF, _ADDR_TRIG_DELAY: 0xFFFF,
+        _ADDR_RLE_CTRL: _RLE_CTRL_ENABLE, _ADDR_RLE_POST_CLKS: 0xFFFF_FFFF,
+        _ADDR_STREAM_CTRL: _STREAM_CTRL_RING | _STREAM_CTRL_RAW,
+        _ADDR_WIDE_SEL: 0xFF,
+    }
+    if features & _FEATURE_STOR_QUAL:
+        bits.update({_ADDR_SQ_MODE: 0xF, _ADDR_SQ_VALUE: lane, _ADDR_SQ_MASK: lane})
+    dual = bool(caps & _COMPARE_CAP_DUAL)
+    stages = features & 0xF
+    for stage in range(stages if stages > 1 else 0):
+        base = _ADDR_SEQ_BASE + stage * _SEQ_STRIDE
+        bits[base] = 0xFFFF_FFFF if dual else 0xFFFF_FC0F  # no comparator B fields
+        bits.update({base + 4: lane, base + 8: lane})
+        if dual:
+            bits.update({base + 12: lane, base + 16: lane})
+    # The last write to each address: WIDE_SEL is written several times.
+    return [(addr, value, bits[addr]) for addr, value in dict(writes).items() if addr in bits]
+
+
 class _SlotState(NamedTuple):
     """The core-manager slot an analyzer reads, with ``MGR_SLOT_EPOCH`` of
     that slot, ``MGR_EPOCH`` and the other controllers' ``MGR_ACTIVE``
@@ -672,6 +702,19 @@ class Analyzer:
         # CAPTURE_GEN right after this analyzer's arm; None when it did not
         # arm the capture there is now, or the core has no CAPTURE_GEN.
         self._armed_gen: int | None = None
+        # (address, value, compared bits) of those settings, and whether the
+        # trigger has some that cannot be read back (see _check_settings_held).
+        self._config_readback: list[tuple[int, int, int]] = []
+        self._config_write_only = False
+        # CAPTURE_GEN this analyzer's own arms and resets account for.
+        self._expected_gen: int | None = None
+        # STREAM_CTRL ring bits this analyzer's stream has set, whether it is
+        # this analyzer's to turn off, and CAPTURE_GEN then (see _end_own_ring).
+        self._ring_ctrl = 0
+        self._ring_armed = False
+        self._ring_gen: int | None = None
+        # CAPTURE_GEN at the start of the readout in progress (_read_window).
+        self._readout_gen: int | None = None
 
     @property
     def bscan_chain(self) -> int:
@@ -732,6 +775,8 @@ class Analyzer:
                 self._config_state = None
                 self._armed_gen = None
                 self._armed_from = None
+                self._ring_ctrl = 0
+                self._ring_armed = False
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
@@ -907,13 +952,20 @@ class Analyzer:
         (``CaptureConfig.startup_arm=True``); use :meth:`force_idle` when the
         next step needs a verified idle core.  Raises
         :class:`CommandPendingError` if the previous ARM or RESET never
-        reaches the sample clock.
+        reaches the sample clock.  Ends a :meth:`stream_segments` of this
+        analyzer.  With ``startup_arm=True`` this arms, so it raises
+        :class:`CaptureChangedError` as :meth:`arm` does if the core no longer
+        holds the settings.
         """
         state = self._slot_state()
+        self._end_own_ring()
+        if self._config is not None and self._startup_arm_written:
+            self._check_settings_held(self._capture_gen())
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
         self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._count_own_reset()
         self._armed_from = self._reset_origin()
         if state is not None:
             after = self._slot_state()
@@ -995,10 +1047,12 @@ class Analyzer:
         attempt = 0
         for attempt in range(max(1, max_resets)):
             with self._selected():
+                self._end_own_ring()
                 self._wait_ctrl_cmd_idle(deadline)
                 self._armed_gen = None
                 self._armed_from = None
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+                self._count_own_reset()
                 self._armed_from = self._reset_origin()
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
@@ -1119,10 +1173,10 @@ class Analyzer:
                     break
                 time.sleep(poll_interval)
         except BaseException:
-            self._release_unconfirmed_claim(token)
+            self._release_after_error(token)
             raise
         if owner == 0:
-            self._release_unconfirmed_claim(token)
+            self._release_after_error(token)
             raise RuntimeError(
                 f"claim: token 0x{token:08x} never landed within {timeout}s "
                 f"(LOCK still reads 0). The write path may be stalled."
@@ -1136,19 +1190,19 @@ class Analyzer:
     def _check_lock_token(action: str, token: int) -> int:
         """Refuse a token the 32-bit register would cut short: what is left
         could be another client's token."""
-        token = int(token)
+        token = operator.index(token)  # int() would round 1.9 to another token
         if not 0 <= token <= 0xFFFFFFFF:
             raise ValueError(f"{action}: token {token:#x} does not fit 32 bits")
         return token
 
-    def _release_unconfirmed_claim(self, token: int) -> None:
-        """Release a claim that may have landed, keeping the caller's error.
-        The RTL ignores the release if another client owns the lock."""
+    def _release_after_error(self, token: int) -> None:
+        """Release a claim, which may not have landed, keeping the caller's
+        error.  The RTL ignores the release if another client owns the lock."""
         try:
             self.release(token)
-        except Exception as exc:  # noqa: BLE001 - the claim's own error is the one to report
+        except Exception as exc:  # noqa: BLE001 - the caller's own error is the one to report
             _log.warning(
-                "claim: could not release token 0x%08x after a failed claim: %s", token, exc
+                "could not release lock token 0x%08x after an error: %s", token, exc
             )
 
     def release(self, token: int) -> None:
@@ -1187,8 +1241,10 @@ class Analyzer:
         self.claim(token, **claim_kwargs)
         try:
             yield self
-        finally:
-            self.release(token)
+        except BaseException:
+            self._release_after_error(token)
+            raise
+        self.release(token)
 
     def claim_and_idle(self, token: int, config: CaptureConfig, **claim_kwargs) -> None:
         """Claim the lock, apply ``config``, and bring the core to verified idle.
@@ -1205,7 +1261,7 @@ class Analyzer:
             self.configure(config)
             self.force_idle()
         except BaseException:
-            self.release(token)
+            self._release_after_error(token)
             raise
 
     @staticmethod
@@ -1245,6 +1301,7 @@ class Analyzer:
         self._config = None
         self._config_state = None
         self._armed_gen = None
+        self._expected_gen = None
         self._startup_arm_written = None
         if config.pretrigger < 0 or config.posttrigger < 0:
             raise ValueError("pretrigger/posttrigger must be >= 0")
@@ -1462,6 +1519,8 @@ class Analyzer:
         preflight = getattr(self.transport, "check_reg_writes", None)
         if preflight is not None:
             preflight(addr for addr, _ in writes)
+        # Before the writes: arm() then also notices a reset between two of them.
+        config_gen = self._capture_gen()
         for addr, value in writes:
             self.transport.write_reg(addr, value)
         self._startup_arm_written = startup_arm
@@ -1480,6 +1539,16 @@ class Analyzer:
 
         self._config_state = self._raise_if_slot_moved(state_before)
         self._config = config
+        self._expected_gen = config_gen
+        self._ring_ctrl = 0  # written above
+        self._ring_armed = False
+        self._config_readback = _readable_settings(
+            writes, config.sample_width, hw_features, raw_compare_caps
+        )
+        # The sequencer compares the low 32 bits only, which read back.
+        self._config_write_only = (
+            wide and config.sample_width > 32 and hw_trig_stages < 2
+        )
         self._window_dirty.clear()  # written above
 
     def _raise_if_slot_moved(self, state_before):
@@ -1543,12 +1612,16 @@ class Analyzer:
         :meth:`configure`: it would arm its build defaults.  On a core with
         ``CAPTURE_GEN`` (``COMPARE_CAPS`` bit 21), raises
         :class:`CaptureChangedError` if another controller armed or reset the
-        core at the same time; the capture read later must be this arm's.
+        core at the same time; the capture read later must be this arm's.  It
+        raises that too, without arming, if the core was reset since
+        :meth:`configure` and no longer holds its settings.
         Raises :class:`CommandPendingError` if the previous ARM or RESET never
         reaches the sample clock.
         """
         state = self._check_configured_state("at arm")
+        self._end_own_ring()
         before = self._capture_gen()
+        self._check_settings_held(before)
         # No further access before the ARM write: on a v0.4.x core the time
         # between a RESET and the ARM decides which samples are overwritten.
         status = self._wait_ctrl_cmd_idle()
@@ -1583,7 +1656,7 @@ class Analyzer:
                 "by one: another controller armed or reset the core at the same "
                 "time"
             )
-        self._armed_gen = after
+        self._armed_gen = self._expected_gen = after
 
     def wait_done(self, timeout: float = 10.0, poll_interval: float = 0.05) -> bool:
         """Poll STATUS until the capture is done; ``False`` if ``timeout`` expires first.
@@ -1902,11 +1975,41 @@ class Analyzer:
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
-        with self._window_register(_ADDR_DATA_OFFSET, 0):
+        # As _window_register, but DATA_OFFSET is not written, not even back
+        # to 0, once another controller has armed the core: it may be reading
+        # its own pages by then.
+        self._window_dirty[_ADDR_DATA_OFFSET] = 0
+        try:
             for start in range(0, words, page):
+                self._check_readout_gen()
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
+            self._check_readout_gen()
+        except CaptureChangedError:
+            raise
+        except BaseException:
+            self._check_readout_gen()
+            self._restore_window_register(_ADDR_DATA_OFFSET)
+            raise
+        self._restore_window_register(_ADDR_DATA_OFFSET)
         return out
+
+    def _restore_window_register(self, addr: int) -> None:
+        self.transport.write_reg(addr, self._window_dirty[addr])
+        del self._window_dirty[addr]
+
+    def _check_readout_gen(self) -> None:
+        """Raise :class:`CaptureChangedError` if ``CAPTURE_GEN`` moved since
+        the readout in progress began."""
+        begin = self._readout_gen
+        if begin is None:
+            return
+        gen = self._capture_gen()
+        if gen != begin:
+            raise CaptureChangedError(
+                f"CAPTURE_GEN moved from {begin} to {gen} during the readout: "
+                "the core was armed or reset again"
+            )
 
     def _burst_chain_kwargs(self, on_control: bool) -> dict[str, bool]:
         """Arguments that pick the chain of a whole-sample burst.  A transport
@@ -2273,6 +2376,49 @@ class Analyzer:
             return None
         return int(self.transport.read_reg_stable(_ADDR_CAPTURE_GEN)) & 0xFFFF
 
+    def _count_own_reset(self) -> None:
+        """Count this analyzer's CTRL reset in the expected ``CAPTURE_GEN``."""
+        if self._expected_gen is not None:
+            self._expected_gen = (self._expected_gen + 1) & 0xFFFF
+
+    def _end_own_ring(self) -> None:
+        """Turn off the ring that a :meth:`stream_segments` of this analyzer
+        left on, before another arm or reset.  Not if someone else armed or
+        reset the core since: the ring may be theirs, and :meth:`arm` then
+        finds it on and raises."""
+        if not self._ring_armed:
+            return
+        gen = self._capture_gen()
+        if gen is None or gen == self._ring_gen:
+            self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+        self._ring_ctrl = 0
+        self._ring_armed = False
+
+    def _check_settings_held(self, gen: int | None) -> None:
+        """Raise :class:`CaptureChangedError` if the core lost the settings
+        :meth:`configure` wrote.
+
+        Always reads them back.  *gen*, ``CAPTURE_GEN`` now, cannot show that
+        they held: a core reset can come and go between two scans (UART), swallow
+        a write that would have counted the same one, or follow a reprogram
+        that starts the count over.  It only adds a refusal.  A trigger
+        comparator wider than 32 bits is write-only: its select register shows a
+        reset, but not that another controller wrote other bits, so there a
+        move this analyzer did not make raises."""
+        if gen is None:
+            return
+        read = self.transport.read_reg_stable
+        if (self._config_write_only and gen != self._expected_gen) or any(
+            (int(read(addr)) ^ (self._ring_ctrl if addr == _ADDR_STREAM_CTRL else value)) & bits
+            for addr, value, bits in self._config_readback
+        ):
+            raise CaptureChangedError(
+                f"the core was reset or configured again since configure() (CAPTURE_GEN "
+                f"{gen}, expected {self._expected_gen}), and may not hold its settings: "
+                "call configure() again"
+            )
+        self._expected_gen = gen
+
     def _check_configured_state(self, when: str) -> _SlotState | None:
         """Raise :class:`ManagerResetError` unless this analyzer still reads
         the slot :meth:`configure` wrote, not reset since.  A hub reset alone
@@ -2319,6 +2465,7 @@ class Analyzer:
         if state is not None:
             start = int(self.transport.read_reg_stable(_ADDR_SEG_START))
         self._readout_start_ptr = start
+        self._readout_gen = gen
         return _Readout(state, self._tlr_count(), start, gen)
 
     def _readout_end(self, begin: _Readout) -> None:
@@ -2327,6 +2474,7 @@ class Analyzer:
         captures or slots, or from the build defaults, and a window read may
         have lost a command."""
         self._readout_start_ptr = None
+        self._readout_gen = None
         tlr = self._tlr_count()
         if tlr != begin.tlr_count:
             raise ManagerResetError(
@@ -2440,7 +2588,7 @@ class Analyzer:
             raise CaptureNotReady("capture did not complete within timeout")
 
         with self._selected():
-            return self._read_capture(None)
+            return self._read_capture(None, finished=True)
 
     def wait_all_segments_done(
         self, timeout: float = 10.0, poll_interval: float = 0.05
@@ -2448,14 +2596,22 @@ class Analyzer:
         """Wait until all segments have completed capture."""
         return self.wait_done(timeout, poll_interval)
 
-    @_selected_transaction
     def capture_segment(self, seg_idx: int, timeout: float = 10.0) -> CaptureResult:
-        """Read back data from a specific segment after all segments are done.
+        """Wait until all segments are done and read one of them back.
 
-        Raises like :meth:`capture`."""
+        Raises `ValueError` for a segment the core does not have, and like
+        :meth:`capture` otherwise."""
         if self._config is None:
             raise RuntimeError("call configure() before capture_segment()")
-        return self._read_capture(seg_idx)
+        seg_idx = operator.index(seg_idx)
+        if not 0 <= seg_idx < self._hw_num_segments:
+            raise ValueError(
+                f"segment must be 0..{self._hw_num_segments - 1}, got {seg_idx}"
+            )
+        if not self.wait_done(timeout):
+            raise CaptureNotReady("capture did not complete within timeout")
+        with self._selected():
+            return self._read_capture(seg_idx, finished=True)
 
     def _warn_old_capture(self, seg_idx: int | None) -> None:
         """Warn when a v0.4.x core may have put old samples in this capture.
@@ -2492,14 +2648,23 @@ class Analyzer:
                 "the design with a current release"
             )
 
-    def _read_capture(self, seg_idx: int | None) -> CaptureResult:
+    def _read_capture(self, seg_idx: int | None, *, finished: bool = False) -> CaptureResult:
         """Read the finished capture: segment *seg_idx* (selected through
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
         all_seg_done), or with ``None`` whichever SEG_SEL selects.  Call with
-        this analyzer selected, in a transaction."""
+        this analyzer selected, in a transaction.  With *finished* the whole
+        capture must still be done; a ring's windows are read while it runs."""
         readout = self._readout_begin(seg_idx)
         read_reg = self.transport.read_reg_stable
-        status = read_reg(_ADDR_STATUS)
+        status = int(read_reg(_ADDR_STATUS))
+        if finished and status & (_STATUS_DONE | _STATUS_CMD_BUSY) != _STATUS_DONE:
+            # Armed or reset after the caller saw DONE, before _readout_begin
+            # read CAPTURE_GEN; a slot reset explains it better.
+            self._readout_end(readout)
+            raise CaptureChangedError(
+                f"the capture is no longer finished (STATUS 0x{status:X}): another "
+                "controller armed or reset the core"
+            )
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
@@ -2886,12 +3051,26 @@ class Analyzer:
                 # arm; after a ManagerResetError the slot is someone else's.
                 self._check_configured_state("before streaming")
                 self._wait_ctrl_cmd_idle()
+                # arm() checks this too, but would then leave the ring on.
+                self._end_own_ring()
+                self._check_settings_held(self._capture_gen())
                 self.transport.write_reg(_ADDR_STREAM_CTRL, ctrl)
+                self._ring_ctrl = ctrl
+                self._ring_gen = self._expected_gen
                 try:
                     self.arm()
                 except CommandPendingError:
                     self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+                    self._ring_ctrl = 0
                     raise
+                except (CaptureChangedError, ManagerResetError):
+                    self._ring_ctrl = 0  # someone else's now
+                    raise
+                except BaseException:
+                    self._ring_armed = True  # the next arm turns it off
+                    raise
+                self._ring_armed = True
+                self._ring_gen = self._armed_gen
             owned = True
             # This stream's arm, kept: a later arm() on this analyzer moves
             # _armed_gen, and that capture is not this stream's to stop.
@@ -2901,7 +3080,7 @@ class Analyzer:
             yielded = 0
             while count == 0 or yielded < count:
                 completed = self._stream_wait_window(
-                    ctrl, session, next_seq, timeout, poll_interval
+                    ctrl, session, stream_gen, next_seq, timeout, poll_interval
                 )
                 ready = (completed - next_seq) & _STREAM_SEQ_MASK
                 if ready > nseg:
@@ -2987,15 +3166,26 @@ class Analyzer:
             ):
                 return
             self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+            self._ring_ctrl = 0
+            self._ring_armed = False
             self.reset()
 
     def _stream_wait_window(
-        self, ctrl: int, session: int, next_seq: int, timeout: float, poll_interval: float
+        self, ctrl: int, session: int, stream_gen: int | None, next_seq: int,
+        timeout: float, poll_interval: float,
     ) -> int:
-        """Poll until window *next_seq* has completed; return the count."""
+        """Poll until window *next_seq* has completed; return the count.
+        Polling writes ``STREAM_CTRL``, so not once the core was armed or
+        reset again, also by this analyzer while the caller held a window."""
         deadline = time.monotonic() + timeout
         while True:
             with self._selected():
+                gen = self._capture_gen() if stream_gen is not None else None
+                if gen != stream_gen:
+                    raise CaptureChangedError(
+                        f"CAPTURE_GEN moved from {stream_gen} to {gen} since this "
+                        "stream's arm: the core was armed or reset again"
+                    )
                 got, completed = self._stream_completed(ctrl)
             if got != session:
                 raise CaptureChangedError(

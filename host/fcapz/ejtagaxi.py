@@ -122,6 +122,8 @@ class EjtagAxiController:
     def __init__(self, transport: Transport, chain: int = 4):
         self._transport = transport
         self._chain = chain
+        #: Address width of the bridge, 0 until it has been probed.
+        self.addr_w = 0
         self._fifo_depth: int = 0  # populated by connect() from FEATURES
         self._stream: bool = False  # FEATURES[24], populated by connect()
         self._safe_writes: bool = False  # FEATURES[25], populated by connect()
@@ -470,6 +472,7 @@ class EjtagAxiController:
         # FEATURES[23:16] = (FIFO_DEPTH - 1), AXI4 awlen convention.
         # Add 1 back to recover the true depth (max supported burst beats).
         self._fifo_depth = int(info["fifo_depth"])
+        self.addr_w = int(info["addr_w"])
         self._stream = bool(info.get("stream", False))
         self._safe_writes = bool(info.get("safe_writes", False))
         self._prime_cdc()
@@ -500,6 +503,7 @@ class EjtagAxiController:
                 _, _, features, _ = decoded[3]
                 info = self._decode_config(identity_or_version, legacy_version, features)
                 self._fifo_depth = int(info["fifo_depth"])
+                self.addr_w = int(info["addr_w"])
                 self._stream = bool(info.get("stream", False))
                 self._safe_writes = bool(info.get("safe_writes", False))
                 self._prime_cdc()
@@ -901,6 +905,9 @@ class AxiAnalyzerTransport(Transport):
     AxiAnalyzerTransport"). Same register map, different path underneath — the
     end-to-end proof point for P0.
 
+    ``base`` must be word aligned, and both 64 KiB apertures must lie within
+    32 bits and, once the bridge has been probed, within its address width.
+
     Scope: control plane + sample readback. :meth:`read_block` reads consecutive
     32-bit words (byte stride 4, matching the JTAG data-window semantics) over
     the P1 AXI-Full read aperture with AXI4 read bursts (``burst_read``, split
@@ -933,12 +940,19 @@ class AxiAnalyzerTransport(Transport):
         sample_base: int | None = None,
         write_guard: Callable[[int], None] | None = None,
     ) -> None:
-        if base < 0:
-            raise ValueError(f"base must be >= 0, got {base}")
+        top = (1 << 32) - REG_ADDR_SPACE_END  # the bridge sends 32 address bits
+        if not 0 <= base <= top or base % 4:
+            raise ValueError(
+                f"base must be >= 0, word aligned and at most {top:#x}, got {base:#x}"
+            )
         self.axi = axi
         self.base = int(base)
-        if sample_base is not None and (sample_base < 0 or sample_base % REG_ADDR_SPACE_END):
-            raise ValueError("sample_base must be a nonnegative 64 KiB-aligned address")
+        if sample_base is not None and (
+            not 0 <= sample_base <= top or sample_base % REG_ADDR_SPACE_END
+        ):
+            raise ValueError(
+                f"sample_base must be a nonnegative 64 KiB-aligned address up to {top:#x}"
+            )
         self.sample_base = int(sample_base) if sample_base is not None else None
         self._owns_controller = bool(owns_controller)
         self._write_guard = write_guard
@@ -950,6 +964,23 @@ class AxiAnalyzerTransport(Transport):
             self.axi.connect()
         else:
             self.axi.attach()
+        try:
+            self._check_bridge_width()
+        except ValueError:
+            self.close()
+            raise
+
+    def _check_bridge_width(self) -> None:
+        """Refuse a base the bridge would truncate to another core's address."""
+        addr_w = getattr(self.axi, "addr_w", 0)  # 0: not probed, or a duck-typed one
+        if not isinstance(addr_w, int) or not 0 < addr_w < 32:
+            return
+        for base in (self.base, self.sample_base):
+            if base is not None and base + REG_ADDR_SPACE_END > 1 << addr_w:
+                raise ValueError(
+                    f"AXI core aperture at {base:#x} exceeds the bridge's "
+                    f"{addr_w}-bit address space"
+                )
 
     def close(self) -> None:
         # Only tear down the bridge/transport if we opened it (idempotent).
@@ -986,8 +1017,9 @@ class AxiAnalyzerTransport(Transport):
             if self._write_guard is not None:
                 self._write_guard(self.base + addr)
 
-    @staticmethod
-    def _check_aperture(addr: int, words: int) -> None:
+    def _check_aperture(self, addr: int, words: int) -> None:
+        # Here as well as in connect(): a controller's attach() skips that.
+        self._check_bridge_width()
         if addr < 0 or addr + words * 4 > REG_ADDR_SPACE_END:
             raise ValueError("AXI register access exceeds the core's 64 KiB aperture")
         if addr % 4:
@@ -1003,7 +1035,13 @@ class AxiAnalyzerTransport(Transport):
         """
         check_data_window(addr, words, self.data_window_end)
         if self.sample_base is None:
-            return self.read_block(addr, words)
+            try:
+                return self.read_block(addr, words)
+            except AXIError as exc:
+                raise AXIError(
+                    f"{exc}. If this ELA has a separate sample port, give its "
+                    "address as sample_base"
+                ) from exc
         return self._read_block(self.sample_base, addr, words)
 
     def read_block(self, addr: int, words: int) -> list[int]:

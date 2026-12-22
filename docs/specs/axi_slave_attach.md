@@ -17,6 +17,8 @@ The bare ELA core defaults to `SPLIT_DATA_PORT=0`, so the JTAG and UART
 wrappers use the shared register bus for DATA window reads. `fcapz_ela_axi`
 always sets `SPLIT_DATA_PORT=1` and serves the DATA window through its
 separate sample port. A CPU or host bridge can read that port directly.
+The control port answers a DATA window read with `SLVERR`, so a master that
+was not given the sample port's address gets an error instead of zeros.
 For control-only use, tie the sample interface inputs to idle values with
 `ARVALID` held low. This leaves control and status accessible. Capture
 readback still requires a master on the sample port.
@@ -28,9 +30,11 @@ presented and completes invalidated requests with `SLVERR`. New requests
 wait until capture reset releases.
 
 `sample_rst` may change at any time, but the AXI outputs change only on
-`axi_clk` edges, so the control side enters reset two or three cycles after the
-sample side. A write answered `OKAY` in those cycles is lost to the reset, like
-one made just before it. After a reset, let the sample clock run for a few
+`axi_clk` edges, so the control side enters reset two or three cycles after
+`sample_rst` rises. The sample side follows one cycle later, once every sample
+read in progress has been failed, so no read returns samples that the reset
+overwrote as good data. A write answered `OKAY` before the control side enters
+reset is lost, like one made just before `sample_rst`. After a reset, let the sample clock run for a few
 cycles before writing `ARM` or `RESET`
 (see [CTRL](register_map.md#regmap-ela-user1)).
 
@@ -56,7 +60,9 @@ port. Set `USER1_DATA_EN=1` to enable sample reads.
 
 Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` for basic
 capture and reset tests. Add `--wide` for timestamps, burst validation,
-backpressure, and simultaneous control access.
+backpressure, and simultaneous control access. Use `--lock` for the ownership
+registers, and `--minimal` for the reset tests on a build without decimation
+or an external trigger.
 
 ### TODO
 
@@ -85,6 +91,7 @@ interrupt can wait for the copy to finish. `DATA_OFFSET` selects the read
 position in the RAM and can be changed during the copy. ARM or RESET
 invalidates the previous copy. If a read of that capture is pending, an
 already presented beat remains stable and subsequent beats return `SLVERR`.
+A read accepted in the cycle of the ARM or RESET also returns `SLVERR`.
 Control register bursts are converted to single AXI4-Lite reads. Each burst
 must stay within a control register range or the DATA window.
 When `LOCK_EN=1`, offsets `0xFFF4` through `0xFFFC` select the ownership
@@ -122,6 +129,12 @@ port.
 In the bare-metal C driver, use
 `fcapz_ela_read_samples_from(control_base, sample_base, ...)` for this mapping.
 Use `fcapz_ela_read_samples(base, ...)` for the combined Arty aperture.
+On a core with `CAPTURE_GEN`, both return -1 if no finished capture is held, or
+if another master armed or reset the core during the read. Discard the
+destination buffer then.
+
+The transport reaches one core, so `instance` can only be omitted or 0. The
+bases must lie within the bridge's address width, or access raises `ValueError`.
 
 Block reads use AXI bursts up to the bridge FIFO depth and split at 4 KiB
 boundaries. With EJTAG streaming enabled, a block larger than one burst
@@ -135,6 +148,9 @@ for a separately mapped sample port, or omit `sample_base` for the Arty DMA
 aperture. Use `fcapz_connect(core="eio", axi_base=eio_base)` to read and write
 the AXI EIO with the normal MCP tools. See the
 [MCP connection examples and write permissions](../20_mcp_server.md#axi-attached-ela-and-eio).
+The MCP and RPC servers do not claim or check the
+[ownership lock](#advisory-cpu-and-jtag-ownership). Do not use them on an ELA
+that a CPU may be using at the same time.
 
 ## Interrupt-driven CPU capture
 
@@ -168,7 +184,9 @@ Python Analyzer both support claiming, checking, and releasing owner tokens.
 Choose a token other than 0 or the force-release key `0x464F5243`. Hold
 the claim from configuration through sample readout.
 The lock coordinates clients that check ownership before configuring or
-arming, so all masters sharing this ELA must follow that protocol.
+arming, so all masters sharing this ELA must follow that protocol. The MCP
+and RPC servers do not: they configure and arm whether or not a CPU holds the
+lock.
 
 Both CPU examples enable the lock on ELA0. The contention check in
 examples/arty_a7/hw_lock_contention.py exercises cooperative access from

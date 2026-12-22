@@ -161,7 +161,10 @@ The core re-arms at once if the runtime STARTUP_ARM register is set
 (`CaptureConfig.startup_arm=True`); use `force_idle` when the
 next step needs a verified idle core.  Raises
 `CommandPendingError` if the previous ARM or RESET never
-reaches the sample clock.
+reaches the sample clock.  Ends a `stream_segments` of this
+analyzer.  With `startup_arm=True` this arms, so it raises
+`CaptureChangedError` as `arm` does if the core no longer
+holds the settings.
 
 #### `Analyzer.force_idle`
 
@@ -377,7 +380,9 @@ Raises `ManagerResetError` if the core's slot was reset since
 `configure`: it would arm its build defaults.  On a core with
 `CAPTURE_GEN` (`COMPARE_CAPS` bit 21), raises
 `CaptureChangedError` if another controller armed or reset the
-core at the same time; the capture read later must be this arm's.
+core at the same time; the capture read later must be this arm's.  It
+raises that too, without arming, if the core was reset since
+`configure` and no longer holds its settings.
 Raises `CommandPendingError` if the previous ARM or RESET never
 reaches the sample clock.
 
@@ -435,9 +440,10 @@ Wait until all segments have completed capture.
 capture_segment(seg_idx: int, timeout: float = 10.0) -> CaptureResult
 ```
 
-Read back data from a specific segment after all segments are done.
+Wait until all segments are done and read one of them back.
 
-Raises like `capture`.
+Raises `ValueError` for a segment the core does not have, and like
+`capture` otherwise.
 
 #### `Analyzer.export_json`
 
@@ -3293,6 +3299,9 @@ the AXI slave, so reading core offset `addr` is an AXI read at
 `base + addr` (see docs/specs/axi_slave_attach.md, "Host:
 AxiAnalyzerTransport"). Same register map, different path underneath — the
 end-to-end proof point for P0.
+
+`base` must be word aligned, and both 64 KiB apertures must lie within
+32 bits and, once the bridge has been probed, within its address width.
 
 Scope: control plane + sample readback. `read_block` reads consecutive
 32-bit words (byte stride 4, matching the JTAG data-window semantics) over

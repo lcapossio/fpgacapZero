@@ -789,6 +789,13 @@ class Transport(ABC):
         instance = int(instance)
         if instance < 0:
             raise ValueError(f"core-manager slot must be >= 0, got {instance}")
+        if self.standalone_core:
+            # The one core here is slot 0; there is no manager to look for.
+            if instance:
+                raise ValueError(
+                    f"no core-manager slot {instance}: this transport reaches a single core"
+                )
+            return
         standalone = self.__dict__.setdefault("_fcapz_manager_standalone_chains", set())
         if chain in standalone:
             return

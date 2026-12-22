@@ -257,6 +257,27 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "nonnegative 64 KiB-aligned"):
                     AxiAnalyzerTransport(RecordingAxiController(), sample_base=sample_base)
 
+    def test_apertures_must_fit_the_bridge(self):
+        ctrl = RecordingAxiController()
+        for bad in ({"base": 1 << 32}, {"base": 0xFFFF0004}, {"base": 2},
+                    {"sample_base": 1 << 32}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                AxiAnalyzerTransport(ctrl, **bad)
+        AxiAnalyzerTransport(ctrl, 0xFFFF0000, sample_base=0xFFFF0000)
+
+        ctrl.addr_w = 20  # as the bridge reports it
+        AxiAnalyzerTransport(ctrl, 0xE0000, sample_base=0xF0000).connect()
+        with self.assertRaisesRegex(ValueError, "20-bit"):
+            AxiAnalyzerTransport(ctrl, 0, sample_base=0x100000).connect()
+        self.assertEqual(ctrl.closed, 1)
+        # Sharing a connected bridge: attach() does not connect the transport.
+        ctrl.mem[0x10000] = 0x0005_494F
+        ctrl.ops.clear()
+        shared = AxiAnalyzerTransport(ctrl, 0x110000, owns_controller=False)
+        with self.assertRaisesRegex(ValueError, "20-bit"):
+            EioController(shared).attach()
+        self.assertEqual(ctrl.ops, [])
+
     def test_split_sample_aperture_keeps_control_on_single_beats(self):
         ctrl = BurstAxiController()
         t = AxiAnalyzerTransport(ctrl, base=0x10000, sample_base=0x20000)
@@ -301,17 +322,26 @@ class DeepCaptureOverAxiTest(unittest.TestCase):
     addresses, which an AXI slave answers with SLVERR.  A deep buffer reaches
     0x8000 and 0xF000, where that search looks."""
 
-    def _capture(self, depth: int, manager: bool | None, split: bool) -> None:
+    def _capture(self, depth: int, manager: bool | None, split: bool,
+                 sample_port_given: bool = True) -> None:
+        give_sample = split and sample_port_given
         base, sample_base = 0x40000, 0x50000
         ela = FakeAxiEla(base, sample_w=8, depth=depth, current=True)
         if split:
             samples = FakeAxiEla(sample_base, depth=depth)
             samples.regs = ela.regs
             control_read = ela.axi_read
-            ela.axi_read = lambda addr: (
-                samples.axi_read(addr) if addr >= sample_base else control_read(addr))
+
+            def split_read(addr: int) -> int:
+                if addr >= sample_base:
+                    return samples.axi_read(addr)
+                if base + 0x100 <= addr < base + 0xFFF4:
+                    raise AXIError(f"SLVERR at 0x{addr:X}")  # as fcapz_ela_axi
+                return control_read(addr)
+
+            ela.axi_read = split_read
         analyzer = Analyzer(
-            AxiAnalyzerTransport(ela, base=base, sample_base=sample_base if split else None),
+            AxiAnalyzerTransport(ela, base=base, sample_base=sample_base if give_sample else None),
             manager=manager)
         analyzer.connect()
         analyzer.configure(CaptureConfig(
@@ -328,6 +358,23 @@ class DeepCaptureOverAxiTest(unittest.TestCase):
                 for split in (False, True):
                     with self.subTest(depth=depth, manager=manager, split=split):
                         self._capture(depth, manager, split)
+
+    def test_a_split_core_without_sample_base_is_an_error(self):
+        with self.assertRaisesRegex(AXIError, "sample_base"):
+            self._capture(16, None, True, sample_port_given=False)
+
+    def test_a_single_core_has_slot_zero_only(self):
+        for make in (Analyzer, EioController):
+            with self.subTest(make=make.__name__):
+                ctrl = RecordingAxiController()
+                ctrl.mem[0] = 0x0005_4C41 if make is Analyzer else 0x0005_494F
+                transport = AxiAnalyzerTransport(ctrl)
+                make(transport, instance=0).connect()
+                self.assertFalse([op for op in ctrl.ops if op[1] >= 0xF000], ctrl.ops)
+                ctrl.ops.clear()
+                with self.assertRaisesRegex(ValueError, "slot 3"):
+                    make(transport, instance=3).connect()
+                self.assertEqual([op for op in ctrl.ops if op[0] == "w"], [])
 
     def test_no_manager_or_eio_search(self):
         # With a DMA paused on the sample port, a DATA window read would wait.

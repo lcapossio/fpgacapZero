@@ -496,6 +496,13 @@ pass both aperture bases. Use the addresses assigned by your interconnect.
 fcapz_connect(core="ela", axi_base="0x40000000", sample_base="0x50000000", chain=4)
 ```
 
+The server does not claim or check the ELA's
+[ownership lock](specs/axi_slave_attach.md#advisory-cpu-and-jtag-ownership).
+On a design built with `LOCK_EN=1`, `fcapz_configure`, `fcapz_arm`,
+`fcapz_capture` and `fcapz_disarm` act even while a CPU holds the lock, so do
+not use them on an ELA that firmware is using. The Python `Analyzer` can hold
+the lock.
+
 `sample_base` is 64 KiB-aligned. Sample data begins at offset `0x0100` in
 that aperture. Omit `sample_base` on the Arty builds, where readback uses
 the DMA RAM window in the control aperture.

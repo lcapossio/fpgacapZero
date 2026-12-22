@@ -255,6 +255,33 @@ class SeamLockDriverTest(unittest.TestCase):
                 raise ZeroDivisionError
         self.assertEqual(t.owner, 0)
 
+    def test_a_failed_release_does_not_hide_the_body_error(self):
+        t = FakeTransport()
+        a = Analyzer(t)
+        write = t.write_reg
+
+        def failing(addr, value):
+            if addr == _ADDR_LOCK_REL:
+                raise OSError("cable gone")
+            write(addr, value)
+
+        with patch.object(t, "write_reg", failing):
+            with self.assertLogs("fcapz.analyzer", "WARNING"):
+                with self.assertRaisesRegex(ValueError, "the body"):
+                    with a.owned(_TOKEN):
+                        raise ValueError("the body")
+            # Without an error in the body, the failed release is the error.
+            t.mem[_ADDR_LOCK] = 0
+            with self.assertRaisesRegex(OSError, "cable gone"):
+                with a.owned(_TOKEN):
+                    pass
+
+    def test_a_fractional_token_is_not_rounded(self):
+        t = FakeTransport()
+        with self.assertRaises(TypeError):
+            Analyzer(t).claim(1.9)
+        self.assertEqual(t.mem[_ADDR_LOCK], 0)
+
     def test_claim_and_idle_releases_when_force_idle_fails(self):
         t = FakeTransport()
         a = _analyzer(t)

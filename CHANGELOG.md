@@ -23,7 +23,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
   MicroBlaze and VexRiscv capture and an optional advisory lock for
   cooperating CPU and JTAG clients. Capture completion starts a DMA burst
-  into on-chip RAM through the ELA's dedicated sample port.  In `fcapz_ela`
+  into on-chip RAM through the ELA's dedicated sample port.  A DATA window
+  read on the ELA's control port returns `SLVERR`.  In `fcapz_ela`
   and `fcapz_ela_tiny`, the armed, triggered and overflow bits of `STATUS`
   are now synchronized to the register clock, and DATA window words past
   the sample buffer read 0 when a capture was longer than the buffer.
@@ -113,6 +114,20 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
+  the build defaults back, and the capture that followed looked valid but used
+  the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
+  reads the settings back each time, and raises `CaptureChangedError` without
+  arming if they are not there.  So does `reset()` with `startup_arm=True`.
+- **`arm()`, `reset()` and `force_idle()` end a running `stream_segments()`.**
+  They left the segment ring on, so the next capture ran as a stream.
+  Resuming the generator now raises `CaptureChangedError`.
+- **A paged readout leaves `DATA_OFFSET` alone once another controller has
+  armed the core.**  It moved the other controller's window.
+- **`Analyzer.capture_segment()` waits for the capture and checks the segment
+  number.**  It ignored `timeout`, could read an unfinished capture, and
+  accepted a segment the core does not have.  It now raises `CaptureNotReady`
+  and `ValueError`.
 - **`fcapz_ela_ecp5` can be placed.**  It instantiated `JTAGG` twice, one per
   user chain, but an ECP5 has a single `JTAGG` site, so place and route
   stopped in Verilog and VHDL alike.  Registers and burst readout now share

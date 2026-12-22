@@ -335,7 +335,10 @@ until *count* windows or until the generator is closed, then resets the
 core.  Raises
 `CaptureNotReady` when no window completes within *timeout*, and
 `CaptureChangedError` when another controller arms the core or takes
-the ring.  See [chapter 05](05_ela_core.md#continuous-capture).
+the ring.  Calling `arm()`, `reset()` or `force_idle()` on this analyzer ends
+the stream and turns the ring off; the generator then raises
+`CaptureChangedError` if it is resumed.  See
+[chapter 05](05_ela_core.md#continuous-capture).
 
 ```python
 for result in a.stream_segments(count=1000, raw=True):

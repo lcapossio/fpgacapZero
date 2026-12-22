@@ -363,7 +363,8 @@ sequencer core ignores `TRIG_MODE`, `TRIG_VALUE` and `TRIG_MASK`. Resets to 1.
   0 past them.  A host that needs words the 16-bit address cannot reach (past
   `0xFFFF`, past `0xF000` behind a core manager, or past `0x7FFF` when the
   wrapper's `EIO_EN=1` puts an EIO at `0x8000`) sets `DATA_OFFSET` to the
-  first word of a page, reads the page from `0x0100`, and sets it back to 0.
+  first word of a page, reads the page from `0x0100`, and sets it back to 0,
+  unless `CAPTURE_GEN` shows that another controller has armed the core.
   No ELA register tells whether an EIO is there.  When the windows reach
   `0x8000` the host reads `0x8000` and `0x8001`: an ELA window returns the
   same word at both, an EIO its ID and then 0.
@@ -468,8 +469,15 @@ segment.  On an ELA with `CAPTURE_GEN` (`COMPARE_CAPS[21]`, standalone or
 behind a manager), `arm()` expects it to move by exactly one across its
 `CTRL` write, the readout expects the value `arm()` left, and the value is
 compared across the readout: a re-arm by another controller can leave
-`SEG_START` where it was while new samples overwrite the buffer.  These raise
-`CaptureChangedError`.  On a hub with
+`SEG_START` where it was while new samples overwrite the buffer.  `arm()` also
+reads the settings `configure()` wrote back each time, and does not arm if they
+differ: the core may have been reset to its build defaults, which `CAPTURE_GEN`
+does not always show.  A `reset()` with `startup_arm=True` arms too, so it
+checks the same.  A trigger wider than 32 bits
+without the sequencer cannot be read back in full, so there a move the analyzer
+did not make is enough to refuse.  A readout also requires `DONE` after its
+first `CAPTURE_GEN` read.
+These raise `CaptureChangedError`.  On a hub with
 `MGR_CAPS[6]` it also compares `MGR_TLR_COUNT` across each burst and readout,
 since a Test-Logic-Reset there cancels a burst after its header was checked.
 

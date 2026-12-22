@@ -14,6 +14,7 @@ from fcapz.analyzer import (
     _FEATURE_STOR_QUAL,
     CORE_MANAGER_CORE_ID,
     Analyzer,
+    CaptureChangedError,
     CaptureConfig,
     TriggerConfig,
 )
@@ -250,6 +251,27 @@ class DataOffsetTests(unittest.TestCase):
             capture(t, instance=0)
         self.assertGreater(offsets[-1], 0)
         self.assertEqual(t.offset, 0)
+
+    def test_offset_is_left_alone_after_another_arm(self):
+        """Another controller arms during page one, or the last page: the
+        offset is its own from then on, so nothing here writes it again."""
+        for page in (0, 1):
+            with self.subTest(page=page):
+                t = ElaWindowTransport(sample_w=256, depth=2048, managed=True, capture_gen=True)
+                read = t.read_window_block
+
+                def taken(addr, words, t=t, read=read, page=page):
+                    out = read(addr, words)
+                    if bool(t.offset) == bool(page):
+                        t.regs[_CAPTURE_GEN] += 1
+                        t.offset = 77
+                        t.offsets_written.clear()
+                    return out
+
+                t.read_window_block = taken  # type: ignore[method-assign]
+                with self.assertRaisesRegex(CaptureChangedError, "during the readout"):
+                    capture(t, instance=0)
+                self.assertEqual((t.offset, t.offsets_written), (77, []))
 
 
 class FailedRestoreTests(unittest.TestCase):
@@ -837,6 +859,7 @@ class OldCoreHistoryTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "rejected"):
                         getattr(a, command)()
                     a.transport.write_reg = write_reg
+                    a.transport.regs[0x0008] = 0x4  # that capture has finished
                     self.check(warning, lambda: a.capture_segment(0))
 
     def test_a_new_connection_forgets_the_arm(self):
@@ -853,11 +876,14 @@ class OldCoreHistoryTests(unittest.TestCase):
 
     def test_arm_reads_status_once(self):
         """On these cores the time from a RESET to the ARM decides which
-        samples are lost, so the check must not add an access."""
-        for caps in (0x3_01FF, 0x7A_01FF):
-            with self.subTest(caps=hex(caps)):
+        samples are lost, so the check must not add an access.  A core with
+        CAPTURE_GEN (caps bit 21) loses none: there arm() reads the settings
+        back first, with or without a reset."""
+        for caps, reset in ((0x3_01FF, True), (0x7A_01FF, True), (0x7A_01FF, False)):
+            with self.subTest(caps=hex(caps), reset=reset):
                 a = self.analyzer(caps=caps)
-                a.reset()
+                if reset:
+                    a.reset()
                 ops = []
                 read_reg, write_reg = a.transport.read_reg, a.transport.write_reg
 
@@ -873,9 +899,15 @@ class OldCoreHistoryTests(unittest.TestCase):
                 a.arm()
                 # As at 2f108203: CAPTURE_GEN (0xF8) only where caps bit 21 has it.
                 gen = [("r", 0x00F8)] if caps & (1 << 21) else []
-                self.assertEqual(
-                    ops, [*gen, ("r", 0x0008), ("w", 0x0004, 0x1), *gen]
-                )
+                tail = [("r", 0x0008), ("w", 0x0004, 0x1), *gen]
+                self.assertEqual(ops[-len(tail):], tail)
+                before = ops[:-len(tail)]
+                if gen:
+                    self.assertEqual(before[:2], [*gen, ("r", 0x0014)])
+                    self.assertNotIn(("r", 0x0008), before)
+                    self.assertEqual([op for op in before if op[0] == "w"], [])
+                else:
+                    self.assertEqual(before, [])
 
     def test_current_cores_do_not_warn(self):
         """v0.5 without and with the window, and the tiny ELA."""
