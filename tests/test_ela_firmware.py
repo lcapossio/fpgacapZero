@@ -14,6 +14,8 @@ def test_separate_sample_aperture_and_reserved_lock_token(tmp_path: Path) -> Non
     if cc is None:
         pytest.skip("a host C compiler is required")
     driver = Path(__file__).resolve().parents[1] / "examples/common/fcapz_fw"
+    hook = tmp_path / "hook.h"
+    hook.write_text("#include <stdint.h>\nuint32_t test_read(uintptr_t addr);\n", encoding="utf-8")
     source = tmp_path / "readback.c"
     source.write_text(
         """
@@ -21,14 +23,25 @@ def test_separate_sample_aperture_and_reserved_lock_token(tmp_path: Path) -> Non
 #include "fcapz_ela.h"
 #include "fcapz_ela_regs.h"
 
+static uint32_t reads_left;
 static uint32_t controls[FCAPZ_REG_APERTURE_END / 4u];
 static uint32_t samples[FCAPZ_REG_APERTURE_END / 4u];
+
+// Arm the core again after a number of register reads.
+uint32_t test_read(uintptr_t addr)
+{
+    if (reads_left != 0u && --reads_left == 0u) {
+        controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
+        controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 0;
+    }
+    return *(volatile uint32_t *)addr;
+}
 
 int main(void)
 {
     uintptr_t control_base = (uintptr_t)controls;
     uintptr_t sample_base = (uintptr_t)samples;
-    uint32_t result[2];
+    static uint32_t result[0x4000];
     controls[FCAPZ_ADDR_DEPTH / 4u] = 16;
     controls[FCAPZ_ADDR_SAMPLE_W / 4u] = 8;
     controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] =
@@ -44,6 +57,29 @@ int main(void)
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
     assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == 0);
     assert(result[0] == 0x56 && result[1] == 0x78);
+
+    // With CAPTURE_GEN: only a finished capture, held for the whole read.
+    controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] |= FCAPZ_COMPARE_CAPS_CAPTURE_GEN;
+    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY;
+    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
+    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == 0);
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+    reads_left = 8;  // during the sample reads
+    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    assert(reads_left == 0);
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);  // the new owner's
+
+    // Paged: an arm during the first page leaves the new owner's offset alone.
+    controls[FCAPZ_ADDR_DEPTH / 4u] = 0x4000;
+    reads_left = 20;
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, result, 0x4000, 0xff) == -1);
+    assert(reads_left == 0);
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+
+    assert(fcapz_lock_claim(control_base, 0x1234, 0) == -1);
+    assert(controls[FCAPZ_ADDR_LOCK_REL / 4u] == 0);
     assert(fcapz_lock_claim(control_base, FCAPZ_LOCK_FORCE_KEY, 1) == -1);
     assert(controls[FCAPZ_ADDR_LOCK / 4u] == 0);
     fcapz_lock_release(control_base, FCAPZ_LOCK_FORCE_KEY);
@@ -57,7 +93,8 @@ int main(void)
     )
     executable = tmp_path / "readback.exe"
     subprocess.run(
-        [cc, "-std=c11", "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
+        [cc, "-std=c11", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
+         "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
          "-o", str(executable)],
         check=True,
     )

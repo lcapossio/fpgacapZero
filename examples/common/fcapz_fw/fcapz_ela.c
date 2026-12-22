@@ -7,6 +7,11 @@
 #include "fcapz_ela.h"
 #include "fcapz_ela_regs.h"
 
+// The host-compiled test replaces this to change the core during a read.
+#ifndef FCAPZ_REG_RD
+#define FCAPZ_REG_RD(addr) (*(volatile uint32_t *)(addr))
+#endif
+
 static inline void reg_wr(uintptr_t base, uint32_t off, uint32_t val)
 {
     *(volatile uint32_t *)(base + off) = val;
@@ -14,7 +19,7 @@ static inline void reg_wr(uintptr_t base, uint32_t off, uint32_t val)
 
 static inline uint32_t reg_rd(uintptr_t base, uint32_t off)
 {
-    return *(volatile uint32_t *)(base + off);
+    return FCAPZ_REG_RD(base + off);
 }
 
 uint32_t fcapz_ela_version(uintptr_t base)
@@ -109,8 +114,8 @@ uint32_t fcapz_lock_owner(uintptr_t base)
 
 int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
 {
-    if (token == 0u || token == FCAPZ_LOCK_FORCE_KEY) {
-        return -1;
+    if (token == 0u || token == FCAPZ_LOCK_FORCE_KEY || spins == 0u) {
+        return -1;                      // nothing claimed, nothing to release
     }
     if (!fcapz_lock_supported(base)) {
         return -1;                      // LOCK_EN=0: LOCK reads 0 through the
@@ -196,6 +201,17 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         || reg_rd(control_base, FCAPZ_ADDR_SAMPLE_W) > 32u) {
         return -1;
     }
+    int has_gen = (caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u;
+    uint32_t gen = 0u;
+    if (has_gen) {
+        // Generation first: an arm or reset after it shows at the end, and one
+        // before it shows as DONE clear or the command still crossing.
+        gen = reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN);
+        if ((reg_rd(control_base, FCAPZ_ADDR_STATUS)
+             & (FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY)) != FCAPZ_STATUS_DONE) {
+            return -1;
+        }
+    }
     uint32_t saved_offset = can_page ? reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) : 0u;
     for (uint32_t start = 0; start < n;) {
         uint32_t count = n - start;
@@ -203,12 +219,18 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
             count = page_words;
         }
         if (can_page && (start != 0u || saved_offset != 0u)) {
+            if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
+                return -1;              // the offset is the new capture's now
+            }
             reg_wr(control_base, FCAPZ_ADDR_DATA_OFFSET, start);
         }
         for (uint32_t i = 0; i < count; ++i) {
             dst[start + i] = reg_rd(sample_base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
         }
         start += count;
+    }
+    if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
+        return -1;                      // which also cleared DATA_OFFSET
     }
     if (can_page && (n > page_words || saved_offset != 0u)) {
         reg_wr(control_base, FCAPZ_ADDR_DATA_OFFSET, saved_offset);

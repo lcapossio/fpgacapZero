@@ -84,6 +84,7 @@
 #define FCAPZ_COMPARE_CAPS_DATA_OFFSET (1u << 20)
 #define FCAPZ_COMPARE_CAPS_CAPTURE_GEN (1u << 21)
 #define FCAPZ_ADDR_DATA_OFFSET  0x00F4u  // window offset in 32-bit words
+#define FCAPZ_ADDR_CAPTURE_GEN  0x00F8u  // [15:0] counts arms and resets (caps bit 21)
 #define FCAPZ_ADDR_DATA_BASE    0x0100u  // sample word w at DATA_BASE + w*4
 #define FCAPZ_REG_APERTURE_END  0x10000u
 
