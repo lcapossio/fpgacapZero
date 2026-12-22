@@ -30,7 +30,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 
 from .registers import ADDR_MGR_ACTIVE as _ADDR_MGR_ACTIVE
-from .transport import SlotSelection, Transport, register_pipe_identity
+from .transport import SlotSelection, Transport, register_pipe_identity, two_agree
 
 _log = logging.getLogger(__name__)
 
@@ -401,9 +401,8 @@ def _search_eio(
                     # Kept only once complete: after an error the chain's next
                     # candidate asks again.
                     state = _chain_has_manager(transport, chain)
-                    if state is not None:
-                        # Before any probe can select a slot, and whatever the
-                        # detection said: a later probe may find a manager.
+                    if state:
+                        # Before any probe can select a slot.
                         with transport.slot_scope(None, chain=chain):
                             active = int(transport.read_reg_stable(_ADDR_MGR_ACTIVE))
                         restore.callback(_put_back_slot, transport, chain, active)
@@ -435,18 +434,16 @@ def _search_eio(
 def _chain_has_manager(transport: Transport, chain: int) -> bool | None:
     """Whether *chain* has a core manager; ``None`` if no register core answers.
 
-    Reads VERSION once more before giving up on a chain, so one bad read does
-    not hide its cores."""
+    Each answer needs two reads that agree.  Until VERSION has, only ``0x0000``
+    is read: on an EJTAG-AXI bridge a higher address can be a command."""
     from .analyzer import Analyzer  # analyzer imports nothing from here
 
     if transport.manager_chain_known(chain):
         return True
-    if (
-        register_pipe_identity(transport, chain) is None
-        and register_pipe_identity(transport, chain) is None
-    ):
+    if not two_agree(lambda: register_pipe_identity(transport, chain) is not None):
         return None
-    return Analyzer(transport, chain=chain)._behind_manager()  # noqa: SLF001
+    # A new Analyzer each time: it remembers its answer.
+    return two_agree(lambda: Analyzer(transport, chain=chain)._behind_manager())  # noqa: SLF001
 
 
 def _put_back_slot(transport: Transport, chain: int, active: int) -> None:
@@ -457,8 +454,15 @@ def _put_back_slot(transport: Transport, chain: int, active: int) -> None:
         return  # no slot was selected
     try:
         with transport.slot_scope(None, chain=chain):
-            # Both reads must agree before the select is skipped.
-            if any(int(transport.read_reg(_ADDR_MGR_ACTIVE)) != active for _ in range(2)):
+            # Skipped only if two reads say the slot never moved.
+            try:
+                moved = any(
+                    int(transport.read_reg(_ADDR_MGR_ACTIVE)) != active for _ in range(2)
+                )
+            except _SKIP:
+                moved = True
+            if moved:
+                transport.invalidate_manager_instance_cache()
                 transport.select_manager_instance_cached(chain, _ADDR_MGR_ACTIVE, active)
     except _SKIP as exc:
         transport.invalidate_manager_instance_cache()

@@ -526,12 +526,34 @@ class DiscoverEioFaultTests(unittest.TestCase):
 
     def test_one_bad_read_of_the_active_slot_does_not_skip_the_restore(self):
         # The first read saves the slot; slot 0 makes a bad read look restored.
-        for nth in range(2, 12):
+        for error in (None, TimeoutError("x")):
+            fired = 0
+            for nth in range(2, 20):
+                with self.subTest(nth=nth, error=error):
+                    hub = _Hub([_ela_regs(), _eio_regs()], active=0)
+                    t = _FaultyTransport({1: hub}, addr=0xF008, nth=nth, error=error)
+                    discover_eio(t, chains=(1,))
+                    self.assertEqual(hub.mgr[0xF008], 0)
+                    if t._reads < nth:
+                        break  # past the last read of a search
+                    fired += 1
+            self.assertGreaterEqual(fired, 4)
+
+    def test_one_false_identity_sends_a_bridge_nothing_else(self):
+        class _False(MultiChainTransport):
+            reads = 0
+
+            def read_reg(self, addr):
+                value = super().read_reg(addr)
+                self.reads += 1
+                return ELA_CORE_ID if self.reads == self.nth else value
+
+        for nth in range(1, 5):
             with self.subTest(nth=nth):
-                hub = _Hub([_ela_regs(), _eio_regs()], active=0)
-                t = _FaultyTransport({1: hub}, addr=0xF008, nth=nth)
-                discover_eio(t, chains=(1,))
-                self.assertEqual(hub.mgr[0xF008], 0)
+                t = _False({4: _Bridge()})
+                t.nth = nth
+                self.assertIsNone(discover_eio(t, chains=(4,)))
+                self.assertEqual(set(t.accesses(4)), {("r", 0x0000)})
 
     def test_a_refused_enclosing_slot_raises(self):
         class _Refusing(_Hub):
@@ -683,6 +705,35 @@ class _LaggingEla(_DeepEla):
             return word
         word, self.last = self.last, word
         return word
+
+
+class PhantomManagerTests(unittest.TestCase):
+    """Samples in a deep ELA's DATA window that read as a manager's ID."""
+
+    def _check_untouched(self, t: MultiChainTransport) -> None:
+        self.assertFalse(t.manager_chain_known(1))
+        self.assertEqual([a for op, a in t.accesses(1) if op == "w"], [])
+        t.select_manager_instance_cached(1, 0xF008, 0)  # a standalone core: no-op
+        self.assertEqual([a for op, a in t.accesses(1) if op == "w"], [])
+
+    def test_a_lagging_window_is_not_a_manager(self):
+        for addr in (0xF000, 0xF008):
+            for last in (0, CORE_MANAGER_CORE_ID):
+                for kw in ({"chains": (), "instances": (0,)}, {"chains": (1,)}):
+                    with self.subTest(addr=hex(addr), last=last, **kw):
+                        t = MultiChainTransport(
+                            {1: _LaggingEla({addr: CORE_MANAGER_CORE_ID}, last)})
+                        self.assertIsNone(discover_eio(t, **kw))
+                        self._check_untouched(t)
+
+    def test_one_bad_alias_read_is_not_a_manager(self):
+        for nth in (1, 2, 3):
+            with self.subTest(nth=nth):
+                dev = _DeepEla(_CAPS_FULL, depth=16384)
+                dev.samples = {(0xF000 - 0x0100) // 4: CORE_MANAGER_CORE_ID}
+                t = _FaultyTransport({1: dev}, addr=0xF001, nth=nth)
+                t.select_manager_instance_cached(1, 0xF008, 1)
+                self._check_untouched(t)
 
 
 class PhantomEioTests(unittest.TestCase):
