@@ -86,6 +86,9 @@ WIDE_TESTCASES = (
     "sample_port_rejects_invalid_bursts",
     "sample_reset_drains_stalled_burst",
     "sample_reset_preserves_control_handshakes",
+    "sample_reset_moves_axi_only_on_clock_edges",
+    "sample_reset_during_traffic",
+    "unaligned_control_access",
     "control_word_writes_and_lock",
 )
 

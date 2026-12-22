@@ -188,6 +188,18 @@ module fcapz_eio_axil_tb;
         check("partial OUT write leaves the register clear", rd, 32'd0);
         check_probe_out("after rejected partial write");
 
+        axi_write(ADDR_OUT_BASE + 16'd1, 32'hAABB_CCDD);
+        check("unaligned OUT write returns SLVERR", {30'd0, s_axi_bresp}, 32'd2);
+        axi_read(ADDR_OUT_BASE, rd);
+        check("unaligned OUT write leaves the register clear", rd, 32'd0);
+        check_probe_out("after rejected unaligned write");
+        for (i = 1; i < 4; i = i + 1) begin
+            axi_read(ADDR_VERSION + i, rd);
+            check("unaligned read returns SLVERR", {30'd0, s_axi_rresp}, 32'd2);
+        end
+        axi_read(ADDR_VERSION, rd);
+        check("aligned read after them returns OKAY", {30'd0, s_axi_rresp}, 32'd0);
+
         // --- outputs: same writes down both paths, then compare everything ---
         for (i = 0; i < OUT_WORDS; i = i + 1) begin
             seed = 32'hA5A5_0000 + i * 32'h1111_1111;

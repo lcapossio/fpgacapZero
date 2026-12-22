@@ -240,6 +240,11 @@ after it apply from the next arm or reset.
 Wait for `STATUS[4]` to clear before the next `ARM` or `RESET` write, also
 after a reset of the core: a write made while a dropped command is still
 crossing can be lost, or run the dropped one.
+Wait until the sample clock has run for a few cycles after a reset before the
+first `ARM` or `RESET` write.  The sample side drops a command that arrives
+while its synchronizers settle, so with a sample clock much slower than the
+register clock an earlier write is lost.
+
 A `STARTUP_ARM` arm after a reset of the sample clock domain alone (the
 JTAG side not reset) takes the trigger values and masks, the sequencer
 stages and the storage qualifier's value and mask from the last `ARM` or
@@ -253,8 +258,9 @@ after each once the sample clock runs.  What it does to an `ARM`, a `RESET`
 or a stream release still crossing to the sample side, and to `DONE`:
 
 - **Both resets together** (what the supplied wrappers produce: `jtag_rst`
-  asserts with `sample_rst` and releases after it) drop it, even if no
-  sample clock edge falls in the reset.  The two must overlap for at least
+  asserts with `sample_rst` and releases after it; in `fcapz_ela_axi` it
+  [asserts two or three `axi_clk` cycles later](axi_slave_attach.md) and the
+  two overlap) drop it, even if no sample clock edge falls in the reset.  The two must overlap for at least
   the device's minimum reset pulse width.  `DONE` and
   `CAPTURE_LEN` read 0 until the next capture completes; the state of a
   capture that finished before the reset is dropped with it.
@@ -305,8 +311,8 @@ before use.
   the two writes' settings. It stays set while the sample clock is stopped.
 - [31:5] reserved
 
-`armed`, `triggered` and `overflow` are read straight from the sample clock
-domain, so they describe the latest command only once `cmd_busy` reads 0:
+`armed`, `triggered` and `overflow` are live sample-side levels, two register
+clocks late through a synchronizer, so they describe the latest command only once `cmd_busy` reads 0:
 read them, and act on them, with bit 4 clear.  `done` comes from the
 capture snapshot and counts only for the latest `ARM` or `RESET`.
 

@@ -121,8 +121,41 @@ module fcapz_axil_regbus_slots_tb;
         end
     endtask
 
+    // Everything that handshakes, seen on the clock edge that transfers it, so
+    // that a request accepted and then dropped cannot go unnoticed.
+    integer aw_count = 0, w_count = 0, ar_count = 0;
+    integer b_count = 0, r_beats = 0, r_bursts = 0, bad_resps = 0;
+    integer burst_start = 0;
+    integer burst_beats [0:7];
+    reg [31:0] beat_data [0:15];
+    always @(posedge axi_clk) if (!axi_rst) begin
+        if (s_axi_awvalid && s_axi_awready) aw_count = aw_count + 1;
+        if (s_axi_wvalid && s_axi_wready)   w_count = w_count + 1;
+        if (s_axi_arvalid && s_axi_arready) ar_count = ar_count + 1;
+        if (s_axi_bvalid && s_axi_bready) begin
+            b_count = b_count + 1;
+            if (s_axi_bresp != 2'b00) bad_resps = bad_resps + 1;
+        end
+        if (s_axi_rvalid && s_axi_rready) begin
+            if (r_beats < 16) beat_data[r_beats] = s_axi_rdata;
+            r_beats = r_beats + 1;
+            if (s_axi_rresp != 2'b00) bad_resps = bad_resps + 1;
+            if (s_axi_rlast) begin
+                if (r_bursts < 8) burst_beats[r_bursts] = r_beats - burst_start;
+                burst_start = r_beats;
+                r_bursts = r_bursts + 1;
+            end
+        end
+    end
+
+    task clear_counts;
+        begin
+            aw_count = 0; w_count = 0; ar_count = 0; b_count = 0;
+            r_beats = 0; r_bursts = 0; burst_start = 0;
+        end
+    endtask
+
     reg [31:0] rd;
-    integer beats, guard_cnt;
 
     initial begin
         s_axi_awvalid=0; s_axi_wvalid=0; s_axi_bready=0; s_axi_arvalid=0; s_axi_rready=0;
@@ -145,6 +178,7 @@ module fcapz_axil_regbus_slots_tb;
         $display("Case 1: second AR accepted while first is still buffered");
 
         @(posedge axi_clk); #1;
+        clear_counts;
         s_axi_awaddr = ADDR_TRIG_VALUE; s_axi_awvalid = 1'b1;
         s_axi_wdata  = 32'h0000_0077;   s_axi_wvalid  = 1'b1;
         s_axi_bready = 1'b1;
@@ -160,30 +194,22 @@ module fcapz_axil_regbus_slots_tb;
         s_axi_araddr  = ADDR_STATUS; s_axi_arlen = 8'd3;        // AR-B: 4 beats
         // ARVALID stays high.
 
-        // Count the beats of the FIRST read response.  ar_seen was set by AR-A,
-        // so whatever comes back next is AR-A's response.
-        beats = 0;
-        guard_cnt = 0;
-        while (guard_cnt < 200) begin
-            @(posedge axi_clk); #1;
-            if (s_axi_rvalid) begin
-                beats = beats + 1;
-                if (s_axi_rlast) guard_cnt = 200;   // response complete
-            end
-            guard_cnt = guard_cnt + 1;
-        end
-        s_axi_arvalid = 1'b0; s_axi_rready = 1'b0;
+        // A master must hold a request until it is accepted.
+        wait (ar_count == 2);
+        #1 s_axi_arvalid = 1'b0;
+        wait (r_bursts == 2 && b_count == 1);
+        repeat (8) @(posedge axi_clk);
+        #1 s_axi_rready = 1'b0; s_axi_bready = 1'b0;
 
-        // AR-A asked for ARLEN=0, so its response is exactly one beat.  On the
-        // buggy RTL AR-B's ARLEN=3 overwrites arlen_l and this returns 4.
-        check("AR-A response beat count", beats, 32'd1);
-
-        // Drain anything still outstanding so Case 2 starts clean.
-        @(posedge axi_clk); #1;
-        s_axi_rready = 1'b1;
-        repeat (40) @(posedge axi_clk);
-        #1; s_axi_rready = 1'b0;
-        repeat (4) @(posedge axi_clk);
+        // AR-A asked for one beat and AR-B for four.  A slot reopened early
+        // gives AR-A the length of AR-B and loses the other response.
+        check("read responses", r_bursts, 32'd2);
+        check("AR-A response beat count", burst_beats[0], 32'd1);
+        check("AR-A data", beat_data[0], DEPTH);
+        check("AR-B response beat count", burst_beats[1], 32'd4);
+        check("AR-B data, SAMPLE_W word", beat_data[2], SAMPLE_W);
+        check("AR-B data, DEPTH word", beat_data[3], DEPTH);
+        check("write response", b_count, 32'd1);
 
         // ---------------------------------------------------------------------
         // Case 2 -- write-address slot reopened while still occupied.
@@ -204,6 +230,7 @@ module fcapz_axil_regbus_slots_tb;
         repeat (2) @(posedge axi_clk);
 
         @(posedge axi_clk); #1;
+        clear_counts;
         s_axi_awaddr = ADDR_TRIG_VALUE; s_axi_awvalid = 1'b1;   // AW-A
         s_axi_wvalid = 1'b0;                                    // W withheld
         s_axi_bready = 1'b1;
@@ -225,26 +252,35 @@ module fcapz_axil_regbus_slots_tb;
         // only thing that can accept it is the final S_RRESP re-raising AWREADY.
         s_axi_awaddr = ADDR_TRIG_MASK; s_axi_awvalid = 1'b1;    // AW-B
         wait (s_axi_rvalid && s_axi_rlast);
-        repeat (3) @(posedge axi_clk);                          // let AW-B land
-        #1; s_axi_awvalid = 1'b0; s_axi_rready = 1'b0;
+        repeat (3) @(posedge axi_clk);
+        #1 s_axi_rready = 1'b0;
 
-        // Only now supply the data that was issued for AW-A.
-        @(posedge axi_clk); #1;
-        s_axi_wdata = 32'h0000_00AB; s_axi_wvalid = 1'b1;
-        wait (s_axi_wready);
-        @(posedge axi_clk); #1;
-        s_axi_wvalid = 1'b0;
-        wait (s_axi_bvalid);
-        @(posedge axi_clk); #1;
-        s_axi_bready = 1'b0;
+        // AW-B stays up until it is accepted, while W-A and then W-B follow.
+        fork
+            begin
+                wait (aw_count == 2);
+                #1 s_axi_awvalid = 1'b0;
+            end
+            begin
+                @(posedge axi_clk); #1;
+                s_axi_wdata = 32'h0000_00AB; s_axi_wvalid = 1'b1;
+                wait (w_count == 1);
+                #1 s_axi_wdata = 32'h0000_00CD;
+                wait (w_count == 2);
+                #1 s_axi_wvalid = 1'b0;
+            end
+        join
+        wait (b_count == 2);
         repeat (6) @(posedge axi_clk);
+        #1 s_axi_bready = 1'b0;
+        check("write responses", b_count, 32'd2);
 
-        // The withheld W belonged to AW-A (TRIG_VALUE).  On the buggy RTL it
-        // lands in TRIG_MASK instead.
+        // Each W belongs to the AW presented in the same order.
         axi_read(ADDR_TRIG_VALUE, rd);
-        check("W paired with the AW it was issued for", rd, 32'h0000_00AB);
+        check("first W written to the first AW", rd, 32'h0000_00AB);
         axi_read(ADDR_TRIG_MASK, rd);
-        check("unrelated register untouched", rd, 32'h0000_00FF);
+        check("second W written to the second AW", rd, 32'h0000_00CD);
+        check("responses that were not OKAY", bad_resps, 32'd0);
 
         $display("=== Summary: %0d passed, %0d failed ===", passed, failed);
         if (failed != 0) $fatal(1, "fcapz_axil_regbus slot-admission testbench: failures detected");

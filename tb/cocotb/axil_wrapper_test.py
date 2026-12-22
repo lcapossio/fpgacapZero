@@ -17,7 +17,7 @@ import os
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 
 ADDR_VERSION = 0x0000
@@ -84,10 +84,12 @@ class AxilHarness:
         await ClockCycles(self.dut.axi_clk, 4)
 
     async def write_reg(self, addr: int, value: int) -> None:
-        await self.master.write(addr, int(value).to_bytes(4, "little"))
+        resp = await self.master.write(addr, int(value).to_bytes(4, "little"))
+        assert int(resp.resp) == 0, f"write 0x{addr:04x} got BRESP {int(resp.resp)}"
 
     async def read_reg(self, addr: int) -> int:
         resp = await self.master.read(addr, 4)
+        assert int(resp.resp) == 0, f"read 0x{addr:04x} got RRESP {int(resp.resp)}"
         return int.from_bytes(resp.data, "little")
 
     async def read_samples(self, count: int, *, base: int = ADDR_DATA_BASE) -> list[int]:
@@ -528,6 +530,93 @@ async def sample_reset_preserves_control_handshakes(dut):
     await ClockCycles(dut.axi_clk, 4)
     await h.write_reg(ADDR_TRIG_VALUE, 0x12345678)
     assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
+
+
+@cocotb.test()
+async def sample_reset_moves_axi_only_on_clock_edges(dut):
+    """sample_rst is asynchronous to axi_clk: a READY that falls between two
+    edges can reach the master and the slave as different values."""
+    h = await setup(dut)
+    outputs = [getattr(dut, name) for name in (
+        "s_axi_awready", "s_axi_wready", "s_axi_arready", "s_axi_bvalid",
+        "s_axi_rvalid", "s_sample_axi_arready", "s_sample_axi_rvalid")]
+
+    def snapshot():
+        return [int(o.value) for o in outputs]
+
+    for phase in range(1, 10):
+        await h.write_reg(ADDR_TRIG_VALUE, 0x5A5A0000 | phase)
+        await ClockCycles(dut.axi_clk, 6)
+        await RisingEdge(dut.axi_clk)
+        await Timer(phase, unit="ns")
+        before = snapshot()
+        assert before[0] and before[1] and before[2] and before[5]
+        # Shorter than a clock period of either side.
+        dut.sample_rst.value = 1
+        await Timer(300, unit="ps")
+        assert snapshot() == before, f"an AXI output moved {phase} ns after the edge"
+        dut.sample_rst.value = 0
+        for _ in range(8):
+            await RisingEdge(dut.axi_clk)
+            await Timer(1, unit="ns")
+            settled = snapshot()
+            await Timer(8, unit="ns")
+            assert snapshot() == settled, "an AXI output moved between clock edges"
+        # The short pulse still reset the core.
+        assert await h.read_reg(ADDR_TRIG_VALUE) == 0
+
+
+@cocotb.test()
+async def sample_reset_during_traffic(dut):
+    """Resets at every phase of live control traffic: each request gets one
+    response, and no ARM from before a reset runs after it."""
+    h = await setup(dut)
+    for delay in range(0, 120, 3):
+        async def traffic():
+            arm = await h.master.write(ADDR_CTRL, CTRL_ARM.to_bytes(4, "little"))
+            read = await h.master.read(ADDR_VERSION, 4)
+            return int(arm.resp), int(read.resp), int.from_bytes(read.data, "little")
+
+        task = cocotb.start_soon(traffic())
+        await Timer(delay * 1000 + 100, unit="ps")
+        dut.sample_rst.value = 1
+        await Timer(7, unit="ns")
+        dut.sample_rst.value = 0
+        arm_resp, read_resp, version = await with_timeout(task, 2, "us")
+        assert arm_resp in (0, 2) and read_resp in (0, 2)
+        assert read_resp == 2 or version & 0xFFFF == 0x4C41
+        await ClockCycles(dut.axi_clk, 12)
+        armed = int(dut.armed_out.value)
+        status = await h.read_reg(ADDR_STATUS)
+        assert (status & 1) == armed
+        # An ARM accepted once the reset was over may run; an earlier one not.
+        if delay >= 60:
+            assert (armed, status) == (0, 0), f"ARM survived a reset {delay} ns later"
+        if armed:
+            await h.write_reg(ADDR_CTRL, 2)
+            await ClockCycles(dut.axi_clk, 12)
+
+
+@cocotb.test()
+async def unaligned_control_access(dut):
+    h = await setup(dut)
+    await h.write_reg(ADDR_TRIG_VALUE, 0x12345678)
+    reads, writes = h.master.read_if, h.master.write_if
+    for offset in (1, 2, 3):
+        ar = reads.ar_channel._transaction_obj()
+        ar.araddr = ADDR_TRIG_VALUE + offset
+        await reads.ar_channel.send(ar)
+        got = await with_timeout(reads.r_channel.recv(), 1, "us")
+        assert int(got.rresp) == 2
+        aw = writes.aw_channel._transaction_obj()
+        aw.awaddr = ADDR_TRIG_VALUE + offset
+        w = writes.w_channel._transaction_obj()
+        w.wdata, w.wstrb = 0xFFFFFFFF, 0xF
+        await writes.aw_channel.send(aw)
+        await writes.w_channel.send(w)
+        got = await with_timeout(writes.b_channel.recv(), 1, "us")
+        assert int(got.bresp) == 2
+        assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
 
 
 @cocotb.test()

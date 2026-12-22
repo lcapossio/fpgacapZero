@@ -91,9 +91,16 @@ module arty_a7_ela #(
 
     localparam [15:0] ADDR_CTRL = 16'h0004, ADDR_DATA_OFFSET = 16'h00F4;
 
-    wire capture_rst;
+    // sample_rst is asynchronous to axi_clk and capture_rst gates the DMA's
+    // live AXI handshakes, so it asserts on a clock edge, like the ELA's own
+    // register reset. The stretched request keeps a short pulse from being lost.
+    wire capture_req;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] capture_rst_ff;
+    initial capture_rst_ff = 2'b11;
+    wire capture_rst = capture_rst_ff[1];
     reset_sync u_dma_rst (.clk(axi_clk), .arst(axi_rst), .srst(dma_rst));
-    reset_sync u_capture_rst (.clk(axi_clk), .arst(sample_rst), .srst(capture_rst));
+    reset_sync #(.STAGES(4)) u_capture_req (.clk(axi_clk), .arst(sample_rst), .srst(capture_req));
+    always @(posedge axi_clk) capture_rst_ff <= {capture_rst_ff[0], capture_req};
 
     // The DMA always reads the whole capture from offset zero. The software
     // DATA_OFFSET register selects a window in the resulting RAM.

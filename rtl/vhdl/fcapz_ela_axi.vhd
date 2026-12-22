@@ -89,7 +89,11 @@ architecture rtl of fcapz_ela_axi is
 
     signal arst_common : std_logic;
     signal bus_rst     : std_logic;
+    signal capture_req : std_logic;
     signal seam_rst    : std_logic;
+    signal seam_rst_ff : std_logic_vector(1 downto 0) := "11";
+    attribute ASYNC_REG : string;
+    attribute ASYNC_REG of seam_rst_ff : signal is "TRUE";
     signal samp_rst    : std_logic;
 
     signal reg_wr_en : std_logic;
@@ -127,16 +131,33 @@ begin
 
     -- Reset the capture CDC together. Only AXI reset may discard transactions
     -- already accepted by the AXI interfaces.
+    --
+    -- sample_rst is asynchronous to axi_clk, and seam_rst gates live AXI
+    -- handshakes, so only axi_rst may assert seam_rst between clock edges.
+    -- capture_req takes sample_rst at once and holds it for four axi_clk
+    -- edges, so that a short pulse is not missed. It holds the sample side in
+    -- reset until seam_rst, two edges later, has asserted too.
     arst_common <= axi_rst or sample_rst;
 
     u_rst_bus : entity work.reset_sync
         port map (clk => axi_clk, arst => axi_rst, srst => bus_rst);
 
-    u_rst_seam : entity work.reset_sync
-        port map (clk => axi_clk, arst => arst_common, srst => seam_rst);
+    u_rst_req : entity work.reset_sync
+        generic map (STAGES => 4)
+        port map (clk => axi_clk, arst => arst_common, srst => capture_req);
 
     u_rst_samp : entity work.reset_sync
-        port map (clk => sample_clk, arst => arst_common, srst => samp_rst);
+        port map (clk => sample_clk, arst => capture_req, srst => samp_rst);
+
+    p_seam_rst : process(axi_clk, axi_rst)
+    begin
+        if axi_rst = '1' then
+            seam_rst_ff <= "11";
+        elsif rising_edge(axi_clk) then
+            seam_rst_ff <= seam_rst_ff(0) & capture_req;
+        end if;
+    end process;
+    seam_rst <= seam_rst_ff(1);
 
     -- Backpressure new requests during capture reset and drain accepted ones.
     s_axi_awready <= ctrl_awready and not seam_rst;
@@ -144,7 +165,7 @@ begin
     s_axi_arready <= ctrl_arready and not seam_rst;
 
     u_regbus : entity work.fcapz_axil_regbus
-        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1, REG_RESET_EN => 1)
+        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1, REQUIRE_ALIGNED => 1, REG_RESET_EN => 1)
         port map (
             axi_clk => axi_clk, axi_rst => bus_rst, reg_rst => seam_rst,
             s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid and not seam_rst,

@@ -299,8 +299,10 @@ module fcapz_ejtagaxi_xilinx7 #(
             m_axi_bready = 1'b1;
             @(posedge axi_clk);
             while (!m_axi_bvalid) @(posedge axi_clk);
-            if (m_axi_bresp != 2'b00)
+            if (m_axi_bresp != 2'b00) begin
+                arty_vex_ela_soc_tb.failed = arty_vex_ela_soc_tb.failed + 1;
                 $display("FAIL: bridge write 0x%08x got BRESP %0d", addr, m_axi_bresp);
+            end
             #1 m_axi_bready = 1'b0;
         end
     endtask
@@ -316,8 +318,10 @@ module fcapz_ejtagaxi_xilinx7 #(
             @(posedge axi_clk);
             while (!m_axi_rvalid) @(posedge axi_clk);
             data = m_axi_rdata;
-            if (m_axi_rresp != 2'b00)
+            if (m_axi_rresp != 2'b00) begin
+                arty_vex_ela_soc_tb.failed = arty_vex_ela_soc_tb.failed + 1;
                 $display("FAIL: bridge read 0x%08x got RRESP %0d", addr, m_axi_rresp);
+            end
             #1 m_axi_rready = 1'b0;
         end
     endtask

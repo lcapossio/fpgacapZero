@@ -10,7 +10,8 @@ Arty examples do.
 The control port uses the same [ELA register offsets](register_map.md#regmap-ela-user1)
 as the JTAG and UART wrappers, including `STATUS` at `0x0008`. The AXI
 wrapper also exposes the ownership registers when `LOCK_EN=1`. Control
-writes require all four byte strobes.
+accesses must be word aligned, and writes require all four byte strobes. Other
+accesses return `SLVERR` and leave the registers unchanged.
 
 The bare ELA core defaults to `SPLIT_DATA_PORT=0`, so the JTAG and UART
 wrappers use the shared register bus for DATA window reads. `fcapz_ela_axi`
@@ -24,7 +25,16 @@ Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
 resets both sides of the capture logic. The AXI transaction state resets
 only with `axi_rst`. A sample-only reset preserves responses already
 presented and completes invalidated requests with `SLVERR`. New requests
-wait until capture reset releases. The active-high
+wait until capture reset releases.
+
+`sample_rst` may change at any time, but the AXI outputs change only on
+`axi_clk` edges, so the control side enters reset two or three cycles after the
+sample side. A write answered `OKAY` in those cycles is lost to the reset, like
+one made just before it. After a reset, let the sample clock run for a few
+cycles before writing `ARM` or `RESET`
+(see [CTRL](register_map.md#regmap-ela-user1)).
+
+The active-high
 `irq_out` signal mirrors STATUS done in `axi_clk`. ARM or RESET clears it.
 
 ### Sample readback
@@ -89,8 +99,9 @@ samples in RAM.
 
 Instantiate fcapz_eio_axil in Verilog or VHDL. Its AXI4-Lite offsets match
 the [EIO register map](register_map.md). AXI writes drive EIO outputs
-and AXI reads return probe inputs or output state. Writes without all four
-byte strobes return `SLVERR` and leave the outputs unchanged.
+and AXI reads return probe inputs or output state. Unaligned accesses, and
+writes without all four byte strobes, return `SLVERR` and leave the outputs
+unchanged.
 
 The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
 ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI

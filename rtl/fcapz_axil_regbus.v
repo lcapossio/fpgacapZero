@@ -49,11 +49,15 @@
 // The register seam only supports full 32-bit writes. REQUIRE_FULL_STRB=1
 // returns SLVERR for any WSTRB other than 4'b1111 without writing the register.
 // With REQUIRE_FULL_STRB=0, the full word is written regardless of WSTRB.
+// REQUIRE_ALIGNED=1 returns SLVERR, without accessing a register, for a write or
+// for every beat of a read whose address is not word aligned. With
+// REQUIRE_ALIGNED=0 the core sees the address as given.
 
 module fcapz_axil_regbus #(
     parameter ADDR_W = 16,      // core register-offset width (byte address, 1:1)
     parameter EXTRA_RD_WAIT = 0, // 1 = capture reg_rdata three cycles after reg_rd_en
     parameter REQUIRE_FULL_STRB = 0, // reject unsupported partial register writes
+    parameter REQUIRE_ALIGNED = 0,   // reject addresses that are not word aligned
     parameter REG_RESET_EN = 0      // complete transactions invalidated by reg_rst with SLVERR
 ) (
     input  wire              axi_clk,
@@ -113,8 +117,11 @@ module fcapz_axil_regbus #(
     reg [15:0] rd_addr;      // current beat's byte address (araddr_l + beat_cnt*4)
 
     wire reg_resetting = REG_RESET_EN && reg_rst;
-    wire write_ok = (!REQUIRE_FULL_STRB || wstrb_ok) && !write_aborted && !reg_resetting;
-    wire read_ok = !read_aborted && !reg_resetting;
+    wire write_ok = (!REQUIRE_FULL_STRB || wstrb_ok) &&
+                    (!REQUIRE_ALIGNED || awaddr_l[1:0] == 2'b00) &&
+                    !write_aborted && !reg_resetting;
+    wire read_ok = (!REQUIRE_ALIGNED || araddr_l[1:0] == 2'b00) &&
+                   !read_aborted && !reg_resetting;
 
     wire [15:0] awaddr, araddr;
     generate

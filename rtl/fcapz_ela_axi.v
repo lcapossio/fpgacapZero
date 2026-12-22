@@ -81,16 +81,30 @@ module fcapz_ela_axi #(
 
     // Reset both sides of the capture CDC together. Only AXI reset may
     // discard transactions already accepted by the AXI interfaces.
+    //
+    // sample_rst is asynchronous to axi_clk, and seam_rst gates live AXI
+    // handshakes, so only axi_rst may assert seam_rst between clock edges.
+    // capture_req takes sample_rst at once and holds it for four axi_clk
+    // edges, so that a short pulse is not missed. It holds the sample side in
+    // reset until seam_rst, two edges later, has asserted too.
     wire arst_common = axi_rst | sample_rst;
-    wire bus_rst, seam_rst, samp_rst;
+    wire bus_rst, capture_req, samp_rst;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] seam_rst_ff;
+    initial seam_rst_ff = 2'b11;
+    wire seam_rst = seam_rst_ff[1];
 
     reset_sync u_rst_bus (.clk(axi_clk), .arst(axi_rst), .srst(bus_rst));
-    reset_sync u_rst_seam (
-        .clk(axi_clk),   .arst(arst_common), .srst(seam_rst)
+    reset_sync #(.STAGES(4)) u_rst_req (
+        .clk(axi_clk), .arst(arst_common), .srst(capture_req)
     );
     reset_sync u_rst_samp (
-        .clk(sample_clk), .arst(arst_common), .srst(samp_rst)
+        .clk(sample_clk), .arst(capture_req), .srst(samp_rst)
     );
+
+    always @(posedge axi_clk or posedge axi_rst) begin
+        if (axi_rst) seam_rst_ff <= 2'b11;
+        else         seam_rst_ff <= {seam_rst_ff[0], capture_req};
+    end
 
     // ---- AXI4-Lite -> register-bus seam ----
     wire        reg_wr_en, reg_rd_en;
@@ -109,7 +123,7 @@ module fcapz_ela_axi #(
     wire [15:0] core_addr;
     wire [31:0] core_wdata, core_rdata;
 
-    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W), .REQUIRE_FULL_STRB(1), .REG_RESET_EN(1)) u_regbus (
+    fcapz_axil_regbus #(.ADDR_W(AXI_ADDR_W), .REQUIRE_FULL_STRB(1), .REQUIRE_ALIGNED(1), .REG_RESET_EN(1)) u_regbus (
         .axi_clk(axi_clk), .axi_rst(bus_rst), .reg_rst(seam_rst),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid && !seam_rst), .s_axi_awready(ctrl_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb),
