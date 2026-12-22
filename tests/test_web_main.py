@@ -150,6 +150,28 @@ def test_default_cfg_dirs_finds_board_dirs(tmp_path, monkeypatch):
     assert [Path(d).name for d in dirs] == ["arty_a7", "brs"]
 
 
+def test_swd_configs_stay_out_of_jtag_board_discovery(tmp_path, monkeypatch):
+    ex = tmp_path / "examples"
+    (ex / "arty_a7").mkdir(parents=True)
+    (ex / "swd").mkdir(parents=True)
+    (ex / "arty_a7" / "arty_a7.cfg").write_text("transport select jtag\n")
+    swd = ex / "swd" / "fcapz_swd.cfg"
+    swd.write_text("# probe\ntransport select swd\n")
+    monkeypatch.chdir(tmp_path)
+    assert [Path(d).name for d in _default_cfg_dirs()] == ["arty_a7"]
+    launcher = _build_openocd_launcher(
+        "/usr/bin/openocd", None, [str(ex / "arty_a7"), str(ex / "swd")])
+    assert launcher.config_names == ["arty_a7"]
+    # One named outright is the user's call.
+    launcher = _build_openocd_launcher("/usr/bin/openocd", [str(swd)], None)
+    assert launcher.config_names == ["fcapz_swd"]
+
+
+def test_bundled_swd_example_is_not_offered():
+    dirs = [Path(d) for d in _default_cfg_dirs()]
+    assert dirs and "swd" not in [d.name for d in dirs]
+
+
 def test_launcher_merges_explicit_and_discovered(tmp_path, monkeypatch):
     explicit = _write_cfg(tmp_path, "custom.cfg")
     disc_dir = tmp_path / "boards"

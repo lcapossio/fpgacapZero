@@ -47,8 +47,8 @@ one connection.  A few spellings are folded together: host names are
 compared without case, and `localhost`, `::1`, `[::1]` and an empty host
 count as `127.0.0.1` (only for this comparison: the cable opens with the host
 as given, and hw_server takes `localhost` or `127.0.0.1`, not `::1`); hw_server's default port 6666 is its port 3121, and its
-`--tap` matches with or without `.tap`; for `usb_blaster`, `auto`, an empty
-tap and the default `xc7a100t.tap` are one.  Nothing
+`--tap` matches with or without `.tap`; for `usb_blaster` and `openocd_swd`,
+`auto`, an empty tap and the default `xc7a100t.tap` are one.  Nothing
 else is resolved: the `ftdi` and `usb_blaster` adapters are keyed by the
 `--hardware` text as given, so a channel description, its serial and its
 `usb:` name are three different boards to the broker.  Programs that share

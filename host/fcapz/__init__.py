@@ -44,6 +44,7 @@ from .probes import (
     write_probe_file,
 )
 from .transport import (
+    OpenOcdSwdTransport,
     OpenOcdTransport,
     Transport,
     VendorStubTransport,
@@ -66,6 +67,7 @@ __all__ = [
     "expand_run_lengths",
     "Transport",
     "OpenOcdTransport",
+    "OpenOcdSwdTransport",
     "XilinxHwServerTransport",
     "VendorStubTransport",
     "FtdiMpsseTransport",

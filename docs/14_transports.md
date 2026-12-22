@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > **Goal**: understand the `Transport` abstract base class, the built-in
-> backends (AMD/Xilinx hw_server, OpenOCD, Quartus USB-Blaster, direct FTDI,
+> backends (AMD/Xilinx hw_server, OpenOCD over JTAG or SWD, Quartus USB-Blaster, direct FTDI,
 > and the serial TAP bridge), the named
 > `IR_TABLE_*` presets that handle the AMD/Xilinx per-family IR opcode
 > differences, the readiness wait that catches "FPGA isn't programmed yet",
@@ -728,6 +728,53 @@ address mux places a direct EIO at an offset, pass that offset as `base_addr`.
 Capture readout uses the ELA's DATA register window. Use
 `TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
 TAP commands over SPI.
+
+### `OpenOcdSwdTransport`
+
+Reaches cores behind the
+[two-wire SWD port](04_rtl_integration.md#using-a-two-wire-swd-port)
+(`fcapz_swd_reg_iface`) through OpenOCD and an SWD probe. It is simulated with
+real OpenOCD driving the RTL, and has not been tried on hardware.
+
+Start OpenOCD with your probe's interface file, then
+[`fcapz_swd.cfg`](../examples/swd/fcapz_swd.cfg):
+
+```bash
+openocd -f interface/cmsis-dap.cfg -f examples/swd/fcapz_swd.cfg
+fcapz --backend openocd_swd probe
+```
+
+```python
+from fcapz import OpenOcdSwdTransport
+
+t = OpenOcdSwdTransport(host="127.0.0.1", port=6666, target="auto")
+t.connect()
+```
+
+- **SWCLK rate.** The config sets 1 MHz. Put `-c "set FCAPZ_SWD_KHZ 4000"`
+  ahead of it to change that, within the design's SWCLK constraint.
+- **Target name.** The config defines the port as a `mem_ap` target named
+  `fcapz.mem`. `target="auto"`, the CLI default, takes the only `mem_ap` target
+  and refuses to guess between several; name one with `target=` or `--tap`.
+- **Register access.** A register access is a 32-bit memory access at the
+  register address. Each is one Tcl command line with any core-manager slot
+  select at its head, so it holds against OpenOCD's other clients, as on
+  `OpenOcdTransport`.
+- **EIO from the CLI.** The EIO commands default to chain 3, so pass the chain:
+  `fcapz --backend openocd_swd eio-read --chain 1 --instance 1`.
+- **Readout.** Captures come through the ELA's DATA window in block reads. There
+  is no burst path, and the burst options have no effect.
+- **No EJTAG-AXI or EJTAG-UART.** Chain 1 is the only chain, and
+  `raw_dr_scan()` raises `NotImplementedError`.
+- **Power.** OpenOCD exits if the port does not answer when it starts. Once
+  running, it reconnects on the next access after a cable or power loss.
+- **Front ends.** The CLI, Python, RPC server, MCP server, desktop GUI and web
+  interface have this backend.
+
+`tests/test_openocd_swd.py` runs the simulation when Icarus and an OpenOCD with
+SWD on its `remote_bitbang` adapter are installed. The 0.12.0 release lacks
+that; later builds have it. `FCAPZ_SIM_OPENOCD` names one that is not first on
+`PATH`. Real probes do not need it.
 
 ### `QuartusStpTransport`
 

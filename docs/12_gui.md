@@ -86,13 +86,13 @@ The leftmost (or topmost, depending on layout) panel.  Holds:
 
 | Field | What it does |
 |---|---|
-| **Backend** | Dropdown: `hw_server` (default), `openocd`, `usb_blaster`, or FTDI (direct JTAG on a FlashPro5 or Digilent cable; no host, port or TAP) |
+| **Backend** | Dropdown: `hw_server` (default), `openocd`, OpenOCD with an SWD probe (`openocd_swd`), `usb_blaster`, or FTDI (direct JTAG on a FlashPro5 or Digilent cable; no host, port or TAP) |
 | **Host** | TCP host of the transport, default `127.0.0.1` |
-| **Port** | TCP port, default `3121` for hw_server / `6666` for openocd; ignored by USB-Blaster |
-| **FPGA target / TAP** | hw_server target name (e.g. `xc7a100t`), OpenOCD TAP name (enter `auto` to use the first tap OpenOCD reports), or Quartus device name / `auto` for USB-Blaster |
+| **Port** | TCP port, default `3121` for hw_server / `6666` for openocd and openocd_swd; ignored by USB-Blaster |
+| **FPGA target / TAP** | hw_server target name (e.g. `xc7a100t`), OpenOCD TAP name (enter `auto` to use the first tap OpenOCD reports), OpenOCD `mem_ap` target name for SWD (`auto` takes the only one), or Quartus device name / `auto` for USB-Blaster |
 | **Quartus hardware** / **FTDI adapter** | Optional Quartus hardware name for USB-Blaster (e.g. `DE25-Nano [USB-1]`), or FTDI channel description or serial (e.g. `Embedded FlashPro5 A`, or `usb:...` for a libusb channel); leave empty to auto-select: a USB-Blaster when exactly one is present, an FTDI channel A when exactly one recognised adapter (FlashPro, Digilent, KV260) is; name generic FTDI adapters |
 | **quartus_stp** | Optional path to `quartus_stp` / `quartus_stp.exe` for USB-Blaster when Quartus is not on `PATH` |
-| **[Scan]** | hw_server: lists XSDB JTAG targets. OpenOCD: lists tap names via `jtag names`. Click to fill the **TAP** field instead of typing it |
+| **[Scan]** | hw_server: lists XSDB JTAG targets. OpenOCD: lists tap names via `jtag names`, or `mem_ap` targets with an SWD probe. Click to fill the **TAP** field instead of typing it |
 | **Bitfile** | Optional path to a `.bit` file, used when **Program on connect** is checked: hw_server runs `fpga -file <bitfile>` and waits for the readiness probe before declaring "connected"; FTDI configures an AMD/Xilinx 7-series FPGA over JTAG (a `.bit` or `.bin`), or, on `main` (unreleased, not in 0.5.2), loads a Gowin GW1NR-9C's SRAM from a `.fs` (the flash is not touched; the FPGA must be alone on the JTAG chain) |
 | **IR table** | Dropdown: `AMD/Xilinx 7-series` (default), `UltraScale+`, `Gowin`, `Microchip PolarFire`, `Lattice ECP5`, or `Auto from IDCODE (FTDI)`, which the FTDI backend selects by itself.  Maps to the `IR_TABLE_*` presets in [chapter 14](14_transports.md) |
 | **Burst readout** | The bitstream's burst path: single chain (default), two chain (legacy USER2) or none (register window).  OpenOCD reads by burst for the PolarFire preset only; FTDI follows the detected family |
@@ -109,10 +109,18 @@ The leftmost (or topmost, depending on layout) panel.  Holds:
 > **Program on connect** checked loads its SRAM (the FPGA must be alone on the
 > JTAG chain; see [chapter 14](14_transports.md#ftdimpssetransport)).
 
+> [!NOTE]
+> **SWD probes** need a design with `fcapz_swd_reg_iface` and OpenOCD running
+> with [`fcapz_swd.cfg`](../examples/swd/fcapz_swd.cfg): set Backend =
+> `OpenOCD (SWD probe)` and Port `6666`. ELA and EIO work as usual. The AXI and
+> UART tabs stay disabled, since those bridges need JTAG, and the IR table and
+> burst settings do not apply. Tested in simulation only; see
+> [chapter 14](14_transports.md#openocdswdtransport).
+
 When you click **Connect**:
 
 1. The GUI builds a `XilinxHwServerTransport`, `OpenOcdTransport`,
-   `QuartusStpTransport` or `FtdiMpsseTransport` with the field values.
+   `OpenOcdSwdTransport`, `QuartusStpTransport` or `FtdiMpsseTransport` with the field values.
 2. Calls `transport.connect()`, which spawns `xsdb`, talks to
    OpenOCD, starts `quartus_stp` or opens the FTDI channel.  The GUI
    programs the FPGA only for the `hw_server` and FTDI backends (FTDI:

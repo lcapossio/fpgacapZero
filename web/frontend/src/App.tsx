@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DockviewReact } from "dockview-react";
 import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
-import { coreKey } from "./api";
+import { coreKey, sideUnsupported } from "./api";
 import type { Core } from "./api";
 import { SessionProvider, useSession } from "./session";
 import { ConnectionPanel } from "./components/ConnectionPanel";
@@ -51,19 +51,19 @@ function ElaDock(_: IDockviewPanelProps) {
 // EIO and AXI attach a SECOND transport beside the analyzer's. A JTAG probe
 // daemon multiplexes that; a serial bridge owns its port exclusively, so the
 // second one cannot be opened at all. Say so here rather than letting the panel
-// try and report a port-in-use error.
-const SIDE_UNSUPPORTED = "Not available over the serial backend: the analyzer holds the port.";
-
+// try and report a port-in-use error. Over SWD the EIO works and AXI does not.
 function EioDock(_: IDockviewPanelProps) {
   const s = useSession();
   if (!s.conn) return <Empty text="Connect to a target first." />;
-  if (s.conn.backend === "serial") return <Empty text={SIDE_UNSUPPORTED} />;
+  const unsupported = sideUnsupported(s.conn.backend, "eio");
+  if (unsupported) return <Empty text={unsupported} />;
   return <EioPanel conn={s.conn} />;
 }
 function AxiDock(_: IDockviewPanelProps) {
   const s = useSession();
   if (!s.conn) return <Empty text="Connect to a target first." />;
-  if (s.conn.backend === "serial") return <Empty text={SIDE_UNSUPPORTED} />;
+  const unsupported = sideUnsupported(s.conn.backend, "axi");
+  if (unsupported) return <Empty text={unsupported} />;
   return <AxiPanel conn={s.conn} />;
 }
 function AxiMonDock(_: IDockviewPanelProps) {

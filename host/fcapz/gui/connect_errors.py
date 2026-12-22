@@ -71,6 +71,8 @@ def format_connect_error(exc: BaseException, conn: ConnectionSettings) -> str:
 def _endpoint_label(conn: ConnectionSettings) -> str:
     if conn.backend == "openocd":
         return f"{conn.host}:{conn.port} (OpenOCD)"
+    if conn.backend == "openocd_swd":
+        return f"{conn.host}:{conn.port} (OpenOCD, SWD)"
     if conn.backend == "ftdi":
         return f"{conn.hardware or 'first FlashPro/Digilent channel A'} (FTDI)"
     if conn.backend == "usb_blaster":

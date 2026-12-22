@@ -184,6 +184,8 @@ jobs:
           python sim/run_sim.py --lint-only
       - name: Run the SPI register integration regression
         run: python sim/run_sim.py --skip-lint fcapz_spi_reg_iface
+      - name: Run the SWD register integration regression
+        run: python sim/run_sim.py --skip-lint fcapz_swd_reg_iface
 
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:

@@ -2218,7 +2218,10 @@ class Analyzer:
         )
 
     def _read_window_words(self, addr: int, words: int) -> list[int]:
-        """Read window words one register read each."""
+        """Read window words one register read each, or as a block on a
+        transport that prefers it (:attr:`Transport.window_block_reads`)."""
+        if self.transport.window_block_reads:
+            return self.transport.read_window_block(addr, words)
         check_data_window(addr, words, self.transport.data_window_end)
         read = self.transport.read_reg_stable
         return [int(read(addr + i * 4)) for i in range(words)]

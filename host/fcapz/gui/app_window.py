@@ -731,8 +731,10 @@ class MainWindow(QMainWindow):
         self._eio_panel.set_managed_eio_slots(eio_slots)
         self._dock_capture.setWindowTitle("ELA")
         self._dock_eio.setWindowTitle("EIO")
-        self._axi_panel.set_transport_available(True)
-        self._uart_panel.set_transport_available(True)
+        # The EJTAG bridges need raw DR scans, which an SWD port has not.
+        swd = conn.backend == "openocd_swd"
+        self._axi_panel.set_transport_available(not swd)
+        self._uart_panel.set_transport_available(not swd)
         if info is not None and hw_attach_only:
             msg = (
                 "Connected — JTAG only; FPGA was not programmed on connect, so ELA captures "
@@ -745,6 +747,8 @@ class MainWindow(QMainWindow):
                 "Connected — JTAG only; FPGA was not programmed on connect, and no ELA was "
                 "found on USER1 in the currently loaded image."
             )
+        elif swd:
+            msg = "Connected — SWD OK; no ELA found (EIO still available)."
         else:
             msg = "Connected — JTAG OK; no ELA on USER1 (EIO/AXI/UART still available)."
         self._conn.set_connected(True, msg)

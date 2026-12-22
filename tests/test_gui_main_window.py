@@ -33,7 +33,7 @@ import shiboken6
 from fcapz.analyzer import CaptureResult
 from fcapz.gui import app_window
 from fcapz.gui.app_window import MainWindow
-from fcapz.gui.settings import GuiSettings
+from fcapz.gui.settings import ConnectionSettings, GuiSettings
 
 
 def _button_with_text(root: Any, text: str) -> QPushButton:
@@ -235,6 +235,22 @@ def test_connect_and_disconnect_mocked(qtbot: Any, tmp_path: Path) -> None:
         qtbot.mouseClick(_button_with_text(w, "Disconnect"), Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         assert w._analyzer is None
+
+
+@pytest.mark.gui
+def test_swd_connect_without_an_ela_offers_no_jtag_bridges(qtbot: Any, tmp_path: Path) -> None:
+    with ExitStack() as ex:
+        analyzer = _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        analyzer.probe_optional.return_value = None
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        w._conn.load_from_settings(ConnectionSettings(backend="openocd_swd"))
+        w._conn.request_connect()
+        qtbot.waitUntil(lambda: w._analyzer is not None, timeout=5000)
+        assert "SWD OK; no ELA found" in w._conn._status.text()
+        assert not w._axi_panel._attach.isEnabled()
+        assert not w._uart_panel._attach.isEnabled()
+        w._on_disconnect()
 
 
 @pytest.mark.gui

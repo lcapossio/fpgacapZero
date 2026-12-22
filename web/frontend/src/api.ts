@@ -42,6 +42,28 @@ export function boardConnectionParams({ backend, host, port, tap, ir_table }: Co
   return { backend, host, port, tap, ir_table };
 }
 
+/** Where an EIO usually sits when it has to be attached by hand. */
+export function eioDefaults({
+  backend,
+  ir_table,
+}: Pick<ConnectionParams, "backend" | "ir_table">): { chain: string; base: string } {
+  // An SWD port has one register bus, so chain 1 is its only chain.
+  if (backend === "openocd_swd") return { chain: "1", base: "0x0" };
+  // Gowin and PolarFire have one user TAP primitive, so EIO shares the ELA
+  // chain at mux offset 0x8000 (EIO_EN=1 on the ELA wrapper).
+  if (ir_table === "gowin" || ir_table === "polarfire") return { chain: "1", base: "0x8000" };
+  return { chain: "3", base: "0x0" };
+}
+
+/** Why the EIO or AXI tab cannot be used over this backend; "" when it can. */
+export function sideUnsupported(backend: string, core: "eio" | "axi"): string {
+  if (backend === "serial")
+    return "Not available over the serial backend: the analyzer holds the port.";
+  if (backend === "openocd_swd" && core === "axi")
+    return "Not available over an SWD probe: the EJTAG-AXI bridge needs JTAG.";
+  return "";
+}
+
 export interface Identity {
   version_major: number;
   version_minor: number;

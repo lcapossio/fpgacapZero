@@ -32,10 +32,10 @@ subcommand follows:
 | Option | Default | Description |
 |---|---|---|
 | `--gui-config PATH` | — | Path to gui.toml (default: per-user fpgacapzero config directory) |
-| `--backend {openocd,hw_server,usb_blaster,ftdi,serial}` | `hw_server` | Transport to use (serial is the byte-stream TAP bridge, not a JTAG probe) |
+| `--backend {openocd,openocd_swd,hw_server,usb_blaster,ftdi,serial}` | `hw_server` | Transport to use (openocd_swd is fcapz_swd_reg_iface behind an SWD probe; serial is the byte-stream TAP bridge, not a JTAG probe) |
 | `--host HOST` | `127.0.0.1` | Transport host (hw_server or OpenOCD) |
 | `--port PORT` | `6666` | Transport TCP port. Left at 6666, hw_server uses its own port 3121; usb_blaster ignores it |
-| `--tap TAP` | `xc7a100t.tap` | OpenOCD TAP name, hw_server FPGA target, or Quartus device name (usb_blaster: auto, empty, or this default selects the first device; ftdi: this default detects the family from the IDCODE) |
+| `--tap TAP` | `xc7a100t.tap` | OpenOCD TAP name, hw_server FPGA target, or Quartus device name (usb_blaster: auto, empty, or this default selects the first device; ftdi: this default detects the family from the IDCODE; openocd_swd: mem_ap target name, this default takes the only one) |
 | `--hardware NAME` | — | usb_blaster: Quartus hardware name (default: first USB-Blaster); ftdi: adapter channel description or serial, or usb:DESCRIPTION / usb:SERIAL for a libusb channel (default: the one FlashPro/Digilent/KV260 channel A found) |
 | `--quartus-stp PATH` | — | usb_blaster only: path to quartus_stp executable (default: found on PATH) |
 | `--tck-mhz MHZ` | `6.0` | ftdi only: JTAG clock in MHz (30 MHz / integer divisor; default 6) |

@@ -158,6 +158,20 @@ TESTBENCHES = {
             RTL / "trig_compare.v",
         ],
     ),
+    "fcapz_swd_reg_iface": (
+        TB / "fcapz_swd_reg_iface_tb.sv",
+        [
+            RTL / "fcapz_swd_reg_iface.v",
+            RTL / "reset_sync.v",
+            RTL / "fcapz_hub_reset.v",
+            RTL / "fcapz_core_manager.v",
+            RTL / "fcapz_debug_multi_core.v",
+            RTL / "fcapz_ela.v",
+            RTL / "fcapz_eio.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+        ],
+    ),
     "fcapz_core_manager": (
         TB / "fcapz_core_manager_tb.sv",
         [
@@ -236,6 +250,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_uart_tap",
     "fcapz_uart_tap_timeout",
     "fcapz_spi_reg_iface",
+    "fcapz_swd_reg_iface",
     "fcapz_ela_wrapper_ports",
     "fcapz_core_manager",
     "fcapz_debug_multi_reset",
@@ -248,6 +263,7 @@ DEFAULT_TESTBENCHES = [
 
 LINT_TARGETS = [
     RTL / "fcapz_spi_reg_iface.v",
+    RTL / "fcapz_swd_reg_iface.v",
     RTL / "dpram.v",
     RTL / "reset_sync.v",
     RTL / "dff_reg_sync.v",

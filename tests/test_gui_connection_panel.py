@@ -141,6 +141,18 @@ class TestConnectionPanel(unittest.TestCase):
         p._ir.setCurrentIndex(p._ir.findData("gowin"))
         self.assertFalse(p._burst_path.isEnabled())
 
+    def test_openocd_swd_backend_fields(self) -> None:
+        p = ConnectionPanel()
+        p.load_from_settings(ConnectionSettings(backend="openocd_swd"))
+        out = p.connection_settings()
+        self.assertEqual((out.backend, out.tap), ("openocd_swd", "auto"))
+        for field in (p._host, p._port, p._tap, p._scan_targets_btn, p._tcp_timeout):
+            self.assertTrue(field.isEnabled())
+        for field in (p._ir, p._burst_path, p._program, p._program_on_connect):
+            self.assertFalse(field.isEnabled())
+        p.load_from_settings(ConnectionSettings(backend="openocd_swd", tap="fcapz.mem"))
+        self.assertEqual(p.connection_settings().tap, "fcapz.mem")
+
     def test_ftdi_backend_fields(self) -> None:
         p = ConnectionPanel()
         p.load_from_settings(ConnectionSettings(backend="hw_server"))
@@ -254,7 +266,7 @@ class TestConnectionPanel(unittest.TestCase):
 
         p._on_scan_targets_finished([])
 
-        self.assertIn("no JTAG taps/targets", p._status.text())
+        self.assertIn("no taps/targets", p._status.text())
         info_box.assert_called_once()
 
     @patch("fcapz.gui.connection_panel.QMessageBox.warning")
