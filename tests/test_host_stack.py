@@ -1946,7 +1946,8 @@ class ManagerSelectConfirmTests(unittest.TestCase):
         t.select_manager_instance_cached(1, 0xF008, 1)
         t.select_manager_instance_cached(1, 0xF008, 1)
         self.assertEqual(t.active_writes, [])
-        self.assertEqual(reads, [0x0000, 0xF000])
+        # 0xF000 is read twice, so one bad read does not hide a manager.
+        self.assertEqual(reads, [0x0000, 0xF000, 0xF000])
 
     def test_chain_without_a_register_core_is_never_written(self):
         # A bridge chain: 0x0000 does not answer "LA" or "IO".  Only that

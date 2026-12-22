@@ -520,6 +520,12 @@ def register_pipe_identity(transport: "Transport", chain: int) -> int | None:
     return version if (version & 0xFFFF) in REGISTER_PIPE_CORE_IDS else None
 
 
+def two_agree(ask: Callable[[], bool]) -> bool:
+    """The answer *ask* gives twice, asking a third time if two differ."""
+    first = ask()
+    return first if ask() == first else ask()
+
+
 # The core manager's own registers.  The manager answers these itself, for
 # every active slot, so an access to them never needs a slot selected.
 _MGR_BLOCK_START = 0xF000
@@ -812,9 +818,12 @@ class Transport(ABC):
                 return
             # A deep standalone ELA can hold a sample that reads as the ID.  It
             # ignores the low two address bits, and a manager returns 0 there.
-            if (
-                int(self.read_reg(base)) & 0xFFFF
-            ) != _CORE_MANAGER_ID or int(self.read_reg(base + 1)):
+            # The answer is remembered for the session, and decides whether slots
+            # are written here, so one bad read must not settle it.
+            if not two_agree(
+                lambda: int(self.read_reg(base)) & 0xFFFF == _CORE_MANAGER_ID
+                and int(self.read_reg(base + 1)) == 0
+            ):
                 standalone.add(chain)
                 return
             managers.add(chain)
