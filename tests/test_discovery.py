@@ -16,7 +16,7 @@ from fcapz import _version_tuple
 from fcapz.analyzer import CORE_MANAGER_CORE_ID, ELA_CORE_ID, Analyzer, CoreManager
 from fcapz.axi_monitor import AXI_MON_MAGIC
 from fcapz.discovery import discover_cores
-from fcapz.eio import EIO_CORE_ID, discover_eio
+from fcapz.eio import EIO_CORE_ID, EioController, discover_eio
 from fcapz.rpc import RpcServer
 from fcapz.transport import Transport
 
@@ -337,6 +337,115 @@ class DiscoverEioSafetyTests(unittest.TestCase):
         eio = discover_eio(t, chains=(2,))
         self.assertIsNotNone(eio)
         self.assertEqual((eio.bscan_chain, eio._base_addr), (2, 0x8000))  # noqa: SLF001
+
+
+_CAPS_FULL = 0x007A_01FF        # fcapz_ela with the DATA window: bits 20-22
+_CAPS_WINDOWLESS = 0x006A_01FF  # USER1_DATA_EN=0: bit 21 without bit 20
+_CAPS_TINY = 0x004A_01C3        # fcapz_ela_tiny: bit 22 without bits 20, 21
+_CAPS_OLD = 0x0003_01FF         # older than DATA_OFFSET and CAPTURE_GEN
+
+
+class _DeepEla(_Plain):
+    """An ELA whose buffer holds an EIO identity at window address 0x8000.
+
+    The DATA window decodes ``(addr - 0x0100) / 4`` from ``0x0100`` up, as
+    the RTL does, so ``0x8001`` reads the same word as ``0x8000``.  With
+    *eio*, a register mux routes ``0x8000`` up to that EIO instead, as a
+    wrapper built with ``EIO_EN=1`` does; an EIO decodes whole addresses.
+    """
+
+    def __init__(self, caps: int, *, depth: int = 8192, sample_w: int = 32,
+                 eio: dict[int, int] | None = None):
+        super().__init__({**_ela_regs(), 0x000C: sample_w, 0x0010: depth, 0x00E0: caps})
+        self.words = depth * ((sample_w + 31) // 32)
+        self.eio = eio
+        self.has_window = bool(caps & 1 << 20) or not caps & 1 << 21 or caps == _CAPS_TINY
+        first = (0x8000 - 0x0100) // 4
+        self.samples = {first + a // 4: v for a, v in _eio_regs(8, 8).items()}
+
+    def read(self, addr: int) -> int:
+        if addr >= 0x8000 and self.eio is not None:
+            return self.eio.get(addr & 0x7FFF, 0)
+        if addr >= 0x0100:
+            word = (addr - 0x0100) // 4
+            if not self.has_window or word >= self.words:
+                return 0
+            return self.samples.get(word, 0)
+        return super().read(addr)
+
+
+class _LaggingEla(_DeepEla):
+    """A v0.3.0 ELA with a sample clock much slower than JTAG: a window read
+    returns the word of the window read before it."""
+
+    def __init__(self, samples: dict[int, int], last: int):
+        super().__init__(0, depth=16384)
+        self.samples = {(a - 0x0100) // 4: v for a, v in samples.items()}
+        self.last = last
+
+    def read(self, addr: int) -> int:
+        word = super().read(addr)
+        if addr < 0x0100:
+            return word
+        word, self.last = self.last, word
+        return word
+
+
+class PhantomEioTests(unittest.TestCase):
+    """Samples in a deep ELA's DATA window that read as an EIO at 0x8000."""
+
+    def _found(self, dev: _DeepEla) -> tuple[bool, bool]:
+        """Whether (discover_eio, discover_cores) report an EIO; neither may
+        write to the chain."""
+        t = MultiChainTransport({2: dev, 1: _Plain(_ela_regs())})
+        eio = discover_eio(t, chains=(2,))
+        self.assertEqual(t._active_chain, 1)
+        cores = discover_cores(t, chains=(2,), bridges=False)
+        self.assertEqual(t._active_chain, 1)
+        self.assertEqual(cores[0]["type"], "ela")
+        self.assertEqual([a for op, a in t.accesses(2) if op == "w"], [])
+        return eio is not None, "eio" in [c["type"] for c in cores]
+
+    def test_samples_are_not_an_eio(self):
+        for name, dev in {
+            "full": _DeepEla(_CAPS_FULL, depth=16384),
+            "full, two words per sample": _DeepEla(_CAPS_FULL, depth=4096, sample_w=64),
+            "tiny, 32-bit samples": _DeepEla(_CAPS_TINY),
+            "older core": _DeepEla(_CAPS_OLD, depth=16384),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self._found(dev), (False, False))
+
+    def test_a_late_window_word_is_not_an_eio(self):
+        identity = _eio_regs(8, 8)[0x0000]
+        for name, samples in {
+            "in the word read before": {0xF000: identity},
+            "at 0x8000": {0x8000: identity},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self._found(_LaggingEla(samples, identity)), (False, False))
+                t = MultiChainTransport({1: _LaggingEla(samples, identity)})
+                with self.assertRaises(RuntimeError):
+                    EioController(t, chain=1, base_addr=0x8000).attach()
+
+    def test_explicit_base_addr_refuses_samples(self):
+        t = MultiChainTransport({1: _DeepEla(_CAPS_FULL, depth=16384)})
+        with self.assertRaisesRegex(RuntimeError, "no EIO at base_addr 0x8000"):
+            EioController(t, chain=1, base_addr=0x8000).attach()
+        self.assertEqual(t._active_chain, 1)
+
+    def test_a_real_eio_is_still_found(self):
+        eio = _eio_regs(2, 6)
+        for name, dev in {
+            "full, deep": _DeepEla(_CAPS_FULL, depth=16384, eio=eio),
+            "full, shallow": _DeepEla(_CAPS_FULL, depth=1024, eio=eio),
+            "no DATA window": _DeepEla(_CAPS_WINDOWLESS, depth=16384, eio=eio),
+            "older core, deep": _DeepEla(_CAPS_OLD, depth=16384, eio=eio),
+            # A custom integration: no shipped tiny wrapper has an EIO.
+            "tiny, 8-bit, deep": _DeepEla(_CAPS_TINY, sample_w=8, eio=eio),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self._found(dev), (True, True))
 
 
 class RpcDiscoverTests(unittest.TestCase):

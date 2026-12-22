@@ -261,9 +261,9 @@ EIO, AXI and UART sessions on the same adapter share its handle.
 the Efinix Trion example) over a serial port. `serial_port` is required and
 must be a port the machine lists (`COM5`, `/dev/ttyACM0`): the transport opens
 it as a device path, so any other name is refused rather than opened. The ELA
-session holds the port exclusively, so on `serial` an EIO works only in a
-core-manager slot on the ELA's own port and chain (its `chain` defaults to the
-ELA's), and AXI/UART are not available. Such a request is refused before the
+session holds the port exclusively, so on `serial` an EIO works only on the
+ELA's own port and chain, in a core-manager slot or at a `base_addr` (its
+`chain` defaults to the ELA's), and AXI/UART are not available. Such a request is refused before the
 session it would replace is closed.
 
 Backend-irrelevant fields are rejected instead of being silently forwarded.
@@ -335,7 +335,7 @@ same still-running worker guard applies.
 | Tool | Requires | Purpose |
 | --- | --- | --- |
 | `fcapz_status` | always available | Return session state, safety capabilities, MCP server version, and RPC schema version. |
-| `fcapz_connect` | none for plain connect; `--allow-program` if `program=` or a caller-supplied `quartus_stp=` is set | Connect to a debug core: `core` is `"ela"` (default), `"eio"`, `"axi"` or `"uart"`. `chain` selects the JTAG USER chain (ELA: omit to autodetect; EIO: 3, or 0 on `usb_blaster`; AXI/UART: 4). JTAG side sessions need the ELA session open. Pass `axi_base` and optionally `sample_base` for [AXI-attached cores](#axi-attached-ela-and-eio). |
+| `fcapz_connect` | none for plain connect; `--allow-program` if `program=` or a caller-supplied `quartus_stp=` is set | Connect to a debug core: `core` is `"ela"` (default), `"eio"`, `"axi"` or `"uart"`. `chain` selects the JTAG USER chain (ELA: omit to autodetect; EIO: 3, or 0 on `usb_blaster`; AXI/UART: 4). `base_addr` (JTAG EIO only) reaches an EIO that shares another core's chain. JTAG side sessions need the ELA session open, and reconnecting the ELA closes them, so connect it first. Pass `axi_base` and optionally `sample_base` for [AXI-attached cores](#axi-attached-ela-and-eio). |
 | `fcapz_close` | always available | `core="all"` (default) closes the **whole board session** — the ELA plus any EIO/AXI/UART controller; `"eio"`, `"axi"` or `"uart"` closes just that core. Idempotent. |
 | `fcapz_probe` | connected ELA | Read ELA identity, dimensions, and feature registers. |
 | `fcapz_list_cores` | connected ELA | List debug cores on the board (type, JTAG `chain`, identity) so an agent can pick the right chain for side connects. |
@@ -442,6 +442,11 @@ Valid `config` keys for `fcapz_capture` and `fcapz_configure` are:
 
 Open the core with `fcapz_connect(core="eio")` and close it with
 `fcapz_close(core="eio")`.
+
+An EIO that shares another core's chain behind a register mux, such as the one
+in an ELA wrapper built with `EIO_EN=1`, needs that core's chain and the mux
+offset: `fcapz_connect(core="eio", chain=1, base_addr="0x8000")`. `base_addr`
+is a 16-bit register address, as an integer or a base-prefixed string.
 
 | Tool | Purpose |
 | --- | --- |

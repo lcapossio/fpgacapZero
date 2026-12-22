@@ -695,6 +695,13 @@ class McpOverAxiTest(unittest.TestCase):
         session.axi_close()
         self.assertEqual(bridge.closed, 1)
 
+    def test_addressed_eio_refuses_a_register_base(self):
+        session, bridge, build, _ = self._session()
+        with self.assertRaisesRegex(ValueError, "base_addr applies to a JTAG EIO"):
+            session.connect_core("eio", axi_base=bridge.EIO, base_addr=0x8000)
+        build.assert_not_called()
+        self.assertEqual(bridge.ops, [])
+
     def test_eio_range_refusal_precedes_any_multiword_output_write(self):
         session, bridge, _, _ = self._session(
             allow_axi_write=True, allow_eio_write=True,
