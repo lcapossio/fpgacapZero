@@ -1807,15 +1807,18 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
 
     sim/jtagg_stub.v models JTAGG's timing (TDI registered on the rising edge,
     TDO on the falling edge), so a full TAP walk is the only way in: each scan
-    selects ER<CTRL_CHAIN> with an instruction scan first.
+    selects ER<er_chain> with an instruction scan first.
     """
 
     _IR_ER = {1: 0x32, 2: 0x38}
     _IR_BYPASS = 0xFF
 
-    def __init__(self, dut) -> None:
+    def __init__(self, dut, er_chain: int = _DEBUG_MULTI_ER_CHAIN) -> None:
         self.dut = dut
         self.prim = getattr(dut, "u_hub", dut).u_tap_ctrl.u_jtagg
+        self.er_chain = er_chain
+        # An ECP5 has one JTAGG site, so the elaborated design has one JTAGG.
+        assert _jtagg_count(dut) == 1, "more than one JTAGG"
         self.pin = {}
         self.chain_param = None
         self.intel = False
@@ -1858,7 +1861,7 @@ class _Ecp5DebugMultiBench(_DebugMultiBench):
     async def scan(self, bits: int, frame: int = 0, ours: bool = True) -> int:
         """One DR scan; *ours* False scans BYPASS instead, whose Update-DR
         JTAGG still flags on JUPDATE."""
-        ir = self._IR_ER[_DEBUG_MULTI_ER_CHAIN] if ours else self._IR_BYPASS
+        ir = self._IR_ER[self.er_chain] if ours else self._IR_BYPASS
         if self.ir != ir:
             await self._load_ir(ir)
         for tms in (1, 0, 0):  # Select-DR, Capture-DR, Shift-DR
@@ -2469,6 +2472,129 @@ async def fcapz_axi_mon_vendor(dut):
         packet = await tb.scan(_DEBUG_MULTI_BURST_W)
         expected = _axi_mon_flatten(beats[i])
         assert packet & width_mask(_AXI_MON_SAMPLE_W) == expected, f"burst sample {i}"
+
+
+# Pins only the JTAGG model (sim/jtagg_stub.v / .vhd) has.
+_JTAGG_MODEL_PINS = {"tck_pin", "tms_pin", "tdi_pin", "tdo_pin", "JCE1", "JCE2"}
+
+
+def _jtagg_count(handle) -> int:
+    """Elaborated JTAGG models below *handle*.
+
+    Icarus names an instance's module; GHDL does not (and logs each query),
+    so there an instance is recognized by the model's own pins.
+    """
+    named = "ghdl" not in (cocotb.SIM_NAME or "").lower()
+    count = 0
+    for child in handle:
+        if isinstance(child, cocotb.handle.HierarchyArrayObject):
+            count += _jtagg_count(child)
+        elif isinstance(child, cocotb.handle.HierarchyObject):
+            def_name = (child._def_name or "") if named else ""
+            if def_name:
+                is_jtagg = def_name.upper() == "JTAGG"
+            else:
+                names = {c._name for c in child}
+                is_jtagg = {n.lower() for n in _JTAGG_MODEL_PINS} <= {n.lower() for n in names}
+            count += 1 if is_jtagg else _jtagg_count(child)
+    return count
+
+
+@cocotb.test()
+async def fcapz_ela_ecp5_wrapper(dut):
+    """fcapz_ela_ecp5 through the pins of its one JTAGG: registers, the DATA
+    window and the burst readout (samples, and timestamps in the *_timestamp
+    target) all on CTRL_CHAIN, with the EIO at 0x8000 in the *_eio target.
+    The other user chain must not reach the wrapper."""
+    target = os.environ.get("FCAPZ_COCOTB_TARGET", "")
+    # The wrapper's CTRL_CHAIN as the target builds it (its default is ER1).
+    chain = int(os.environ.get("FCAPZ_COCOTB_CTRL_CHAIN", "1"))
+    tb = _Ecp5DebugMultiBench(dut, er_chain=chain)
+    tb._tap_init()
+    has_eio = target.endswith("_eio")
+    dut.sample_rst.value = 1
+    dut.probe_in.value = 0
+    if has_eio:
+        dut.eio_probe_in.value = 0xA6
+
+    async def count() -> None:
+        value = 0
+        while True:
+            dut.sample_clk.value = 1
+            await Timer(3, unit="ns")
+            dut.sample_clk.value = 0
+            value = 0 if int(dut.sample_rst.value) else (value + 1) & 0xFF
+            dut.probe_in.value = value
+            await Timer(3, unit="ns")
+
+    cocotb.start_soon(count())
+    await tb.idle(8)
+    dut.sample_rst.value = 0
+    await tb.idle(12)
+
+    assert await tb.read(0x0000) & 0xFFFF == 0x4C41
+    assert await tb.read(0x0010) == 64  # DEPTH
+    # The same read on the other ER reaches nothing.
+    tb.er_chain = 3 - chain
+    assert await tb.read(0x0000) & 0xFFFF != 0x4C41, f"ER{3 - chain} reached the wrapper"
+    tb.er_chain = chain
+    assert await tb.read(0x0000) & 0xFFFF == 0x4C41
+
+    pretrig, posttrig = 8, 40
+    await tb.write(0x0014, pretrig)
+    # Nor does a write on the other ER.
+    tb.er_chain = 3 - chain
+    await tb.write(0x0014, pretrig + 5)
+    tb.er_chain = chain
+    assert await tb.read(0x0014) == pretrig, f"a write on ER{3 - chain} reached the wrapper"
+    await tb.write(0x0018, posttrig)
+    await tb.write(0x0020, 1)
+    await tb.write(0x0024, 0x80)
+    await tb.write(0x0028, 0xFF)
+    await tb.write(0x0004, 1)
+    status = 0
+    for _ in range(200):
+        await tb.idle(8)
+        status = await tb.read(0x0008)
+        if status & 0x4:
+            break
+    assert status & 0x4, f"capture never reached DONE (STATUS {status:#x})"
+    capture_len = pretrig + posttrig + 1
+    assert await tb.read(0x001C) == capture_len
+
+    expected = [0x80 - pretrig + i for i in range(capture_len)]
+    window = [await tb.read(0x0100 + 4 * i) & 0xFF for i in range(capture_len)]
+    assert window == expected
+
+    async def burst(width: int, select: int) -> list[int]:
+        # The scan after the pointer write primes the engine.  It returns that
+        # write in its top 49 bits, which the host requires.
+        await tb.write(0x002C, select)
+        await tb.idle(160)
+        prime = await tb.scan(256)
+        assert prime >> (256 - 49) == make_frame(0x002C, select, True), f"prime {prime:#x}"
+        values: list[int] = []
+        while len(values) < capture_len:
+            packet = await tb.scan(256)
+            values += [(packet >> (i * width)) & width_mask(width) for i in range(256 // width)]
+        return values[:capture_len]
+
+    assert await burst(8, 0) == expected
+    # A register read between bursts, then the same burst again.
+    assert await tb.read(0x001C) == capture_len
+    assert await burst(8, 0) == expected
+
+    if target.endswith("_timestamp"):
+        stamps = await burst(32, 1 << 31)
+        assert [b - a for a, b in zip(stamps, stamps[1:])] == [1] * (capture_len - 1), stamps
+        # The burst lane carries the timestamp window's values, not just a count.
+        ts_base = 0x0100 + 64 * 4  # after DEPTH one-word samples
+        assert stamps == [await tb.read(ts_base + 4 * i) for i in range(capture_len)]
+    if has_eio:
+        assert await tb.read(0x8000) & 0xFFFF == 0x494F
+        await tb.write(0x8100, 0x5C)
+        assert int(dut.eio_probe_out.value) == 0x5C
+        assert await tb.read(0x0000) & 0xFFFF == 0x4C41
 
 
 @cocotb.test()

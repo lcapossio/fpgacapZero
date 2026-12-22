@@ -53,8 +53,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `fcapz_ela`: same TAP primitive, chains and readout path, so the host
   drives them as it drives the full wrappers. They drop the core options
   and the EIO. `_ecp5` uses the device's one `JTAGG` once, with registers
-  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`),
-  where `fcapz_ela_ecp5` instantiates it twice and does not place.
+  and burst readout on `CTRL_CHAIN` (or registers only with `BURST_EN=0`).
   Lint- and simulation-checked, `_ecp5` also placed with nextpnr;
   `_xilinx7` also tested on an Arty A7, the others not yet run on hardware.
 - **Arty A7 tiny ELA example.** `examples/arty_a7/tiny/` builds
@@ -99,6 +98,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **`fcapz_ela_ecp5` can be placed.**  It instantiated `JTAGG` twice, one per
+  user chain, but an ECP5 has a single `JTAGG` site, so place and route
+  stopped in Verilog and VHDL alike.  Registers and burst readout now share
+  one `JTAGG` on `CTRL_CHAIN`, as in `fcapz_ela_tiny_ecp5`, and the
+  `DATA_CHAIN` parameter is gone.  Bursts go to `CTRL_CHAIN`, which the
+  host's default single-chain burst does; `--two-chain-burst` sends them to
+  ER2, which reaches the wrapper only with `CTRL_CHAIN=2`.
+  `sim/run_yosys_check.py` now rejects a Verilog design with more JTAG
+  primitives than the device has sites, and the VHDL wrapper's simulation
+  counts its elaborated `JTAGG`s.
+  yosys and nextpnr-ecp5 build the wrapper in Verilog and VHDL.  Simulated
+  through the `JTAGG` model; not yet run on ECP5 hardware.
 - **The VHDL `fcapz_ela` burst outputs are defined at power-up.**
   `burst_start` and `burst_timestamp` had no initial value.  In simulation
   without a reset, `burst_start` stayed `U` after every `BURST_PTR` write.

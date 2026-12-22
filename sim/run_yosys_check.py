@@ -11,12 +11,17 @@ loop index shared by two clocked blocks, for example, gets one flop per block
 there, and the two conflict. This gate mirrors that step for every target in
 sim/run_verilator_lint.py, with that target's -G parameter overrides, plus
 every Verilog parameter set listed in the sim/parity manifests.
+
+It also counts the JTAG primitives a device has one site for (JTAGG on ECP5,
+GW_JTAG on Gowin, UJTAG on PolarFire) in each elaborated design: simulation
+and lint accept a second one, and only place and route would refuse it.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +33,13 @@ from run_verilator_lint import RTL, ROOT, SIM, STUBS, TARGETS
 
 PARITY = SIM / "parity"
 LIBDIRS = (RTL, RTL / "jtag_tap")
+
+# JTAG primitives with one site per device, by the stub that stands in for them.
+SINGLE_SITE = {
+    SIM / "jtagg_stub.v": "JTAGG",
+    SIM / "gw_jtag_stub.v": "GW_JTAG",
+    SIM / "ujtag_stub.v": "UJTAG",
+}
 
 
 @dataclass(frozen=True)
@@ -77,7 +89,11 @@ def repo_relative(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
-def yosys_script(run: CheckRun, report: Path) -> str:
+def single_site_cells(run: CheckRun) -> list[str]:
+    return [SINGLE_SITE[s] for s in run.sources if s in SINGLE_SITE]
+
+
+def yosys_script(run: CheckRun, report: Path, sites: Path) -> str:
     stubs = [s for s in run.sources if s in STUBS]
     rtl = [s for s in run.sources if s not in STUBS]
     lines = []
@@ -94,6 +110,12 @@ def yosys_script(run: CheckRun, report: Path) -> str:
     hierarchy = f"hierarchy -check -top {run.top}"
     hierarchy += "".join(f" -libdir {repo_relative(d)}" for d in LIBDIRS)
     lines += [hierarchy, "proc", f"tee -q -o {quoted(report)} check"]
+    cells = single_site_cells(run)
+    if cells:
+        # flatten skips a kept module, and two instances of one would then
+        # count as a single cell.
+        lines += ["setattr -unset keep_hierarchy", "setattr -mod -unset keep_hierarchy", "flatten"]
+        lines += [f"tee -q -a {quoted(sites)} select -count t:{cell}" for cell in cells]
     return "\n".join(lines) + "\n"
 
 
@@ -108,6 +130,21 @@ def check_warnings(report: Path) -> list[str]:
     return warnings
 
 
+def site_warnings(run: CheckRun, sites: Path) -> list[str]:
+    """One warning per primitive used more often than the device has sites."""
+    cells = single_site_cells(run)
+    if not cells:
+        return []
+    counts = [int(n) for n in re.findall(r"(\d+) objects", sites.read_text(encoding="utf-8"))]
+    if len(counts) != len(cells):
+        return [f"could not count {', '.join(cells)} cells"]
+    return [
+        f"{count} {cell} cells, but the device has one {cell} site"
+        for cell, count in zip(cells, counts)
+        if count > 1
+    ]
+
+
 def errors(output: str) -> list[str]:
     """Yosys error lines, or the output tail when there are none."""
     lines = output.splitlines()
@@ -117,16 +154,18 @@ def errors(output: str) -> list[str]:
 def run_check(yosys: str, run: CheckRun, workdir: Path) -> tuple[bool, list[str], str]:
     """Return (elaborated, check warnings, yosys output)."""
     report = workdir / "check.rpt"
+    sites = workdir / "sites.rpt"
     script = workdir / "check.ys"
     report.unlink(missing_ok=True)
-    script.write_text(yosys_script(run, report), encoding="utf-8")
+    sites.unlink(missing_ok=True)
+    script.write_text(yosys_script(run, report, sites), encoding="utf-8")
     result = subprocess.run(
         [yosys, "-q", "-s", str(script)], cwd=ROOT, text=True, capture_output=True
     )
     output = result.stdout + result.stderr
     if result.returncode != 0 or not report.exists():
         return False, [], output
-    return True, check_warnings(report), output
+    return True, check_warnings(report) + site_warnings(run, sites), output
 
 
 def run_gate(yosys: str, runs: list[CheckRun], workdir: Path) -> bool:
@@ -147,19 +186,38 @@ def run_gate(yosys: str, runs: list[CheckRun], workdir: Path) -> bool:
     return ok
 
 
+SELF_TESTS = (
+    (
+        CheckRun(
+            "yosys_shared_loop_index_bad",
+            "yosys_shared_loop_index_bad",
+            (SIM / "yosys_shared_loop_index_bad.v",),
+        ),
+        "conflicting drivers",
+    ),
+    (
+        CheckRun(
+            "yosys_two_jtagg_bad",
+            "yosys_two_jtagg_bad",
+            (SIM / "jtagg_stub.v", RTL / "jtag_tap" / "jtag_tap_ecp5.v",
+             SIM / "yosys_two_jtagg_bad.v"),
+        ),
+        "2 JTAGG cells",
+    ),
+)
+
+
 def run_self_test(yosys: str, workdir: Path) -> bool:
-    bad = CheckRun(
-        "yosys_shared_loop_index_bad",
-        "yosys_shared_loop_index_bad",
-        (SIM / "yosys_shared_loop_index_bad.v",),
-    )
-    elaborated, warnings, output = run_check(yosys, bad, workdir)
-    if elaborated and any("conflicting drivers" in w for w in warnings):
-        print(f"[yosys] self-test ok: {len(warnings)} conflicting-driver warning(s)")
-        return True
-    print("[yosys] FAILED: self-test did not report conflicting drivers")
-    print("\n".join(errors(output) + warnings))
-    return False
+    ok = True
+    for bad, expected in SELF_TESTS:
+        elaborated, warnings, output = run_check(yosys, bad, workdir)
+        if elaborated and any(expected in w for w in warnings):
+            print(f"[yosys] self-test ok: {bad.name} rejected ({expected})")
+        else:
+            print(f"[yosys] FAILED: self-test {bad.name} did not report {expected!r}")
+            print("\n".join(errors(output) + warnings))
+            ok = False
+    return ok
 
 
 def main() -> None:
@@ -167,7 +225,7 @@ def main() -> None:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="also prove the gate rejects a loop index shared by two clocked blocks",
+        help="also prove the gate rejects a shared loop index and a second JTAGG",
     )
     args = parser.parse_args()
 

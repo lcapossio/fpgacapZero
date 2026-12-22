@@ -5,14 +5,15 @@
 
 // fpgacapZero ELA wrapper for Lattice ECP5.
 //
-// ECP5 provides 2 user chains via JTAGG (ER1 + ER2):
-//   ER1 (CHAIN=1) — register interface (control + readback)
-//   ER2 (CHAIN=2) — burst data readout
+// Register access and burst readout share one JTAGG chain, CTRL_CHAIN
+// (1 = ER1, 2 = ER2), through jtag_pipe_iface, as the host's default
+// single-chain burst expects.  An ECP5 has a single JTAGG site and each
+// jtag_tap_ecp5 instantiates one, so the wrapper uses one TAP.
 //
 // Optional EIO: set EIO_EN=1 to include an Embedded I/O core on the
-// same register bus (ER1) via address mux.  EIO registers appear at
-// offset 0x8000 from the host's perspective.  Standalone fcapz_eio_ecp5
-// cannot coexist with this wrapper (only one JTAGG primitive allowed).
+// same register bus via address mux.  EIO registers appear at offset
+// 0x8000 from the host's perspective.  Standalone fcapz_eio_ecp5 cannot
+// coexist with this wrapper (only one JTAGG primitive allowed).
 //
 // Usage:
 //   // ELA only
@@ -37,9 +38,8 @@ module fcapz_ela_ecp5 #(
     parameter NUM_CHANNELS = 1,
     parameter TIMESTAMP_W  = 0,
     parameter BURST_W      = 256,
-    parameter CTRL_CHAIN   = 1,
-    parameter DATA_CHAIN   = 2,
-    // Optional EIO (shares ER1 via address mux)
+    parameter CTRL_CHAIN   = 1,  // 1 = ER1, 2 = ER2
+    // Optional EIO (shares CTRL_CHAIN via address mux)
     parameter EIO_EN       = 0,
     parameter EIO_IN_W     = 1,
     parameter EIO_OUT_W    = 1,
@@ -58,15 +58,18 @@ module fcapz_ela_ecp5 #(
 
     localparam PTR_W = $clog2(DEPTH);
 
-    // TAP signals — control (ER1)
-    wire tap1_tck, tap1_tdi, tap1_tdo_next;
-    wire tap1_capture, tap1_shift, tap1_update, tap1_sel;
+    initial begin
+        if (CTRL_CHAIN < 1 || CTRL_CHAIN > 2) begin
+            $error("fcapz_ela_ecp5: CTRL_CHAIN %0d must be 1 (ER1) or 2 (ER2)",
+                   CTRL_CHAIN);
+        end
+    end
 
-    // TAP signals — burst data (ER2)
-    wire tap2_tck, tap2_tdi, tap2_tdo_next;
-    wire tap2_capture, tap2_shift, tap2_update, tap2_sel;
+    // TAP signals (the one JTAGG, chain CTRL_CHAIN)
+    wire tap_tck, tap_tdi, tap_tdo_next;
+    wire tap_capture, tap_shift, tap_update, tap_sel;
 
-    // Register bus (from jtag_reg_iface)
+    // Register bus (from jtag_pipe_iface)
     // Do not clock the core from the interface's reg_clk output: without flattening,
     // yosys can chain two clock buffers on TCK, and reads fail (issue 108).
     wire        jtag_rst;
@@ -85,43 +88,40 @@ module fcapz_ela_ecp5 #(
     wire                burst_timestamp;
     wire [PTR_W-1:0]    burst_start_ptr;
     wire                jtag_rst_ctrl;
-    wire                jtag_rst_data;
 
-    // ---- TAP wrappers ----
+    // ---- TAP wrapper ----
     jtag_tap_ecp5 #(.CHAIN(CTRL_CHAIN)) u_tap_ctrl (
-        .tck(tap1_tck), .tdi(tap1_tdi), .tdo_next(tap1_tdo_next),
-        .capture(tap1_capture), .shift(tap1_shift),
-        .update(tap1_update), .sel(tap1_sel)
-    );
-
-    jtag_tap_ecp5 #(.CHAIN(DATA_CHAIN)) u_tap_data (
-        .tck(tap2_tck), .tdi(tap2_tdi), .tdo_next(tap2_tdo_next),
-        .capture(tap2_capture), .shift(tap2_shift),
-        .update(tap2_update), .sel(tap2_sel)
+        .tck(tap_tck), .tdi(tap_tdi), .tdo_next(tap_tdo_next),
+        .capture(tap_capture), .shift(tap_shift),
+        .update(tap_update), .sel(tap_sel)
     );
 
     reset_sync u_rst_sync_ctrl (
-        .clk(tap1_tck),
+        .clk(tap_tck),
         .arst(sample_rst),
         .srst(jtag_rst_ctrl)
     );
 
-    reset_sync u_rst_sync_data (
-        .clk(tap2_tck),
-        .arst(sample_rst),
-        .srst(jtag_rst_data)
-    );
-
-    // ---- Register interface ----
-    jtag_reg_iface u_reg (
+    // ---- Register / single-chain pipe interface ----
+    jtag_pipe_iface #(
+        .SAMPLE_W(SAMPLE_W), .TIMESTAMP_W(AUX_W),
+        .DEPTH(DEPTH), .BURST_W(BURST_W), .SEG_DEPTH(DEPTH),
+        .BURST_PTR_ADDR(16'h002C)
+    ) u_pipe (
         .arst(jtag_rst_ctrl),
-        .tck(tap1_tck), .tdi(tap1_tdi), .tdo(), .tdo_next(tap1_tdo_next),
-        .capture(tap1_capture), .shift_en(tap1_shift),
-        .update(tap1_update), .sel(tap1_sel),
+        .tck(tap_tck), .tdi(tap_tdi), .tdo(), .tdo_next(tap_tdo_next),
+        .capture(tap_capture), .shift_en(tap_shift),
+        .update(tap_update), .sel(tap_sel),
         .reg_clk(), .reg_rst(jtag_rst),
         .reg_wr_en(jtag_wr_en), .reg_rd_en(jtag_rd_en),
         .reg_addr(jtag_addr), .reg_wdata(jtag_wdata),
-        .reg_rdata(jtag_rdata)
+        .reg_rdata(jtag_rdata),
+        .mem_addr(burst_rd_addr),
+        .mem_active(burst_rd_active),
+        .sample_data(burst_rd_data), .timestamp_data(burst_rd_ts_data),
+        .burst_start(burst_start), .burst_timestamp(burst_timestamp),
+        .burst_ptr_in(burst_start_ptr),
+        .burst_header({BURST_W{1'b0}})
     );
 
     // ---- ELA + optional EIO via address mux ----
@@ -158,7 +158,7 @@ module fcapz_ela_ecp5 #(
                 .trigger_in(1'b0),
                 .trigger_out(ela_trigger_out_unused),
                 .armed_out(ela_armed_out_unused),
-                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
+                .jtag_clk(tap_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(ela_wr_en), .jtag_rd_en(ela_rd_en),
                 .jtag_addr(ela_addr), .jtag_wdata(ela_wdata),
                 .jtag_rdata(ela_rdata),
@@ -171,7 +171,7 @@ module fcapz_ela_ecp5 #(
 
             fcapz_eio #(.IN_W(EIO_IN_W), .OUT_W(EIO_OUT_W)) u_eio (
                 .probe_in(eio_probe_in), .probe_out(eio_probe_out),
-                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
+                .jtag_clk(tap_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(eio_wr_en_i),
                 .jtag_addr(eio_addr_i), .jtag_wdata(eio_wdata_i),
                 .jtag_rdata(eio_rdata_i)
@@ -192,7 +192,7 @@ module fcapz_ela_ecp5 #(
                 .trigger_in(1'b0),
                 .trigger_out(ela_trigger_out_unused),
                 .armed_out(ela_armed_out_unused),
-                .jtag_clk(tap1_tck), .jtag_rst(jtag_rst),
+                .jtag_clk(tap_tck), .jtag_rst(jtag_rst),
                 .jtag_wr_en(jtag_wr_en), .jtag_rd_en(jtag_rd_en),
                 .jtag_addr(jtag_addr), .jtag_wdata(jtag_wdata),
                 .jtag_rdata(jtag_rdata),
@@ -206,21 +206,5 @@ module fcapz_ela_ecp5 #(
             assign eio_probe_out = {EIO_OUT_W{1'b0}};
         end
     endgenerate
-
-    // ---- Burst read engine ----
-    jtag_burst_read #(
-        .SAMPLE_W(SAMPLE_W), .TIMESTAMP_W(AUX_W),
-        .DEPTH(DEPTH), .BURST_W(BURST_W)
-    ) u_burst (
-        .arst(jtag_rst_data),
-        .tck(tap2_tck), .tdi(tap2_tdi), .tdo(), .tdo_next(tap2_tdo_next),
-        .capture(tap2_capture), .shift_en(tap2_shift),
-        .update(tap2_update), .sel(tap2_sel),
-        .mem_addr(burst_rd_addr),
-        .mem_active(burst_rd_active),
-        .sample_data(burst_rd_data), .timestamp_data(burst_rd_ts_data),
-        .burst_start(burst_start), .burst_timestamp(burst_timestamp),
-        .burst_ptr_in(burst_start_ptr)
-    );
 
 endmodule
