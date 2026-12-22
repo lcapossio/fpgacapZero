@@ -9,6 +9,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **MCP: `fcapz_connect` takes `base_addr` for an EIO.** The MCP server can
+  now attach an EIO that shares another core's chain behind a register mux
+  (`core="eio", chain=1, base_addr="0x8000"` for an ELA wrapper built with
+  `EIO_EN=1`), as the RPC server and the CLI already could.
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.
