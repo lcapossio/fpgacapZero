@@ -589,6 +589,31 @@ class DiscoverEioFaultTests(unittest.TestCase):
         self.assertIsNone(discover_eio(t, chains=(1, 2)))
         self.assertEqual(hub.mgr[0xF008], 1)
 
+        # Nor when the search selected slots there, before it moved on.
+        for descriptors, kw in ((False, {}), (True, {"instances": (0, 1)})):
+            for regs, found in ((_ela_regs(), False), (_eio_regs(), True)):
+                with self.subTest(descriptors=descriptors, found=found):
+                    hub = _Hub([_ela_regs(), _ela_regs()], descriptors=descriptors)
+                    t = _Shared({1: hub, 2: _Plain(regs)})
+                    eio = discover_eio(t, chains=(1, 2), **kw)
+                    self.assertEqual(eio is not None, found)
+                    self.assertIn(("w", 0xF008), t.accesses(1))
+                    self.assertEqual(hub.mgr[0xF008], 1)
+
+    def test_a_chain_searched_twice_keeps_the_select_made_in_between(self):
+        # instances search chain 1 first, then chains=(2, 1) comes back to it.
+        hub = _Hub([_ela_regs(), _ela_regs()], descriptors=False)
+
+        class _Shared(MultiChainTransport):
+            def read_reg(self, addr):
+                if self._active_chain == 2:
+                    hub.mgr[0xF008] = 1
+                return super().read_reg(addr)
+
+        t = _Shared({1: hub, 2: _Plain(_ela_regs())})
+        self.assertIsNone(discover_eio(t, chains=(2, 1), instances=(0,)))
+        self.assertEqual(hub.mgr[0xF008], 1)
+
     def test_one_false_identity_sends_a_bridge_nothing_else(self):
         class _False(MultiChainTransport):
             reads = 0

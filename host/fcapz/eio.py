@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
+from itertools import groupby
 
 from .registers import ADDR_MGR_ACTIVE as _ADDR_MGR_ACTIVE
 from .transport import SlotSelection, Transport, register_pipe_identity, two_agree
@@ -389,48 +390,68 @@ def _search_eio(
     transport: Transport, candidates: list[tuple[int, int, int | None]]
 ) -> EioController | None:
     """:func:`discover_eio` over *candidates*, with the transport held."""
+    # Each step runs even if another is interrupted; chain 1 comes last.
+    with ExitStack() as leave:
+        leave.push(_ChainOne(transport, NotImplementedError, ValueError))
+        for chain, group in groupby(candidates, key=lambda c: c[0]):
+            # Put back before the next chain is searched: a select another
+            # session makes here meanwhile must not be undone at the end.
+            with ExitStack() as restore:
+                eio = _search_chain(transport, chain, [c[1:] for c in group], restore)
+            if eio is not None:
+                return eio
+    return None
+
+
+def _search_chain(
+    transport: Transport,
+    chain: int,
+    candidates: list[tuple[int, int | None]],
+    restore: ExitStack,
+) -> EioController | None:
+    """The first EIO among the ``(base_addr, instance)`` *candidates* on *chain*.
+
+    *restore* gets the step that puts a manager's slot back."""
     from .analyzer import CoreManager  # analyzer imports nothing from here
 
-    managed: dict[int, bool | None] = {}
-    # Each step runs even if another is interrupted; chain 1 comes last.
-    with ExitStack() as restore:
-        restore.push(_ChainOne(transport, NotImplementedError, ValueError))
-        for chain, base_addr, instance in candidates:
-            try:
-                if chain not in managed:
-                    # Kept only once complete: after an error the chain's next
-                    # candidate asks again.
-                    state = _chain_has_manager(transport, chain)
-                    if state is not None:
-                        # Before any probe can select a slot, and without a
-                        # manager too: a probe may find one missed here.
-                        writes = transport.manager_select_writes(chain)
-                        active = _active_slot(transport, chain)
-                        if state and active is None:
-                            raise RuntimeError(f"chain {chain}: no steady active slot")
-                        restore.callback(_put_back_slot, transport, chain, active, writes)
-                    managed[chain] = state
-                if managed[chain] is None:
+    asked = False
+    managed: bool | None = None
+    for base_addr, instance in candidates:
+        try:
+            if not asked:
+                # Kept only once complete: after an error the next candidate
+                # asks again.
+                managed = _chain_has_manager(transport, chain)
+                if managed is not None:
+                    # Before any probe can select a slot, and without a
+                    # manager too: a probe may find one missed here.
+                    writes = transport.manager_select_writes(chain)
+                    active = _active_slot(transport, chain)
+                    if managed and active is None:
+                        raise RuntimeError(f"chain {chain}: no steady active slot")
+                    restore.callback(_put_back_slot, transport, chain, active, writes)
+                asked = True
+            if managed is None:
+                return None
+            if transport.manager_chain_known(chain):
+                managed = True  # an earlier candidate's probe found it
+            if managed and instance is None:
+                # Bound here, not by attach(), which would take the chain
+                # for a standalone EIO if its own detection misread.
+                if base_addr:
                     continue
-                if transport.manager_chain_known(chain):
-                    managed[chain] = True  # an earlier candidate's probe found it
-                if managed[chain] and instance is None:
-                    # Bound here, not by attach(), which would take the chain
-                    # for a standalone EIO if its own detection misread.
-                    if base_addr:
-                        continue
-                    instance = CoreManager(transport, chain=chain).first_slot(EIO_CORE_ID)
-                    if instance is None:
-                        continue
-                eio = EioController(
-                    transport, chain=chain, base_addr=base_addr, instance=instance
-                )
-                eio.attach()
-                if managed[chain] and not transport.manager_chain_known(chain):
-                    continue  # the transport misread the manager: no slot is selected
-            except _SKIP:
-                continue
-            return eio
+                instance = CoreManager(transport, chain=chain).first_slot(EIO_CORE_ID)
+                if instance is None:
+                    continue
+            eio = EioController(
+                transport, chain=chain, base_addr=base_addr, instance=instance
+            )
+            eio.attach()
+            if managed and not transport.manager_chain_known(chain):
+                continue  # the transport misread the manager: no slot is selected
+        except _SKIP:
+            continue
+        return eio
     return None
 
 
