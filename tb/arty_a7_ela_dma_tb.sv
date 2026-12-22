@@ -145,6 +145,27 @@ module arty_a7_ela_dma_tb;
         reply(32'hB0, 0, 0);
         reply(32'hB1, 0, 1);
 
+        // The guard accepts a read one clock before it reaches the DMA. ARM on
+        // that second clock must fail the read, not answer it with zeros.
+        wait (done);
+        @(negedge clk);
+        capture_done = 0;
+        capture_clear = 1;
+        araddr = 16'h0100;
+        arlen = 1;
+        arvalid = 1;
+        @(negedge clk);
+        capture_clear = 0;
+        arvalid = 0;
+        reply(0, 2, 0);
+        reply(0, 2, 1);
+        // One accepted after the ARM is of no capture, and reads zeros.
+        request(16'h0100, 0);
+        reply(0, 0, 1);
+        sample_base = 8'hC0;
+        capture_done = 1;
+        wait (done);
+
         request(16'h0FFC, 1);
         reply(0, 2, 0);
         reply(0, 2, 1);

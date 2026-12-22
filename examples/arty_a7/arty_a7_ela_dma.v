@@ -23,7 +23,8 @@ module arty_a7_ela_dma (
     input  wire        m_rvalid,
     output wire        m_rready,
 
-    // DATA window on the system bus. The upstream guard checks size and type.
+    // DATA window on the system bus. The upstream guard checks size and type,
+    // and raises s_arvalid on the clock after it accepted the read.
     input  wire [4:0]  data_offset,  // clamped to 16 words
     input  wire [15:0] s_araddr,
     input  wire [7:0]  s_arlen,
@@ -113,6 +114,12 @@ module arty_a7_ela_dma (
 
     assign s_arready = !rst && !read_active;
 
+    // Whether the capture was invalid on the clock the guard accepted the read,
+    // which decides what the read is of. One accepted for a capture that has
+    // gone since must fail: zeros would pass for its samples.
+    reg invalidated_q;
+    always @(posedge clk) invalidated_q <= rst || invalidated;
+
     // A read sent after the ELA IRQ can wait for the DMA. Reads before a
     // completed capture return zero throughout the burst. If the capture
     // changes mid-burst, preserve any presented beat and fail the rest.
@@ -130,8 +137,8 @@ module arty_a7_ela_dma (
         end else begin
             if (s_arvalid && s_arready) begin
                 read_active <= 1'b1;
-                read_error <= !valid_read;
-                read_empty <= invalidated;
+                read_error <= !valid_read || (!invalidated_q && invalidated);
+                read_empty <= invalidated_q;
                 read_index <= {1'b0, s_araddr[15:2]} - 15'd64 + {10'd0, data_offset};
                 beats_left <= s_arlen;
             end else if (read_active && capture_lost) begin
