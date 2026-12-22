@@ -18,6 +18,10 @@
 -- register. With REQUIRE_FULL_STRB=0, the full word is written regardless of WSTRB.
 -- REQUIRE_ALIGNED=1 returns SLVERR, without accessing a register, for a write or
 -- for every beat of a read whose address is not word aligned.
+-- REJECT_DATA_READS=1 returns SLVERR, without accessing a register, for a read
+-- that starts in the DATA window (0x0100 up to the lock words at 0xFFF4), for a
+-- core whose samples are on a separate port. Its control window would read 0,
+-- which a host cannot tell from samples.
 -- Burst contract (cooperative, unbounded): beats walk araddr+4 with no window /
 -- segment / 4 KB guard -- the host's read_block enforces the splits; each beat
 -- waits N+2 (not pipelined). See rtl/fcapz_axil_regbus.v and the spec's
@@ -35,7 +39,8 @@ entity fcapz_axil_regbus is
         EXTRA_RD_WAIT : natural  := 0;
         REQUIRE_FULL_STRB : natural := 0;
         REQUIRE_ALIGNED : natural := 0;
-        REG_RESET_EN  : natural := 0
+        REG_RESET_EN  : natural := 0;
+        REJECT_DATA_READS : natural := 0
     );
     port (
         axi_clk       : in  std_logic;
@@ -107,6 +112,8 @@ begin
                 (REQUIRE_ALIGNED = 0 or awaddr_l(1 downto 0) = "00") and
                 write_aborted = '0' and not reg_resetting;
     read_ok <= (REQUIRE_ALIGNED = 0 or araddr_l(1 downto 0) = "00") and
+               (REJECT_DATA_READS = 0 or unsigned(araddr_l) < 16#0100# or
+                unsigned(araddr_l) >= 16#FFF4#) and
                read_aborted = '0' and not reg_resetting;
 
     process(axi_clk, axi_rst)

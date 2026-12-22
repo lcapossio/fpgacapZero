@@ -52,13 +52,18 @@
 // REQUIRE_ALIGNED=1 returns SLVERR, without accessing a register, for a write or
 // for every beat of a read whose address is not word aligned. With
 // REQUIRE_ALIGNED=0 the core sees the address as given.
+// REJECT_DATA_READS=1 returns SLVERR, without accessing a register, for a read
+// that starts in the DATA window (0x0100 up to the lock words at 0xFFF4), for a
+// core whose samples are on a separate port. Its control window would read 0,
+// which a host cannot tell from samples.
 
 module fcapz_axil_regbus #(
     parameter ADDR_W = 16,      // core register-offset width (byte address, 1:1)
     parameter EXTRA_RD_WAIT = 0, // 1 = capture reg_rdata three cycles after reg_rd_en
     parameter REQUIRE_FULL_STRB = 0, // reject unsupported partial register writes
     parameter REQUIRE_ALIGNED = 0,   // reject addresses that are not word aligned
-    parameter REG_RESET_EN = 0      // complete transactions invalidated by reg_rst with SLVERR
+    parameter REG_RESET_EN = 0,     // complete transactions invalidated by reg_rst with SLVERR
+    parameter REJECT_DATA_READS = 0 // reject reads of the DATA window
 ) (
     input  wire              axi_clk,
     input  wire              axi_rst,      // active-high, synchronous release upstream
@@ -120,7 +125,9 @@ module fcapz_axil_regbus #(
     wire write_ok = (!REQUIRE_FULL_STRB || wstrb_ok) &&
                     (!REQUIRE_ALIGNED || awaddr_l[1:0] == 2'b00) &&
                     !write_aborted && !reg_resetting;
+    wire data_read = (araddr_l >= 16'h0100) && (araddr_l < 16'hFFF4);
     wire read_ok = (!REQUIRE_ALIGNED || araddr_l[1:0] == 2'b00) &&
+                   (!REJECT_DATA_READS || !data_read) &&
                    !read_aborted && !reg_resetting;
 
     wire [15:0] awaddr, araddr;

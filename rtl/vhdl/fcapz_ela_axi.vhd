@@ -94,6 +94,7 @@ architecture rtl of fcapz_ela_axi is
     signal seam_rst_ff : std_logic_vector(1 downto 0) := "11";
     attribute ASYNC_REG : string;
     attribute ASYNC_REG of seam_rst_ff : signal is "TRUE";
+    signal samp_req    : std_logic := '1';
     signal samp_rst    : std_logic;
 
     signal reg_wr_en : std_logic;
@@ -135,8 +136,11 @@ begin
     -- sample_rst is asynchronous to axi_clk, and seam_rst gates live AXI
     -- handshakes, so only axi_rst may assert seam_rst between clock edges.
     -- capture_req takes sample_rst at once and holds it for four axi_clk
-    -- edges, so that a short pulse is not missed. It holds the sample side in
-    -- reset until seam_rst, two edges later, has asserted too.
+    -- edges, so that a short pulse is not missed. seam_rst follows two edges
+    -- later and fails every sample read in progress. Only then does samp_req
+    -- reset the sample side, whose first clocks in reset can overwrite the
+    -- capture RAM: resetting it sooner lets a read return those samples as good.
+    -- samp_req releases one edge before seam_rst, so the two resets overlap.
     arst_common <= axi_rst or sample_rst;
 
     u_rst_bus : entity work.reset_sync
@@ -147,14 +151,16 @@ begin
         port map (clk => axi_clk, arst => arst_common, srst => capture_req);
 
     u_rst_samp : entity work.reset_sync
-        port map (clk => sample_clk, arst => capture_req, srst => samp_rst);
+        port map (clk => sample_clk, arst => samp_req, srst => samp_rst);
 
     p_seam_rst : process(axi_clk, axi_rst)
     begin
         if axi_rst = '1' then
             seam_rst_ff <= "11";
+            samp_req <= '1';
         elsif rising_edge(axi_clk) then
             seam_rst_ff <= seam_rst_ff(0) & capture_req;
+            samp_req <= capture_req and seam_rst;
         end if;
     end process;
     seam_rst <= seam_rst_ff(1);
@@ -165,7 +171,7 @@ begin
     s_axi_arready <= ctrl_arready and not seam_rst;
 
     u_regbus : entity work.fcapz_axil_regbus
-        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1, REQUIRE_ALIGNED => 1, REG_RESET_EN => 1)
+        generic map (ADDR_W => AXI_ADDR_W, REQUIRE_FULL_STRB => 1, REQUIRE_ALIGNED => 1, REJECT_DATA_READS => 1, REG_RESET_EN => 1)
         port map (
             axi_clk => axi_clk, axi_rst => bus_rst, reg_rst => seam_rst,
             s_axi_awaddr => s_axi_awaddr, s_axi_awvalid => s_axi_awvalid and not seam_rst,

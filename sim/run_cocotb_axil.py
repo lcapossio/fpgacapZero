@@ -79,6 +79,17 @@ TESTCASES = (
     "value_capture_sets_irq",
     "sample_readback_over_axi",
     "coherent_reset_no_phantom",
+    "sample_reset_never_corrupts_a_read",
+)
+
+# The core without the optional blocks that register the trigger, so a reset
+# reaches the capture RAM's write port without a pipeline stage in between.
+MINIMAL_PARAMETERS = {"DECIM_EN": 0, "EXT_TRIG_EN": 0}
+MINIMAL_TESTCASES = (
+    "value_capture_sets_irq",
+    "sample_readback_over_axi",
+    "coherent_reset_no_phantom",
+    "sample_reset_never_corrupts_a_read",
 )
 
 WIDE_TESTCASES = (
@@ -109,6 +120,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--wide", action="store_true",
                         help="test wide samples, timestamps, and concurrent control access")
+    parser.add_argument("--minimal", action="store_true",
+                        help="test the core without its optional blocks")
     return parser.parse_args()
 
 
@@ -133,9 +146,12 @@ def main() -> None:
     default_cases = LOCK_TESTCASES if args.lock else TESTCASES
     if args.wide:
         default_cases = WIDE_TESTCASES
+    if args.minimal:
+        default_cases = MINIMAL_TESTCASES
     top = "fcapz_ela_axi"
     testcases = tuple(args.testcase) if args.testcase else default_cases
     suffix = ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
+    suffix += "_minimal" if args.minimal else ""
     build_dir = BUILD_ROOT / f"{args.hdl}_{sim}{suffix}"
     results_xml = build_dir / "results.xml"
 
@@ -144,6 +160,8 @@ def main() -> None:
         parameters["LOCK_EN"] = 1
     if args.wide:
         parameters.update(SAMPLE_W=40, TIMESTAMP_W=32, LOCK_EN=1)
+    if args.minimal:
+        parameters.update(MINIMAL_PARAMETERS)
 
     runner = get_runner(sim)
     runner.build(
@@ -177,6 +195,7 @@ def main() -> None:
     )
     check_results(results_xml)
     mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
+    mode += ", no optional blocks" if args.minimal else ""
     print(f"cocotb AXI ELA [{args.hdl}, {mode}] OK: "
           f"{build_dir.relative_to(ROOT)}")
 

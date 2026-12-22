@@ -31,6 +31,7 @@ ADDR_CAPTURE_LEN = 0x001C
 ADDR_TRIG_MODE = 0x0020
 ADDR_TRIG_VALUE = 0x0024
 ADDR_TRIG_MASK = 0x0028
+ADDR_SEG_START = 0x00C8
 ADDR_DATA_OFFSET = 0x00F4
 ADDR_DATA_BASE = 0x0100   # USER1 sample data window (byte address, 1:1)
 
@@ -402,7 +403,10 @@ async def sample_readback_during_control(dut):
     assert await h.read_reg(ADDR_CAPTURE_LEN) == 6
     await h.write_reg(ADDR_TRIG_VALUE, 0xA6)
     assert await h.read_reg(ADDR_TRIG_VALUE) == 0xA6
-    assert await h.read_reg(ADDR_DATA_BASE) == 0
+    # The samples are on the other port: zeros here would pass for them.
+    for addr in (ADDR_DATA_BASE, 0xFFF0):
+        refused = await h.master.read(addr, 4)
+        assert int(refused.resp) == 2 and not any(refused.data), hex(addr)
     assert int(dut.s_sample_axi_arready.value) == 0
     assert int(dut.s_sample_axi_rvalid.value) == 1
     assert dma.response() == stalled
@@ -483,6 +487,62 @@ async def sample_reset_drains_stalled_burst(dut):
     await dma.request(ADDR_DATA_BASE, 1, txn_id=2)
     assert await dma.collect(1, txn_id=2) == [0]
     assert await h.read_reg(ADDR_VERSION) & 0xFFFF == 0x4C41
+
+
+@cocotb.test()
+async def sample_reset_never_corrupts_a_read(dut):
+    """Every beat of a burst that a short sample reset hits must be the captured
+    sample or an error. The core in reset stores to RAM address 0, so move the
+    reset across the beat that reads it, for several positions in the burst."""
+    h = await setup(dut)
+    good = failed = 0
+    for step in range(8 * 24):
+        shift, offset = divmod(step, 24)
+        for addr, value in ((ADDR_PRETRIG, 0), (ADDR_POSTTRIG, DEPTH - 1),
+                            (ADDR_TRIG_MODE, 1), (ADDR_TRIG_VALUE, 0x20),
+                            (ADDR_TRIG_MASK, 0xFF)):
+            await h.write_reg(addr, value)
+        await h.write_reg(ADDR_CTRL, CTRL_ARM)
+        await h.wait_armed()
+        await h.wait_sample(2 * shift)   # moves the start of the capture
+        for value in range(0x1C, 0x20 + DEPTH + 4):
+            await FallingEdge(dut.sample_clk)
+            dut.probe_in.value = value
+        await h.wait_done()
+        # A value the capture does not hold, which the reset would store.
+        dut.probe_in.value = 0xC3
+        await h.wait_sample(6)
+        expected = await h.read_samples(DEPTH)
+        assert expected == list(range(expected[0], expected[0] + DEPTH)), expected
+
+        beats = []
+
+        async def burst():
+            await h.sample.request(ADDR_DATA_BASE, DEPTH, txn_id=1)
+            for _ in range(DEPTH):
+                beats.append(await h.sample.beat())
+
+        target = -await h.read_reg(ADDR_SEG_START) % DEPTH
+        await RisingEdge(dut.axi_clk)
+        read = cocotb.start_soon(burst())
+        while len(beats) < target:
+            await RisingEdge(dut.axi_clk)
+        await Timer(offset * 3000 + 500, unit="ps")
+        dut.sample_rst.value = 1
+        await Timer(30, unit="ns")
+        dut.sample_rst.value = 0
+        await with_timeout(read, 5, "us")
+
+        lost = False
+        for i, (data, txn_id, resp, last) in enumerate(beats):
+            lost = lost or resp != 0
+            want = (0, 1, 2) if lost else (expected[i], 1, 0)
+            assert (data, txn_id, resp) == want and last == (i == DEPTH - 1), (
+                f"reset {offset * 3} ns after beat {target}, beat {i}: {beats[i]}, "
+                f"sample {expected[i]:#x}")
+            good, failed = good + (not lost), failed + lost
+        await ClockCycles(dut.axi_clk, 12)
+    assert good and failed, "the reset never landed inside a burst"
 
 
 @cocotb.test()

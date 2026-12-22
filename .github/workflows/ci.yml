@@ -261,3 +261,7 @@ jobs:
       - name: Run AXI ELA wide-sample simulation
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --wide
+
+      - name: Run AXI ELA simulation without the optional blocks
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --minimal
