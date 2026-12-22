@@ -525,19 +525,69 @@ class DiscoverEioFaultTests(unittest.TestCase):
         self.assertEqual(discover_eio(t, chains=(1,)).instance, 0)
 
     def test_one_bad_read_of_the_active_slot_does_not_skip_the_restore(self):
-        # The first read saves the slot; slot 0 makes a bad read look restored.
-        for error in (None, TimeoutError("x")):
-            fired = 0
-            for nth in range(2, 20):
-                with self.subTest(nth=nth, error=error):
-                    hub = _Hub([_ela_regs(), _eio_regs()], active=0)
-                    t = _FaultyTransport({1: hub}, addr=0xF008, nth=nth, error=error)
-                    discover_eio(t, chains=(1,))
-                    self.assertEqual(hub.mgr[0xF008], 0)
-                    if t._reads < nth:
-                        break  # past the last read of a search
-                    fired += 1
-            self.assertGreaterEqual(fired, 4)
+        # Every read in turn, those that save the slot included.  A bad read
+        # gives 0: from slot 0 it looks restored, from another it looks moved.
+        for active in (0, 1, 2):
+            for error in (None, TimeoutError("x")):
+                fired = 0
+                for nth in range(1, 20):
+                    with self.subTest(active=active, nth=nth, error=error):
+                        hub = _Hub([_ela_regs(), _eio_regs(), _ela_regs()], active=active)
+                        t = _FaultyTransport({1: hub}, addr=0xF008, nth=nth, error=error)
+                        discover_eio(t, chains=(1,))
+                        self.assertEqual(hub.mgr[0xF008], active)
+                        if t._reads < nth:
+                            break  # past the last read of a search
+                        fired += 1
+                self.assertGreaterEqual(fired, 4)
+
+    def test_a_slot_that_never_reads_steady_is_not_moved(self):
+        class _Noisy(MultiChainTransport):
+            count = 100
+
+            def read_reg(self, addr):
+                value = super().read_reg(addr)
+                self.count += addr == 0xF008
+                return self.count if addr == 0xF008 else value
+
+        hub = _Hub([_ela_regs(), _eio_regs()])
+        t = _Noisy({1: hub})
+        self.assertIsNone(discover_eio(t, chains=(1,)))
+        self.assertNotIn(("w", 0xF008), t.accesses(1))
+
+        # A standalone core has no such register: whatever it answers is fine.
+        t = _Noisy({1: _mux_board()})
+        self.assertEqual(discover_eio(t, chains=(1,))._base_addr, 0x8000)  # noqa: SLF001
+
+    def test_a_manager_found_late_gets_its_slot_back(self):
+        class _Late(_FaultyTransport):
+            def read_reg(self, addr):
+                value = super().read_reg(addr)
+                return 0 if addr == 0xF000 and self._reads in (1, 2) else value
+
+        for slots in ([_ela_regs(), _ela_regs()], [_eio_regs(), _ela_regs()]):
+            for descriptors in (True, False):
+                with self.subTest(slots=slots, descriptors=descriptors):
+                    hub = _Hub(slots, active=1, descriptors=descriptors)
+                    t = _Late({1: hub}, addr=0xF000, nth=1)
+                    discover_eio(t, instances=(0,))
+                    self.assertIn(("w", 0xF008), t.accesses(1))
+                    self.assertEqual(hub.mgr[0xF008], 1)
+
+    def test_another_sessions_select_is_not_undone(self):
+        hub = _Hub([_ela_regs(), _ela_regs()])
+
+        class _Shared(MultiChainTransport):
+            def read_reg(self, addr):
+                if self._active_chain == 2:
+                    hub.mgr[0xF008] = 1
+                return super().read_reg(addr)
+
+        t = _Shared({1: hub, 2: _Plain(_ela_regs())})
+        t.select_manager_instance_cached(1, 0xF008, 0)
+        self.assertTrue(t.manager_chain_known(1))
+        self.assertIsNone(discover_eio(t, chains=(1, 2)))
+        self.assertEqual(hub.mgr[0xF008], 1)
 
     def test_one_false_identity_sends_a_bridge_nothing_else(self):
         class _False(MultiChainTransport):

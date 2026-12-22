@@ -401,11 +401,14 @@ def _search_eio(
                     # Kept only once complete: after an error the chain's next
                     # candidate asks again.
                     state = _chain_has_manager(transport, chain)
-                    if state:
-                        # Before any probe can select a slot.
-                        with transport.slot_scope(None, chain=chain):
-                            active = int(transport.read_reg_stable(_ADDR_MGR_ACTIVE))
-                        restore.callback(_put_back_slot, transport, chain, active)
+                    if state is not None:
+                        # Before any probe can select a slot, and without a
+                        # manager too: a probe may find one missed here.
+                        writes = transport.manager_select_writes(chain)
+                        active = _active_slot(transport, chain)
+                        if state and active is None:
+                            raise RuntimeError(f"chain {chain}: no steady active slot")
+                        restore.callback(_put_back_slot, transport, chain, active, writes)
                     managed[chain] = state
                 if managed[chain] is None:
                     continue
@@ -446,12 +449,34 @@ def _chain_has_manager(transport: Transport, chain: int) -> bool | None:
     return two_agree(lambda: Analyzer(transport, chain=chain)._behind_manager())  # noqa: SLF001
 
 
-def _put_back_slot(transport: Transport, chain: int, active: int) -> None:
-    """Select *active* again on a chain where a manager's slot may have moved.
+def _active_slot(transport: Transport, chain: int) -> int | None:
+    """``MGR_ACTIVE`` on *chain*, once two of up to three reads agree on it,
+    else ``None``: a slot put back from one bad read would be the wrong one."""
+    seen: list[int] = []
+    with transport.slot_scope(None, chain=chain):
+        for _ in range(3):
+            try:
+                value = int(transport.read_reg_stable(_ADDR_MGR_ACTIVE))
+            except _SKIP:
+                continue
+            if value in seen:
+                return value
+            seen.append(value)
+    return None
+
+
+def _put_back_slot(
+    transport: Transport, chain: int, active: int | None, writes: int
+) -> None:
+    """Select *active* again on *chain* if this transport wrote the slot since
+    its write count was *writes*; otherwise any move is another session's.
 
     A failure is only logged: it must not lose the EIO that was found."""
-    if not transport.manager_chain_known(chain):
-        return  # no slot was selected
+    if transport.manager_select_writes(chain) == writes:
+        return
+    if active is None:
+        _log.warning("EIO discovery moved chain %d off a slot it could not read", chain)
+        return
     try:
         with transport.slot_scope(None, chain=chain):
             # Skipped only if two reads say the slot never moved.

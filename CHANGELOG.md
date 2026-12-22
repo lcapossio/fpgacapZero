@@ -172,7 +172,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   own then reached the EIO instead of the core it had been reading.  It also
   switched chains outside the transport lock, where another thread's access
   could go to the wrong chain.  The whole search now holds the lock, as
-  `discover_cores()` does.
+  `discover_cores()` does.  One bad read cannot make it restore the wrong
+  slot, and a slot it did not select is left alone.
 - **`discover_eio()` copes with a bad read, and leaves burst chains alone.**
   A misread while it looked for a core manager could return a managed EIO
   without its slot, whose writes then went to whichever slot was active.  It
