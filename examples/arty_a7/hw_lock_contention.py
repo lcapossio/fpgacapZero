@@ -124,13 +124,15 @@ def main() -> int:
             return r
 
         # ---- host takes the lock and stakes a claim on ELA0's configuration ---
+        # Set first: a readback that raises must still release the claim. The
+        # RTL ignores the release if the claim did not land.
+        have_lock = True
         c.axi_write(ELA0 + ADDR_LOCK, HOST_TOKEN)
         owner = c.axi_read(ELA0 + ADDR_LOCK)
         print(f"[lock] host claim: owner=0x{owner:08X} (expect 0x{HOST_TOKEN:08X})")
         if owner != HOST_TOKEN:
             print(f"RESULT: FAIL  (host could not claim ELA0, owner=0x{owner:08X})")
             return 1
-        have_lock = True
         c.axi_write(ELA0 + ADDR_TRIG_VALUE, SENTINEL)
 
         print("[lock] asking the CPU for a capture while the host holds ELA0:")
@@ -143,10 +145,12 @@ def main() -> int:
         if contended is None:
             failures.append("CPU did not respond while the lock was held")
         else:
-            if not (contended[0] & ERR_LOCK_LOST):
+            # The exact value: the poison written by request() has every bit set.
+            if contended[0] != ERR_LOCK_LOST:
                 failures.append(
-                    f"core0 RESULT=0x{contended[0]:08X} lacks ERR_LOCK_LOST; the CPU "
-                    "did not detect that it lost the claim")
+                    f"core0 RESULT=0x{contended[0]:08X}, expected "
+                    f"0x{ERR_LOCK_LOST:08X} (ERR_LOCK_LOST alone); the CPU did not "
+                    "detect that it lost the claim")
             if contended[1] != 0:
                 failures.append(
                     f"core1 RESULT=0x{contended[1]:08X}; the LOCK_EN=0 neighbour "

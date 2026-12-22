@@ -921,6 +921,9 @@ class AxiAnalyzerTransport(Transport):
     transport open.
     """
 
+    #: An AXI slave holds one core; the AXI address, not a manager, selects it.
+    standalone_core = True
+
     def __init__(
         self,
         axi: EjtagAxiController,
@@ -987,6 +990,8 @@ class AxiAnalyzerTransport(Transport):
     def _check_aperture(addr: int, words: int) -> None:
         if addr < 0 or addr + words * 4 > REG_ADDR_SPACE_END:
             raise ValueError("AXI register access exceeds the core's 64 KiB aperture")
+        if addr % 4:
+            raise ValueError("AXI register access requires a word-aligned address")
 
     #: AXI4 caps a burst at 256 beats; a burst also may not cross a 4 KB boundary.
     _AXI_MAX_BURST = 256
@@ -1010,7 +1015,7 @@ class AxiAnalyzerTransport(Transport):
         self._check_aperture(addr, words)
         start = base + addr
         if start % 4:
-            raise ValueError("read_block requires a word-aligned address")
+            raise ValueError("read_block requires a word-aligned base address")
         burst = getattr(self.axi, "burst_read", None) if bursts else None
         if burst is None:
             # No burst engine: one AXI read per word (byte stride 4).

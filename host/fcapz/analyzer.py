@@ -1089,11 +1089,15 @@ class Analyzer:
           Treating 0 as a loss leaks the lock, so this retries until the timeout.
 
         Raises:
-            ValueError: if ``token`` is reserved for "free" or force release.
+            ValueError: if ``token`` does not fit 32 bits, or is reserved for
+                "free" or force release.
             RuntimeError: if the lock is absent (``LOCK_EN=0``) or held by
                 another client when the timeout expires.
+
+        A claim that fails without seeing another owner, such as a readback
+        that raises, may still have landed. It is released before raising.
         """
-        token &= 0xFFFFFFFF
+        token = self._check_lock_token("claim", token)
         if token == 0:
             raise ValueError("claim: token 0 is reserved for 'lock free'")
         if token == _LOCK_FORCE_KEY:
@@ -1104,16 +1108,21 @@ class Analyzer:
             )
         deadline = time.monotonic() + timeout
         owner = 0
-        while True:
-            with self._selected():
-                self.transport.write_reg(_ADDR_LOCK, token)
-                owner = self._lock_read(_ADDR_LOCK)
-            if owner == token:
-                return
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(poll_interval)
+        try:
+            while True:
+                with self._selected():
+                    self.transport.write_reg(_ADDR_LOCK, token)
+                    owner = self._lock_read(_ADDR_LOCK)
+                if owner == token:
+                    return
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(poll_interval)
+        except BaseException:
+            self._release_unconfirmed_claim(token)
+            raise
         if owner == 0:
+            self._release_unconfirmed_claim(token)
             raise RuntimeError(
                 f"claim: token 0x{token:08x} never landed within {timeout}s "
                 f"(LOCK still reads 0). The write path may be stalled."
@@ -1123,9 +1132,28 @@ class Analyzer:
             f"Another client owns this core; do not touch its registers."
         )
 
+    @staticmethod
+    def _check_lock_token(action: str, token: int) -> int:
+        """Refuse a token the 32-bit register would cut short: what is left
+        could be another client's token."""
+        token = int(token)
+        if not 0 <= token <= 0xFFFFFFFF:
+            raise ValueError(f"{action}: token {token:#x} does not fit 32 bits")
+        return token
+
+    def _release_unconfirmed_claim(self, token: int) -> None:
+        """Release a claim that may have landed, keeping the caller's error.
+        The RTL ignores the release if another client owns the lock."""
+        try:
+            self.release(token)
+        except Exception as exc:  # noqa: BLE001 - the claim's own error is the one to report
+            _log.warning(
+                "claim: could not release token 0x%08x after a failed claim: %s", token, exc
+            )
+
     def release(self, token: int) -> None:
         """Release a lock we hold. A non-owner token is ignored by the RTL."""
-        token &= 0xFFFFFFFF
+        token = self._check_lock_token("release", token)
         if token == _LOCK_FORCE_KEY:
             raise ValueError("release: token 0x464f5243 is reserved for force release")
         with self._selected():
@@ -1764,9 +1792,10 @@ class Analyzer:
 
         An ELA window decodes ``(addr - 0x0100) / 4``, so ``0x8001`` reads the
         same word as ``0x8000``.  An EIO has its ID at ``0x8000`` and nothing,
-        so 0, at ``0x8001``.
+        so 0, at ``0x8001``.  A transport whose cores stand alone
+        (``standalone_core``) shares no bus, and nothing is read.
         """
-        if self._config is None:
+        if self._config is None or getattr(self.transport, "standalone_core", False):
             return False
         aux_w = self._hw_timestamp_w or self._hw_rle_w
         words = (self._config.sample_width + 31) // 32 + (aux_w + 31) // 32
@@ -1979,9 +2008,14 @@ class Analyzer:
         manager returns 0.  The rest of the manager block must match too, and
         on a manager with several slots ``MGR_DESC_INDEX`` must take a write,
         which a standalone core ignores.
+
+        A transport whose cores stand alone (``standalone_core``) has no
+        manager, and nothing is read.
         """
         if self._manager_override is not None:
             return self._manager_override
+        if getattr(self.transport, "standalone_core", False):
+            return False
         if self._manager_found is None:
             with self._selected():
                 read = self.transport.read_reg_stable
@@ -3127,6 +3161,8 @@ class Analyzer:
         :func:`~fcapz.transport.register_pipe_identity`).
         """
         if self._instance is not None or (version & 0xFFFF) not in REGISTER_PIPE_CORE_IDS:
+            return None
+        if getattr(self.transport, "standalone_core", False):
             return None
         try:
             return CoreManager(self.transport, chain=self._chain)._first_capture_slot()

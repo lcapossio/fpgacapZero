@@ -272,8 +272,11 @@ readback is where the subtlety lives:
 
 **Raises:**
 
-- `ValueError`: if `token` is reserved for "free" or force release.
+- `ValueError`: if `token` does not fit 32 bits, or is reserved for "free" or force release.
 - `RuntimeError`: if the lock is absent (`LOCK_EN=0`) or held by another client when the timeout expires.
+
+A claim that fails without seeing another owner, such as a readback
+that raises, may still have landed. It is released before raising.
 
 #### `Analyzer.release`
 

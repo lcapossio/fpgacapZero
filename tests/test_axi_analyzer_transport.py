@@ -26,7 +26,7 @@ from unittest.mock import Mock, patch
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.eio import EioController
-from fcapz.ejtagaxi import AxiAnalyzerTransport, EjtagAxiController
+from fcapz.ejtagaxi import AxiAnalyzerTransport, AXIError, EjtagAxiController
 from fcapz.mcp_server import FcapzMcpSession, McpCapabilities
 from fcapz.transport import DataWindowError, Transport
 
@@ -143,6 +143,9 @@ class FakeAxiEla:
             f"access 0x{abs_addr:X} outside ELA slave window "
             f"[0x{self.base:X}, 0x{self.base + 0x10000:X})"
         )
+        if abs_addr % 4:
+            # fcapz_ela_axi answers SLVERR for these.
+            raise AXIError(f"SLVERR at 0x{abs_addr:X}")
         return abs_addr - self.base
 
     def axi_read(self, abs_addr: int) -> int:
@@ -232,6 +235,10 @@ class AxiAnalyzerTransportMapTest(unittest.TestCase):
             t.read_reg(-4)
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             t.write_reg(0x10000, 0)
+        with self.assertRaisesRegex(ValueError, "word-aligned"):
+            t.read_reg(0x0101)
+        with self.assertRaisesRegex(ValueError, "word-aligned"):
+            t.write_reg(0x0102, 0)
         self.assertEqual(ctrl.ops, [])
 
     def test_lock_registers_are_accessible_outside_the_sample_window(self):
@@ -287,6 +294,47 @@ class AxiAnalyzerTransportLifecycleTest(unittest.TestCase):
         t.connect()
         t.close()
         self.assertEqual((ctrl.connected, ctrl.attached, ctrl.closed), (0, 1, 0))
+
+
+class DeepCaptureOverAxiTest(unittest.TestCase):
+    """The host's search for an EIO or a manager on the same bus reads odd
+    addresses, which an AXI slave answers with SLVERR.  A deep buffer reaches
+    0x8000 and 0xF000, where that search looks."""
+
+    def _capture(self, depth: int, manager: bool | None, split: bool) -> None:
+        base, sample_base = 0x40000, 0x50000
+        ela = FakeAxiEla(base, sample_w=8, depth=depth, current=True)
+        if split:
+            samples = FakeAxiEla(sample_base, depth=depth)
+            samples.regs = ela.regs
+            control_read = ela.axi_read
+            ela.axi_read = lambda addr: (
+                samples.axi_read(addr) if addr >= sample_base else control_read(addr))
+        analyzer = Analyzer(
+            AxiAnalyzerTransport(ela, base=base, sample_base=sample_base if split else None),
+            manager=manager)
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=1, posttrigger=depth - 2, sample_width=8, depth=depth,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF)))
+        analyzer.arm()
+        want = [(i * 7 + 1) & 0xFF for i in range(depth)]
+        ela.complete_capture(want)
+        self.assertEqual(analyzer.capture(timeout=1.0).samples, want)
+
+    def test_deep_buffers_read_back(self):
+        for depth in (4096, 8192):
+            for manager in (None, False):
+                for split in (False, True):
+                    with self.subTest(depth=depth, manager=manager, split=split):
+                        self._capture(depth, manager, split)
+
+    def test_no_manager_or_eio_search(self):
+        # With a DMA paused on the sample port, a DATA window read would wait.
+        ctrl = RecordingAxiController()
+        analyzer = Analyzer(AxiAnalyzerTransport(ctrl))
+        self.assertFalse(analyzer._behind_manager())
+        self.assertEqual(ctrl.ops, [])
 
 
 class AnalyzerOverAxiTest(unittest.TestCase):

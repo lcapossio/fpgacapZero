@@ -1174,6 +1174,11 @@ class Transport(ABC):
     #: EIO (``EIO_EN=1``), which answers from there on.
     data_window_end: int = REG_ADDR_SPACE_END
 
+    #: Whether each core has this register space to itself: no core manager
+    #: and no EIO sharing it.  Hosts then skip the reads that look for one,
+    #: some of which use addresses that are not word aligned.
+    standalone_core: bool = False
+
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
     #: sits behind a core manager with two or more slots that predates
     #: ``MGR_CAPS`` bit 2.  That manager passes on the owner slot's own burst

@@ -209,7 +209,7 @@ class EioController:
                     f"expected 0x{EIO_CORE_ID:04X} ('IO'), got 0x{core_id:04X}. "
                     f"Wrong JTAG chain, wrong bitstream, or core not loaded?"
                 )
-            if self._base_addr:
+            if self._base_addr and not getattr(self._t, "standalone_core", False):
                 # Behind a register core, base_addr may be a deep ELA's DATA
                 # window, where captured samples can read as this identity.
                 # The window decodes (addr - 0x0100) / 4, so base_addr + 1

@@ -148,6 +148,56 @@ class SeamLockDriverTest(unittest.TestCase):
             a.claim(0)
         self.assertEqual([op for op in t.ops if op[0] == "w"], [])
 
+    def test_tokens_that_do_not_fit_are_rejected_before_any_bus_access(self):
+        # Cut to 32 bits, 0x1_1111_1111 is another client's 0x1111_1111.
+        t = FakeTransport()
+        t.owner = 0x11111111
+        a = _analyzer(t)
+        for token in (0x111111111, -1):
+            for call in (a.claim, a.release):
+                with self.subTest(token=token, call=call.__name__):
+                    with self.assertRaisesRegex(ValueError, "32 bits"):
+                        call(token)
+        self.assertEqual(t.owner, 0x11111111)
+        self.assertFalse(any(op[0] == "w" for op in t.ops))
+
+    def test_a_claim_whose_readback_fails_is_released(self):
+        for error in (OSError("cable"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                t = FakeTransport()
+                a = _analyzer(t)
+                stable = t.read_reg_stable
+
+                def read(addr, error=error, stable=stable):
+                    if addr == _ADDR_LOCK:
+                        raise error
+                    return stable(addr)
+
+                with patch.object(t, "read_reg_stable", side_effect=read):
+                    with self.assertRaises(type(error)):
+                        with a.owned(_TOKEN):
+                            self.fail("the body must not run")
+                self.assertEqual(t.owner, 0)
+
+    def test_a_failed_release_does_not_hide_the_readback_error(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.lock_supported()
+        with (patch.object(t, "read_reg_stable", side_effect=OSError("readback")),
+              patch.object(a, "lock_supported", return_value=True),
+              patch.object(a, "release", side_effect=RuntimeError("release"))):
+            with self.assertRaisesRegex(OSError, "readback"):
+                a.claim(_TOKEN)
+
+    def test_a_claim_that_reads_zero_until_the_timeout_is_released(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        with patch.object(a, "_lock_read", return_value=0):
+            with patch.object(a, "lock_supported", return_value=True):
+                with self.assertRaises(RuntimeError):
+                    a.claim(_TOKEN, timeout=0)
+        self.assertEqual(t.owner, 0)
+
     def test_a_live_owner_is_reported_as_a_loss(self):
         t = FakeTransport()
         t.owner = 0xDEADBEEF
