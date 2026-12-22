@@ -18,7 +18,7 @@ from fcapz.axi_monitor import AXI_MON_MAGIC
 from fcapz.discovery import discover_cores
 from fcapz.eio import EIO_CORE_ID, EioController, discover_eio
 from fcapz.rpc import RpcServer
-from fcapz.transport import Transport
+from fcapz.transport import SlotSelection, Transport
 
 _MAJOR, _MINOR, _ = _version_tuple()
 
@@ -337,6 +337,100 @@ class DiscoverEioSafetyTests(unittest.TestCase):
         eio = discover_eio(t, chains=(2,))
         self.assertIsNotNone(eio)
         self.assertEqual((eio.bscan_chain, eio._base_addr), (2, 0x8000))  # noqa: SLF001
+
+
+class _LockedTransport(MultiChainTransport):
+    """Records every access and chain switch made without the lock."""
+
+    def __init__(self, devices):
+        self.unlocked: list[str] = []
+        super().__init__(devices)
+
+    def _check(self, what: str) -> None:
+        if not self.transaction_lock()._is_owned():
+            self.unlocked.append(what)
+
+    def select_chain(self, chain: int) -> None:
+        self._check(f"select_chain({chain})")
+        super().select_chain(chain)
+
+    def read_reg(self, addr: int) -> int:
+        self._check(f"read 0x{addr:04X}")
+        return super().read_reg(addr)
+
+    def write_reg(self, addr: int, value: int) -> None:
+        self._check(f"write 0x{addr:04X}")
+        super().write_reg(addr, value)
+
+
+class DiscoverEioRestoresTests(unittest.TestCase):
+    """discover_eio() leaves the board as it found it (BUG-349)."""
+
+    def _hub(self, active: int, **kw) -> _Hub:
+        return _Hub([_ela_regs(), _eio_regs(), _ela_regs()], active=active, **kw)
+
+    def test_manager_slot_is_put_back(self):
+        for active in (0, 1, 2):
+            for descriptors in (True, False):
+                for kw in ({"chains": (1,)}, {"chains": (), "instances": (0, 1)}):
+                    with self.subTest(active=active, descriptors=descriptors, **kw):
+                        hub = self._hub(active, descriptors=descriptors)
+                        t = MultiChainTransport({1: hub})
+                        eio = discover_eio(t, **kw)
+                        self.assertEqual(eio.instance, 1)
+                        self.assertEqual(hub.mgr[0xF008], active)
+                        # The controller still reaches its own slot.
+                        hub.slots[1][0x0010] = 0xA5
+                        self.assertEqual(eio.read_inputs(), 0xA5)
+
+    def test_slots_of_every_chain_are_put_back(self):
+        first = _Hub([_ela_regs(), _ela_regs()], active=1)
+        second = self._hub(2)
+        t = MultiChainTransport({1: first, 2: second})
+        eio = discover_eio(t, chains=(1, 2), instances=(0,))
+        self.assertEqual((eio.bscan_chain, eio.instance), (2, 1))
+        self.assertEqual((first.mgr[0xF008], second.mgr[0xF008]), (1, 2))
+        self.assertEqual(t._active_chain, 1)
+
+    def test_an_untouched_slot_is_not_written(self):
+        hub = _Hub([_ela_regs(), _ela_regs()], active=1)
+        t = MultiChainTransport({1: hub})
+        self.assertIsNone(discover_eio(t, chains=(1,)))
+        self.assertNotIn(("w", 0xF008), t.accesses(1))
+
+    def test_the_whole_search_holds_the_lock(self):
+        t = _LockedTransport({1: self._hub(2), 2: _Plain(_ela_regs()), 4: _Bridge()})
+        self.assertIsNotNone(discover_eio(t, chains=(5, 4, 2, 1)))
+        self.assertEqual(t.unlocked, [])
+        self.assertEqual(t._active_chain, 1)
+
+    def test_a_refused_restore_keeps_the_eio_and_the_other_chains(self):
+        class _Refusing(_Hub):
+            def write(self, addr, value):
+                if (addr, int(value)) != (0xF008, 2):
+                    super().write(addr, value)
+
+        slots = [_ela_regs(), _ela_regs(), _ela_regs()]
+        refusing = _Refusing(slots, active=2, descriptors=False)
+        second = self._hub(2)
+        t = MultiChainTransport({1: refusing, 2: second})
+        eio = discover_eio(t, chains=(1, 2), instances=(0,))
+        self.assertEqual((eio.bscan_chain, eio.instance), (2, 1))
+        self.assertNotEqual(refusing.mgr[0xF008], 2)
+        self.assertEqual(second.mgr[0xF008], 2)
+        self.assertEqual(t._active_chain, 1)
+
+    def test_a_chain_without_a_manager_is_not_written(self):
+        t = _board()
+        self.assertIsNotNone(discover_eio(t, chains=(2,)))
+        self.assertEqual([a for op, a in t.accesses(2) if op == "w"], [])
+
+    def test_an_enclosing_slot_is_given_back(self):
+        hub = self._hub(0)
+        t = MultiChainTransport({1: hub})
+        with t.slot_scope(SlotSelection(1, 0xF008, 2), chain=1):
+            self.assertIsNotNone(discover_eio(t, chains=(1,)))
+            self.assertEqual(hub.mgr[0xF008], 2)
 
 
 _CAPS_FULL = 0x007A_01FF        # fcapz_ela with the DATA window: bits 20-22
