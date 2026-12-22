@@ -25,11 +25,18 @@ on the ``EioController`` instance as ``version_major`` /
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from itertools import groupby
 
 from .registers import ADDR_MGR_ACTIVE as _ADDR_MGR_ACTIVE
-from .transport import SlotSelection, Transport, register_pipe_identity
+from .transport import SlotSelection, Transport, register_pipe_identity, two_agree
+
+_log = logging.getLogger(__name__)
+
+# What a probe raises where there is no EIO, or no such chain.
+_SKIP = (OSError, RuntimeError, ValueError, NotImplementedError)
 
 # ASCII "IO" packed into VERSION[15:0]; constant per-core, never zero on
 # a valid bitstream.  Same encoding scheme as the ELA core's "LA" magic.
@@ -176,15 +183,9 @@ class EioController:
         chain 1 (ELA / USER1) before returning. Does not call :meth:`Transport.connect`
         or :meth:`Transport.close`.
         """
-        with self._t.transaction_lock():
-            try:
-                self._resolve_instance()
-                self._read_identity()
-            finally:
-                try:
-                    self._t.select_chain(1)
-                except NotImplementedError:
-                    pass
+        with self._t.transaction_lock(), _ChainOne(self._t, NotImplementedError):
+            self._resolve_instance()
+            self._read_identity()
 
     def _read_identity(self) -> None:
         """Check VERSION and read the probe widths, as one access."""
@@ -354,9 +355,15 @@ def discover_eio(
     A chain with a core manager binds to its first EIO slot, so the returned
     controller always carries its slot (:attr:`EioController.instance`).
 
-    ``EioController.attach`` only reads and restores chain 1, and
-    non-matches (wrong chain, ELA magic, unprogrammed FPGA) raise and are
-    skipped.  A base other than ``0x0000`` is read only on a chain whose
+    Non-matches (wrong chain, ELA magic, unprogrammed FPGA) are skipped.  The
+    transport is held for the whole search; afterwards chain 1 is selected and
+    each core manager is back on the slot it had active, or a warning is logged
+    if it refuses (the returned controller selects its own slot for each
+    access).  Called inside a :meth:`~fcapz.transport.Transport.slot_scope`
+    whose own slot or chain does not come back, it raises: the caller's next
+    access would reach another core.  The transport's ``unprobeable_chains``
+    are skipped, even when named in *chains*.
+    A base other than ``0x0000`` is read only on a chain whose
     ``0x0000`` answered as an fcapz register core: on an EJTAG-AXI bridge a
     read of ``0x8000`` is an AXI read command (see
     :func:`~fcapz.transport.register_pipe_identity`).  There, captured
@@ -364,39 +371,166 @@ def discover_eio(
     skipped (see :class:`EioController`).  Returns the attached controller,
     or ``None`` if no EIO core responds anywhere.
     """
-    candidates: list[dict[str, int]] = []
-    if instances:
-        candidates.extend({"chain": 1, "instance": int(i)} for i in instances)
-    candidates.extend(
-        {"chain": int(c), "base_addr": int(b)} for c in chains for b in bases
-    )
-    seen: set[tuple] = set()
-    register_chains: dict[int, bool] = {}
-    for kw in candidates:
-        key = tuple(sorted(kw.items()))
-        if key in seen:
-            continue
-        seen.add(key)
-        chain = kw["chain"]
-        if kw.get("base_addr", 0) != 0:
-            if chain not in register_chains:
-                try:
-                    register_chains[chain] = (
-                        register_pipe_identity(transport, chain) is not None
-                    )
-                except (OSError, RuntimeError, ValueError, NotImplementedError):
-                    register_chains[chain] = False
-                finally:
-                    try:
-                        transport.select_chain(1)
-                    except (NotImplementedError, ValueError):
-                        pass
-            if not register_chains[chain]:
-                continue
-        eio = EioController(transport, **kw)
+    blocked = getattr(transport, "unprobeable_chains", ())
+    bases = tuple(int(b) for b in bases)
+    # (chain, base_addr, instance)
+    candidates: list[tuple[int, int, int | None]] = [
+        (1, 0, int(i)) for i in instances or ()
+    ]
+    candidates.extend((int(c), b, None) for c in chains for b in bases)
+    # Unselected, and one lock for the sweep: no other thread sees the chain or
+    # the slot moved, and a caller's slot does not prefix these probes.
+    with transport.slot_scope(None):
+        return _search_eio(
+            transport, [c for c in dict.fromkeys(candidates) if c[0] not in blocked]
+        )
+
+
+def _search_eio(
+    transport: Transport, candidates: list[tuple[int, int, int | None]]
+) -> EioController | None:
+    """:func:`discover_eio` over *candidates*, with the transport held."""
+    # Each step runs even if another is interrupted; chain 1 comes last.
+    with ExitStack() as leave:
+        leave.push(_ChainOne(transport, NotImplementedError, ValueError))
+        for chain, group in groupby(candidates, key=lambda c: c[0]):
+            # Put back before the next chain is searched: a select another
+            # session makes here meanwhile must not be undone at the end.
+            with ExitStack() as restore:
+                eio = _search_chain(transport, chain, [c[1:] for c in group], restore)
+            if eio is not None:
+                return eio
+    return None
+
+
+def _search_chain(
+    transport: Transport,
+    chain: int,
+    candidates: list[tuple[int, int | None]],
+    restore: ExitStack,
+) -> EioController | None:
+    """The first EIO among the ``(base_addr, instance)`` *candidates* on *chain*.
+
+    *restore* gets the step that puts a manager's slot back."""
+    from .analyzer import CoreManager  # analyzer imports nothing from here
+
+    asked = False
+    managed: bool | None = None
+    for base_addr, instance in candidates:
         try:
+            if not asked:
+                # Kept only once complete: after an error the next candidate
+                # asks again.
+                managed = _chain_has_manager(transport, chain)
+                if managed is not None:
+                    # Before any probe can select a slot, and without a
+                    # manager too: a probe may find one missed here.
+                    writes = transport.manager_select_writes(chain)
+                    active = _active_slot(transport, chain)
+                    if managed and active is None:
+                        raise RuntimeError(f"chain {chain}: no steady active slot")
+                    restore.callback(_put_back_slot, transport, chain, active, writes)
+                asked = True
+            if managed is None:
+                return None
+            if transport.manager_chain_known(chain):
+                managed = True  # an earlier candidate's probe found it
+            if managed and instance is None:
+                # Bound here, not by attach(), which would take the chain
+                # for a standalone EIO if its own detection misread.
+                if base_addr:
+                    continue
+                instance = CoreManager(transport, chain=chain).first_slot(EIO_CORE_ID)
+                if instance is None:
+                    continue
+            eio = EioController(
+                transport, chain=chain, base_addr=base_addr, instance=instance
+            )
             eio.attach()
-        except (OSError, RuntimeError, ValueError, NotImplementedError):
+            if managed and not transport.manager_chain_known(chain):
+                continue  # the transport misread the manager: no slot is selected
+        except _SKIP:
             continue
         return eio
     return None
+
+
+def _chain_has_manager(transport: Transport, chain: int) -> bool | None:
+    """Whether *chain* has a core manager; ``None`` if no register core answers.
+
+    Each answer needs two reads that agree.  Until VERSION has, only ``0x0000``
+    is read: on an EJTAG-AXI bridge a higher address can be a command."""
+    from .analyzer import Analyzer  # analyzer imports nothing from here
+
+    if transport.manager_chain_known(chain):
+        return True
+    if not two_agree(lambda: register_pipe_identity(transport, chain) is not None):
+        return None
+    # A new Analyzer each time: it remembers its answer.
+    return two_agree(lambda: Analyzer(transport, chain=chain)._behind_manager())  # noqa: SLF001
+
+
+def _active_slot(transport: Transport, chain: int) -> int | None:
+    """``MGR_ACTIVE`` on *chain*, once two of up to three reads agree on it,
+    else ``None``: a slot put back from one bad read would be the wrong one."""
+    seen: list[int] = []
+    with transport.slot_scope(None, chain=chain):
+        for _ in range(3):
+            try:
+                value = int(transport.read_reg_stable(_ADDR_MGR_ACTIVE))
+            except _SKIP:
+                continue
+            if value in seen:
+                return value
+            seen.append(value)
+    return None
+
+
+def _put_back_slot(
+    transport: Transport, chain: int, active: int | None, writes: int
+) -> None:
+    """Select *active* again on *chain* if this transport wrote the slot since
+    its write count was *writes*; otherwise any move is another session's.
+
+    A failure is only logged: it must not lose the EIO that was found."""
+    if transport.manager_select_writes(chain) == writes:
+        return
+    if active is None:
+        _log.warning("EIO discovery moved chain %d off a slot it could not read", chain)
+        return
+    try:
+        with transport.slot_scope(None, chain=chain):
+            # Skipped only if two reads say the slot never moved.
+            try:
+                moved = any(
+                    int(transport.read_reg(_ADDR_MGR_ACTIVE)) != active for _ in range(2)
+                )
+            except _SKIP:
+                moved = True
+            if moved:
+                transport.invalidate_manager_instance_cache()
+                transport.select_manager_instance_cached(chain, _ADDR_MGR_ACTIVE, active)
+    except _SKIP as exc:
+        transport.invalidate_manager_instance_cache()
+        _log.warning(
+            "EIO discovery could not put chain %d back on slot %d: %s", chain, active, exc
+        )
+
+
+class _ChainOne:
+    """Selects chain 1 on exit, ignoring *ignored* errors.  An exception on its
+    way out, such as an interrupt, wins over a failed select."""
+
+    def __init__(self, transport: Transport, *ignored: type[Exception]) -> None:
+        self._transport = transport
+        self._ignored = ignored
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._transport.select_chain(1)
+        except Exception as error:
+            if exc_type is None and not isinstance(error, self._ignored):
+                raise

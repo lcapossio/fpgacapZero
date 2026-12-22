@@ -167,6 +167,23 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   limit: 2000 iterations in Gowin's synthesis, 4000 in yosys 0.72 and 5000
   in Quartus Prime Pro.  It now clears in blocks of 1024 words.  The
   power-up contents are still zero.
+- **`discover_eio()` puts a core manager back on the slot it had active.**
+  It left the manager on the EIO's slot, so an access without a slot of its
+  own then reached the EIO instead of the core it had been reading.  It also
+  switched chains outside the transport lock, where another thread's access
+  could go to the wrong chain.  The whole search now holds the lock, as
+  `discover_cores()` does.  One bad read cannot make it restore the wrong
+  slot, and a slot it did not select is left alone.
+- **`discover_eio()` copes with a bad read, and leaves burst chains alone.**
+  A misread while it looked for a core manager could return a managed EIO
+  without its slot, whose writes then went to whichever slot was active.  It
+  also probed a TAP bridge's burst data chain, where captured samples can
+  read as an EIO, and searched only the first chain when `bases` was an
+  iterator.
+- **One bad read no longer hides a core manager for the whole session.**  The
+  transport remembered the chain as a standalone core and stopped selecting
+  slots on it, so accesses reached whichever slot was active.  Two checks must
+  now agree before it remembers either answer.
 - **EIO discovery no longer takes a deep ELA's samples for an EIO.**  The
   DATA window of a deep ELA reaches `0x8000`, where `discover_eio()`,
   `discover_cores()` (`fcapz discover`, RPC, GUI) look for an EIO behind the
