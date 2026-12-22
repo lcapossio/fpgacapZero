@@ -374,6 +374,23 @@ class _DeepEla(_Plain):
         return super().read(addr)
 
 
+class _LaggingEla(_DeepEla):
+    """A v0.3.0 ELA with a sample clock much slower than JTAG: a window read
+    returns the word of the window read before it."""
+
+    def __init__(self, samples: dict[int, int], last: int):
+        super().__init__(0, depth=16384)
+        self.samples = {(a - 0x0100) // 4: v for a, v in samples.items()}
+        self.last = last
+
+    def read(self, addr: int) -> int:
+        word = super().read(addr)
+        if addr < 0x0100:
+            return word
+        word, self.last = self.last, word
+        return word
+
+
 class PhantomEioTests(unittest.TestCase):
     """Samples in a deep ELA's DATA window that read as an EIO at 0x8000."""
 
@@ -398,6 +415,18 @@ class PhantomEioTests(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertEqual(self._found(dev), (False, False))
+
+    def test_a_late_window_word_is_not_an_eio(self):
+        identity = _eio_regs(8, 8)[0x0000]
+        for name, samples in {
+            "in the word read before": {0xF000: identity},
+            "at 0x8000": {0x8000: identity},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self._found(_LaggingEla(samples, identity)), (False, False))
+                t = MultiChainTransport({1: _LaggingEla(samples, identity)})
+                with self.assertRaises(RuntimeError):
+                    EioController(t, chain=1, base_addr=0x8000).attach()
 
     def test_explicit_base_addr_refuses_samples(self):
         t = MultiChainTransport({1: _DeepEla(_CAPS_FULL, depth=16384)})

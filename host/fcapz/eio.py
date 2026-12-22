@@ -190,6 +190,12 @@ class EioController:
         """Check VERSION and read the probe widths, as one access."""
         with self._access():
             version = int(self._t.read_reg(self._abs(_ADDR_VERSION)))
+            if self._base_addr:
+                # Each address read here may be in an ELA's DATA window (see
+                # below).  With a slow sample clock, a v0.3.0 core answers the
+                # first window read of an address with the word of the read
+                # before it, so read each twice and keep the second.
+                version = int(self._t.read_reg(self._abs(_ADDR_VERSION)))
             core_id = version & 0xFFFF
             if core_id != EIO_CORE_ID:
                 raise RuntimeError(
@@ -203,6 +209,7 @@ class EioController:
                 # The window decodes (addr - 0x0100) / 4, so base_addr + 1
                 # repeats that word; an EIO decodes whole addresses and reads
                 # 0 there.  A read, so nothing is left changed.
+                self._t.read_reg(self._abs(_ADDR_VERSION + 1))
                 after = int(self._t.read_reg(self._abs(_ADDR_VERSION + 1)))
                 if after != 0:
                     raise RuntimeError(
