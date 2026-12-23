@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+import functools
 import threading
 import time
 import warnings
@@ -95,8 +96,37 @@ def _stream_words(raw: int, nslots: int) -> list[int]:
     return words
 
 
+class _BridgeBusy(AXIError, RuntimeError):
+    """The bridge was still busy after a CMD_RESET and its NOP polls."""
+
+
+def _bridge_command(method):
+    """One bridge command, or several that belong together.
+
+    A command cut short (a transport error, Ctrl-C) leaves its response or its
+    burst's words in the bridge, and the next command would return them as its
+    own.  Every scan therefore marks the bridge unsettled, only a command that
+    returns clears the mark, and a command that finds it set recovers the
+    bridge first.  Clearing up in an exception handler instead could itself be
+    cut short.
+    """
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self.transaction_lock():
+            if self._unsettled:
+                self._recover()
+            result = method(self, *args, **kwargs)
+            self._unsettled = False
+            return result
+    return run
+
+
 class EjtagAxiController:
     """Controller for the fcapz_ejtagaxi JTAG-to-AXI4 bridge."""
+
+    # Set by every scan, cleared by the command that made it: see
+    # _bridge_command.
+    _unsettled = False
 
     def transaction_lock(self) -> threading.RLock:
         """Share the physical transport's lock across adapters on this bridge."""
@@ -109,6 +139,9 @@ class EjtagAxiController:
     _FIFO_NOTEMPTY = 0x8
 
     _MAX_BUSY_RETRIES = 16
+    # How long _recover() waits for an AXI access that was cut short; the
+    # bridge gives up on its slave long before.
+    _RECOVER_S = 1.0
 
     # Streaming read: slots per DR scan (header included; 16384 slots = 540 kbit,
     # about 18 ms of TCK at 30 MHz, the fastest size on the Arty A7), extra
@@ -150,6 +183,7 @@ class EjtagAxiController:
     def _scan(self, cmd: int, addr: int = 0, payload: int = 0,
               wstrb: int = 0x0) -> tuple[int, int, int, int]:
         """Single 72-bit DR scan. Returns (status, resp, rdata, info)."""
+        self._unsettled = True
         bits_out = self._transport.raw_dr_scan(
             self._encode(cmd, addr, payload, wstrb),
             DR_WIDTH, chain=self._chain,
@@ -163,6 +197,7 @@ class EjtagAxiController:
         """Run multiple DR scans in one transport batch."""
         if not scans:
             return []
+        self._unsettled = True
         raw = self._transport.raw_dr_scan_batch(
             [
                 (self._encode(cmd, addr, payload, wstrb), DR_WIDTH)
@@ -298,10 +333,27 @@ class EjtagAxiController:
         for status, _, _, _ in decoded[1:]:
             if not (status & self._BUSY):
                 return
-        raise RuntimeError(
+        raise _BridgeBusy(
             "EjtagAxiController._prime_cdc: bridge still busy after "
             f"RESET + {self._MAX_BUSY_RETRIES} NOP polls"
         )
+
+    def _recover(self) -> None:
+        """Drop what a command that was cut short left in the bridge.
+
+        As :meth:`close`: a RESET sent while an AXI access is in flight may
+        clear the TCK side only, so wait for idle and send it again.
+        """
+        deadline = time.monotonic() + self._RECOVER_S
+        while True:
+            try:
+                self._prime_cdc()
+                break
+            except _BridgeBusy:
+                if time.monotonic() >= deadline:
+                    raise
+        self._prime_cdc()
+        self._unsettled = False
 
     @staticmethod
     def _decode_config(
@@ -374,14 +426,21 @@ class EjtagAxiController:
         After a timeout (SLVERR) the bridge keeps any VALID it raised until the
         slave takes it and drains any read it started; this shows whether that
         is still going on.  Needs FEATURES[25].
+
+        Sends no RESET after a command that failed, as the next bus access
+        does: a RESET changes what is shown here.  A CONFIG scan does not
+        show the responses still queued.
         """
         if not self._safe_writes:
             raise RuntimeError(
                 "axi_status: bridge has no CFG_AXI_STATUS (FEATURES[25]=0)"
             )
-        decoded = self._scan_batch(
-            [(CMD_CONFIG, _CFG_AXI_STATUS, 0, 0), (CMD_NOP, 0, 0, 0)]
-        )
+        with self.transaction_lock():
+            unsettled = self._unsettled
+            decoded = self._scan_batch(
+                [(CMD_CONFIG, _CFG_AXI_STATUS, 0, 0), (CMD_NOP, 0, 0, 0)]
+            )
+            self._unsettled = unsettled
         raw = decoded[1][2] & 0x3F
         return {
             "raw": raw,
@@ -417,6 +476,7 @@ class EjtagAxiController:
         bridge with RESET + NOP drain so the first real command starts from a
         fully-idle state.
         """
+        unsettled = self._unsettled
         self._transport.select_chain(self._chain)
         old_ready_probe_addr = getattr(self._transport, "ready_probe_addr", None)
         if hasattr(self._transport, "ready_probe_addr"):
@@ -468,6 +528,9 @@ class EjtagAxiController:
         _, _, identity_or_version, _ = decoded[1]
         _, _, legacy_version, _ = decoded[2]
         _, _, features, _ = decoded[3]
+        # Until the ID says this is a bridge, no command of ours is pending on
+        # it, so a failed probe must not make the next one send a RESET.
+        self._unsettled = unsettled
         info = self._decode_config(identity_or_version, legacy_version, features)
         # FEATURES[23:16] = (FIFO_DEPTH - 1), AXI4 awlen convention.
         # Add 1 back to recover the true depth (max supported burst beats).
@@ -475,7 +538,11 @@ class EjtagAxiController:
         self.addr_w = int(info["addr_w"])
         self._stream = bool(info.get("stream", False))
         self._safe_writes = bool(info.get("safe_writes", False))
-        self._prime_cdc()
+        if unsettled:
+            self._recover()
+        else:
+            self._prime_cdc()
+        self._unsettled = False
         return info
 
     def attach(self) -> dict:
@@ -490,6 +557,8 @@ class EjtagAxiController:
         with self._transport.transaction_lock():
             self._transport.select_chain(self._chain)
             try:
+                if self._unsettled:
+                    self._recover()
                 decoded = self._scan_batch(
                     [
                         (CMD_CONFIG, 0x0000, 0, 0),
@@ -501,16 +570,19 @@ class EjtagAxiController:
                 _, _, identity_or_version, _ = decoded[1]
                 _, _, legacy_version, _ = decoded[2]
                 _, _, features, _ = decoded[3]
+                self._unsettled = False  # as in connect()
                 info = self._decode_config(identity_or_version, legacy_version, features)
                 self._fifo_depth = int(info["fifo_depth"])
                 self.addr_w = int(info["addr_w"])
                 self._stream = bool(info.get("stream", False))
                 self._safe_writes = bool(info.get("safe_writes", False))
                 self._prime_cdc()
+                self._unsettled = False
                 return info
             finally:
                 self._transport.select_chain(1)
 
+    @_bridge_command
     def axi_write(self, addr: int, data: int, wstrb: int = 0xF) -> int:
         """Single AXI write. 2 scans. Returns resp code."""
         status, resp, _, _ = self._wait_for_valid_from_batch(
@@ -520,6 +592,7 @@ class EjtagAxiController:
         )
         return resp
 
+    @_bridge_command
     def axi_read(self, addr: int) -> int:
         """Single AXI read. 2 scans. Returns 32-bit data."""
         _, _, rdata, _ = self._wait_for_valid_from_batch(
@@ -529,6 +602,7 @@ class EjtagAxiController:
         )
         return rdata
 
+    @_bridge_command
     def write_block(self, base_addr: int, data: list[int],
                     wstrb: int = 0xF) -> None:
         """Sequential writes using auto-increment.
@@ -549,6 +623,7 @@ class EjtagAxiController:
             context="Block write",
         )
 
+    @_bridge_command
     def read_block(self, base_addr: int, count: int) -> list[int]:
         """Sequential reads using auto-increment.
 
@@ -570,6 +645,7 @@ class EjtagAxiController:
         )
         return [rdata for _, _, rdata, _ in results]
 
+    @_bridge_command
     def burst_write(self, base_addr: int, data: list[int],
                     wstrb: int = 0xF) -> None:
         """AXI4 burst write. N+2 scans.
@@ -618,6 +694,7 @@ class EjtagAxiController:
                 f"{len(valid_positions)}/{expected} responses"
             )
 
+    @_bridge_command
     def burst_read(self, base_addr: int, count: int) -> list[int]:
         """AXI4 burst read. N+3 scans.
 
@@ -730,6 +807,7 @@ class EjtagAxiController:
         for offset, addr, n in self._burst_chunks(base_addr, len(data)):
             self.burst_write(addr, data[offset:offset + n], wstrb=wstrb)
 
+    @_bridge_command
     def stream_read(self, base_addr: int, count: int, *,
                     slots_per_scan: int | None = None,
                     retries: int = 2) -> list[int]:
@@ -883,6 +961,7 @@ class EjtagAxiController:
                     break
             # Re-issue RESET now that we're idle — this one propagates
             self._scan(CMD_RESET)
+            self._unsettled = False
         except Exception as exc:
             warnings.warn(
                 f"EjtagAxiController.close(): reset failed ({exc}); "

@@ -3087,6 +3087,7 @@ _BUSY = 2
 _ERROR = 4
 _FIFO_NOTEMPTY = 8
 _MAX_BUSY_RETRIES = 16
+_RECOVER_S = 1.0
 _STREAM_SLOTS = 16384
 _STREAM_SLACK = 64
 _STREAM_MAX_EMPTY = 64
@@ -3133,6 +3134,10 @@ Read CFG_AXI_STATUS: what the bridge still owes the AXI slave.
 After a timeout (SLVERR) the bridge keeps any VALID it raised until the
 slave takes it and drains any read it started; this shows whether that
 is still going on.  Needs FEATURES[25].
+
+Sends no RESET after a command that failed, as the next bus access
+does: a RESET changes what is shown here.  A CONFIG scan does not
+show the responses still queued.
 
 #### `EjtagAxiController.connect`
 
