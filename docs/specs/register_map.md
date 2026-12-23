@@ -130,7 +130,7 @@ describes the idle clocks between scans.
 | `0x00E4` | WIDE_SEL | RW | `WIDE_TRIG` only. Selects the target for the next `WIDE_DATA` write: `[0]` = mask (1) vs value (0), `[7:4]` = 32-bit word index. |
 | `0x00F0` | PROBE_LAYOUT_ID / WIDE_DATA | RO / WO | Reads return the 32-bit probe-layout fingerprint, or zero for an unstamped ELA. A write on a WIDE_TRIG core loads the 32-bit word selected by `WIDE_SEL` into comparator A's value/mask, letting the host program the comparator across the full `SAMPLE_W` (word 0 also aliases `TRIG_VALUE`/`TRIG_MASK`). |
 | `0x00F4` | DATA_OFFSET | RW | `USER1_DATA_EN` only (`COMPARE_CAPS` bit 20). Word offset added to every DATA and timestamp window read, so the windows can be read past the 16-bit address space or a core manager's `0xF000`. 0 after reset, and set to 0 by every `CTRL` write with bit 0 (arm) or bit 1 (reset), so an offset a host left behind cannot shift the next capture's reads. See [DATA window readout](#regmap-data-user1). |
-| `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset that `jtag_clk` saw asserted (the supplied wrappers' resets last long enough): each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the second fill the segments of one capture, and the first follow a reset or power-up, so a capture that `sample_rst` alone, or a reset `jtag_clk` did not see, started does not show here. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
+| `0x00F8` | CAPTURE_GEN | RO | `COMPARE_CAPS` bit 21. `[15:0]` counts every `CTRL` write with bit 0 (arm) or bit 1 (reset) and every release of the core's register-side reset, also one that came and went while `jtag_clk` was stopped (as it is between UART scans; cores up to v0.5.2 miss those, and two with no `jtag_clk` edge between them count once): each can start a capture that overwrites the buffer. A release and such a write in the same cycle count two. Never reset (power-up 0 where the flow keeps initial values, arbitrary on PolarFire; the first `jtag_clk` after power-up counts as a release), wraps at 16 bits. `STARTUP_ARM` arms and segment re-arms are not counted: the second fill the segments of one capture, and the first follow a reset or power-up, so a capture that `sample_rst` alone started does not show here. (`0x00E8` is the AXI monitor's `AXI_MON_ID`.) A host reads it after its arm and around a readout to know that the samples it read are the capture it armed. |
 | `0x00FC` | STREAM_STATUS | RO | `COMPARE_CAPS` bit 23 only. `[0]` a release is in flight; `[1]` the ring is on; `[2]` raw blocks; `[3]` waiting: every segment holds an unreleased window, and nothing is written; `[4]` a release was refused since the arm; `[5]` the `SEG_SEL` segment's window started after a wait; `[6]` the state shown (this register and `STREAM_DATA`) is from after the latest `CTRL` arm or reset write, cleared by such a write until its state reaches JTAG; `[15:8]` session, which advances on every arm and soft reset. A host takes its session from the first read with bit 6 set. After a reset with `STARTUP_ARM` set, or `CTRL = 3`, the core sends no state until its re-arm, so the first state with bit 6 set is from after the re-arm. |
 | `0x0100 + word*4` | DATA | RO | Sample data window on the control interface. Present when `USER1_DATA_EN=1`; burst-only builds can disable the window, in which case it returns zero. The host raises `DataWindowError` when the core reports that its window is disabled (`COMPARE_CAPS` bit 21 without bit 20). Cores without bit 21 cannot report a disabled window. |
 
@@ -178,6 +178,8 @@ DATA window reads at `0xFFF4` when the lock is enabled.
 A lock build reads back `COMPARE_CAPS` with bit 31 set, which distinguishes
 an implemented lock from an absent one. The shim handles writes to these
 addresses. The lock coordinates clients that check ownership before access.
+A reset of the control port (`axi_rst` or `sample_rst`) frees the lock and does
+not tell its owner, so check `LOCK` again before each step that changes the core.
 
 <a id="regmap-seq-cfg"></a>
 ### SEQ_STAGE_N_CFG encoding
@@ -473,7 +475,7 @@ compared across the readout: a re-arm by another controller can leave
 reads the settings `configure()` wrote back each time, and does not arm if they
 differ: the core may have been reset to its build defaults, which `CAPTURE_GEN`
 does not always show.  A `reset()` with `startup_arm=True` arms too, so it
-checks the same.  A trigger wider than 32 bits
+checks the same, and ties the readout to that capture.  A trigger wider than 32 bits
 without the sequencer cannot be read back in full, so there a move the analyzer
 did not make is enough to refuse.  A readout also requires `DONE` after its
 first `CAPTURE_GEN` read.

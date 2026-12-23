@@ -22,7 +22,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   AxiAnalyzerTransport. MCP connects to either core by AXI address and supports
   separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
   MicroBlaze and VexRiscv capture and an optional advisory lock for
-  cooperating CPU and JTAG clients. Capture completion starts a DMA burst
+  cooperating CPU and JTAG clients. An analyzer that claimed the lock raises
+  `LockLostError` before it configures, resets or arms a core whose lock a
+  hardware reset has cleared. Capture completion starts a DMA burst
   into on-chip RAM through the ELA's dedicated sample port.  A DATA window
   read on the ELA's control port returns `SLVERR`.  In `fcapz_ela`
   and `fcapz_ela_tiny`, the armed, triggered and overflow bits of `STATUS`
@@ -119,6 +121,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
   reads the settings back each time, and raises `CaptureChangedError` without
   arming if they are not there.  So does `reset()` with `startup_arm=True`.
+- **A capture started by `reset()` with `startup_arm=True` is checked like an
+  armed one.**  If another controller armed the core afterwards, `capture()`
+  returned that capture.  It now raises `CaptureChangedError`, and so does a
+  `reset()` that another controller's arm or reset coincides with.
+- **`CAPTURE_GEN` counts a reset that comes and goes while the register clock
+  is stopped**, in Verilog and VHDL.  Over UART the clock stops between scans,
+  so a board reset during a readout could pass unnoticed and the rest read as
+  zeros.  Rebuild the design to get this.  The first register clock after
+  power-up now counts too, so a core that was never reset starts at 1.
+- **`timeout=0` reads a finished capture.**  `wait_done()`, `capture()`,
+  `capture_segment()` and `wait_all_segments_done()` read `STATUS` at least
+  once, and once more when the timeout expires.
 - **`arm()`, `reset()` and `force_idle()` end a running `stream_segments()`.**
   They left the segment ring on, so the next capture ran as a stream.
   Resuming the generator now raises `CaptureChangedError`.

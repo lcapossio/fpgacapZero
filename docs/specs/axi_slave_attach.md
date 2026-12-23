@@ -127,11 +127,13 @@ sample_base=sample_base)`, with both bases pointing to the 64 KiB-aligned
 start of their apertures. The host sends capture readback through the sample
 port.
 In the bare-metal C driver, use
-`fcapz_ela_read_samples_from(control_base, sample_base, ...)` for this mapping.
-Use `fcapz_ela_read_samples(base, ...)` for the combined Arty aperture.
-On a core with `CAPTURE_GEN`, both return -1 if no finished capture is held, or
-if another master armed or reset the core during the read. Discard the
-destination buffer then.
+`fcapz_ela_read_samples_from(control_base, sample_base, gen, ...)` for this
+mapping. Use `fcapz_ela_read_samples(base, gen, ...)` for the combined Arty
+aperture. `gen` is the value `fcapz_ela_arm(base, &gen)` stored, which identifies
+the capture. On a core with `CAPTURE_GEN`, both return -1 if no finished capture
+is held, or if another master armed or reset the core since that arm. Discard
+the destination buffer then. `fcapz_ela_arm()` itself returns -1 if another
+master armed or reset the core at the same time.
 
 The transport reaches one core, so `instance` can only be omitted or 0. The
 bases must lie within the bridge's address width, or access raises `ValueError`.
@@ -183,6 +185,10 @@ Set LOCK_EN=1 on the ELA wrapper to enable the
 Python Analyzer both support claiming, checking, and releasing owner tokens.
 Choose a token other than 0 or the force-release key `0x464F5243`. Hold
 the claim from configuration through sample readout.
+A hardware reset of the core frees the lock without telling its owner. The
+Analyzer checks that it still owns the lock before it configures, resets or
+arms, and raises `LockLostError` if not. In C, call `fcapz_lock_held()` before
+those steps, as both CPU examples do.
 The lock coordinates clients that check ownership before configuring or
 arming, so all masters sharing this ELA must follow that protocol. The MCP
 and RPC servers do not: they configure and arm whether or not a CPU holds the
