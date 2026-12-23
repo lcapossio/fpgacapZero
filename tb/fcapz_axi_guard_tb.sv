@@ -354,15 +354,14 @@ module fcapz_axi_guard_tb;
               "mailbox ARLEN=3 burst read -> 4 beats OKAY");
 
         $display("");
-        if (errors == 0) $display("fcapz_axi_guard_tb: ALL TESTS PASSED");
-        else             $display("fcapz_axi_guard_tb: %0d FAILURE(S)", errors);
+        if (errors != 0) $fatal(1, "fcapz_axi_guard_tb: %0d FAILURE(S)", errors);
+        $display("fcapz_axi_guard_tb: ALL TESTS PASSED");
         $finish;
     end
 
     initial begin
         #200000;
-        $display("fcapz_axi_guard_tb: TIMEOUT");
-        $finish;
+        $fatal(1, "fcapz_axi_guard_tb: TIMEOUT");
     end
 
 endmodule

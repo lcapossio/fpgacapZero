@@ -161,9 +161,10 @@ python sim/run_sim.py fcapz_ela    # lint, then one testbench
 
 Requires [Icarus Verilog](https://steveicarus.github.io/iverilog/) (`iverilog`
 and `vvp`) on PATH. The default regression always runs `iverilog -Wall`
-before simulation.  CI calls the same runner for both the standalone RTL lint
-job and the full simulation job, so update `sim/run_sim.py` when adding or
-removing RTL lint targets.
+before simulation.  CI runs the same command in its RTL lint job, so a
+testbench added to `DEFAULT_TESTBENCHES` in `sim/run_sim.py` runs there too.
+A testbench must end with `$fatal` on a failure or a timeout: the runner goes by
+the exit code.
 
 ### Hardware tests — hw_server backend
 

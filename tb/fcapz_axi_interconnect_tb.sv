@@ -250,18 +250,16 @@ module fcapz_axi_interconnect_tb;
         m1_read (32'h4000_000C, rd1, rp1); check32("concurrent m1 word", rd1, 32'h5A5A_0002);
 
         repeat (5) @(posedge aclk);
-        if (errors == 0)
-            $display("\nRESULT: PASS (all checks ok)");
-        else
-            $display("\nRESULT: FAIL (%0d error(s))", errors);
+        if (errors != 0)
+            $fatal(1, "RESULT: FAIL (%0d error(s))", errors);
+        $display("\nRESULT: PASS (all checks ok)");
         $finish;
     end
 
     // watchdog
     initial begin
         #200000;
-        $display("\nRESULT: FAIL (timeout)");
-        $finish;
+        $fatal(1, "RESULT: FAIL (timeout)");
     end
 
 endmodule

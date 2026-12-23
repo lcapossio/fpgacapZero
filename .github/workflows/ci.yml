@@ -178,12 +178,10 @@ jobs:
         run: python sim/run_yosys_clock_tree.py --self-test
       # The suite's Icarus is newer than apt's (used by the sim jobs) and
       # rejects a signal used before its declaration.
-      - name: Elaborate the RTL with the suite's Icarus
+      - name: Elaborate the RTL and run the Icarus testbenches
         run: |
           iverilog -V 2>&1 | sed -n 1p
-          python sim/run_sim.py --lint-only
-      - name: Run the SPI register integration regression
-        run: python sim/run_sim.py --skip-lint fcapz_spi_reg_iface
+          python sim/run_sim.py
 
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:
@@ -265,3 +263,7 @@ jobs:
       - name: Run AXI ELA simulation without the optional blocks
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --minimal
+
+      - name: Run AXI-Lite EIO simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --core eio

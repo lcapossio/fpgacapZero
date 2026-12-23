@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Run the shared cocotb bench for fcapz_ela_axi.
+"""Run the shared cocotb benches for fcapz_ela_axi and fcapz_eio_axil.
 
 Runs the identical AXI-driven stimulus against the Verilog and VHDL wrappers --
 the project's behavioral-parity gate for the AXI4-Lite front end. Usage:
 
     python sim/run_cocotb_axil.py --hdl verilog
     python sim/run_cocotb_axil.py --hdl vhdl
+    python sim/run_cocotb_axil.py --hdl vhdl --core eio
 """
 
 from __future__ import annotations
@@ -50,6 +51,33 @@ VHDL_SOURCES = [
     RTL / "vhdl" / "core" / "fcapz_seam_lock.vhd",
     RTL / "vhdl" / "fcapz_ela_axi.vhd",
 ]
+
+EIO_VERILOG_SOURCES = [
+    RTL / "reset_sync.v",
+    RTL / "fcapz_eio.v",
+    RTL / "fcapz_axil_regbus.v",
+    RTL / "fcapz_eio_axil.v",
+]
+
+EIO_VHDL_SOURCES = [
+    RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",
+    RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",
+    RTL / "vhdl" / "core" / "fcapz_eio.vhd",
+    RTL / "vhdl" / "core" / "reset_sync.vhd",
+    RTL / "vhdl" / "core" / "fcapz_axil_regbus.vhd",
+    RTL / "vhdl" / "fcapz_eio_axil.vhd",
+]
+
+# Not multiples of 32, so the padding of the last word is checked too.
+EIO_PARAMETERS = {"IN_W": 65, "OUT_W": 33}
+
+EIO_TESTCASES = (
+    "eio_identity",
+    "eio_outputs_reach_the_probes",
+    "eio_partial_and_unaligned_accesses_are_refused",
+    "eio_inputs_read_singly_and_as_a_burst",
+    "eio_reset_clears_the_outputs",
+)
 
 # Small, deterministic config with decimation + external trigger enabled so the
 # fast-seam config/arm CDC and the qualifier path are exercised.
@@ -107,6 +135,7 @@ WIDE_TESTCASES = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hdl", choices=("verilog", "vhdl"), default="verilog")
+    parser.add_argument("--core", choices=("ela", "eio"), default="ela")
     parser.add_argument("--sim", default=None)
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
     parser.add_argument("--testcase", action="append", default=[])
@@ -122,7 +151,10 @@ def parse_args() -> argparse.Namespace:
                         help="test wide samples, timestamps, and concurrent control access")
     parser.add_argument("--minimal", action="store_true",
                         help="test the core without its optional blocks")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.core == "eio" and (args.lock or args.wide or args.minimal):
+        parser.error("--lock, --wide and --minimal apply to the ELA only")
+    return args
 
 
 def main() -> None:
@@ -148,14 +180,19 @@ def main() -> None:
         default_cases = WIDE_TESTCASES
     if args.minimal:
         default_cases = MINIMAL_TESTCASES
-    top = "fcapz_ela_axi"
+    top, module, prefix = "fcapz_ela_axi", "axil_wrapper_test", "ELA"
+    if args.core == "eio":
+        top, module, prefix = "fcapz_eio_axil", "axil_eio_test", "EIO"
+        sources = EIO_VERILOG_SOURCES if args.hdl == "verilog" else EIO_VHDL_SOURCES
+        default_cases = EIO_TESTCASES
     testcases = tuple(args.testcase) if args.testcase else default_cases
-    suffix = ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
+    suffix = "_eio" if args.core == "eio" else ""
+    suffix += ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
     suffix += "_minimal" if args.minimal else ""
     build_dir = BUILD_ROOT / f"{args.hdl}_{sim}{suffix}"
     results_xml = build_dir / "results.xml"
 
-    parameters = dict(BASE_PARAMETERS)
+    parameters = dict(EIO_PARAMETERS if args.core == "eio" else BASE_PARAMETERS)
     if args.lock:
         parameters["LOCK_EN"] = 1
     if args.wide:
@@ -178,7 +215,7 @@ def main() -> None:
         build_args=["-Wall"] if args.hdl == "verilog" else ["--std=08"],
     )
     runner.test(
-        test_module="axil_wrapper_test",
+        test_module=module,
         hdl_toplevel=top,
         hdl_toplevel_lang=args.hdl,
         test_filter="|".join(rf".*\.{re.escape(case)}$" for case in testcases),
@@ -190,13 +227,13 @@ def main() -> None:
         verbose=args.verbose,
         extra_env={
             "COCOTB_RESOLVE_X": "ZEROS",
-            **{f"ELA_PARAM_{name}": str(value) for name, value in parameters.items()},
+            **{f"{prefix}_PARAM_{name}": str(value) for name, value in parameters.items()},
         },
     )
     check_results(results_xml)
     mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
     mode += ", no optional blocks" if args.minimal else ""
-    print(f"cocotb AXI ELA [{args.hdl}, {mode}] OK: "
+    print(f"cocotb AXI {prefix} [{args.hdl}, {mode}] OK: "
           f"{build_dir.relative_to(ROOT)}")
 
 
