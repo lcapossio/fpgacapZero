@@ -67,6 +67,16 @@ int main(void)
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x56 && result[1] == 0x78);
 
+    // No more than was captured, unless CAPTURE_LEN is implausible (0, as
+    // above, or past the depth): then the depth is the limit.
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 1;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 1, 0xff) == 0);
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 17;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 16, 0xff) == 0);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 17, 0xff) == -1);
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 2;
+
     // With CAPTURE_GEN: only a finished capture, held for the whole read.
     controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] |= FCAPZ_COMPARE_CAPS_CAPTURE_GEN;
     controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] = 0xffff;
@@ -91,8 +101,18 @@ int main(void)
     assert(fcapz_ela_arm(control_base, &gen) == -1);
     arms_seen = 0;
     assert(fcapz_ela_arm(control_base, &gen) == -1);
+    // Nor is one sent while the last command is still crossing: it would
+    // cancel that one, and count as an arm all the same.
+    arms_seen = 1;
+    uint32_t held = fcapz_ela_capture_gen(control_base);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_CMD_BUSY;
+    assert(fcapz_ela_arm(control_base, &gen) == -1 && gen == FCAPZ_ELA_NO_GEN);
+    assert(controls[FCAPZ_ADDR_CTRL / 4u] == 0);
+    assert(fcapz_ela_capture_gen(control_base) == held);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
+    gen = held;
 
-    reads_left = 8;  // during the sample reads
+    reads_left = 9;  // during the sample reads
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);  // the new owner's
@@ -100,7 +120,8 @@ int main(void)
     // Paged: an arm during the first page leaves the new owner's offset alone.
     gen = fcapz_ela_capture_gen(control_base);
     controls[FCAPZ_ADDR_DEPTH / 4u] = 0x4000;
-    reads_left = 20;
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 0x4000;
+    reads_left = 21;
     assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 0x4000, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);

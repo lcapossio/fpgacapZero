@@ -170,6 +170,13 @@ uint32_t fcapz_ela_capture_gen(uintptr_t base)
 int fcapz_ela_arm(uintptr_t base, uint32_t *gen)
 {
     uint32_t before = fcapz_ela_capture_gen(base);
+    // An ARM still crossing would be cancelled by a second one, and that one
+    // would count in CAPTURE_GEN all the same. Read after the generation, so
+    // that a command sent in between shows there.
+    if ((reg_rd(base, FCAPZ_ADDR_STATUS) & FCAPZ_STATUS_CMD_BUSY) != 0u) {
+        *gen = FCAPZ_ELA_NO_GEN;
+        return -1;
+    }
     reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_ARM);
     *gen = fcapz_ela_capture_gen(base);
     if (before == FCAPZ_ELA_NO_GEN) {
@@ -216,13 +223,14 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         return 0;
     }
     uint32_t caps = reg_rd(control_base, FCAPZ_ADDR_COMPARE_CAPS);
+    uint32_t depth = reg_rd(control_base, FCAPZ_ADDR_DEPTH);
     int can_page = (caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u;
     uint32_t end = control_base == sample_base && (caps & FCAPZ_COMPARE_CAPS_SEAM_LOCK) != 0u
         ? FCAPZ_ADDR_LOCK_CAPS : FCAPZ_REG_APERTURE_END;
     uint32_t page_words = (end - FCAPZ_ADDR_DATA_BASE) / 4u;
     if ((!can_page && ((caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u
                        || n > page_words))
-        || n > reg_rd(control_base, FCAPZ_ADDR_DEPTH)
+        || n > fcapz_ela_capture_len(control_base, depth, depth)
         || reg_rd(control_base, FCAPZ_ADDR_SAMPLE_W) > 32u) {
         return -1;
     }

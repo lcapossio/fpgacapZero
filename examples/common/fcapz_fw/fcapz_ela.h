@@ -65,6 +65,9 @@ uint32_t fcapz_ela_capture_gen(uintptr_t base);
 // Start a capture (CTRL = ARM) and store in *gen what identifies it, for
 // fcapz_ela_read_samples(). Returns 0, or -1 if another client armed or reset
 // the core at the same time: the capture may not be this one, do not use it.
+// Also -1, without arming, while the previous ARM or RESET has not reached the
+// sample clock (STATUS_CMD_BUSY), as with a stopped one. It does not wait:
+// fcapz_ela_force_idle() does, and leaves the core ready to arm.
 int fcapz_ela_arm(uintptr_t base, uint32_t *gen);
 
 // Poll STATUS until DONE. Returns 0 on done, -1 on spin exhaustion.
@@ -85,7 +88,9 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // would need little-endian chunk reassembly (analyzer.py:724-734).
 // `gen` is what fcapz_ela_arm() stored, or fcapz_ela_capture_gen() for a capture
 // this client did not arm.
-// Returns 0 on success or -1 if the window cannot serve the requested capture,
+// Returns 0 on success or -1 if the window cannot serve the requested capture
+// (`n` above the depth, or above CAPTURE_LEN unless that is implausible, as in
+// fcapz_ela_capture_len()),
 // or, on a core with CAPTURE_GEN, if no finished capture is held or the core was
 // armed or reset since `gen`: dst may then hold another capture, discard it, and
 // also what was read of this capture before, such as CAPTURE_LEN.
