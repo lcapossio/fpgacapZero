@@ -24,12 +24,18 @@ def test_separate_sample_aperture_and_reserved_lock_token(tmp_path: Path) -> Non
 #include "fcapz_ela_regs.h"
 
 static uint32_t reads_left;
+static uint32_t arms_seen;  // what an ARM adds to CAPTURE_GEN
 static uint32_t controls[FCAPZ_REG_APERTURE_END / 4u];
 static uint32_t samples[FCAPZ_REG_APERTURE_END / 4u];
 
 // Arm the core again after a number of register reads.
 uint32_t test_read(uintptr_t addr)
 {
+    if (controls[FCAPZ_ADDR_CTRL / 4u] != 0u) {
+        controls[FCAPZ_ADDR_CTRL / 4u] = 0;
+        controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] =
+            (controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] + arms_seen) & 0xffffu;
+    }
     if (reads_left != 0u && --reads_left == 0u) {
         controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
         controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 0;
@@ -42,6 +48,7 @@ int main(void)
     uintptr_t control_base = (uintptr_t)controls;
     uintptr_t sample_base = (uintptr_t)samples;
     static uint32_t result[0x4000];
+    uint32_t gen;
     controls[FCAPZ_ADDR_DEPTH / 4u] = 16;
     controls[FCAPZ_ADDR_SAMPLE_W / 4u] = 8;
     controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] =
@@ -52,31 +59,58 @@ int main(void)
     controls[FCAPZ_ADDR_DATA_BASE / 4u + 1u] = 0x78;
     samples[FCAPZ_ADDR_DATA_BASE / 4u] = 0x112;
     samples[FCAPZ_ADDR_DATA_BASE / 4u + 1u] = 0x234;
-    assert(fcapz_ela_read_samples_from(control_base, sample_base, result, 2, 0xff) == 0);
+    // Without CAPTURE_GEN.
+    assert(fcapz_ela_arm(control_base, &gen) == 0 && gen == FCAPZ_ELA_NO_GEN);
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x12 && result[1] == 0x34);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
-    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == 0);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x56 && result[1] == 0x78);
 
     // With CAPTURE_GEN: only a finished capture, held for the whole read.
     controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] |= FCAPZ_COMPARE_CAPS_CAPTURE_GEN;
-    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] = 0xffff;
+    arms_seen = 1;
+    assert(fcapz_ela_arm(control_base, &gen) == 0 && gen == 0);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY;
-    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
-    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == 0);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+
+    // Another client armed and finished before the readout started.
+    controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+    // The caller can still ask for the capture that is there.
+    gen = fcapz_ela_capture_gen(control_base);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
+    // An arm that did not count once is not this client's alone.
+    arms_seen = 2;
+    assert(fcapz_ela_arm(control_base, &gen) == -1);
+    arms_seen = 0;
+    assert(fcapz_ela_arm(control_base, &gen) == -1);
+
     reads_left = 8;  // during the sample reads
-    assert(fcapz_ela_read_samples(control_base, result, 2, 0xff) == -1);
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);  // the new owner's
 
     // Paged: an arm during the first page leaves the new owner's offset alone.
+    gen = fcapz_ela_capture_gen(control_base);
     controls[FCAPZ_ADDR_DEPTH / 4u] = 0x4000;
     reads_left = 20;
-    assert(fcapz_ela_read_samples_from(control_base, sample_base, result, 0x4000, 0xff) == -1);
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 0x4000, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+
+    assert(!fcapz_lock_held(control_base, 0x1234));
+    assert(!fcapz_lock_held(control_base, 0));  // free is not held
+    controls[FCAPZ_ADDR_LOCK / 4u] = 0x1234;
+    assert(fcapz_lock_held(control_base, 0x1234));
+    assert(!fcapz_lock_held(control_base, 0x1235));
+    controls[FCAPZ_ADDR_LOCK / 4u] = 0;
 
     assert(fcapz_lock_claim(control_base, 0x1234, 0) == -1);
     assert(controls[FCAPZ_ADDR_LOCK_REL / 4u] == 0);

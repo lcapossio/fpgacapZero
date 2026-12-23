@@ -88,9 +88,11 @@
 #define FCAPZ_MB_ERR_IRQ_TIMEOUT (1u << 4)
 
 // P4: the CPU could not take the advisory lock, so another client owns the
-// core. The capture is ABORTED -- nothing is configured and nothing is armed.
+// core, or it lost the lock on the way (a hardware reset clears the owner). The
+// capture is ABORTED: nothing is armed, nor configured if the claim failed.
 #define FCAPZ_MB_ERR_LOCK_LOST   (1u << 5)
-// The register window could not serve the captured samples.
+// The register window could not serve the captured samples, or another client
+// armed or reset the core since the CPU's arm: no samples are published.
 #define FCAPZ_MB_ERR_READOUT     (1u << 6)
 
 #endif // FCAPZ_MB_H

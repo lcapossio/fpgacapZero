@@ -51,8 +51,15 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg);
 // times, with `spins` polls after each. Returns 0 on success, -1 if still busy.
 int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins);
 
-// Start a capture (CTRL = ARM).
-void fcapz_ela_arm(uintptr_t base);
+// CAPTURE_GEN, which every arm and reset of the core moves, or FCAPZ_ELA_NO_GEN
+// on a core without it. Identifies the capture the core holds.
+#define FCAPZ_ELA_NO_GEN 0xFFFFFFFFu
+uint32_t fcapz_ela_capture_gen(uintptr_t base);
+
+// Start a capture (CTRL = ARM) and store in *gen what identifies it, for
+// fcapz_ela_read_samples(). Returns 0, or -1 if another client armed or reset
+// the core at the same time: the capture may not be this one, do not use it.
+int fcapz_ela_arm(uintptr_t base, uint32_t *gen);
 
 // Poll STATUS until DONE. Returns 0 on done, -1 on spin exhaustion.
 int fcapz_ela_wait_done(uintptr_t base, uint32_t spins);
@@ -70,17 +77,21 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // Read `n` samples from the data window into dst, masking each to sample_mask
 // ((1<<SAMPLE_W)-1). Assumes SAMPLE_W <= 32 (one word per sample); wide samples
 // would need little-endian chunk reassembly (analyzer.py:724-734).
+// `gen` is what fcapz_ela_arm() stored, or fcapz_ela_capture_gen() for a capture
+// this client did not arm.
 // Returns 0 on success or -1 if the window cannot serve the requested capture,
 // or, on a core with CAPTURE_GEN, if no finished capture is held or the core was
-// armed or reset during the read: dst may then mix two captures, discard it.
+// armed or reset since `gen`: dst may then hold another capture, discard it, and
+// also what was read of this capture before, such as CAPTURE_LEN.
 // The caller must hold the advisory lock when the core implements it.
-int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
-                           uint32_t sample_mask);
+int fcapz_ela_read_samples(uintptr_t base, uint32_t gen, uint32_t *dst,
+                           uint32_t n, uint32_t sample_mask);
 
 // Read samples with independently mapped control and DATA apertures.
 // Both bases are the starts of their respective 64 KiB apertures.
 int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
-                               uint32_t *dst, uint32_t n, uint32_t sample_mask);
+                               uint32_t gen, uint32_t *dst, uint32_t n,
+                               uint32_t sample_mask);
 
 // ---- P4 advisory ownership lock -------------------------------------------
 // Present only in bitstreams built with LOCK_EN=1. ADVISORY: it serializes
@@ -103,6 +114,11 @@ uint32_t fcapz_lock_owner(uintptr_t base);
 // within `spins` attempts. A readback of 0 means "not landed yet", not "lost",
 // so it retries -- treating it as a loss would leak the lock.
 int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins);
+
+// 1 while `token` owns the lock. A hardware reset of the core and a force release
+// clear the owner without telling it, so check before each step that changes the
+// core (configure, force_idle, arm), and stop if this returns 0.
+int fcapz_lock_held(uintptr_t base, uint32_t token);
 
 // Release a lock we hold. Reserved force keys and non-owner tokens are ignored.
 void fcapz_lock_release(uintptr_t base, uint32_t token);

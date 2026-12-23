@@ -230,6 +230,13 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
 
     fcapz_ela_configure(base, &cfg);
 
+    if (have_lock && !fcapz_lock_held(base, CPU_LOCK_TOKEN)) {
+        // A hardware reset cleared the owner: the core can be another client's
+        // now. Nothing to release.
+        out->result |= FCAPZ_MB_ERR_LOCK_LOST;
+        return;
+    }
+
     // Establish idle BEFORE arming. For core 1 this is the step that recovers
     // a core which powered up already armed (STARTUP_ARM=1).
     if (fcapz_ela_force_idle(base, FORCE_IDLE_ATTEMPTS, FORCE_IDLE_SPINS) != 0) {
@@ -245,6 +252,11 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
         return;
     }
 
+    if (have_lock && !fcapz_lock_held(base, CPU_LOCK_TOKEN)) {
+        out->result |= FCAPZ_MB_ERR_LOCK_LOST;
+        return;
+    }
+
     // Arm with the completion interrupt unmasked. force_idle has cleared the
     // capture state, so irq_out is low and the line cannot fire spuriously
     // before the new capture completes. The line is still masked here (the
@@ -254,7 +266,9 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
         irq_unmask(irq_bit);
     }
 
-    fcapz_ela_arm(base);
+    // The generation the arm returns ties the readout to this capture.
+    uint32_t gen;
+    const int arm_failed = fcapz_ela_arm(base, &gen);
 
     if (wait_for_irq(irq_bit) != 0) {
         out->result |= FCAPZ_MB_ERR_IRQ_TIMEOUT;
@@ -281,7 +295,8 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
     if (out->caplen > ELA_DEPTH) {
         out->caplen = ELA_DEPTH;
     }
-    if (fcapz_ela_read_samples(base, samples, out->caplen, SAMPLE_MASK) != 0) {
+    if (arm_failed
+        || fcapz_ela_read_samples(base, gen, samples, out->caplen, SAMPLE_MASK) != 0) {
         out->result |= FCAPZ_MB_ERR_READOUT;
         out->caplen = 0u;
     }

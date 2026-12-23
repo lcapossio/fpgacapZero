@@ -137,6 +137,11 @@ int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins)
     return -1;
 }
 
+int fcapz_lock_held(uintptr_t base, uint32_t token)
+{
+    return token != 0u && reg_rd(base, FCAPZ_ADDR_LOCK) == token;
+}
+
 void fcapz_lock_release(uintptr_t base, uint32_t token)
 {
     if (token != FCAPZ_LOCK_FORCE_KEY) {
@@ -149,9 +154,23 @@ void fcapz_lock_force_release(uintptr_t base)
     reg_wr(base, FCAPZ_ADDR_LOCK_REL, FCAPZ_LOCK_FORCE_KEY);
 }
 
-void fcapz_ela_arm(uintptr_t base)
+uint32_t fcapz_ela_capture_gen(uintptr_t base)
 {
+    if ((reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS) & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) == 0u) {
+        return FCAPZ_ELA_NO_GEN;
+    }
+    return reg_rd(base, FCAPZ_ADDR_CAPTURE_GEN) & 0xFFFFu;
+}
+
+int fcapz_ela_arm(uintptr_t base, uint32_t *gen)
+{
+    uint32_t before = fcapz_ela_capture_gen(base);
     reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_ARM);
+    *gen = fcapz_ela_capture_gen(base);
+    if (before == FCAPZ_ELA_NO_GEN) {
+        return *gen == FCAPZ_ELA_NO_GEN ? 0 : -1;
+    }
+    return *gen == ((before + 1u) & 0xFFFFu) ? 0 : -1;
 }
 
 int fcapz_ela_wait_done(uintptr_t base, uint32_t spins)
@@ -178,14 +197,15 @@ uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback
     return n;
 }
 
-int fcapz_ela_read_samples(uintptr_t base, uint32_t *dst, uint32_t n,
-                           uint32_t sample_mask)
+int fcapz_ela_read_samples(uintptr_t base, uint32_t gen, uint32_t *dst,
+                           uint32_t n, uint32_t sample_mask)
 {
-    return fcapz_ela_read_samples_from(base, base, dst, n, sample_mask);
+    return fcapz_ela_read_samples_from(base, base, gen, dst, n, sample_mask);
 }
 
 int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
-                               uint32_t *dst, uint32_t n, uint32_t sample_mask)
+                               uint32_t gen, uint32_t *dst, uint32_t n,
+                               uint32_t sample_mask)
 {
     if (n == 0u) {
         return 0;
@@ -202,11 +222,11 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         return -1;
     }
     int has_gen = (caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u;
-    uint32_t gen = 0u;
     if (has_gen) {
-        // Generation first: an arm or reset after it shows at the end, and one
-        // before it shows as DONE clear or the command still crossing.
-        gen = reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN);
+        if (reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
+            return -1;                  // not the capture the caller means
+        }
+        // Generation first: an arm or reset after it shows at the end.
         if ((reg_rd(control_base, FCAPZ_ADDR_STATUS)
              & (FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY)) != FCAPZ_STATUS_DONE) {
             return -1;
