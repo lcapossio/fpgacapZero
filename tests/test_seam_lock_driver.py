@@ -276,6 +276,67 @@ class SeamLockDriverTest(unittest.TestCase):
                 with a.owned(_TOKEN):
                     pass
 
+    def test_owned_inside_a_claim_leaves_the_release_to_the_claimer(self):
+        for outer in ("owned", "claim"):
+            for fails in (False, True):
+                with self.subTest(outer=outer, fails=fails):
+                    t = FakeTransport()
+                    a = _analyzer(t)
+                    if outer == "claim":
+                        a.claim(_TOKEN)
+                    with a.owned(_TOKEN) if outer == "owned" else contextlib.nullcontext():
+                        with contextlib.suppress(ZeroDivisionError):
+                            with a.owned(_TOKEN):
+                                if fails:
+                                    raise ZeroDivisionError
+                        self.assertEqual(t.owner, _TOKEN)
+                        t.owner = 0xDEADBEEF
+                        with self.assertRaises(LockLostError):
+                            a.reset()
+
+    def test_nested_owned_releases_once_at_the_outer_end(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        with a.owned(_TOKEN):
+            with a.owned(_TOKEN):
+                pass
+            self.assertEqual(t.owner, _TOKEN)
+        self.assertEqual(t.owner, 0)
+        self.assertEqual([op for op in t.ops if op[:2] == ("w", _ADDR_LOCK_REL)],
+                         [("w", _ADDR_LOCK_REL, _TOKEN)])
+
+    def test_owned_inside_a_lost_claim_does_not_take_the_lock_again(self):
+        t, a = self._held()
+        t.owner = 0
+        with self.assertRaises(LockLostError):
+            with a.owned(_TOKEN):
+                self.fail("entered without the lock")
+        self.assertEqual([op for op in t.ops if op[0] == "w"], [])
+
+    def test_a_failure_inside_a_claim_does_not_end_it(self):
+        config = CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xff),
+        )
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.claim(_TOKEN)
+        with patch.object(a, "configure", side_effect=ValueError("bad config")):
+            with self.assertRaisesRegex(ValueError, "bad config"):
+                a.claim_and_idle(_TOKEN, config)
+        self.assertEqual((t.owner, a._lock_token), (_TOKEN, _TOKEN))
+        with patch.object(a, "_lock_read", side_effect=OSError("glitch")):
+            with patch.object(a, "lock_supported", return_value=True):
+                with self.assertRaisesRegex(OSError, "glitch"):
+                    a.claim(_TOKEN)
+        self.assertEqual((t.owner, a._lock_token), (_TOKEN, _TOKEN))
+
+    def test_a_nan_claim_timeout_ends(self):
+        t = FakeTransport()
+        t.owner = 0xDEADBEEF
+        with self.assertRaisesRegex(RuntimeError, "deadbeef"):
+            _analyzer(t).claim(_TOKEN, timeout=float("nan"))
+
     def test_a_fractional_token_is_not_rounded(self):
         t = FakeTransport()
         with self.assertRaises(TypeError):

@@ -187,8 +187,10 @@ Choose a token other than 0 or the force-release key `0x464F5243`. Hold
 the claim from configuration through sample readout.
 A hardware reset of the core frees the lock without telling its owner. The
 Analyzer checks that it still owns the lock before it configures, resets or
-arms, and raises `LockLostError` if not. In C, call `fcapz_lock_held()` before
-those steps, as both CPU examples do.
+arms, and before each write of a running `stream_segments()`, and raises
+`LockLostError` if not. In C, call `fcapz_lock_held()` before configuring and
+arming, and pass the token to `fcapz_ela_force_idle()`, which checks it before
+every reset it sends, as both CPU examples do.
 The lock coordinates clients that check ownership before configuring or
 arming, so all masters sharing this ELA must follow that protocol. The MCP
 and RPC servers do not: they configure and arm whether or not a CPU holds the

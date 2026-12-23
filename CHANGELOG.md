@@ -23,10 +23,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
   MicroBlaze and VexRiscv capture and an optional advisory lock for
   cooperating CPU and JTAG clients. An analyzer that claimed the lock raises
-  `LockLostError` before it configures, resets or arms a core whose lock a
-  hardware reset has cleared. Capture completion starts a DMA burst
+  `LockLostError` before it configures, resets or arms a core, or goes on
+  streaming from it, once a hardware reset or another client has taken the
+  lock away. Capture completion starts a DMA burst
   into on-chip RAM through the ELA's dedicated sample port.  A DATA window
-  read on the ELA's control port returns `SLVERR`.  In `fcapz_ela`
+  read on the ELA's control port returns `SLVERR`.  The parameters and ports
+  this adds to `fcapz_ela` come last, so an instance connected by position
+  keeps its meaning; Icarus Verilog refuses one that does not connect all 24
+  ports, so connect it by name there.  In `fcapz_ela`
   and `fcapz_ela_tiny`, the armed, triggered and overflow bits of `STATUS`
   are now synchronized to the register clock, and DATA window words past
   the sample buffer read 0 when a capture was longer than the buffer.
@@ -120,7 +124,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the build defaults back, and the capture that followed looked valid but used
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
   reads the settings back each time, and raises `CaptureChangedError` without
-  arming if they are not there.  So does `reset()` with `startup_arm=True`.
+  arming if they are not there.  So does `reset()` with `startup_arm=True`,
+  also after a reconnect.
 - **A capture started by `reset()` with `startup_arm=True` is checked like an
   armed one.**  If another controller armed the core afterwards, `capture()`
   returned that capture.  It now raises `CaptureChangedError`, and so does a
@@ -132,7 +137,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   power-up now counts too, so a core that was never reset starts at 1.
 - **`timeout=0` reads a finished capture.**  `wait_done()`, `capture()`,
   `capture_segment()` and `wait_all_segments_done()` read `STATUS` at least
-  once, and once more when the timeout expires.
+  once, and with a longer timeout once more when it expires.
+- **`Analyzer.select_instance()` changes nothing when it raises**, and keeps
+  the configuration when it names the same core: on an AXI-attached core,
+  `None` and 0 do.  It dropped the configuration in both cases.
+- **The CLI refuses `--timeout nan`.**
 - **`arm()`, `reset()` and `force_idle()` end a running `stream_segments()`.**
   They left the segment ring on, so the next capture ran as a stream.
   Resuming the generator now raises `CaptureChangedError`.

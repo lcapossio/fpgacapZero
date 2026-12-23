@@ -4230,6 +4230,60 @@ class StreamSegmentsTests(unittest.TestCase):
         stream.close()
         self.assertEqual(writes, [])
 
+    def test_resuming_a_stream_whose_lock_is_lost_writes_nothing(self):
+        from fcapz.analyzer import LockLostError
+
+        t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        owner[0] = 0xDEADBEEF
+        writes.clear()
+        with self.assertRaises(LockLostError):
+            for _ in range(8):  # windows read before the loss may still come
+                next(stream)
+        self.assertEqual(writes, [])
+        self.assertEqual((analyzer._ring_ctrl, analyzer._ring_armed), (0, False))
+
+    def test_a_lock_lost_while_a_stream_reads_stops_its_writes(self):
+        from fcapz.analyzer import LockLostError
+
+        # Lost at: the completion poll, the segment select, the release.
+        for lost_at in (0x0094, 0x00C0, 0x0098):
+            with self.subTest(lost_at=hex(lost_at)):
+                t, analyzer, owner, writes = self._locked()
+                stream = analyzer.stream_segments(count=0)
+                next(stream)
+                write = t.write_reg
+
+                def lost(addr, value, write=write, lost_at=lost_at, owner=owner):
+                    write(addr, value)
+                    if addr == lost_at:
+                        owner[0] = 0xDEADBEEF
+
+                t.write_reg = lost  # type: ignore[method-assign]
+                writes.clear()
+                with self.assertRaises(LockLostError):
+                    for _ in range(8):
+                        next(stream)
+                self.assertEqual(writes[writes.index(lost_at) + 1:], [])
+
+    def test_a_lock_lost_while_a_stream_ends_does_not_hide_its_error(self):
+        t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        write = t.write_reg
+
+        def lost(addr, value):
+            write(addr, value)
+            if addr == 0x0094 and value == 0:
+                owner[0] = 0xDEADBEEF
+
+        t.write_reg = lost  # type: ignore[method-assign]
+        writes.clear()
+        with self.assertRaisesRegex(ZeroDivisionError, "the caller's"):
+            stream.throw(ZeroDivisionError("the caller's"))
+        self.assertEqual(writes, [0x0094])  # no reset of the new owner's core
+
     def test_a_failed_read_at_the_stream_arm_does_not_block_the_next(self):
         t = _RingTransport()
         analyzer = self._analyzer(t)

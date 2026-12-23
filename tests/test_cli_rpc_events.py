@@ -665,6 +665,10 @@ class CliArgValidatorTests(unittest.TestCase):
         with self.assertRaises(argparse.ArgumentTypeError):
             _positive_float("-1.5")
 
+    def test_positive_float_rejects_nan(self):
+        with self.assertRaises(argparse.ArgumentTypeError):
+            _positive_float("nan")
+
     def test_positive_float_accepts_positive(self):
         self.assertAlmostEqual(_positive_float("2.5"), 2.5)
 

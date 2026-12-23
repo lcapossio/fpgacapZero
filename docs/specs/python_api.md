@@ -74,7 +74,9 @@ Select a core-manager slot for subsequent analyzer operations.
 
 `None` leaves the active slot untouched and preserves legacy direct-ELA
 behavior for bitstreams without a manager.  Moving to another slot
-drops the capture configuration: call `configure` again.  The
+drops the capture configuration: call `configure` again.  It also
+ends the checks of a lock claimed there: `release` it first.  A
+slot that is refused changes nothing.  The
 hub is left on the slot, so raw transport accesses that follow reach
 it until another controller selects another one.
 
@@ -282,7 +284,8 @@ readback is where the subtlety lives:
 - `RuntimeError`: if the lock is absent (`LOCK_EN=0`) or held by another client when the timeout expires.
 
 A claim that fails without seeing another owner, such as a readback
-that raises, may still have landed. It is released before raising.
+that raises, may still have landed. It is released before raising,
+unless this analyzer held the lock already.
 
 A hardware reset of the core frees the lock without telling its owner.
 Until `release`, `configure`, `force_idle`,
@@ -297,6 +300,9 @@ release(token: int) -> None
 ```
 
 Release a lock we hold. A non-owner token is ignored by the RTL.
+
+The claim is over for this analyzer even if the write raises; the core
+may then still hold the lock, so release it again.
 
 #### `Analyzer.force_release`
 
@@ -332,6 +338,10 @@ with a.owned(0x4A544147):
     result = a.capture()
 ```
 
+With `token` held already, by an outer `owned` or a
+`claim`, this only checks that it still is, and leaves the
+release to whoever claimed it.
+
 #### `Analyzer.claim_and_idle`
 
 ```python
@@ -342,7 +352,8 @@ Claim the lock, apply `config`, and bring the core to verified idle.
 
 Use a configuration with `startup_arm=False` so the core can settle
 in idle. Configuration or idle failures, and a lock lost on the way
-(`LockLostError`), release the claim. On success
+(`LockLostError`), release the claim, unless this analyzer held
+`token` before. On success
 the caller holds the lock until `release`. Use `owned` to
 manage ownership for a whole capture with a context manager.
 
@@ -582,6 +593,8 @@ NUM_SEGMENTS &gt; 1); not with run-length capture or, with `raw=True`,
 storage qualification.  Raises `CaptureNotReady` if no window
 completes within *timeout* seconds, and `CaptureChangedError`
 if another controller arms the core or touches the ring meanwhile.
+Raises `LockLostError`, and leaves the core as it is, if a lock
+this analyzer claimed is gone, also while the caller held a window.
 
 #### `Analyzer.probe_optional`
 

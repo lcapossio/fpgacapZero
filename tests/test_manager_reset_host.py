@@ -9,6 +9,7 @@ from __future__ import annotations
 import types
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from fcapz import _version_tuple
 from fcapz.analyzer import (
@@ -788,6 +789,40 @@ class CaptureGenerationTests(unittest.TestCase):
         self.t.hooks[0x0004] = self.t.rearm
         with self.assertRaisesRegex(CaptureChangedError, "across this reset"):
             a.reset()
+
+    def test_an_arming_reset_after_a_reconnect_is_checked_too(self):
+        """A new connection does not know STARTUP_ARM, so reset() reads it."""
+        for again in ("connect", "attach"):
+            with self.subTest(again=again):
+                a = self.analyzer(managed=False)
+                a.configure(replace(epoch_config(), startup_arm=True))
+                a.close()
+                getattr(a, again)()
+                a.reset()
+                self.t.regs[0x0008] = 0x4
+                self.assertEqual(len(a.capture(timeout=0).samples), 4)
+                self.t.rearm()
+                with self.assertRaisesRegex(CaptureChangedError, "armed or reset again"):
+                    a.capture(timeout=0)
+                getattr(a, again)()
+                self.t.regs[0x0014] = 0  # configured by someone else meanwhile
+                with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                    a.reset()
+
+    def test_a_reset_after_a_reconnect_that_does_not_arm_needs_no_settings(self):
+        a = self.analyzer(managed=False)
+        a.connect()
+        self.t.regs[0x0014] = 0
+        gen = self.t.regs[_CAPTURE_GEN]
+        a.reset()
+        self.assertEqual(self.t.regs[_CAPTURE_GEN], (gen + 1) & 0xFFFF)
+
+    def test_a_nan_timeout_reads_once_and_ends(self):
+        a = self.analyzer(managed=False)
+        a.arm()
+        self.t.regs[0x0008] = 0x1
+        with patch("fcapz.analyzer.time.sleep", side_effect=AssertionError("still polling")):
+            self.assertFalse(a.wait_done(timeout=float("nan")))
 
     def test_timeout_zero_reads_a_finished_capture(self):
         a = self.analyzer(managed=False)

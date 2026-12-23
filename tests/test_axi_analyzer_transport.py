@@ -24,7 +24,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 
-from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
+from fcapz.analyzer import Analyzer, CaptureConfig, LockLostError, TriggerConfig
 from fcapz.eio import EioController
 from fcapz.ejtagaxi import AxiAnalyzerTransport, AXIError, EjtagAxiController
 from fcapz.mcp_server import FcapzMcpSession, McpCapabilities
@@ -188,6 +188,53 @@ class BurstFakeAxiEla(FakeAxiEla):
 
     def burst_read(self, base_addr: int, count: int) -> list[int]:
         return [self.axi_read(base_addr + i * 4) for i in range(count)]
+
+
+class SelectTheOnlyCoreTest(unittest.TestCase):
+    """``None`` and slot 0 are the same core on an AXI attach, so moving
+    between them keeps its configuration and its lock."""
+
+    TOKEN = 0x4A544147
+    LOCK_CAPS, LOCK = 0xFFF4, 0xFFF8
+
+    def _claimed(self, instance):
+        self.ela = FakeAxiEla(0x4000_0000, current=True)
+        self.ela.regs[0x00E0] |= 1 << 31
+        self.ela.regs[self.LOCK_CAPS] = 0x4C4B0001
+        a = Analyzer(AxiAnalyzerTransport(self.ela, base=0x4000_0000), instance=instance)
+        a.connect()
+        a.configure(CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+        ))
+        a.claim(self.TOKEN)
+        return a
+
+    def _assert_still_checked(self, a):
+        self.assertIsNotNone(a._config)
+        a.reset()
+        self.ela.regs[self.LOCK] = 0xDEADBEEF
+        gen = self.ela.regs[FakeAxiEla.CAPTURE_GEN]
+        with self.assertRaises(LockLostError):
+            a.reset()
+        self.assertEqual(self.ela.regs[FakeAxiEla.CAPTURE_GEN], gen)
+
+    def test_the_same_core_under_its_other_name(self):
+        for old, new in ((None, 0), (0, None)):
+            with self.subTest(old=old, new=new):
+                a = self._claimed(old)
+                a.select_instance(new)
+                self.assertEqual(a.instance, new)
+                self._assert_still_checked(a)
+
+    def test_a_refused_slot_changes_nothing(self):
+        for bad in (5, -1):
+            with self.subTest(slot=bad):
+                a = self._claimed(None)
+                with self.assertRaisesRegex(ValueError, "slot"):
+                    a.select_instance(bad)
+                self.assertIsNone(a.instance)
+                self._assert_still_checked(a)
 
 
 class AxiAnalyzerTransportMapTest(unittest.TestCase):

@@ -32,6 +32,7 @@ from fcapz.analyzer import (  # noqa: E402
     CaptureConfig,
     CaptureNotReady,
     CaptureResult,
+    LockLostError,
     ProbeSpec,
     SequencerStage,
     TriggerConfig,
@@ -109,6 +110,7 @@ def test_unknown_config_field_is_refused():
 
 def test_errors_map_back_by_name_and_unknown_ones_stay_visible():
     assert isinstance(wire.error_from_dict(wire.error_dict(CoreBusy("x"))), CoreBusy)
+    assert isinstance(wire.error_from_dict(wire.error_dict(LockLostError("x"))), LockLostError)
     err = wire.error_from_dict({"type": "WeirdError", "message": "boom"})
     assert isinstance(err, wire.BrokerRemoteError)
     assert "WeirdError: boom" in str(err)

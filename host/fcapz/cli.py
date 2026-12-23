@@ -67,7 +67,7 @@ def _non_negative_int(value: str) -> int:
 def _positive_float(value: str) -> float:
     """argparse type: strictly positive float."""
     f = float(value)
-    if f <= 0:
+    if not f > 0:  # also refuses NaN
         raise argparse.ArgumentTypeError(f"must be > 0, got {f}")
     return f
 
