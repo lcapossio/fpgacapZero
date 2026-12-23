@@ -3395,6 +3395,28 @@ async def _stop(clk, gate: dict) -> None:
 
 
 @cocotb.test()
+async def capture_gen_counts_a_reset_with_the_register_clock_stopped(dut):
+    """A register-side reset that comes and goes with jtag_clk stopped, as
+    between two UART scans, counts once in CAPTURE_GEN."""
+    ela, _, jtag = await _setup_gated(dut)
+    gen = await ela.read(ADDR_CAPTURE_GEN)
+    for resets in (1, 2):  # without an edge between them two count as one
+        await _stop(dut.jtag_clk, jtag)
+        for _ in range(resets):
+            dut.sample_rst.value = 1
+            dut.jtag_rst.value = 1
+            await Timer(50, unit="ns")
+            dut.sample_rst.value = 0
+            dut.jtag_rst.value = 0
+            await Timer(50, unit="ns")
+        jtag["run"] = True
+        await ela.wait_jtag(4)
+        gen += 1
+        assert await ela.read(ADDR_CAPTURE_GEN) == gen & 0xFFFF
+        assert await ela.read(ADDR_CAPTURE_GEN) == gen & 0xFFFF
+
+
+@cocotb.test()
 async def full_reset_between_sample_edges_drops_the_command(dut):
     """A full reset that no sample clock edge falls in still drops an ARM or
     CTRL=3 on its way: its settings are gone, so running it would capture

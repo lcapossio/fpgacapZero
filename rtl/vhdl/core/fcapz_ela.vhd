@@ -44,12 +44,14 @@ entity fcapz_ela is
         -- in a small inferred RAM (with the sequencer); 0 = in flops.  Use 0 on families without
         -- async-read LUT RAM (iCE40, Efinix).
         READBACK_RAM     : natural  := 1;
+        -- Probe layout stamp returned on reads of ADDR_BUILD_ID. Zero is unstamped.
+        BUILD_ID         : std_logic_vector(31 downto 0) := x"00000000";
+        -- New generics and ports go last, so that positional instantiations of
+        -- earlier releases keep their meaning.
         -- 1 = register the DATA window address decode: a window read answers
         -- one seam cycle later (three after jtag_rd_en), as in rtl/fcapz_ela.v.
         SEAM_RD_PIPE     : natural  := 0;
-        SPLIT_DATA_PORT  : natural  := 0;
-        -- Probe layout stamp returned on reads of ADDR_BUILD_ID. Zero is unstamped.
-        BUILD_ID         : std_logic_vector(31 downto 0) := x"00000000"
+        SPLIT_DATA_PORT  : natural  := 0
     );
     port (
         sample_clk       : in  std_logic;
@@ -59,12 +61,6 @@ entity fcapz_ela is
         trigger_in       : in  std_logic;
         trigger_out      : out std_logic;
         armed_out        : out std_logic;
-        -- Level capture-complete / IRQ source in the jtag_clk (seam) domain.
-        -- Mirrors the STATUS done bit (set on capture-complete, cleared on CTRL
-        -- arm/reset write); already seam-synchronized, so in the AXI wrapper
-        -- (jtag_clk = axi_clk) it is a ready-made level IRQ. Left open by the
-        -- JTAG wrapper -- no interface change for existing users.
-        done_out         : out std_logic;
 
         jtag_clk         : in  std_logic;
         jtag_rst         : in  std_logic;
@@ -86,7 +82,14 @@ entity fcapz_ela is
         -- Optional DATA window read port in the jtag_clk domain.
         data_rd_en       : in  std_logic := '0';
         data_addr        : in  std_logic_vector(15 downto 0) := (others => '0');
-        data_rdata       : out std_logic_vector(31 downto 0)
+        data_rdata       : out std_logic_vector(31 downto 0);
+
+        -- Level capture-complete / IRQ source in the jtag_clk (seam) domain.
+        -- Mirrors the STATUS done bit (set on capture-complete, cleared on CTRL
+        -- arm/reset write); already seam-synchronized, so in the AXI wrapper
+        -- (jtag_clk = axi_clk) it is a ready-made level IRQ. Left open by the
+        -- JTAG wrapper -- no interface change for existing users.
+        done_out         : out std_logic
     );
 end entity fcapz_ela;
 
@@ -846,7 +849,7 @@ architecture rtl of fcapz_ela is
     signal jtag_data_offset_clamped : natural range 0 to DATA_WINDOW_WORDS := 0;
     -- Never reset; power-up value only (p_capture_gen).
     signal capture_gen            : unsigned(15 downto 0) := (others => '0');
-    signal capture_gen_rst_d      : std_logic := '0';
+    signal capture_gen_run        : std_logic := '0';
 
 
 
@@ -1760,15 +1763,24 @@ begin
     -- the capture it armed.  STARTUP_ARM arms and segment re-arms are not
     -- counted: the second fill the segments of one capture, and the first
     -- follow power-up or a reset, which shows here only if it is a
-    -- register-side one that jtag_clk saw.  A release and a write in the same
-    -- cycle count two.
+    -- register-side one.  A release and a write in the same cycle count two.
+    -- capture_gen_run is cleared asynchronously, so that a reset with jtag_clk
+    -- stopped, as it is between UART scans, counts too.
+    p_capture_gen_run : process(jtag_clk, jtag_rst)
+    begin
+        if jtag_rst = '1' then
+            capture_gen_run <= '0';
+        elsif rising_edge(jtag_clk) then
+            capture_gen_run <= '1';
+        end if;
+    end process;
+
     p_capture_gen : process(jtag_clk)
         variable next_gen : unsigned(15 downto 0);
     begin
         if rising_edge(jtag_clk) then
-            capture_gen_rst_d <= jtag_rst;
             next_gen := capture_gen;
-            if capture_gen_rst_d = '1' and jtag_rst = '0' then
+            if capture_gen_run = '0' and jtag_rst = '0' then
                 next_gen := next_gen + 1;
             end if;
             if jtag_wr_en = '1' and jtag_rst = '0'

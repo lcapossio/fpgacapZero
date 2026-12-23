@@ -63,11 +63,13 @@ module fcapz_ela #(
                                     // inferred RAM (with the sequencer); 0=in flops.
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
-    parameter SEAM_RD_PIPE = 0,     // 1=DATA window reads answer one seam cycle later
-    parameter SPLIT_DATA_PORT = 0,  // 1=route DATA window reads to the separate seam
     // Readable at ADDR_BUILD_ID. Comes from the included fcapz_build_id.vh
     // unless the instantiation overrides it.
-    parameter BUILD_ID = `FCAPZ_BUILD_ID
+    parameter BUILD_ID = `FCAPZ_BUILD_ID,
+    // New parameters and ports go last, so that positional instantiations of
+    // earlier releases keep their meaning.
+    parameter SEAM_RD_PIPE = 0,     // 1=DATA window reads answer one seam cycle later
+    parameter SPLIT_DATA_PORT = 0   // 1=route DATA window reads to the separate seam
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -77,12 +79,6 @@ module fcapz_ela #(
     input  wire                 trigger_in,
     output wire                 trigger_out,
     output wire                 armed_out,
-    // Level capture-complete / interrupt source, in the jtag_clk (seam) domain.
-    // Mirrors the STATUS `done` bit: set when a capture completes, cleared when
-    // the host writes CTRL arm/reset. Already synchronized to the seam clock, so
-    // in the AXI wrapper (jtag_clk = axi_clk) it is a ready-made level IRQ. Left
-    // open by the JTAG wrapper (no interface change for existing users).
-    output wire                 done_out,
 
     input  wire                 jtag_clk,
     input  wire                 jtag_rst,
@@ -105,7 +101,14 @@ module fcapz_ela #(
     // Optional DATA window read port, in the same clock domain as jtag_*.
     input  wire                 data_rd_en,
     input  wire [15:0]          data_addr,
-    output wire [31:0]          data_rdata
+    output wire [31:0]          data_rdata,
+
+    // Level capture-complete / interrupt source, in the jtag_clk (seam) domain.
+    // Mirrors the STATUS `done` bit: set when a capture completes, cleared when
+    // the host writes CTRL arm/reset. Already synchronized to the seam clock, so
+    // in the AXI wrapper (jtag_clk = axi_clk) it is a ready-made level IRQ. Left
+    // open by the JTAG wrapper (no interface change for existing users).
+    output wire                 done_out
 );
 
     // ---- Address map -------------------------------------------------------
@@ -883,19 +886,25 @@ module fcapz_ela #(
     // armed.  Never reset; power-up value only.  STARTUP_ARM arms and segment
     // re-arms are not counted: the second fill the segments of one capture,
     // and the first follow power-up or a reset, which shows here only if it
-    // is a register-side one that jtag_clk saw.  A release and a write in
-    // the same cycle count two.
+    // is a register-side one.  A release and a write in the same cycle count
+    // two.  capture_gen_run is cleared asynchronously, so that a reset with
+    // jtag_clk stopped, as it is between UART scans, counts too.
     reg [15:0] capture_gen;
-    reg        capture_gen_rst_d;
+    reg        capture_gen_run;
     initial begin
         capture_gen = 16'h0;
-        capture_gen_rst_d = 1'b0;
+        capture_gen_run = 1'b0;
     end
-    wire capture_gen_release = capture_gen_rst_d && !jtag_rst;
+    wire capture_gen_release = !capture_gen_run && !jtag_rst;
     wire capture_gen_write   = jtag_wr_en && !jtag_rst && jtag_addr == ADDR_CTRL
                                && (jtag_wdata[0] || jtag_wdata[1]);
+    always @(posedge jtag_clk or posedge jtag_rst) begin
+        if (jtag_rst)
+            capture_gen_run <= 1'b0;
+        else
+            capture_gen_run <= 1'b1;
+    end
     always @(posedge jtag_clk) begin
-        capture_gen_rst_d <= jtag_rst;
         if (capture_gen_release || capture_gen_write)
             capture_gen <= capture_gen
                 + ((capture_gen_release && capture_gen_write) ? 16'd2 : 16'd1);
