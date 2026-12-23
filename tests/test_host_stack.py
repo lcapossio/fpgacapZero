@@ -4176,6 +4176,60 @@ class StreamSegmentsTests(unittest.TestCase):
         self.assertEqual(t.stream_ctrl & 3, 0)
         analyzer.arm()
 
+    def _locked(self):
+        """An analyzer that holds the seam lock, the lock's owner, and every
+        address written from here on."""
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        owner = [0x4A544147]
+        analyzer._lock_token = owner[0]
+        analyzer.lock_owner = lambda: owner[0]  # type: ignore[method-assign]
+        writes: list[int] = []
+        write = t.write_reg
+
+        def recorded(addr, value):
+            writes.append(addr)
+            write(addr, value)
+
+        t.write_reg = recorded  # type: ignore[method-assign]
+        return t, analyzer, owner, writes
+
+    def test_a_stream_without_its_lock_writes_nothing(self):
+        from fcapz.analyzer import LockLostError
+
+        _t, analyzer, owner, writes = self._locked()
+        owner[0] = 0xDEADBEEF
+        with self.assertRaises(LockLostError):
+            next(analyzer.stream_segments(count=1))
+        self.assertEqual(writes, [])
+
+    def test_a_lock_lost_at_the_stream_arm_leaves_the_ring_to_its_owner(self):
+        from fcapz.analyzer import LockLostError
+
+        t, analyzer, owner, writes = self._locked()
+        write = t.write_reg
+
+        def lost(addr, value):
+            write(addr, value)
+            if addr == 0x0094:
+                owner[0] = 0xDEADBEEF
+
+        t.write_reg = lost  # type: ignore[method-assign]
+        with self.assertRaises(LockLostError):
+            next(analyzer.stream_segments(count=1))
+        self.assertEqual(writes, [0x0094])
+        self.assertEqual(analyzer._ring_ctrl, 0)
+        self.assertFalse(analyzer._ring_armed)
+
+    def test_ending_a_stream_whose_lock_is_lost_leaves_the_core_alone(self):
+        _t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        owner[0] = 0xDEADBEEF
+        writes.clear()
+        stream.close()
+        self.assertEqual(writes, [])
+
     def test_a_failed_read_at_the_stream_arm_does_not_block_the_next(self):
         t = _RingTransport()
         analyzer = self._analyzer(t)

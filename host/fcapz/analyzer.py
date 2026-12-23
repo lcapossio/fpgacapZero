@@ -3126,7 +3126,7 @@ class Analyzer:
                     self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
                     self._ring_ctrl = 0
                     raise
-                except (CaptureChangedError, ManagerResetError):
+                except (CaptureChangedError, LockLostError, ManagerResetError):
                     self._ring_ctrl = 0  # someone else's now
                     raise
                 except BaseException:
