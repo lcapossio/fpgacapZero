@@ -75,10 +75,10 @@ Select a core-manager slot for subsequent analyzer operations.
 `None` leaves the active slot untouched and preserves legacy direct-ELA
 behavior for bitstreams without a manager.  Moving to another slot
 drops the capture configuration: call `configure` again.  It also
-ends the checks of a lock claimed there: `release` it first.  A
-slot that is refused changes nothing.  The
-hub is left on the slot, so raw transport accesses that follow reach
-it until another controller selects another one.
+ends the checks of a lock claimed there: `release` it first.  If
+the slot is refused, this analyzer keeps the old one and its
+configuration.  The hub is left on the slot, so raw transport accesses
+that follow reach it until another controller selects another one.
 
 #### `Analyzer.speaks_register_protocol`
 

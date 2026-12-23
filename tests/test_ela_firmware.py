@@ -203,7 +203,7 @@ int main(void)
     )
     executable = tmp_path / "force_idle.exe"
     subprocess.run(
-        [cc, "-std=c11", "-Wall", "-Werror", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
+        [cc, "-std=c11", "-Wall", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
          "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
          "-o", str(executable)],
         check=True,

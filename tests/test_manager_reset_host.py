@@ -500,6 +500,32 @@ class SlotEpochAcrossCaptureTests(unittest.TestCase):
             self.a.capture(timeout=0.01)
 
 
+class RefusedSlotTests(unittest.TestCase):
+    """A slot the manager refuses leaves the analyzer on the old one, still
+    configured, although the refused selects were written and counted."""
+
+    def test_a_capture_still_works_after_a_refused_slot(self):
+        class Hub(EpochElaTransport):
+            def write_reg(self, addr, value):
+                if addr == 0xF008 and value >= self.manager[0xF004]:
+                    self.manager[ADDR_MGR_SELECT_COUNT] = (
+                        self.manager[ADDR_MGR_SELECT_COUNT] + 1) & 0xFFFF
+                    return  # counted, not taken
+                super().write_reg(addr, value)
+
+        for slot, error in ((5, RuntimeError), (-1, ValueError)):
+            with self.subTest(slot=slot):
+                t = Hub(capture_gen=True, slots=2)
+                analyzer = Analyzer(t, instance=0)
+                analyzer.connect()
+                analyzer.configure(epoch_config())
+                with self.assertRaises(error):
+                    analyzer.select_instance(slot)
+                self.assertEqual(analyzer.instance, 0)
+                analyzer.arm()
+                self.assertEqual(analyzer.capture(timeout=0).samples, [0, 1, 2, 3])
+
+
 class HubResetTests(unittest.TestCase):
     """A hub reset (MGR_CTRL bit 0) resets no slot but moves MGR_ACTIVE to 0:
     reads after it, until the next select, go to slot 0 (BUG-240)."""

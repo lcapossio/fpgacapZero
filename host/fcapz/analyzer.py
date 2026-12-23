@@ -771,10 +771,10 @@ class Analyzer:
         ``None`` leaves the active slot untouched and preserves legacy direct-ELA
         behavior for bitstreams without a manager.  Moving to another slot
         drops the capture configuration: call :meth:`configure` again.  It also
-        ends the checks of a lock claimed there: :meth:`release` it first.  A
-        slot that is refused changes nothing.  The
-        hub is left on the slot, so raw transport accesses that follow reach
-        it until another controller selects another one.
+        ends the checks of a lock claimed there: :meth:`release` it first.  If
+        the slot is refused, this analyzer keeps the old one and its
+        configuration.  The hub is left on the slot, so raw transport accesses
+        that follow reach it until another controller selects another one.
         """
         with self.transport.transaction_lock():
             new_instance = None if instance is None else int(instance)

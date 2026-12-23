@@ -138,9 +138,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`timeout=0` reads a finished capture.**  `wait_done()`, `capture()`,
   `capture_segment()` and `wait_all_segments_done()` read `STATUS` at least
   once, and with a longer timeout once more when it expires.
-- **`Analyzer.select_instance()` changes nothing when it raises**, and keeps
-  the configuration when it names the same core: on an AXI-attached core,
-  `None` and 0 do.  It dropped the configuration in both cases.
+- **`Analyzer.select_instance()` keeps the old slot and its configuration when
+  the new slot is refused.**  It dropped the configuration.
 - **The CLI refuses `--timeout nan`.**
 - **`arm()`, `reset()` and `force_idle()` end a running `stream_segments()`.**
   They left the segment ring on, so the next capture ran as a stream.
