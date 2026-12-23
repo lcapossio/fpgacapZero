@@ -28,6 +28,7 @@ from fcapz.analyzer import Analyzer, CaptureConfig, LockLostError, TriggerConfig
 from fcapz.eio import EioController
 from fcapz.ejtagaxi import AxiAnalyzerTransport, AXIError, EjtagAxiController
 from fcapz.mcp_server import FcapzMcpSession, McpCapabilities
+from fcapz.rpc import RpcServer
 from fcapz.transport import DataWindowError, Transport
 
 
@@ -873,6 +874,41 @@ class McpOverAxiTest(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "outside the allowed range"):
             session.capture(config={"pretrigger": 1, "posttrigger": 1}, immediate=True)
         self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+
+    def test_segment_select_denial_comes_before_the_arm(self):
+        # The readout writes SEG_SEL: refused only then, the core stays armed.
+        session, bridge, _, _ = self._session(
+            allow_axi_write=True,
+            axi_write_ranges=((0x4000_0000, 0x4000_00BF), (0x4000_00C4, 0x4000_FFFF)),
+        )
+        session.connect_core("ela", axi_base=bridge.ELA, sample_base=bridge.SAMPLES)
+        request = {"cmd": "capture", "pretrigger": 1, "posttrigger": 1, "immediate": True,
+                   "sample_width": 8, "depth": 16}
+        with self.assertRaisesRegex(PermissionError, "0x400000c0|0x400000C0"):
+            session.rpc._handle({**request, "segments": True})
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+        # A plain capture does not write it.
+        self.assertTrue(session.rpc._handle(request)["ok"])
+
+    def test_an_eio_backend_that_is_not_the_open_bridges_is_refused(self):
+        session, bridge, _, _ = self._session()
+        session.connect_core(
+            "ela", backend="ftdi", axi_base=bridge.ELA, sample_base=bridge.SAMPLES
+        )
+        with self.assertRaisesRegex(ValueError, "target and chain"):
+            session.connect_core("eio", backend="hw_server", axi_base=bridge.EIO)
+        self.assertFalse(session.eio_connected)
+        session.connect_core("eio", axi_base=bridge.EIO)  # omitted: the open one
+        self.assertTrue(session.eio_connected)
+
+    def test_a_base_string_is_hex_with_or_without_the_prefix(self):
+        for text in ("40000000", "0x40000000", "0X4000_0000"):
+            self.assertEqual(RpcServer._axi_core_base(text), 0x4000_0000)
+        self.assertEqual(RpcServer._axi_core_base(0x4000_0000), 0x4000_0000)
+        # Aligned both ways, so only the reading of the string tells.
+        self.assertEqual(RpcServer._axi_core_base("40960000"), 0x4096_0000)
+        with self.assertRaises(ValueError):
+            RpcServer._axi_core_base("not an address")
 
     def test_rejected_jtag_eio_reconnect_preserves_the_axi_binding(self):
         session, bridge, _, _ = self._session()

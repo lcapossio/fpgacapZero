@@ -478,7 +478,8 @@ Pass `axi_base` to `fcapz_connect` to use the normal capture or EIO tools
 with a memory-mapped core. The address is the start of its 64 KiB control
 aperture. `chain` selects the EJTAG-AXI bridge and defaults to USER4. Either
 core can open the bridge first. Connect the ELA first when using both.
-Omit link options on the EIO connect to reuse the open bridge.
+Omit the backend and link options on the EIO connect to reuse the open bridge.
+If you name them, they must match that bridge.
 
 For the standalone Arty AXI bitstream, use these addresses.
 

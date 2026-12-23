@@ -1851,8 +1851,15 @@ class TypedToolSchemaTests(unittest.TestCase):
         tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
         connect = tools["fcapz_connect"].inputSchema["properties"]["backend"]
-        self.assertEqual(
-            connect["enum"], ["hw_server", "openocd", "usb_blaster", "ftdi", "serial"]
+        # Omitted differs from "hw_server": an AXI EIO then takes the open
+        # bridge's backend.
+        self.assertIsNone(connect["default"])
+        self.assertIn(
+            {
+                "enum": ["hw_server", "openocd", "usb_blaster", "ftdi", "serial"],
+                "type": "string",
+            },
+            connect["anyOf"],
         )
 
         capture = tools["fcapz_capture"].inputSchema

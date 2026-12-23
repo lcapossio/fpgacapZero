@@ -3019,10 +3019,10 @@ class FcapzMcpSession:
             req["sample_base"] = sample
         if chain is not None:
             req["chain"] = int(chain)
-        # The public tool defaults to hw_server. For a side binding with
-        # no locator fields, inherit the open bridge's (or board's) target.
+        # An EIO with no backend and no locator fields inherits the open
+        # bridge's (or board's) target. Anything named must match it.
         if (
-            core == "ela" or backend not in (None, "hw_server")
+            core == "ela" or backend is not None
             or any(v is not None for v in link.values())
         ):
             backend = backend or "hw_server"
@@ -3541,7 +3541,7 @@ def build_mcp_server(
     )
     def fcapz_connect(
         core: Core = "ela",
-        backend: Backend = "hw_server",
+        backend: Backend | None = None,
         host: str | None = None,
         port: int | None = None,
         tap: str | None = None,
@@ -3565,7 +3565,8 @@ def build_mcp_server(
         For a separately mapped ELA sample port, pass sample_base as well.
         Omit sample_base for the Arty boards' combined control and DMA window.
         An addressed core can connect first and opens the AXI bridge.
-        Omit link settings on an addressed EIO to reuse the open bridge.
+        Omit the backend and link settings on an addressed EIO to reuse the
+        open bridge; a backend named there must be the open bridge's.
         In this mode chain selects the bridge and defaults to USER4.
         Capture and EIO writes also require the server's AXI write permission.
 

@@ -19,6 +19,7 @@ from .analyzer import (
     SequencerStage,
     TriggerConfig,
     _ADDR_CTRL,
+    _ADDR_SEG_SEL,
     _infer_ir_table_name,
     discover_boards,
 )
@@ -409,7 +410,8 @@ class RpcServer:
     def _axi_core_base(value: int | str) -> int:
         if isinstance(value, bool) or not isinstance(value, (str, int)):
             raise ValueError("AXI base must be an integer or a hex address string")
-        addr = RpcServer._parse_int(value)
+        # A string is hex with or without the 0x, as in axi_read and axi_write.
+        addr = int(value, 16) if isinstance(value, str) else value
         if not 0 <= addr <= 0xFFFF0000 or addr % 0x10000:
             raise ValueError("AXI base must be a 64 KiB-aligned 32-bit address")
         return addr
@@ -1812,7 +1814,11 @@ class RpcServer:
 
         if cmd == "capture":
             if self._addressed_ela():
-                analyzer.transport.check_reg_writes((_ADDR_CTRL,))
+                # Before configuring: a range that allows only part of what a
+                # capture writes must not leave the core armed. configure()
+                # checks its own registers, among them the readout's page.
+                needed = (_ADDR_CTRL, _ADDR_SEG_SEL) if req.get("segments") else (_ADDR_CTRL,)
+                analyzer.transport.check_reg_writes(needed)
             cfg = self._config_for(analyzer, req)
             # "Trigger Immediate": rewrite the config to an always-true trigger
             # so the capture fires now instead of waiting (matches the GUI).
