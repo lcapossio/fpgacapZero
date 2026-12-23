@@ -540,6 +540,13 @@ class CaptureChangedError(RuntimeError):
     samples and timestamps read may come from different captures."""
 
 
+class LockLostError(RuntimeError):
+    """The seam lock that :meth:`Analyzer.claim` took is no longer this
+    client's: a hardware reset of the core cleared it, or another client broke
+    it with a force release.  The core can be another client's by now, so
+    nothing was written; claim the lock and configure again."""
+
+
 def _readable_settings(
     writes: list[tuple[int, int]], sample_width: int, features: int, caps: int
 ) -> list[tuple[int, int, int]]:
@@ -715,6 +722,8 @@ class Analyzer:
         self._ring_gen: int | None = None
         # CAPTURE_GEN at the start of the readout in progress (_read_window).
         self._readout_gen: int | None = None
+        # Token of the seam lock this analyzer holds (_check_lock_held).
+        self._lock_token: int | None = None
 
     @property
     def bscan_chain(self) -> int:
@@ -780,6 +789,7 @@ class Analyzer:
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
+                self._lock_token = None  # the old slot's
             self._instance = new_instance
             self._manager_caps = None
             self._manager_slot_caps = {}
@@ -955,27 +965,35 @@ class Analyzer:
         reaches the sample clock.  Ends a :meth:`stream_segments` of this
         analyzer.  With ``startup_arm=True`` this arms, so it raises
         :class:`CaptureChangedError` as :meth:`arm` does if the core no longer
-        holds the settings.
+        holds the settings or another controller arms or resets it at the same
+        time, and the capture read later must be this one.  Raises
+        :class:`LockLostError` if a lock this analyzer claimed is gone.
         """
+        self._check_lock_held()
         state = self._slot_state()
         self._end_own_ring()
+        before = None
         if self._config is not None and self._startup_arm_written:
-            self._check_settings_held(self._capture_gen())
+            before = self._capture_gen()
+            self._check_settings_held(before)
         self._wait_ctrl_cmd_idle()
         self._armed_gen = None
         self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
         self._count_own_reset()
         self._armed_from = self._reset_origin()
+        after = None if before is None else self._capture_gen()
         if state is not None:
-            after = self._slot_state()
-            if after != state:
+            after_state = self._slot_state()
+            if after_state != state:
                 raise ManagerResetError(
                     "the core manager changed during reset() (slot, slot epoch, "
                     f"hub epoch, other controllers' selects {tuple(state)} "
-                    f"before, {tuple(after)} after): the reset may have gone to "
+                    f"before, {tuple(after_state)} after): the reset may have gone to "
                     "another slot"
                 )
+        if before is not None:
+            self._armed_gen = self._own_generation("reset", before, after)
 
     def force_idle(
         self,
@@ -1040,6 +1058,7 @@ class Analyzer:
             CommandPendingError: (a ``RuntimeError``) if a previous ARM /
                 RESET has not reached the sample clock within ``timeout`` (at
                 most ``_CTRL_CMD_SETTLE_S``); no further reset is written.
+            LockLostError: if a lock this analyzer claimed is gone.
         """
         read_status = self.transport.read_reg_stable
         deadline = time.monotonic() + timeout
@@ -1047,6 +1066,7 @@ class Analyzer:
         attempt = 0
         for attempt in range(max(1, max_resets)):
             with self._selected():
+                self._check_lock_held()
                 self._end_own_ring()
                 self._wait_ctrl_cmd_idle(deadline)
                 self._armed_gen = None
@@ -1150,6 +1170,12 @@ class Analyzer:
 
         A claim that fails without seeing another owner, such as a readback
         that raises, may still have landed. It is released before raising.
+
+        A hardware reset of the core frees the lock without telling its owner.
+        Until :meth:`release`, :meth:`configure`, :meth:`force_idle`,
+        :meth:`reset`, :meth:`arm` and :meth:`stream_segments` therefore check
+        that ``token`` still owns it, and raise :class:`LockLostError` before
+        writing anything if not.
         """
         token = self._check_lock_token("claim", token)
         if token == 0:
@@ -1168,6 +1194,7 @@ class Analyzer:
                     self.transport.write_reg(_ADDR_LOCK, token)
                     owner = self._lock_read(_ADDR_LOCK)
                 if owner == token:
+                    self._lock_token = token
                     return
                 if time.monotonic() >= deadline:
                     break
@@ -1185,6 +1212,19 @@ class Analyzer:
             f"claim: lock is held by 0x{owner:08x}, not 0x{token:08x}. "
             f"Another client owns this core; do not touch its registers."
         )
+
+    def _check_lock_held(self) -> None:
+        """Raise :class:`LockLostError` if this analyzer claimed the lock and no
+        longer owns it.  Costs nothing without a claim."""
+        if self._lock_token is None:
+            return
+        owner = self.lock_owner()
+        if owner != self._lock_token:
+            raise LockLostError(
+                f"the lock claimed with token 0x{self._lock_token:08x} is gone "
+                f"(LOCK reads 0x{owner:08x}): the core was reset, or another client "
+                "broke the lock. Claim it and configure() again"
+            )
 
     @staticmethod
     def _check_lock_token(action: str, token: int) -> int:
@@ -1212,16 +1252,20 @@ class Analyzer:
             raise ValueError("release: token 0x464f5243 is reserved for force release")
         with self._selected():
             self.transport.write_reg(_ADDR_LOCK_REL, token)
+        if token == self._lock_token:
+            self._lock_token = None
 
     def force_release(self) -> None:
         """Break the lock regardless of owner.
 
         This is REVOCATION, not safe takeover: the evicted owner may still have
-        writes in flight and is never told. Any client can do it, so it is not a
+        writes in flight and is not told; an analyzer finds out at its next
+        checked step (:class:`LockLostError`). Any client can do it, so it is not a
         privilege. Quiesce the previous owner before calling this.
         """
         with self._selected():
             self.transport.write_reg(_ADDR_LOCK_REL, _LOCK_FORCE_KEY)
+        self._lock_token = None
 
     @contextmanager
     def owned(self, token: int, **claim_kwargs):
@@ -1250,7 +1294,8 @@ class Analyzer:
         """Claim the lock, apply ``config``, and bring the core to verified idle.
 
         Use a configuration with ``startup_arm=False`` so the core can settle
-        in idle. Configuration or idle failures release the claim. On success
+        in idle. Configuration or idle failures, and a lock lost on the way
+        (:class:`LockLostError`), release the claim. On success
         the caller holds the lock until :meth:`release`. Use :meth:`owned` to
         manage ownership for a whole capture with a context manager.
         """
@@ -1260,6 +1305,7 @@ class Analyzer:
         try:
             self.configure(config)
             self.force_idle()
+            self._check_lock_held()
         except BaseException:
             self._release_after_error(token)
             raise
@@ -1296,7 +1342,8 @@ class Analyzer:
         ``instance``, the hub's active slot moved) while it was written,
         including a reset that cleared one of those two settings.  A
         configure that raises leaves the analyzer unconfigured: the core may
-        hold part of the new configuration.
+        hold part of the new configuration.  Raises :class:`LockLostError` if a
+        lock this analyzer claimed is gone.
         """
         self._config = None
         self._config_state = None
@@ -1328,6 +1375,8 @@ class Analyzer:
                 config.probe_layout_id,
                 allow_mismatch=config.allow_probe_layout_mismatch,
             )
+
+        self._check_lock_held()
 
         # Writes to a slot held in reset are lost; a reset during them loses
         # some, and a hub reset sends the rest to slot 0.  The slot state
@@ -1616,8 +1665,10 @@ class Analyzer:
         raises that too, without arming, if the core was reset since
         :meth:`configure` and no longer holds its settings.
         Raises :class:`CommandPendingError` if the previous ARM or RESET never
-        reaches the sample clock.
+        reaches the sample clock, and :class:`LockLostError` if a lock this
+        analyzer claimed is gone.
         """
+        self._check_lock_held()
         state = self._check_configured_state("at arm")
         self._end_own_ring()
         before = self._capture_gen()
@@ -1650,16 +1701,24 @@ class Analyzer:
                 )
         if before is None:
             return
-        if after != (before + 1) & 0xFFFF:
+        self._armed_gen = self._expected_gen = self._own_generation("arm", before, after)
+
+    @staticmethod
+    def _own_generation(what: str, before: int, after: int | None) -> int:
+        """*after*, the ``CAPTURE_GEN`` of the capture that this analyzer's
+        *what* started, if it moved by that command alone."""
+        if after is None or after != (before + 1) & 0xFFFF:
             raise CaptureChangedError(
-                f"CAPTURE_GEN went from {before} to {after} across this arm, not "
+                f"CAPTURE_GEN went from {before} to {after} across this {what}, not "
                 "by one: another controller armed or reset the core at the same "
                 "time"
             )
-        self._armed_gen = self._expected_gen = after
+        return after
 
     def wait_done(self, timeout: float = 10.0, poll_interval: float = 0.05) -> bool:
         """Poll STATUS until the capture is done; ``False`` if ``timeout`` expires first.
+
+        Reads STATUS at least once, so ``timeout=0`` asks whether it is done now.
 
         A slot reset clears DONE, so a configured analyzer checks for one
         before it reports the timeout, and raises :class:`ManagerResetError`
@@ -1667,12 +1726,15 @@ class Analyzer:
         """
         deadline = time.monotonic() + timeout
         read_status = self.transport.read_reg_stable
-        while time.monotonic() < deadline:
+        while True:
             with self._selected():
                 status = read_status(_ADDR_STATUS)
             if status & _STATUS_DONE:
                 return True
-            time.sleep(poll_interval)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(poll_interval, left))
         if self._config_state is not None:
             with self._selected():
                 self._check_configured_state("while waiting for the capture")
@@ -3049,6 +3111,7 @@ class Analyzer:
                 # another slot.  If the arm finds a command still pending,
                 # turn the ring back off rather than leave it on for a later
                 # arm; after a ManagerResetError the slot is someone else's.
+                self._check_lock_held()
                 self._check_configured_state("before streaming")
                 self._wait_ctrl_cmd_idle()
                 # arm() checks this too, but would then leave the ring on.
@@ -3155,10 +3218,15 @@ class Analyzer:
     def _stream_stop(self, session: int | None, stream_gen: int | None) -> None:
         """Turn the ring off and reset the core, unless another controller
         has armed or reset it since this stream did (the session in
-        ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved): that capture is theirs.
+        ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved) or took the seam lock:
+        that capture is theirs.
         The check reads only, and the check, the write and the reset run in
         one scope, so no other client of this transport comes in between."""
         with self._selected():
+            try:
+                self._check_lock_held()
+            except LockLostError:
+                return
             status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
             gen = self._capture_gen()
             if (session is not None and (status >> 8) & 0xFF != session) or (

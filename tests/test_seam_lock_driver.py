@@ -27,7 +27,7 @@ import contextlib
 import unittest
 from unittest.mock import patch
 
-from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
+from fcapz.analyzer import Analyzer, CaptureConfig, LockLostError, TriggerConfig
 
 _ADDR_STATUS = 0x0008
 _ADDR_COMPARE_CAPS = 0x00E0
@@ -310,6 +310,70 @@ class SeamLockDriverTest(unittest.TestCase):
             a.claim_and_idle(_TOKEN, config, timeout=0)
         self.assertEqual([op for op in t.ops if op[0] == "w"], [("w", _ADDR_LOCK, _TOKEN)])
         self.assertEqual(t.owner, 0xDEADBEEF)
+
+    def _held(self):
+        """A claim, then a hardware reset that frees the lock, then another
+        client's claim."""
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.claim(_TOKEN)
+        t.owner = 0xDEADBEEF
+        t.ops.clear()
+        return t, a
+
+    def test_a_lost_lock_stops_every_step_before_it_writes(self):
+        config = CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xff),
+        )
+        for name, args in (
+            ("configure", (config,)), ("force_idle", ()), ("reset", ()), ("arm", ()),
+        ):
+            for owner in (0xDEADBEEF, 0):  # 0: nobody has claimed it since
+                with self.subTest(step=name, owner=owner):
+                    t, a = self._held()
+                    t.owner = owner
+                    with self.assertRaisesRegex(LockLostError, "0x4a544147"):
+                        getattr(a, name)(*args)
+                    self.assertEqual([op for op in t.ops if op[0] == "w"], [])
+
+    def test_a_lock_lost_during_claim_and_idle_is_reported(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        config = CaptureConfig(
+            pretrigger=1, posttrigger=1, sample_width=8, depth=16,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xff),
+        )
+
+        def lose(*_args):
+            t.owner = 0xDEADBEEF
+
+        with patch.object(a, "configure"), patch.object(a, "force_idle", side_effect=lose):
+            with self.assertRaises(LockLostError):
+                a.claim_and_idle(_TOKEN, config)
+        self.assertEqual(t.owner, 0xDEADBEEF, "the new owner keeps the lock")
+        # And the claim is over: nothing is checked any more.
+        a._check_lock_held()
+
+    def test_the_lock_is_checked_only_while_claimed(self):
+        t = FakeTransport()
+        a = _analyzer(t)
+        a.reset()
+        self.assertNotIn(("stable", _ADDR_LOCK), t.ops)
+        a.claim(_TOKEN)
+        a.reset()
+        self.assertIn(("stable", _ADDR_LOCK), t.ops)
+        a.release(_TOKEN)
+        t.ops.clear()
+        a.reset()
+        self.assertNotIn(("stable", _ADDR_LOCK), t.ops)
+        # A failed reclaim does not forget that the first claim is gone.
+        a.claim(_TOKEN)
+        t.owner = 0xDEADBEEF
+        with self.assertRaisesRegex(RuntimeError, "deadbeef"):
+            a.claim(_TOKEN, timeout=0)
+        with self.assertRaises(LockLostError):
+            a.reset()
 
     def test_force_release_breaks_another_owner(self):
         t = FakeTransport()

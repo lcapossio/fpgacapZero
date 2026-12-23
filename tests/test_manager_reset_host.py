@@ -15,6 +15,7 @@ from fcapz.analyzer import (
     CORE_MANAGER_CORE_ID,
     Analyzer,
     CaptureChangedError,
+    CaptureNotReady,
     CaptureConfig,
     ManagerResetError,
     TriggerConfig,
@@ -768,6 +769,37 @@ class CaptureGenerationTests(unittest.TestCase):
         self.assertEqual(self.t.regs[_CAPTURE_GEN], gen)
         a.configure(epoch_config())
         a.reset()
+
+    def test_capture_after_an_arming_reset_is_that_resets(self):
+        """With startup_arm=True a reset starts a capture; one that another
+        controller armed later is not it."""
+        a = self.analyzer(managed=False)
+        a.configure(replace(epoch_config(), startup_arm=True))
+        a.reset()
+        self.t.regs[0x0008] = 0x4
+        self.assertEqual(len(a.capture(timeout=0).samples), 4)
+        self.t.rearm()
+        with self.assertRaisesRegex(CaptureChangedError, "armed or reset again"):
+            a.capture(timeout=0)
+
+    def test_an_arming_reset_that_raced_another_arm_raises(self):
+        a = self.analyzer(managed=False)
+        a.configure(replace(epoch_config(), startup_arm=True))
+        self.t.hooks[0x0004] = self.t.rearm
+        with self.assertRaisesRegex(CaptureChangedError, "across this reset"):
+            a.reset()
+
+    def test_timeout_zero_reads_a_finished_capture(self):
+        a = self.analyzer(managed=False)
+        a.arm()
+        self.t.regs[0x0008] = 0x4
+        self.assertTrue(a.wait_done(timeout=0))
+        self.assertEqual(len(a.capture_segment(0, timeout=0).samples), 4)
+        self.assertEqual(len(a.capture(timeout=0).samples), 4)
+        self.t.regs[0x0008] = 0x1
+        self.assertFalse(a.wait_done(timeout=0))
+        with self.assertRaises(CaptureNotReady):
+            a.capture_segment(0, timeout=0)
 
     def test_ring_left_on_by_another_controller_raises_at_arm(self):
         a = self.analyzer(managed=False)

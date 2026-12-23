@@ -164,7 +164,9 @@ next step needs a verified idle core.  Raises
 reaches the sample clock.  Ends a `stream_segments` of this
 analyzer.  With `startup_arm=True` this arms, so it raises
 `CaptureChangedError` as `arm` does if the core no longer
-holds the settings.
+holds the settings or another controller arms or resets it at the same
+time, and the capture read later must be this one.  Raises
+`LockLostError` if a lock this analyzer claimed is gone.
 
 #### `Analyzer.force_idle`
 
@@ -233,6 +235,7 @@ it and should use `reset`/`arm` directly.
 
 - `RuntimeError`: if the core is still busy after `max_resets` resets (e.g. `STARTUP_ARM` is still enabled because `configure` was not called first).
 - `CommandPendingError`: (a `RuntimeError`) if a previous ARM / RESET has not reached the sample clock within `timeout` (at most `_CTRL_CMD_SETTLE_S`); no further reset is written.
+- `LockLostError`: if a lock this analyzer claimed is gone.
 
 #### `Analyzer.lock_supported`
 
@@ -281,6 +284,12 @@ readback is where the subtlety lives:
 A claim that fails without seeing another owner, such as a readback
 that raises, may still have landed. It is released before raising.
 
+A hardware reset of the core frees the lock without telling its owner.
+Until `release`, `configure`, `force_idle`,
+`reset`, `arm` and `stream_segments` therefore check
+that `token` still owns it, and raise `LockLostError` before
+writing anything if not.
+
 #### `Analyzer.release`
 
 ```python
@@ -298,7 +307,8 @@ force_release() -> None
 Break the lock regardless of owner.
 
 This is REVOCATION, not safe takeover: the evicted owner may still have
-writes in flight and is never told. Any client can do it, so it is not a
+writes in flight and is not told; an analyzer finds out at its next
+checked step (`LockLostError`). Any client can do it, so it is not a
 privilege. Quiesce the previous owner before calling this.
 
 #### `Analyzer.owned`
@@ -331,7 +341,8 @@ claim_and_idle(token: int, config: CaptureConfig, **claim_kwargs) -> None
 Claim the lock, apply `config`, and bring the core to verified idle.
 
 Use a configuration with `startup_arm=False` so the core can settle
-in idle. Configuration or idle failures release the claim. On success
+in idle. Configuration or idle failures, and a lock lost on the way
+(`LockLostError`), release the claim. On success
 the caller holds the lock until `release`. Use `owned` to
 manage ownership for a whole capture with a context manager.
 
@@ -351,7 +362,8 @@ core's core-manager slot is held in reset, or was reset (or, with no
 `instance`, the hub's active slot moved) while it was written,
 including a reset that cleared one of those two settings.  A
 configure that raises leaves the analyzer unconfigured: the core may
-hold part of the new configuration.
+hold part of the new configuration.  Raises `LockLostError` if a
+lock this analyzer claimed is gone.
 
 #### `Analyzer.immediate_variant`
 
@@ -384,7 +396,8 @@ core at the same time; the capture read later must be this arm's.  It
 raises that too, without arming, if the core was reset since
 `configure` and no longer holds its settings.
 Raises `CommandPendingError` if the previous ARM or RESET never
-reaches the sample clock.
+reaches the sample clock, and `LockLostError` if a lock this
+analyzer claimed is gone.
 
 #### `Analyzer.wait_done`
 
@@ -393,6 +406,8 @@ wait_done(timeout: float = 10.0, poll_interval: float = 0.05) -> bool
 ```
 
 Poll STATUS until the capture is done; `False` if `timeout` expires first.
+
+Reads STATUS at least once, so `timeout=0` asks whether it is done now.
 
 A slot reset clears DONE, so a configured analyzer checks for one
 before it reports the timeout, and raises `ManagerResetError`
