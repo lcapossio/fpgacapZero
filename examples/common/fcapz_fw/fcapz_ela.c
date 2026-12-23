@@ -68,7 +68,8 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_SQ_MODE, 0u);
 }
 
-int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins)
+int fcapz_ela_force_idle(uintptr_t base, uint32_t lock_token, uint32_t attempts,
+                         uint32_t spins)
 {
     // As analyzer.py's force_idle: a RESET is sent only once STATUS_CMD_BUSY is
     // clear, since one sent while the previous command is still crossing would
@@ -84,6 +85,10 @@ int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins)
         }
         if (i == spins) {
             continue;               // still crossing: this attempt only waited
+        }
+        // Each time: the owner can change while the core is polled below.
+        if (lock_token != 0u && !fcapz_lock_held(base, lock_token)) {
+            return FCAPZ_ELA_LOCK_LOST;
         }
         reg_wr(base, FCAPZ_ADDR_CTRL, FCAPZ_CTRL_RESET);
         for (i = 0; i < spins; ++i) {

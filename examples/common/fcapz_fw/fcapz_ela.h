@@ -48,8 +48,14 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg);
 
 // Soft-reset until idle (STATUS_BUSY and STATUS_CMD_BUSY clear). A RESET is
 // sent only while no command is crossing (CMD_BUSY clear), at most `attempts`
-// times, with `spins` polls after each. Returns 0 on success, -1 if still busy.
-int fcapz_ela_force_idle(uintptr_t base, uint32_t attempts, uint32_t spins);
+// times, with `spins` polls after each. With the advisory lock held, pass its
+// token as `lock_token`: it is checked before every RESET, so a client that lost
+// the lock does not reset the next owner's capture. 0 means no lock is held.
+// Returns 0 on success, -1 if still busy, or FCAPZ_ELA_LOCK_LOST: the core can be
+// another client's now, so leave it alone.
+#define FCAPZ_ELA_LOCK_LOST (-2)
+int fcapz_ela_force_idle(uintptr_t base, uint32_t lock_token, uint32_t attempts,
+                         uint32_t spins);
 
 // CAPTURE_GEN, which every arm and reset of the core moves, or FCAPZ_ELA_NO_GEN
 // on a core without it. Identifies the capture the core holds.
@@ -83,6 +89,7 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // or, on a core with CAPTURE_GEN, if no finished capture is held or the core was
 // armed or reset since `gen`: dst may then hold another capture, discard it, and
 // also what was read of this capture before, such as CAPTURE_LEN.
+// n = 0 returns 0 without checking anything.
 // The caller must hold the advisory lock when the core implements it.
 int fcapz_ela_read_samples(uintptr_t base, uint32_t gen, uint32_t *dst,
                            uint32_t n, uint32_t sample_mask);
@@ -117,7 +124,8 @@ int fcapz_lock_claim(uintptr_t base, uint32_t token, uint32_t spins);
 
 // 1 while `token` owns the lock. A hardware reset of the core and a force release
 // clear the owner without telling it, so check before each step that changes the
-// core (configure, force_idle, arm), and stop if this returns 0.
+// core (configure, arm), and stop if this returns 0. fcapz_ela_force_idle() does
+// it itself, given the token.
 int fcapz_lock_held(uintptr_t base, uint32_t token);
 
 // Release a lock we hold. Reserved force keys and non-owner tokens are ignored.

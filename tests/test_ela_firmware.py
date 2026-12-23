@@ -133,3 +133,79 @@ int main(void)
         check=True,
     )
     subprocess.run([str(executable)], check=True)
+
+
+def test_force_idle_checks_the_lock_before_every_reset(tmp_path: Path) -> None:
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        pytest.skip("a host C compiler is required")
+    driver = Path(__file__).resolve().parents[1] / "examples/common/fcapz_fw"
+    hook = tmp_path / "hook.h"
+    hook.write_text("#include <stdint.h>\nuint32_t test_read(uintptr_t addr);\n", encoding="utf-8")
+    source = tmp_path / "force_idle.c"
+    source.write_text(
+        """
+#include <assert.h>
+#include "fcapz_ela.h"
+#include "fcapz_ela_regs.h"
+
+#define TOKEN 0x1234u
+static uint32_t regs[FCAPZ_REG_APERTURE_END / 4u];
+static uint32_t resets;        // RESET writes the core saw
+static uint32_t idle_after;    // the RESET that brings it to idle
+static uint32_t lost_after;    // the RESET after which another client owns it
+
+uint32_t test_read(uintptr_t addr)
+{
+    uint32_t *ctrl = &regs[FCAPZ_ADDR_CTRL / 4u];
+    if (*ctrl == FCAPZ_CTRL_RESET) {
+        *ctrl = 0;
+        ++resets;
+        if (resets == idle_after) {
+            regs[FCAPZ_ADDR_STATUS / 4u] = 0;
+        }
+        if (resets == lost_after) {
+            regs[FCAPZ_ADDR_LOCK / 4u] = 0x5678;
+        }
+    }
+    return *(volatile uint32_t *)addr;
+}
+
+static int run(uint32_t token, uint32_t owner, uint32_t idle, uint32_t lost)
+{
+    regs[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_ARMED;
+    regs[FCAPZ_ADDR_LOCK / 4u] = owner;
+    regs[FCAPZ_ADDR_CTRL / 4u] = 0;
+    resets = 0;
+    idle_after = idle;
+    lost_after = lost;
+    return fcapz_ela_force_idle((uintptr_t)regs, token, 3, 4);
+}
+
+int main(void)
+{
+    assert(run(TOKEN, TOKEN, 2, 0) == 0 && resets == 2);
+    assert(run(TOKEN, TOKEN, 0, 0) == -1 && resets == 3);
+    // Lost already, and lost while the first RESET was polled.
+    assert(run(TOKEN, 0, 1, 0) == FCAPZ_ELA_LOCK_LOST && resets == 0);
+    assert(run(TOKEN, TOKEN, 2, 1) == FCAPZ_ELA_LOCK_LOST && resets == 1);
+    assert(regs[FCAPZ_ADDR_CTRL / 4u] == 0);
+    // Without a lock the owner is not looked at.
+    assert(run(0, 0x5678, 2, 0) == 0 && resets == 2);
+    // A command that never crosses: no RESET at all.
+    regs[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_CMD_BUSY;
+    resets = 0;
+    assert(fcapz_ela_force_idle((uintptr_t)regs, 0, 3, 4) == -1 && resets == 0);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    executable = tmp_path / "force_idle.exe"
+    subprocess.run(
+        [cc, "-std=c11", "-Wall", "-Werror", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
+         "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
+         "-o", str(executable)],
+        check=True,
+    )
+    subprocess.run([str(executable)], check=True)

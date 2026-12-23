@@ -154,7 +154,13 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
 
     // Establish idle BEFORE arming. For core 1 this is the step that recovers a
     // core which powered up already armed (STARTUP_ARM=1).
-    if (fcapz_ela_force_idle(base, FORCE_IDLE_ATTEMPTS, FORCE_IDLE_SPINS) != 0) {
+    const int idle = fcapz_ela_force_idle(base, have_lock ? MB_LOCK_TOKEN : 0u,
+                                          FORCE_IDLE_ATTEMPTS, FORCE_IDLE_SPINS);
+    if (idle == FCAPZ_ELA_LOCK_LOST) {
+        out->result |= FCAPZ_MB_ERR_LOCK_LOST;
+        return;
+    }
+    if (idle != 0) {
         // ABORT. Arming a core that never reached idle captures a window we
         // cannot reason about, and the force_idle erratum means a "still busy"
         // answer here is the honest one -- previously this recorded the failure
