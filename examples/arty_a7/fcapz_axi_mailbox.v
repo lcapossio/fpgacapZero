@@ -21,7 +21,7 @@
 // invalidates the result fields itself before each request, which is what makes
 // a stale read detectable.
 //
-// Layout: see examples/arty_a7/legacy-microblaze/fw/fcapz_mb.h.
+// Layout: see examples/common/fcapz_fw/fcapz_mb.h.
 
 module fcapz_axi_mailbox #(
     parameter ADDR_W    = 32,

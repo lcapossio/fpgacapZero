@@ -46,7 +46,8 @@ _boot:
  * Interrupt entry.
  *
  * On an interrupt the CPU puts the return address in r14 and clears MSR[IE].
- * We save the ABI-volatile registers (r3-r12) plus r15 (clobbered by brlid),
+ * We save the ABI-volatile registers (r3-r12), r15 (clobbered by brlid) and
+ * r18 (the assembler's and compiler's temporary, which no callee preserves),
  * call the C handler, restore, and return with rtid -- which re-enables
  * interrupts as it returns.
  * ------------------------------------------------------------------------- */
@@ -64,10 +65,12 @@ _isr_entry:
     swi     r10, r1, 32
     swi     r11, r1, 36
     swi     r12, r1, 40
+    swi     r18, r1, 44
 
     brlid   r15, fcapz_isr
     nop
 
+    lwi     r18, r1, 44
     lwi     r12, r1, 40
     lwi     r11, r1, 36
     lwi     r10, r1, 32

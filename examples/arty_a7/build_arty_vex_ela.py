@@ -4,7 +4,7 @@
 
 """Launch a Vivado batch build of the Arty A7 VexRiscv ELA design.
 
-The vendor-neutral twin of build_arty_mb_ela.py: a VexRiscv CPU drives two ELAs
+The vendor-neutral twin of build_arty_mb_ela.tcl: a VexRiscv CPU drives two ELAs
 over AXI and deposits the results in a mailbox, using the SAME address map,
 mailbox layout and ELA parameters as the MicroBlaze build, so the same host
 tests read either bitstream.
