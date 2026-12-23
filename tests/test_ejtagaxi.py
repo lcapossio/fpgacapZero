@@ -568,6 +568,26 @@ class EjtagAxiTests(unittest.TestCase):
         self.assertEqual(ctrl.axi_read(0x4), 0xBBBB_0000)
         self.assertIn(CMD_RESET, t.scan_log)  # still owed to the next access
 
+    def test_commands_that_succeed_send_no_reset(self):
+        ctrl, t = self._make_ctrl()
+        ctrl._safe_writes = True
+        t.scan_log.clear()
+        for command in (
+            lambda: ctrl.axi_status(),
+            lambda: ctrl.axi_write(0x0, 1),
+            lambda: ctrl.axi_read(0x0),
+            lambda: ctrl.write_block(0x0, [1, 2]),
+            lambda: ctrl.read_block(0x0, 2),
+            lambda: ctrl.burst_write(0x0, [1, 2]),
+            lambda: ctrl.burst_read(0x0, 2),
+            lambda: ctrl.burst_write_range(0x0, [1] * 20),
+            lambda: ctrl.burst_read_range(0x0, 20),
+            lambda: ctrl.axi_status(),
+        ):
+            command()
+        ctrl.axi_read(0x0)
+        self.assertNotIn(CMD_RESET, t.scan_log)
+
     def test_a_refused_argument_does_not_reset_the_bridge(self):
         ctrl, t = self._make_ctrl()
         with self.assertRaises(ValueError):

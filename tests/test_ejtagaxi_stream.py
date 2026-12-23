@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from fcapz.ejtagaxi import (
     AXIError,
@@ -208,6 +209,17 @@ class StreamReadTests(unittest.TestCase):
         # would start at address 0 (regs 0..3) instead of 0x10.
         t.regs = [0x1000 + i for i in range(16)]
         self.assertEqual(ctrl.read_block(0x10, 4), [0x1004, 0x1005, 0x1006, 0x1007])
+
+    def test_a_stream_whose_abort_fails_too_is_aborted_by_the_next_command(self):
+        ctrl, t = self._make()
+        with mock.patch.object(t, "raw_dr_capture", side_effect=KeyboardInterrupt):
+            with mock.patch.object(ctrl, "_abort_stream"):
+                with self.assertRaises(KeyboardInterrupt):
+                    ctrl.stream_read(0x1000, 100)
+        self.assertTrue(t.stream_mode)
+        t.regs[1] = 0x1234
+        self.assertEqual(ctrl.axi_read(0x4), 0x1234)
+        self.assertFalse(t.stream_mode)
 
     def test_failed_attempt_is_aborted_before_the_next_lock(self):
         # A retry whose lock() fails must not leave the stream running.
