@@ -398,6 +398,30 @@ class SeamLockDriverTest(unittest.TestCase):
                         getattr(a, name)(*args)
                     self.assertEqual([op for op in t.ops if op[0] == "w"], [])
 
+    def test_a_lock_lost_during_a_wait_stops_the_write_after_it(self):
+        # The previous command is still crossing at the first check, and the
+        # lock changes hands while it is polled.
+        for name in ("force_idle", "reset", "arm"):
+            with self.subTest(step=name):
+                t = FakeTransport()
+                a = _analyzer(t)
+                a.claim(_TOKEN)
+                t.ops.clear()
+                t.mem[_ADDR_STATUS] = 1 << 4
+                read = t.read_reg
+
+                def lose(addr, t=t, read=read):
+                    value = read(addr)
+                    if addr == _ADDR_STATUS and value:
+                        t.owner = 0xDEADBEEF
+                        t.mem[_ADDR_STATUS] = 0
+                    return value
+
+                t.read_reg = lose
+                with self.assertRaises(LockLostError):
+                    getattr(a, name)()
+                self.assertEqual([op for op in t.ops if op[0] == "w"], [])
+
     def test_a_lock_lost_during_claim_and_idle_is_reported(self):
         t = FakeTransport()
         a = _analyzer(t)

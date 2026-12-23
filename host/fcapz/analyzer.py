@@ -1002,6 +1002,7 @@ class Analyzer:
             before = self._capture_gen()
             self._check_settings_held(before)
         self._wait_ctrl_cmd_idle()
+        self._check_lock_held()  # again: it can go during the wait
         self._armed_gen = None
         self._armed_from = None
         self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
@@ -1094,6 +1095,7 @@ class Analyzer:
                 self._check_lock_held()
                 self._end_own_ring()
                 self._wait_ctrl_cmd_idle(deadline)
+                self._check_lock_held()  # again: it can go during the wait
                 self._armed_gen = None
                 self._armed_from = None
                 self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
@@ -1616,6 +1618,7 @@ class Analyzer:
             preflight(addr for addr, _ in writes)
         # Before the writes: arm() then also notices a reset between two of them.
         config_gen = self._capture_gen()
+        self._check_lock_held()  # again: many reads since the first check
         for addr, value in writes:
             self.transport.write_reg(addr, value)
         self._startup_arm_written = startup_arm
@@ -1721,7 +1724,9 @@ class Analyzer:
         self._check_settings_held(before)
         # No further access before the ARM write: on a v0.4.x core the time
         # between a RESET and the ARM decides which samples are overwritten.
+        # (The lock is read only if it was claimed, and v0.4.x has none.)
         status = self._wait_ctrl_cmd_idle()
+        self._check_lock_held()  # again: it can go during the wait
         previous = self._armed_from
         self._armed_gen = None
         self._armed_from = None
@@ -3165,12 +3170,18 @@ class Analyzer:
                 # arm() checks this too, but would then leave the ring on.
                 self._end_own_ring()
                 self._check_settings_held(self._capture_gen())
+                self._check_lock_held()  # again: it can go during the wait
                 self.transport.write_reg(_ADDR_STREAM_CTRL, ctrl)
                 self._ring_ctrl = ctrl
                 self._ring_gen = self._expected_gen
                 try:
                     self.arm()
                 except CommandPendingError:
+                    try:
+                        self._check_lock_held()
+                    except LockLostError:
+                        self._ring_ctrl = 0  # someone else's now
+                        raise
                     self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
                     self._ring_ctrl = 0
                     raise

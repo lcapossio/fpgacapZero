@@ -4349,6 +4349,39 @@ class StreamSegmentsTests(unittest.TestCase):
         ring_writes = [v for a, v in t.writes if a == 0x0094]
         self.assertEqual(ring_writes[-2:], [0x1, 0x0])
 
+    def test_a_lock_lost_while_waiting_leaves_the_new_owners_ring_alone(self):
+        from fcapz.analyzer import CommandPendingError, LockLostError
+
+        for step in ("before the ring", "in the arm", "in configure"):
+            with self.subTest(step=step):
+                t = _RingTransport()
+                analyzer = self._analyzer(t)
+                analyzer._lock_token = owner = 0x1234
+                t.writes.clear()
+
+                def lose(*_args, **_kwargs):
+                    nonlocal owner
+                    owner = 0x5678
+
+                def refuse():
+                    lose()
+                    t.writes.clear()  # the ring write before the arm was ours
+                    raise CommandPendingError("still pending")
+
+                name, effect = {
+                    "before the ring": ("_wait_ctrl_cmd_idle", lose),
+                    "in the arm": ("arm", refuse),
+                    "in configure": ("_slot_state", lose),
+                }[step]
+                with mock.patch.object(analyzer, "lock_owner", side_effect=lambda: owner):
+                    with mock.patch.object(analyzer, name, side_effect=effect):
+                        with self.assertRaises(LockLostError):
+                            if step == "in configure":
+                                analyzer.configure(analyzer._config)
+                            else:
+                                next(analyzer.stream_segments(count=1))
+                self.assertEqual(t.writes, [])
+
     def test_a_manager_change_leaves_the_slot_alone(self):
         """After a ManagerResetError the active slot may be another
         controller's: no ring write goes there, before or after the arm."""
