@@ -25,7 +25,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   cooperating CPU and JTAG clients. An analyzer that claimed the lock raises
   `LockLostError` before it configures, resets or arms a core, or goes on
   streaming from it, once a hardware reset or another client has taken the
-  lock away. Capture completion starts a DMA burst
+  lock away.  The bare-metal C driver refuses to arm while an earlier command
+  is still crossing to the sample clock, and to read more samples than were
+  captured. Capture completion starts a DMA burst
   into on-chip RAM through the ELA's dedicated sample port.  A DATA window
   read on the ELA's control port returns `SLVERR`.  The parameters and ports
   this adds to `fcapz_ela` come last, so an instance connected by position
@@ -120,6 +122,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **An EJTAG-AXI command that was cut short no longer spoils the next one.**
+  After a transport error or Ctrl-C during a read, the bridge still held the
+  answer, and the next `axi_read()`, `read_block()` or `burst_read()` returned
+  those old words as its own, without an error.  The controller now resets the
+  bridge before the next command.  Commands of one controller also hold the
+  transport's transaction lock while they run.
 - **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
   the build defaults back, and the capture that followed looked valid but used
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now

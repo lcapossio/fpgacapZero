@@ -62,7 +62,7 @@ Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` for basic
 capture and reset tests. Add `--wide` for timestamps, burst validation,
 backpressure, and simultaneous control access. Use `--lock` for the ownership
 registers, and `--minimal` for the reset tests on a build without decimation
-or an external trigger.
+or an external trigger. Add `--core eio` for the EIO wrapper, in either HDL.
 
 ### TODO
 
@@ -132,8 +132,10 @@ mapping. Use `fcapz_ela_read_samples(base, gen, ...)` for the combined Arty
 aperture. `gen` is the value `fcapz_ela_arm(base, &gen)` stored, which identifies
 the capture. On a core with `CAPTURE_GEN`, both return -1 if no finished capture
 is held, or if another master armed or reset the core since that arm. Discard
-the destination buffer then. `fcapz_ela_arm()` itself returns -1 if another
-master armed or reset the core at the same time.
+the destination buffer then. They also return -1 for more samples than
+`CAPTURE_LEN`. `fcapz_ela_arm()` itself returns -1 if another master armed or
+reset the core at the same time, and, without arming, while the previous ARM or
+RESET has not reached the sample clock.
 
 The transport reaches one core, so `instance` can only be omitted or 0. The
 bases must lie within the bridge's address width, or access raises `ValueError`.
@@ -188,7 +190,9 @@ the claim from configuration through sample readout.
 A hardware reset of the core frees the lock without telling its owner. The
 Analyzer checks that it still owns the lock before it configures, resets or
 arms, and before each write of a running `stream_segments()`, and raises
-`LockLostError` if not. In C, call `fcapz_lock_held()` before configuring and
+`LockLostError` if not. If it had to wait first, for an earlier command to
+finish, it checks again right before the write. A lock lost between that check
+and the write goes unnoticed. In C, call `fcapz_lock_held()` before configuring and
 arming, and pass the token to `fcapz_ela_force_idle()`, which checks it before
 every reset it sends, as both CPU examples do.
 The lock coordinates clients that check ownership before configuring or
