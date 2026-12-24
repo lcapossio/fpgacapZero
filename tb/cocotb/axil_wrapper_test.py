@@ -490,6 +490,30 @@ async def sample_reset_drains_stalled_burst(dut):
 
 
 @cocotb.test()
+async def sample_reset_pulse_during_stalled_burst(dut):
+    """A reset that is over before RREADY rises still fails the rest of the burst."""
+    h = await setup(dut)
+    dut.probe_in.value = 0x5A
+    for addr, value in ((ADDR_PRETRIG, 0), (ADDR_POSTTRIG, 5),
+                        (ADDR_TRIG_MODE, 1), (ADDR_TRIG_VALUE, 0x5A),
+                        (ADDR_TRIG_MASK, 0xFF), (ADDR_CTRL, CTRL_ARM)):
+        await h.write_reg(addr, value)
+    await h.wait_done()
+
+    await h.sample.request(ADDR_DATA_BASE, 6, txn_id=5)
+    await with_timeout(RisingEdge(dut.s_sample_axi_rvalid), 1, "us")
+    await FallingEdge(dut.axi_clk)
+    held = h.sample.response()
+    assert held == (0x5A, 5, 0, 0)
+    dut.sample_rst.value = 1
+    await h.wait_sample(4)
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 30)
+    assert await h.sample.beat() == held
+    assert await h.sample.collect(5, txn_id=5, resp=2) == [0] * 5
+
+
+@cocotb.test()
 async def sample_reset_never_corrupts_a_read(dut):
     """Every beat of a burst that a short sample reset hits must be the captured
     sample or an error. The core in reset stores to RAM address 0, so move the
@@ -683,9 +707,10 @@ async def unaligned_control_access(dut):
 async def control_word_writes_and_lock(dut):
     h = await setup(dut)
     await h.write_reg(ADDR_TRIG_VALUE, 0x12345678)
-    partial = await h.master.write(ADDR_TRIG_VALUE + 1, b"\xA5")
-    assert int(partial.resp) == 2
-    assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
+    for first, count in ((0, 1), (1, 1), (2, 1), (3, 1), (0, 2), (1, 2), (2, 2), (0, 3), (1, 3)):
+        partial = await h.master.write(ADDR_TRIG_VALUE + first, b"\xA5" * count)
+        assert int(partial.resp) == 2, f"{count} bytes from byte {first}"
+        assert await h.read_reg(ADDR_TRIG_VALUE) == 0x12345678
 
     token = 0xA1234567
     await h.write_reg(0xFFF8, token)
@@ -717,6 +742,7 @@ ADDR_LOCK_CAPS = 0xFFF4
 ADDR_LOCK = 0xFFF8
 ADDR_LOCK_REL = 0xFFFC
 LOCK_CAPS_MAGIC = 0x4C4B0001
+LOCK_FORCE_KEY = 0x464F5243
 
 TOKEN_HOST = 0x4A544147   # "JTAG"
 TOKEN_CPU = 0x43505530    # "CPU0"
@@ -760,6 +786,37 @@ async def lock_write_does_not_disturb_config(dut):
     assert await h.read_reg(ADDR_TRIG_VALUE) == 0x5A
     assert await h.read_reg(ADDR_LOCK) == TOKEN_HOST
     await h.write_reg(ADDR_LOCK_REL, TOKEN_HOST)
+    assert await h.read_reg(ADDR_LOCK) == 0
+
+
+@cocotb.test()
+async def lock_ownership_rules(dut):
+    """Only the owner's whole token or the force key frees the lock, only a free
+    lock can be claimed, and a reset frees it."""
+    h = await setup(dut)
+    token = 0x0001_0005
+
+    async def write_gives(addr, value, owner):
+        await h.write_reg(addr, value)
+        got = await h.read_reg(ADDR_LOCK)
+        assert got == owner, f"0x{value:08x} to 0x{addr:04x}: owner 0x{got:08x}"
+
+    await write_gives(ADDR_LOCK, LOCK_FORCE_KEY, 0)
+    await write_gives(ADDR_LOCK, token, token)
+    await write_gives(ADDR_LOCK, token, token)
+    # Tokens that differ in one half only, so neither half can go unchecked.
+    for other in (0x0002_0005, 0x0001_0006, 0):
+        await write_gives(ADDR_LOCK, other, token)
+        await write_gives(ADDR_LOCK_REL, other, token)
+    await write_gives(ADDR_LOCK_REL, LOCK_FORCE_KEY, 0)
+    await write_gives(ADDR_LOCK, token, token)
+    await write_gives(ADDR_LOCK_REL, token, 0)
+
+    await write_gives(ADDR_LOCK, token, token)
+    dut.sample_rst.value = 1
+    await h.wait_sample(8)
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 20)
     assert await h.read_reg(ADDR_LOCK) == 0
 
 

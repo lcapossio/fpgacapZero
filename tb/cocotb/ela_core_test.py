@@ -1376,8 +1376,10 @@ async def data_offset_moves_the_window(dut):
     # Into the timestamp window from the DATA window's addresses.
     await ela.write(ADDR_DATA_OFFSET, DEPTH * WORDS_PER_SAMPLE + 1)
     assert [await ela.read(ADDR_DATA_BASE + 4 * i) for i in range(3)] == ts[1:4]
-    # Past both windows: 0, however large the offset.
-    for offset in (total, total + 7, 0xFFFF_FFFF):
+    # Past both windows: 0, however large the offset. DATA_OFFSET reads back as
+    # written, so only the window shows an offset that wrapped around.
+    past = [1 << bit for bit in range(32) if 1 << bit >= total]
+    for offset in (total, total + 7, *past, 0xFFFF_FFFF):
         await ela.write(ADDR_DATA_OFFSET, offset)
         assert await ela.read(ADDR_DATA_OFFSET) == offset
         assert await ela.read(ADDR_DATA_BASE) == 0
@@ -1390,6 +1392,14 @@ async def data_offset_moves_the_window(dut):
         await ela.write(ADDR_DATA_OFFSET, 5)
         await ela.write(ADDR_CTRL, ctrl)
         assert await ela.read(ADDR_DATA_OFFSET) == 0, f"CTRL {ctrl:#x} kept DATA_OFFSET"
+    # The window moves back with it, before anything writes DATA_OFFSET again.
+    ela.dut.probe_in.value = 0x55
+    for ctrl in (0x2, 0x1, 0x3):
+        await ela.write(ADDR_DATA_OFFSET, total)
+        assert await ela.read(ADDR_DATA_BASE) == 0
+        await ela.write(ADDR_CTRL, ctrl)
+        await ela.wait_jtag(40)
+        assert await ela.read(ADDR_DATA_BASE) != 0, f"CTRL {ctrl:#x} left the window moved"
     # Other CTRL writes leave it.
     await ela.write(ADDR_DATA_OFFSET, 5)
     await ela.write(ADDR_CTRL, 0)

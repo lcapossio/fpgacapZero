@@ -94,6 +94,7 @@ BASE_PARAMETERS = {
 LOCK_TESTCASES = (
     "lock_caps_present",
     "lock_write_does_not_disturb_config",
+    "lock_ownership_rules",
     "contending_clients_serialize",
     "unlocked_clients_corrupt_each_other",
 )
@@ -124,6 +125,7 @@ WIDE_TESTCASES = (
     "sample_readback_during_control",
     "sample_port_rejects_invalid_bursts",
     "sample_reset_drains_stalled_burst",
+    "sample_reset_pulse_during_stalled_burst",
     "sample_reset_preserves_control_handshakes",
     "sample_reset_moves_axi_only_on_clock_edges",
     "sample_reset_during_traffic",
