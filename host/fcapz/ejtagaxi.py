@@ -109,6 +109,10 @@ def _bridge_command(method):
     returns clears the mark, and a command that finds it set recovers the
     bridge first.  Clearing up in an exception handler instead could itself be
     cut short.
+
+    This recovers the bridge, not the transport.  Ctrl-C while the hw_server or
+    OpenOCD transport waits for a reply leaves that reply queued, so every later
+    one is off by one until the caller reconnects.
     """
     @functools.wraps(method)
     def run(self, *args, **kwargs):
@@ -980,8 +984,8 @@ class AxiAnalyzerTransport(Transport):
     onto an AXI transaction through an :class:`EjtagAxiController` at the ELA
     slave's AXI *base* address. The ELA register map is byte-address 1:1 with
     the AXI slave, so reading core offset ``addr`` is an AXI read at
-    ``base + addr`` (see docs/specs/axi_slave_attach.md, "Host:
-    AxiAnalyzerTransport"). Same register map, different path underneath — the
+    ``base + addr`` (see docs/specs/axi_slave_attach.md, "Python
+    access"). Same register map, different path underneath — the
     end-to-end proof point for P0.
 
     ``base`` must be word aligned, and both 64 KiB apertures must lie within

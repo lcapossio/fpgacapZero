@@ -128,6 +128,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those old words as its own, without an error.  The controller now resets the
   bridge before the next command.  Commands of one controller also hold the
   transport's transaction lock while they run.
+  This does not cover a Ctrl-C while the hw_server or OpenOCD transport waits
+  for a reply, which leaves that transport one reply behind: register reads
+  then return the previous read's value, without an error, as before.  Over
+  hw_server, AXI reads now raise `AXIError` instead of returning the previous
+  word.  Close the connection and connect again after such an interrupt.
 - **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
   the build defaults back, and the capture that followed looked valid but used
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
