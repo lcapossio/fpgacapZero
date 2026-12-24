@@ -34,9 +34,10 @@ interface. Registers hold 32-bit values and consecutive words are four bytes
 apart. Core selection (for example, a TAP chain or a manager slot) determines
 which map an offset addresses.
 
-The supplied ELA wrappers use JTAG or the UART TAP bridge. Both reach the
-same ELA registers using control scans. Direct SPI or AXI access requires
-a custom adapter that drives the core's register ports and handles their
+The JTAG and UART TAP-bridge ELA wrappers reach the same registers using
+control scans. The [AXI wrappers](axi_slave_attach.md) and the SPI register
+adapter (`fcapz_spi_reg_iface`) map them to bus addresses. Any other bus
+needs an adapter that drives the core's register ports and handles their
 timing. See the [transport chapter](../14_transports.md) for chain
 selection and UART framing.
 
@@ -55,7 +56,8 @@ stable.
 - **ELA.** Assert `jtag_rd_en` with the read address stable at the
   register clock edge. Scalar read data updates just after that edge.
   The DATA and auxiliary windows update on the following edge and
-  return zero if a burst owns the RAM read port.
+  return zero if a burst owns the RAM read port. With `SEAM_RD_PIPE=1`
+  these two windows update one edge later.
   [ELA RTL](../../rtl/fcapz_ela.v)
 - **EIO.** Read data follows the address combinationally. The core
   has a write enable and no read enable.

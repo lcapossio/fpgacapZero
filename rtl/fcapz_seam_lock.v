@@ -3,7 +3,7 @@
 
 `timescale 1ns/1ps
 
-// Advisory ownership lock on the register seam.  P4.
+// Advisory ownership lock on the register seam.
 //
 // Sits between a front-end adapter (fcapz_axil_regbus, jtag_reg_iface, ...) and
 // a core, and adds three registers that let cooperating clients serialize a

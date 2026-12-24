@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "fcapz_seam_lock_parity",
-  "description": "Formal Verilog/VHDL parity for the P4 advisory seam ownership lock. Single-clock, so SEC is expected to close cleanly. Both LOCK_EN branches are covered: the bypass is the default every existing build uses.",
+  "description": "Formal Verilog/VHDL parity for the advisory seam ownership lock. Single-clock, so SEC is expected to close cleanly. Both LOCK_EN branches are covered: the bypass is the default every existing build uses.",
   "golden": {
     "language": "verilog",
     "top": "fcapz_seam_lock",

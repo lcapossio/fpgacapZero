@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""P4 delivery 3: the JTAG host and the MicroBlaze contend for one ELA, on silicon.
+"""The JTAG host and the MicroBlaze contend for one ELA, on silicon.
 
 Everything else about the seam lock has only ever run in simulation. This is the
 hardware test, and it needs two live masters on one core -- which this design

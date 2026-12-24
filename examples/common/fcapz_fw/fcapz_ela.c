@@ -102,7 +102,7 @@ int fcapz_ela_force_idle(uintptr_t base, uint32_t lock_token, uint32_t attempts,
 }
 
 
-// ---- P4 advisory ownership lock ------------------------------------------
+// ---- Advisory ownership lock ------------------------------------------
 // Advisory only: the seam carries no master identity, so a client that ignores
 // this protocol is not excluded. See rtl/fcapz_seam_lock.v.
 

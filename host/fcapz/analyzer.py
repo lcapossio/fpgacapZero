@@ -219,7 +219,7 @@ _ADDR_SHARED_EIO = 0x8000
 # Register reads per batch of Analyzer._read_settled.
 _SETTLED_READ_CHUNK = 512
 
-# P4 advisory seam lock (rtl/fcapz_seam_lock.v). Present only when the
+# Advisory seam lock (rtl/fcapz_seam_lock.v). Present only when the
 # bitstream was built with LOCK_EN=1, which sets COMPARE_CAPS bit 31: that is
 # how a driver tells "not implemented" from "free". Its registers are the last
 # three words of the 16-bit aperture (every address below the DATA window is
@@ -1132,7 +1132,7 @@ class Analyzer:
             f"still set -- call configure() (startup_arm=False) before force_idle()."
         )
 
-    # ---- P4: advisory ownership lock (rtl/fcapz_seam_lock.v) ----------------
+    # ---- Advisory ownership lock (rtl/fcapz_seam_lock.v) ----------------
     #
     # The lock is ADVISORY. It serializes *cooperating* clients -- a host and an
     # on-chip CPU that both call these methods -- and nothing else. The seam

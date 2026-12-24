@@ -7,7 +7,7 @@
  * MicroBlaze fixed vector addresses (the linker script pins this section at 0):
  *   0x00  reset
  *   0x08  user exception
- *   0x10  interrupt          <- P2b
+ *   0x10  interrupt          <- completion
  *   0x18  break
  *   0x20  hardware exception
  *

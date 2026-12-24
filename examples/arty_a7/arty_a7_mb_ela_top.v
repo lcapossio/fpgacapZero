@@ -3,7 +3,7 @@
 
 `timescale 1ns/1ps
 
-// Arty A7-100T bring-up for P2a/P2b: the MicroBlaze drives two ELAs over AXI,
+// Arty A7-100T bring-up: the MicroBlaze drives two ELAs over AXI,
 // and is told they finished by an interrupt rather than by polling.
 //
 //   host --JTAG(USER4)--> fcapz_ejtagaxi_xilinx7 --\    +-- ELA control and DMA readout  @ 0x4000_0000  STARTUP_ARM=0
@@ -18,7 +18,7 @@
 //
 // Both masters reach both slaves through the in-BD SmartConnect (mb_ela_sys,
 // built by create_mb_bd.tcl with with_ela=1). The division of labour is the
-// point of P2a: the **CPU** runs the whole capture over its data bus
+// point: the **CPU** runs the whole capture over its data bus
 // (configure -> force_idle -> arm -> wait for the completion IRQ -> read the
 // data window) and deposits the samples in the mailbox; the **host** only pokes
 // a request into the mailbox and reads the results back. The host never touches
@@ -26,7 +26,7 @@
 //
 // The second core is built with STARTUP_ARM=1: it arms itself out of reset, so
 // the CPU has to recover a core it did not put into that state. That is what
-// makes P2 acceptance criterion 2 ("establish idle before arming") a measured
+// makes "establish idle before arming" a measured
 // property -- the firmware publishes that core's boot STATUS as evidence the
 // precondition really existed.
 //
@@ -34,7 +34,7 @@
 // axi_clk = 100.00 MHz (MicroBlaze + SmartConnect + EJTAG bridge + the ELA's
 // register/seam domain) and sample_clk = 76.92 MHz (capture domain). The
 // non-integer ratio keeps the config/arm CDC and the coherent reset crossing two
-// genuinely unrelated clocks, as on the P0/P1 proof.
+// genuinely unrelated clocks, as in arty_a7_axil_top.
 //
 // probe_in is a free-running 8-bit counter in the sample domain, so a
 // value-match trigger captures a contiguous counter run the host can verify.
@@ -171,7 +171,7 @@ module arty_a7_mb_ela_top (
         .reset (axi_rst),
         .sys_rst (sys_rst),
         // Level "capture complete" from each core -> in-BD axi_intc -> the
-        // MicroBlaze Interrupt pin. This is the P2b path: the CPU waits on an
+        // MicroBlaze Interrupt pin. The CPU waits on an
         // interrupt, not on a STATUS poll.
         .ela1_irq (ela_irq),
         .ela2_irq (ela2_irq),
@@ -294,15 +294,15 @@ module arty_a7_mb_ela_top (
     );
 
     // ---- second ELA: comes up ALREADY ARMED (STARTUP_ARM=1) ----
-    // This is the P2 criterion-2 vehicle. The core arms itself out of reset, so
+    // The core arms itself out of reset, so
     // the CPU's configure -> force_idle -> arm sequence has to recover a core it
     // did not put into that state. The firmware samples this core's STATUS at
     // boot, before touching anything, so the host can confirm the hazardous
     // precondition genuinely existed rather than take it on trust.
     wire ela2_trig, ela2_armed;
 
-    // STARTUP_ARM=1 alone is not enough to create the hazard P2 criterion 2 is
-    // about.  With the reset-default trigger config (trig_mask=0) the startup
+    // STARTUP_ARM=1 alone is not enough to create the hazard force_idle-before-arm
+    // is about.  With the reset-default trigger config (trig_mask=0) the startup
     // capture matches immediately, so the core races to DONE and the driver
     // merely finds a completed capture -- the same state class every ordinary
     // request already starts from.  DEFAULT_TRIG_EXT=2 selects AND-mode external

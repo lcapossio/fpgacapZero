@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
-// MicroBlaze firmware for the Arty A7 fpgacapZero P2a/P2b demo: the CPU is a
+// MicroBlaze firmware for the Arty A7 fpgacapZero ELA demo: the CPU is a
 // first-class ELA master. On each host request it runs a full capture on each of
 // two ELAs over its AXI data bus -- configure -> force_idle -> arm -> wait for
 // the completion INTERRUPT -> read samples -- then deposits the results into a
 // shared mailbox the host reads back over JTAG.
 //
-// P2b (interrupt-driven): completion is signalled by the core's level irq_out
+// Interrupt-driven: completion is signalled by the core's level irq_out
 // through an axi_intc into the MicroBlaze Interrupt pin. The foreground waits on
 // a volatile flag set by the ISR; it never polls the ELA's STATUS register. If
 // the interrupt fails to arrive within a bounded spin the driver falls back to
 // reading STATUS and REPORTS that (ERR_IRQ_TIMEOUT) rather than hiding it -- a
 // silent fallback would let a broken interrupt path masquerade as a working one.
 //
-// Startup-arm (P2 acceptance criterion 2): core 1 is built with STARTUP_ARM=1,
+// Startup-arm: core 1 is built with STARTUP_ARM=1,
 // so it comes up already armed out of reset -- the hazardous precondition the
 // force_idle-before-arm sequence exists to survive. Its STATUS is sampled at
 // boot, before anything is configured, and published as BOOT_STATUS1 so the host
@@ -50,7 +50,7 @@
 // Bounded spin budgets (memory-mapped polls; generous, just anti-hang).
 #define FORCE_IDLE_ATTEMPTS  3u
 
-// P4: this CPU’s advisory-lock token, and how many claim attempts to spend.
+// This CPU’s advisory-lock token, and how many claim attempts to spend.
 // A claim readback of 0 means "not landed yet", so the retry budget must be
 // more than 1 even though the CPU’s AXI writes complete in a few cycles.
 #define MB_LOCK_TOKEN        0x43505530u   // "CPU0"
@@ -118,7 +118,7 @@ static void run_capture(uintptr_t base, uint32_t irq_bit, uint32_t irq_cut,
     out->caplen = 0u;
     out->caplen_raw = 0u;
 
-    // P4: on a LOCK_EN=1 build, take the advisory lock for the WHOLE operation
+    // On a LOCK_EN=1 build, take the advisory lock for the WHOLE operation
     // before touching a single configuration register. A failed claim means
     // another client owns this core, so we abort -- configuring or arming
     // anyway is exactly the race the lock exists to prevent. On a LOCK_EN=0
@@ -246,7 +246,7 @@ int main(void)
 
     // Sample core 1's STATUS FIRST, before anything is configured or cleared:
     // this is the only moment the STARTUP_ARM=1 power-up state is observable,
-    // and it is what turns criterion 2 from an assertion into a measurement.
+    // and it is what turns that rule from an assertion into a measurement.
     uint32_t boot_status1 = fcapz_ela_status(ELA2_BASE);
 
     // Clear anything a previous run left behind, so a result the host reads can

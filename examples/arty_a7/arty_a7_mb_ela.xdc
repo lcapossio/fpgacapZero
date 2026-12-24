@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 #
-# Constraints for arty_a7_mb_ela_top (P2a: MicroBlaze drives the ELA over AXI).
+# Constraints for arty_a7_mb_ela_top (MicroBlaze drives the ELA over AXI).
 
 # ── 100 MHz board oscillator ───────────────────────────────────
 set_property -dict {PACKAGE_PIN E3 IOSTANDARD LVCMOS33} [get_ports clk]

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 --
--- Advisory ownership lock on the register seam.  P4.
+-- Advisory ownership lock on the register seam.
 -- VHDL parity of rtl/fcapz_seam_lock.v -- see that file for the full contract,
 -- including why this is advisory rather than enforced (the seam carries no
 -- master identity, and SmartConnect IDs cannot supply one).

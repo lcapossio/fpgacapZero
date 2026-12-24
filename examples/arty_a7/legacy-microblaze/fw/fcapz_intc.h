@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
 // Minimal bare-metal driver for the Xilinx AXI Interrupt Controller (axi_intc),
-// enough for P2b: turn an ELA's level "capture complete" irq_out into a
+// enough to turn an ELA's level "capture complete" irq_out into a
 // MicroBlaze interrupt instead of a STATUS poll.
 //
 // Level-sensitive sources need care. Writing IAR clears the controller's latched

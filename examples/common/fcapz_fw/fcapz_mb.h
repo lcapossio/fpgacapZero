@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
-// CPU <-> host mailbox layout for the P2a/P2b MicroBlaze ELA demo.
+// CPU <-> host mailbox layout for the MicroBlaze and VexRiscv ELA demos.
 //
 // The mailbox is a small scratch slave on the shared AXI bus, reachable by BOTH
 // the CPU (M_AXI_DP) and the host (EJTAG-AXI bridge). The CPU proves it drove a
@@ -12,7 +12,7 @@
 // TWO cores are exercised:
 //   core 0 @ ELA_BASE   - STARTUP_ARM=0, the ordinary case
 //   core 1 @ ELA2_BASE  - STARTUP_ARM=1, i.e. it comes up ALREADY ARMED out of
-//                         reset. This is what makes P2 acceptance criterion 2
+//                         reset. This is what makes the rule
 //                         ("the driver establishes idle before arming") a
 //                         demonstrated property instead of an asserted one:
 //                         BOOT_STATUS1 records core 1's STATUS sampled before
@@ -47,7 +47,7 @@
 #define FCAPZ_MB_READY     0x10u // cpu -> host : READY_MAGIC once the CPU is live
 #define FCAPZ_MB_VERSION1  0x14u // cpu -> host : core 1 VERSION register
 // Number of times the ISR has run. The captures are interrupt-driven, so this
-// must advance with every capture -- it is the host's evidence that P2b is
+// must advance with every capture -- it is the host's evidence that the capture is
 // genuinely IRQ-driven and not silently falling back to polling.
 #define FCAPZ_MB_IRQ_COUNT 0x18u // cpu -> host : ISR entry count
 // Core 1's STATUS sampled at boot, BEFORE any configure/force_idle. Non-zero
@@ -84,10 +84,10 @@
 #define FCAPZ_MB_ERR_CAPLEN      (1u << 3)
 // The capture completed but no interrupt arrived within the spin budget, so the
 // driver fell back to reading STATUS. Reported rather than hidden: a silent
-// fallback would let a broken interrupt path pass as if P2b worked.
+// fallback would let a broken interrupt path pass as if it worked.
 #define FCAPZ_MB_ERR_IRQ_TIMEOUT (1u << 4)
 
-// P4: the CPU could not take the advisory lock, so another client owns the
+// The CPU could not take the advisory lock, so another client owns the
 // core, or it lost the lock on the way (a hardware reset clears the owner). The
 // capture is ABORTED: nothing is armed, nor configured if the claim failed.
 #define FCAPZ_MB_ERR_LOCK_LOST   (1u << 5)

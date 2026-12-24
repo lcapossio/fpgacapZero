@@ -6,7 +6,7 @@
 --
 -- Replaces the BSCAN/JTAG front end with an AXI slave; register map is unchanged
 -- (AXI byte address maps 1:1 to the core register offset). Writes stay single-beat
--- and pulse reg_wr_en one axi_clk cycle; reads honour AR bursts (P1): a read of
+-- and pulse reg_wr_en one axi_clk cycle; reads honour AR bursts: a read of
 -- ARLEN+1 beats walks consecutive word addresses araddr, araddr+4, ... issuing one
 -- reg_rd_en per beat and returning each reg_rdata as an R beat, RLAST on the last.
 -- ARLEN=0 is the old single-beat read, so control-register reads and bulk

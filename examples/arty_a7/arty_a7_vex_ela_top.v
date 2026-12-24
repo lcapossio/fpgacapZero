@@ -56,7 +56,7 @@
 // axi_clk = 100.00 MHz (CPU + interconnect + demux + EJTAG bridge + the ELA's
 // register/seam domain) and sample_clk = 76.92 MHz (capture domain). The
 // non-integer ratio keeps the config/arm CDC and the coherent reset crossing two
-// genuinely unrelated clocks, as on the P0/P1 proof. The MMCM instance name and
+// genuinely unrelated clocks, as in arty_a7_axil_top. The MMCM instance name and
 // the reset-synchronizer structure are copied VERBATIM from the MicroBlaze top:
 // the constraints select the clock groups via get_pins u_mmcm/CLKOUT*, and the
 // per-domain async-assert/sync-release resets are what make the capture window

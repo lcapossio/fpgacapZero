@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 #
-# Vivado build for P2a: the MicroBlaze drives the ELA over AXI
+# Vivado build: the MicroBlaze drives the ELA over AXI
 # (arty_a7_mb_ela_top).  Block design mb_ela_sys = create_mb_bd.tcl with
 # with_ela=1, i.e. two external masters: M_ELA (0x4000_0000 -> fcapz_ela_axi)
 # and M_MB (0x4001_0000 -> the CPU<->host mailbox).  The firmware ELF is baked

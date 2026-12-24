@@ -977,7 +977,7 @@ class EjtagAxiController:
 
 
 class AxiAnalyzerTransport(Transport):
-    """`Transport` for an ELA attached as an AXI4-Lite slave (P0 attach path).
+    """`Transport` for an ELA attached as an AXI4-Lite slave.
 
     Presents the `read_reg`/`write_reg`/`read_block` register interface an
     unmodified :class:`~fcapz.analyzer.Analyzer` expects, mapping each access
@@ -985,15 +985,14 @@ class AxiAnalyzerTransport(Transport):
     slave's AXI *base* address. The ELA register map is byte-address 1:1 with
     the AXI slave, so reading core offset ``addr`` is an AXI read at
     ``base + addr`` (see docs/specs/axi_slave_attach.md, "Python
-    access"). Same register map, different path underneath — the
-    end-to-end proof point for P0.
+    access"). Same register map, different path underneath.
 
     ``base`` must be word aligned, and both 64 KiB apertures must lie within
     32 bits and, once the bridge has been probed, within its address width.
 
     Scope: control plane + sample readback. :meth:`read_block` reads consecutive
     32-bit words (byte stride 4, matching the JTAG data-window semantics) over
-    the P1 AXI-Full read aperture with AXI4 read bursts (``burst_read``, split
+    the AXI-Full read aperture with AXI4 read bursts (``burst_read``, split
     at the 4 KB boundary and the bridge FIFO / 256-beat limits). A read longer
     than one burst uses :meth:`EjtagAxiController.stream_read` instead when the
     bridge has the streaming read (FEATURES[24], ``STREAM_EN=1``). Without a

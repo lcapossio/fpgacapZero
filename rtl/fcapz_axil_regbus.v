@@ -15,7 +15,7 @@
 //   * Writes stay single-beat (AXI4-Lite style; awlen is not consumed -- the core
 //     register file is written one word at a time and the data window is
 //     read-only).
-//   * Reads honour AR bursts (P1). AWLEN/ARLEN are 8-bit (AXI4, up to 256 beats).
+//   * Reads honour AR bursts. AWLEN/ARLEN are 8-bit (AXI4, up to 256 beats).
 //     A read of ARLEN+1 beats walks consecutive word addresses araddr, araddr+4,
 //     ... issuing one reg_rd_en per beat and returning each reg_rdata as an R
 //     beat, RLAST on the last. ARLEN=0 is exactly the old single-beat read, so a
@@ -42,7 +42,7 @@
 // araddr+4 per beat with NO check that the burst stays in the data window, in one
 // segment, or under the 4 KB AXI boundary -- the host's read_block enforces those
 // splits and requests only capture_len samples. Trusted single-master bring-up;
-// a hardened aperture (range/4 KB guards, SLVERR) is deferred to the P3 DMA slave.
+// the ELA wrapper's sample port is the hardened one (range/4 KB checks, SLVERR).
 // Each beat waits the seam's N+2 latency (not pipelined) -- rready-safe.
 //
 // The register seam only supports full 32-bit writes. REQUIRE_FULL_STRB=1

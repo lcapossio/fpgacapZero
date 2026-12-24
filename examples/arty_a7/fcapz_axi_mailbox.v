@@ -5,12 +5,12 @@
 
 // CPU <-> host mailbox: a small, range-checked AXI4 scratch slave.
 //
-// Replaces the earlier use of tb/axi4_test_slave as the P2a mailbox. That model
+// Replaces the earlier use of tb/axi4_test_slave as the mailbox. That model
 // is a simulation aid and behaves like one in silicon: it wraps every address
 // modulo NUM_WORDS, so a 32-word file sitting behind a 64 KB decode is really a
 // 128-byte memory mirrored 512 times (a stray write at base+0x80 would land on
 // REQ at base+0x00), and its ERROR/HANG addresses are unreachable inside the
-// window anyway. Harmless for the accesses P2a actually makes, but the wrong
+// window anyway. Harmless for the accesses this example makes, but the wrong
 // thing to ship in an example people copy.
 //
 // This slave instead decodes its real extent and answers SLVERR outside it, so a

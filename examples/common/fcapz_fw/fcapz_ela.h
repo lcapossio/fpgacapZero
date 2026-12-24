@@ -105,7 +105,7 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
                                uint32_t gen, uint32_t *dst, uint32_t n,
                                uint32_t sample_mask);
 
-// ---- P4 advisory ownership lock -------------------------------------------
+// ---- Advisory ownership lock -------------------------------------------
 // Present only in bitstreams built with LOCK_EN=1. ADVISORY: it serializes
 // cooperating clients (this CPU and the JTAG host), and excludes nobody else --
 // the seam carries no master identity. See rtl/fcapz_seam_lock.v.

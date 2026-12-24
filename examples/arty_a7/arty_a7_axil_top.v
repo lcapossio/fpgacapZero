@@ -3,8 +3,8 @@
 
 `timescale 1ns/1ps
 
-// Arty A7-100T bring-up for the AXI-attached ELA and EIO (P0/P1 and P3a
-// hardware proof).
+// Arty A7-100T bring-up for the AXI-attached ELA and EIO
+// (hardware proof).
 //
 //   host --JTAG--> fcapz_ejtagaxi_xilinx7 (AXI4 master, USER4)
 //        --AXI--> arty_a7_axi_route --+-- 0x0000_0000 ELA control and DMA readout
@@ -43,7 +43,7 @@
 // contiguous counter sequence -- a self-contained, self-checking capture.
 //
 // The bridge master is AXI4. The slaves take single-beat word writes and honour
-// AR read bursts: the host reads the sample window as one ARLEN>0 burst (P1),
+// AR read bursts: the host reads the sample window as one ARLEN>0 burst,
 // the slave sequences the R beats and asserts rlast on the last, and the demux
 // and guard forward arlen/rlast. The guard checks awlen/awsize/awburst/wstrb and
 // arsize/arburst, which the slaves have no ports for.

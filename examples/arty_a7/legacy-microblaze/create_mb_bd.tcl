@@ -36,13 +36,13 @@ proc _bd_iconn {a b} {
 }
 
 # with_ela = 0 (default): the original monitor BD -- one external master M_BUS.
-# with_ela = 1 (P2a/P2b): external masters
+# with_ela = 1: external masters
 #     M_ELA  0x4000_0000  the ELA-AXIL slave (STARTUP_ARM=0)
 #     M_MB   0x4001_0000  the CPU<->host mailbox
 #     M_ELA2 0x4003_0000  a second ELA that boots ALREADY ARMED (STARTUP_ARM=1)
 #   plus an in-BD axi_intc at 0x4002_0000 whose two level inputs are the two
 #   cores' irq_out (external ports ela1_irq/ela2_irq) and whose irq drives the
-#   MicroBlaze Interrupt pin -- that is what makes P2b interrupt-driven rather
+#   MicroBlaze Interrupt pin -- that is what makes this build interrupt-driven rather
 #   than polled. All slaves are reachable from the CPU (M_AXI_DP) and the EJTAG
 #   bridge (M_EJTAG). Use a distinct bd_name so the variants never collide.
 proc fcapz_build_mb_bd {{bd_name mb_sys} {with_ela 0}} {
@@ -61,7 +61,7 @@ proc fcapz_build_mb_bd {{bd_name mb_sys} {with_ela 0}} {
         CONFIG.C_NUMBER_OF_PC_BRK {1} CONFIG.C_NUMBER_OF_RD_ADDR_BRK {0} \
         CONFIG.C_NUMBER_OF_WR_ADDR_BRK {0} \
     ] $mb
-    # P2b needs the Interrupt input; harmless (tied off) in the with_ela=0 BD,
+    # with_ela needs the Interrupt input; harmless (tied off) in the with_ela=0 BD,
     # but only enabled there to keep that variant bit-identical.
     if {$with_ela} {
         set_property CONFIG.C_USE_INTERRUPT {1} $mb
