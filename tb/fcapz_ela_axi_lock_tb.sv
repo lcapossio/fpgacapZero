@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
-// The P4 advisory lock exercised THROUGH the real AXI4-Lite wrapper.
+// The advisory lock exercised THROUGH the real AXI4-Lite wrapper.
 //
 // tb/fcapz_seam_lock_tb.sv checks the shim in isolation against a stub core.
 // That leaves the two claims only the integration can settle:

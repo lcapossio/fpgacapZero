@@ -3,6 +3,8 @@
 
 """Host-compiled checks for the bare-metal ELA register interface."""
 
+import importlib.util
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -126,6 +128,25 @@ int main(void)
     assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 0x4000, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+
+    // With the lock, a combined aperture's pages end at the lock registers;
+    // a separate sample port has samples there.
+    enum { LOCK_PAGE = (FCAPZ_ADDR_LOCK_CAPS - FCAPZ_ADDR_DATA_BASE) / 4u,
+           FULL_PAGE = (FCAPZ_REG_APERTURE_END - FCAPZ_ADDR_DATA_BASE) / 4u };
+    gen = fcapz_ela_capture_gen(control_base);
+    controls[FCAPZ_ADDR_DATA_BASE / 4u] = 0x5a;
+    samples[FCAPZ_ADDR_LOCK_CAPS / 4u] = 0x6b;
+    samples[FCAPZ_ADDR_DATA_BASE / 4u] = 0x7c;
+    assert(fcapz_ela_read_samples(control_base, gen, result, LOCK_PAGE + 1, 0xff) == 0);
+    assert(result[LOCK_PAGE] == 0x5a);  // the second page's first word
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result,
+                                       FULL_PAGE + 1, 0xff) == 0);
+    assert(result[LOCK_PAGE] == 0x6b && result[FULL_PAGE] == 0x7c);
+    // One word per sample: wider samples do not fit.
+    controls[FCAPZ_ADDR_SAMPLE_W / 4u] = 33;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 1, 0xff) == -1);
+    controls[FCAPZ_ADDR_SAMPLE_W / 4u] = 32;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 1, 0xff) == 0);
 
     assert(!fcapz_lock_held(control_base, 0x1234));
     assert(!fcapz_lock_held(control_base, 0));  // free is not held
@@ -329,3 +350,20 @@ int main(void)
         check=True,
     )
     subprocess.run([str(executable)], check=True)
+
+
+def test_mailbox_error_names_match_the_firmware() -> None:
+    """hw_mb_capture.py names every error bit the CPU can report, and prints the rest."""
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    header = (examples / "common/fcapz_fw/fcapz_mb.h").read_text(encoding="utf-8")
+    bits = re.findall(r"#define FCAPZ_MB_ERR_(\w+)\s+\(1u << (\d+)\)", header)
+    assert len(bits) >= 7
+    spec = importlib.util.spec_from_file_location(
+        "hw_mb_capture", examples / "arty_a7/hw_mb_capture.py"
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.ERR_NAMES == {1 << int(bit): name.lower() for name, bit in bits}
+    assert script._err_str(0x60) == "lock_lost|readout"
+    assert script._err_str(0x120) == "lock_lost|0x00000100"
+    assert script._err_str(0) == "0x00000000"

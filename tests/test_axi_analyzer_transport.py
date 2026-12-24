@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Host-side P0 proof: an unmodified Analyzer drives an AXI-attached ELA.
+"""Host-side proof: an unmodified Analyzer drives an AXI-attached ELA.
 
 AxiAnalyzerTransport maps the Analyzer's read_reg/write_reg/read_block onto AXI
 transactions through an EjtagAxiController at the ELA slave's AXI base. These
@@ -11,8 +11,7 @@ tests cover the two things that make that a real attach path:
     (control regs and the USER1 data window alike), and
   * a real Analyzer probes identity/features, configures + arms, observes the
     STATUS bits, and reads captured samples back -- all over the AXI path,
-    matching the JTAG register semantics (docs/specs/axi_slave_attach.md, P0
-    acceptance 1-2).
+    matching the JTAG register semantics (docs/specs/axi_slave_attach.md).
 
 The controller is duck-typed: AxiAnalyzerTransport only calls
 axi_read/axi_write/connect/close/attach, so these fakes stand in for a real
@@ -577,7 +576,7 @@ class AnalyzerOverAxiTest(unittest.TestCase):
 
 
 class AxiAnalyzerTransportBurstTest(unittest.TestCase):
-    """P1: read_block pulls the sample window as AXI4 read bursts."""
+    """read_block pulls the sample window as AXI4 read bursts."""
 
     def test_read_block_uses_single_burst_when_it_fits(self):
         ctrl = BurstAxiController()
@@ -705,7 +704,7 @@ class FakeAxiEio(RecordingAxiController):
 
 
 class EioOverAxiTest(unittest.TestCase):
-    """P3a: an unmodified EioController drives an AXI-attached EIO."""
+    """An unmodified EioController drives an AXI-attached EIO."""
 
     BASE = 0x1_0000
 
@@ -939,6 +938,83 @@ class McpOverAxiTest(unittest.TestCase):
             session.connect_core("eio", axi_base=bridge.ELA)
         self.assertFalse(session.eio_connected)
         self.assertEqual(bridge.closed, 2)
+
+    def _rpc_beside_a_jtag_ela(self):
+        """An RPC server with a JTAG ELA open on the link the bridge shares."""
+        session, bridge, build, _ = self._session()
+        rpc = session.rpc
+        rpc._analyzer = Mock(transport=bridge._transport)
+        rpc._analyzer_target = {}
+        return rpc, bridge, build
+
+    def test_a_failed_axi_connect_leaves_the_shared_jtag_link_open(self):
+        rpc, bridge, build = self._rpc_beside_a_jtag_ela()
+        with self.assertRaisesRegex(RuntimeError, "identity check failed"):
+            rpc._handle({"cmd": "eio_connect", "axi_base": bridge.ELA})
+        with patch.object(bridge, "attach", side_effect=RuntimeError("no bridge")):
+            with self.assertRaisesRegex(RuntimeError, "no bridge"):
+                rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO})
+        build.assert_not_called()  # it was the ELA's link that was used
+        self.assertEqual((bridge.attached, bridge.connected, bridge.closed), (1, 0, 0))
+        bridge._transport.close.assert_not_called()
+        self.assertIsNone(rpc._axi)
+
+    def test_dropping_a_shared_bridge_leaves_the_jtag_link_open(self):
+        rpc, bridge, _ = self._rpc_beside_a_jtag_ela()
+        self.assertTrue(rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO})["ok"])
+        self.assertEqual(rpc._handle({"cmd": "eio_read"})["value"], 0)
+        rpc._handle({"cmd": "eio_close"})
+        rpc._handle({"cmd": "axi_close"})
+        self.assertIsNone(rpc._axi)
+        self.assertEqual(bridge.closed, 0)
+        bridge._transport.close.assert_not_called()
+
+    def test_a_failed_eio_reconnect_keeps_the_addressed_eio(self):
+        rpc, bridge, _ = self._rpc_beside_a_jtag_ela()
+        rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO})
+        bound = rpc._eio
+        with self.assertRaisesRegex(RuntimeError, "identity check failed"):
+            rpc._handle({"cmd": "eio_connect", "axi_base": bridge.ELA})
+        self.assertIs(rpc._eio, bound)
+        with patch("fcapz.rpc.EioController") as jtag_eio:
+            jtag_eio.return_value.connect.side_effect = RuntimeError("no EIO")
+            with self.assertRaisesRegex(RuntimeError, "no EIO"):
+                rpc._handle({"cmd": "eio_connect", "chain": 3})
+        self.assertIs(rpc._eio, bound)
+        self.assertEqual(rpc._handle({"cmd": "eio_read"})["value"], 0)
+        self.assertEqual(bridge.closed, 0)
+
+    def test_an_addressed_core_refuses_what_its_bridge_cannot_give(self):
+        session, bridge, build, _ = self._session()
+        rpc = session.rpc
+        for field in ({"instance": 0}, {"base_addr": 0x8000}):
+            with self.subTest(**field), self.assertRaisesRegex(ValueError, "selected by address"):
+                rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO, **field})
+        for request, message in (
+            ({"cmd": "eio_connect", "axi_base": bridge.EIO, "sample_base": bridge.SAMPLES},
+             "applies only to an AXI ELA"),
+            ({"cmd": "connect", "axi_base": bridge.ELA, "sample_base": bridge.ELA},
+             "omit sample_base"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                rpc._handle(request)
+        build.assert_not_called()
+
+        rpc._handle({"cmd": "connect", "axi_base": bridge.ELA, "tck_mhz": 10})
+        with self.assertRaisesRegex(ValueError, "target and chain"):
+            rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO, "tck_mhz": 15})
+        with self.assertRaisesRegex(ValueError, "already open for an addressed core"):
+            rpc._handle({"cmd": "axi_connect"})
+        self.assertEqual(bridge.closed, 0)
+        rpc._handle({"cmd": "eio_connect", "axi_base": bridge.EIO, "tck_mhz": 10})
+        build.assert_called_once()
+
+    def test_a_sample_base_needs_an_axi_base(self):
+        session, bridge, build, _ = self._session()
+        with self.assertRaisesRegex(ValueError, "requires an AXI ELA address"):
+            session.connect_core("ela", sample_base=bridge.SAMPLES)
+        build.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

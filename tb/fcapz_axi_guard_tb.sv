@@ -3,7 +3,7 @@
 
 `timescale 1ns/1ps
 
-// Tests the two example-level AXI slaves added for the P2a MicroBlaze bring-up:
+// Tests the two example-level AXI slaves added for the MicroBlaze bring-up:
 //
 //   fcapz_axi_guard   - enforces the transaction shapes the ELA register seam can
 //                       actually service, so an unsupported one is answered with
@@ -282,7 +282,7 @@ module fcapz_axi_guard_tb;
         check(resp === RESP_OKAY && beats == 1 && rd === 32'hA5A5_1234,
               "legal ARLEN=0 read -> OKAY, 1 beat, correct data");
 
-        // 2. Legal burst read (the P1 path) still works through the guard.
+        // 2. Legal burst read still works through the guard.
         g_read(32'h0000, 8'd3, 3'b010, 2'b01, rd, resp, beats);
         check(resp === RESP_OKAY && beats == 4, "legal ARLEN=3 burst read -> 4 beats OKAY");
 

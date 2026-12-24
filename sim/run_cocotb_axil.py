@@ -88,11 +88,12 @@ BASE_PARAMETERS = {
     "EXT_TRIG_EN": 1,
 }
 
-# P4 dual-master contention. Only meaningful with LOCK_EN=1, so they run in a
+# Dual-master contention. Only meaningful with LOCK_EN=1, so they run in a
 # separate --lock pass and the default parity gate keeps the shipped LOCK_EN=0
 # configuration.
 LOCK_TESTCASES = (
     "lock_caps_present",
+    "capabilities_and_capture_generation",
     "lock_write_does_not_disturb_config",
     "lock_ownership_rules",
     "contending_clients_serialize",
@@ -103,6 +104,8 @@ TESTCASES = (
     "first_transactions_after_reset",
     "identity_registers",
     "register_roundtrip",
+    "capabilities_and_capture_generation",
+    "writes_during_a_control_read",
     "irq_idle_low",
     "arm_reaches_capture",
     "value_capture_sets_irq",
@@ -121,7 +124,18 @@ MINIMAL_TESTCASES = (
     "sample_reset_never_corrupts_a_read",
 )
 
+# A control port that reaches only the registers, and no sample window.
+NARROW_PARAMETERS = {"AXI_ADDR_W": 12, "USER1_DATA_EN": 0}
+NARROW_TESTCASES = (
+    "identity_registers",
+    "register_roundtrip",
+    "capabilities_and_capture_generation",
+    "value_capture_sets_irq",
+    "sample_port_refuses_without_data_window",
+)
+
 WIDE_TESTCASES = (
+    "upper_address_bits_are_ignored",
     "sample_readback_during_control",
     "sample_port_rejects_invalid_bursts",
     "sample_reset_drains_stalled_burst",
@@ -146,16 +160,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--lock",
         action="store_true",
-        help="build with LOCK_EN=1 and run the P4 contention tests instead",
+        help="build with LOCK_EN=1 and run the lock contention tests instead",
     )
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--wide", action="store_true",
                         help="test wide samples, timestamps, and concurrent control access")
     parser.add_argument("--minimal", action="store_true",
                         help="test the core without its optional blocks")
+    parser.add_argument("--narrow", action="store_true",
+                        help="test a 12-bit control port on a core without a sample window")
     args = parser.parse_args()
-    if args.core == "eio" and (args.lock or args.wide or args.minimal):
-        parser.error("--lock, --wide and --minimal apply to the ELA only")
+    if args.core == "eio" and (args.lock or args.wide or args.minimal or args.narrow):
+        parser.error("--lock, --wide, --minimal and --narrow apply to the ELA only")
+    if args.narrow and (args.lock or args.wide):
+        parser.error("--narrow has no address for the lock")
     return args
 
 
@@ -182,6 +200,8 @@ def main() -> None:
         default_cases = WIDE_TESTCASES
     if args.minimal:
         default_cases = MINIMAL_TESTCASES
+    if args.narrow:
+        default_cases = NARROW_TESTCASES
     top, module, prefix = "fcapz_ela_axi", "axil_wrapper_test", "ELA"
     if args.core == "eio":
         top, module, prefix = "fcapz_eio_axil", "axil_eio_test", "EIO"
@@ -190,7 +210,7 @@ def main() -> None:
     testcases = tuple(args.testcase) if args.testcase else default_cases
     suffix = "_eio" if args.core == "eio" else ""
     suffix += ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
-    suffix += "_minimal" if args.minimal else ""
+    suffix += ("_minimal" if args.minimal else "") + ("_narrow" if args.narrow else "")
     build_dir = BUILD_ROOT / f"{args.hdl}_{sim}{suffix}"
     results_xml = build_dir / "results.xml"
 
@@ -198,9 +218,11 @@ def main() -> None:
     if args.lock:
         parameters["LOCK_EN"] = 1
     if args.wide:
-        parameters.update(SAMPLE_W=40, TIMESTAMP_W=32, LOCK_EN=1)
+        parameters.update(SAMPLE_W=40, TIMESTAMP_W=32, LOCK_EN=1, AXI_ADDR_W=32)
     if args.minimal:
         parameters.update(MINIMAL_PARAMETERS)
+    if args.narrow:
+        parameters.update(NARROW_PARAMETERS)
 
     runner = get_runner(sim)
     runner.build(
@@ -235,6 +257,7 @@ def main() -> None:
     check_results(results_xml, testcases)
     mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
     mode += ", no optional blocks" if args.minimal else ""
+    mode += ", 12-bit control port, no sample window" if args.narrow else ""
     print(f"cocotb AXI {prefix} [{args.hdl}, {mode}] OK: "
           f"{build_dir.relative_to(ROOT)}")
 

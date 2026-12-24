@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Host-driver contract for the P4 advisory seam lock.
+"""Host-driver contract for the advisory seam lock.
 
 The RTL is checked by tb/fcapz_seam_lock_tb.sv and tb/fcapz_ela_axi_lock_tb.sv.
 What those cannot check is the *driver* half of the protocol, which is where the

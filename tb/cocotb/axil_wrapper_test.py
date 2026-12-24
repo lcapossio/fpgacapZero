@@ -17,7 +17,14 @@ import os
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
+from cocotb.triggers import (
+    ClockCycles,
+    FallingEdge,
+    RisingEdge,
+    SimTimeoutError,
+    Timer,
+    with_timeout,
+)
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 
 ADDR_VERSION = 0x0000
@@ -33,6 +40,7 @@ ADDR_TRIG_VALUE = 0x0024
 ADDR_TRIG_MASK = 0x0028
 ADDR_SEG_START = 0x00C8
 ADDR_DATA_OFFSET = 0x00F4
+ADDR_CAPTURE_GEN = 0x00F8
 ADDR_DATA_BASE = 0x0100   # USER1 sample data window (byte address, 1:1)
 
 # STATUS bit fields
@@ -51,6 +59,8 @@ def env_int(name: str, default: int) -> int:
 
 SAMPLE_W = env_int("ELA_PARAM_SAMPLE_W", 8)
 DEPTH = env_int("ELA_PARAM_DEPTH", 16)
+LOCK_EN = env_int("ELA_PARAM_LOCK_EN", 0)
+USER1_DATA_EN = env_int("ELA_PARAM_USER1_DATA_EN", 1)
 WORDS_PER_SAMPLE = (SAMPLE_W + 31) // 32
 
 
@@ -204,6 +214,80 @@ async def register_roundtrip(dut):
         await h.write_reg(addr, val)
         got = await h.read_reg(addr)
         assert got == val, f"addr 0x{addr:04x}: got 0x{got:08x} expected 0x{val:08x}"
+
+
+@cocotb.test()
+async def capabilities_and_capture_generation(dut):
+    """The last control registers below the DATA window, and the whole
+    capability word: the lock only adds bit 31 to the core's bits."""
+    h = await setup(dut)
+    caps = 0x006B_01C3 | (USER1_DATA_EN << 20)  # bit 20: DATA_OFFSET
+    assert await h.read_reg(ADDR_COMPARE_CAPS) == caps | (LOCK_EN << 31)
+    before = await h.read_reg(ADDR_CAPTURE_GEN)
+    await h.write_reg(ADDR_CTRL, CTRL_ARM)
+    await h.wait_armed()
+    assert await h.read_reg(ADDR_CAPTURE_GEN) == before + 1
+
+
+@cocotb.test()
+async def writes_during_a_control_read(dut):
+    """Two writes at every phase of a control read, with AW and W together or
+    either one late. The bridge serves one access at a time, so it must hold
+    off what it cannot take yet and answer everything."""
+    h = await setup(dut)
+    writes = h.master.write_if
+
+    def start_writes(value):
+        return [cocotb.start_soon(h.write_reg(ADDR_TRIG_VALUE, value)),
+                cocotb.start_soon(h.write_reg(ADDR_TRIG_MASK, value + 0x80))]
+
+    for late in (None, "aw", "w"):
+        for gap in range(9):
+            for hold in range(9) if late else (0,):
+                case = f"late={late} gap={gap} hold={hold}"
+                value = 0x10 + gap * 9 + hold
+                writes.aw_channel.pause = late == "aw"
+                writes.w_channel.pause = late == "w"
+                pending = start_writes(value) if late else []
+                await ClockCycles(dut.axi_clk, 3 if late else 1)
+                read = cocotb.start_soon(h.read_reg(ADDR_SAMPLE_W))
+                await ClockCycles(dut.axi_clk, gap)
+                pending = pending or start_writes(value)
+                await ClockCycles(dut.axi_clk, hold)
+                writes.aw_channel.pause = writes.w_channel.pause = False
+                try:
+                    assert await with_timeout(read, 2, "us") == SAMPLE_W, case
+                    for write in pending:
+                        await with_timeout(write, 2, "us")
+                except SimTimeoutError:
+                    raise AssertionError(f"the bus hangs: {case}") from None
+                assert await h.read_reg(ADDR_TRIG_VALUE) == value, case
+                assert await h.read_reg(ADDR_TRIG_MASK) == value + 0x80, case
+
+
+@cocotb.test()
+async def sample_port_refuses_without_data_window(dut):
+    """USER1_DATA_EN=0: captures still run, and sample reads are refused."""
+    h = await setup(dut)
+    await h.write_reg(ADDR_TRIG_MASK, 0)
+    await h.write_reg(ADDR_TRIG_MODE, 1)
+    await h.write_reg(ADDR_CTRL, CTRL_ARM)
+    await h.wait_done()
+    for count in (1, 4):
+        await h.sample.request(ADDR_DATA_BASE, count, txn_id=5)
+        assert await h.sample.collect(count, txn_id=5, resp=2) == [0] * count
+
+
+@cocotb.test()
+async def upper_address_bits_are_ignored(dut):
+    """AXI_ADDR_W above 16: a master may present the full system address."""
+    h = await setup(dut)
+    for base in (0x4000_0000, 0xFFFF_0000):
+        await h.write_reg(base + ADDR_TRIG_VALUE, base | 0x5A)
+        assert await h.read_reg(ADDR_TRIG_VALUE) == base | 0x5A
+        assert await h.read_reg(base + ADDR_TRIG_VALUE) == base | 0x5A
+    await h.write_reg(0x4000_0000 + ADDR_LOCK, TOKEN_CPU)
+    assert await h.read_reg(ADDR_LOCK) == TOKEN_CPU
 
 
 @cocotb.test()
@@ -720,7 +804,7 @@ async def control_word_writes_and_lock(dut):
 
 
 # ---------------------------------------------------------------------------
-# P4 dual-master contention (LOCK_EN=1 builds only)
+# Dual-master contention (LOCK_EN=1 builds only)
 #
 # Two masters cannot be modelled by two BFMs on one AXI4-Lite slave port -- a
 # slave has one port, and in silicon an interconnect is what merges the CPU and

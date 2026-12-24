@@ -77,6 +77,7 @@ jobs:
   test-host:
     name: Host unit tests (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -156,6 +157,7 @@ jobs:
   lint-rtl:
     name: Strict RTL lint (Verilator, yosys check)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install Verilator and yosys (OSS CAD Suite)
@@ -220,6 +222,7 @@ jobs:
   sim:
     name: RTL simulation (cocotb ${{ matrix.hdl }}) [${{ matrix.shard }}]
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # a hung bus would otherwise run for six hours
     strategy:
       fail-fast: false
       matrix:
@@ -263,6 +266,10 @@ jobs:
       - name: Run AXI ELA simulation without the optional blocks
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --minimal
+
+      - name: Run AXI ELA simulation with a 12-bit control port and no sample window
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --narrow
 
       - name: Run AXI-Lite EIO simulation
         if: matrix.shard == 'ela'

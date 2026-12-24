@@ -20,7 +20,7 @@
 //
 // Neither is reachable through examples/arty_a7/fcapz_axi_guard.v, whose read
 // and write FSMs are strictly single-outstanding -- but the guard is
-// example-level, and rtl/fcapz_eio_axil.v (P3a) exposes this adapter directly
+// example-level, and rtl/fcapz_eio_axil.v exposes this adapter directly
 // with no guard.  A reusable AXI slave must not depend on an undocumented
 // restriction supplied by an optional wrapper.
 //

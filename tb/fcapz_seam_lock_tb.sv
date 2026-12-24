@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
-// Self-checking testbench for fcapz_seam_lock (P4 advisory ownership lock).
+// Self-checking testbench for fcapz_seam_lock (advisory ownership lock).
 //
 // Two DUTs are instantiated side by side: LOCK_EN=1 (the lock) and LOCK_EN=0
 // (the bypass), both in front of a stub core model.  The bypass instance is not
 // decoration -- LOCK_EN=0 is the default every existing build uses, so
-// "transparent when disabled" is the property that keeps P4 from regressing
-// P0-P3, and it is checked on the same stimulus.
+// "transparent when disabled" is the property that keeps the lock from regressing
+// those builds, and it is checked on the same stimulus.
 //
 // Beyond the obvious claim/release behaviour, the checks that matter are:
 //   * a claim against a live owner leaves ownership UNCHANGED (the loser must be

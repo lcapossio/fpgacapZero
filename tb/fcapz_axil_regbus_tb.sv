@@ -11,7 +11,9 @@
 `timescale 1ns/1ps
 `include "fcapz_version.vh"
 
-module fcapz_axil_regbus_tb;
+module fcapz_axil_regbus_tb #(
+    parameter RD_PIPE = 0  // 1: core with SEAM_RD_PIPE, bridge with EXTRA_RD_WAIT
+);
 
     localparam SAMPLE_W = 8;
     localparam DEPTH    = 16;
@@ -48,7 +50,7 @@ module fcapz_axil_regbus_tb;
     wire [15:0] reg_addr;
     wire [31:0] reg_wdata, reg_rdata;
 
-    fcapz_axil_regbus #(.ADDR_W(16)) u_bridge (
+    fcapz_axil_regbus #(.ADDR_W(16), .EXTRA_RD_WAIT(RD_PIPE)) u_bridge (
         .axi_clk(axi_clk), .axi_rst(axi_rst),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
@@ -67,7 +69,8 @@ module fcapz_axil_regbus_tb;
 
     // Seam clock == axi_clk; seam reset == axi_rst (coherent-reset case).
     fcapz_ela #(
-        .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH), .DECIM_EN(1), .EXT_TRIG_EN(1)
+        .SAMPLE_W(SAMPLE_W), .DEPTH(DEPTH), .DECIM_EN(1), .EXT_TRIG_EN(1),
+        .SEAM_RD_PIPE(RD_PIPE)
     ) u_ela (
         .sample_clk(axi_clk), .sample_rst(axi_rst),
         .probe_in(probe_in),
@@ -230,7 +233,7 @@ module fcapz_axil_regbus_tb;
         axi_read(ADDR_DATA_BASE + 16'd16, rd); check("sample[4] window", rd & 32'hFF, 32'h22);
         axi_read(ADDR_DATA_BASE + 16'd20, rd); check("sample[5] window", rd & 32'hFF, 32'h23);
 
-        // --- same 6-sample window read back as ONE AXI4 read burst (P1) ---
+        // --- same 6-sample window read back as ONE AXI4 read burst ---
         // A single AR (arlen=5) must return the identical ordered sequence, with
         // RLAST only on the final beat (checked inside axi_burst_read).
         axi_burst_read(ADDR_DATA_BASE, 8'd5);

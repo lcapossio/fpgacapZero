@@ -42,6 +42,13 @@ ELA_CORE = (
     RTL / "fcapz_ela.v",
 )
 
+ELA_AXI_SOURCES = (
+    *ELA_CORE,
+    RTL / "fcapz_axil_regbus.v",
+    RTL / "fcapz_seam_lock.v",
+    RTL / "fcapz_ela_axi.v",
+)
+
 EIO_CORE = (
     RTL / "fcapz_eio.v",
 )
@@ -178,10 +185,29 @@ TARGETS = (
     LintTarget(
         name="fcapz_ela_axi",
         top="fcapz_ela_axi",
-        sources=ELA_CORE + (
+        sources=ELA_AXI_SOURCES,
+    ),
+    LintTarget(
+        name="fcapz_ela_axi_lock",
+        top="fcapz_ela_axi",
+        sources=ELA_AXI_SOURCES,
+        extra_flags=("-GLOCK_EN=1", "-GSAMPLE_W=40", "-GTIMESTAMP_W=32",
+                     "-GNUM_SEGMENTS=4", "-GAXI_ADDR_W=32"),
+    ),
+    LintTarget(
+        name="fcapz_ela_axi_narrow",
+        top="fcapz_ela_axi",
+        sources=ELA_AXI_SOURCES,
+        extra_flags=("-GAXI_ADDR_W=12", "-GUSER1_DATA_EN=0"),
+    ),
+    LintTarget(
+        name="fcapz_eio_axil",
+        top="fcapz_eio_axil",
+        sources=(
+            RTL / "reset_sync.v",
+            *EIO_CORE,
             RTL / "fcapz_axil_regbus.v",
-            RTL / "fcapz_seam_lock.v",
-            RTL / "fcapz_ela_axi.v",
+            RTL / "fcapz_eio_axil.v",
         ),
     ),
     # Run-length capture: counts on their own lane, and on the timestamp

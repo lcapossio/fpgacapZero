@@ -22,7 +22,7 @@ RTL  = ROOT / "rtl"
 TB   = ROOT / "tb"
 SIM  = ROOT / "sim"
 
-# Each entry: (tb_file, [rtl_sources])
+# Each entry: (tb_file, [rtl_sources]), and optionally {testbench parameter: value}
 TESTBENCHES = {
     "trig_compare": (
         TB / "trig_compare_tb.sv",
@@ -258,6 +258,18 @@ TESTBENCHES = {
             RTL / "fcapz_axil_regbus.v",
         ],
     ),
+    # A core whose DATA window answers one cycle later.
+    "fcapz_axil_regbus_rd_pipe": (
+        TB / "fcapz_axil_regbus_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+        ],
+        {"RD_PIPE": 1},
+    ),
     "fcapz_axi_guard": (
         TB / "fcapz_axi_guard_tb.sv",
         [
@@ -279,7 +291,7 @@ TESTBENCHES = {
             RTL / "fcapz_ela_axi.v",
         ],
     ),
-    # P4: advisory ownership lock on the seam, both LOCK_EN branches.
+    # Advisory ownership lock on the seam, both LOCK_EN branches.
     "fcapz_seam_lock": (
         TB / "fcapz_seam_lock_tb.sv",
         [
@@ -302,6 +314,7 @@ TESTBENCHES = {
 
 DEFAULT_TESTBENCHES = [
     "fcapz_axil_regbus",
+    "fcapz_axil_regbus_rd_pipe",
     "fcapz_eio_axil",
     "arty_a7_axi_route",
     "arty_a7_ela_dma",
@@ -415,7 +428,8 @@ def run_cmd(cmd: list[str], label: str) -> bool:
 
 
 def run_tb(name: str) -> bool:
-    tb_file, rtl_sources = TESTBENCHES[name]
+    tb_file, rtl_sources, *extra = TESTBENCHES[name]
+    params = extra[0] if extra else {}
     out_vvp = SIM / f"{name}_tb.vvp"
 
     # -I rtl makes `include "fcapz_version.vh"` resolvable in any RTL or
@@ -426,6 +440,7 @@ def run_tb(name: str) -> bool:
     ok = run_cmd(
         ["iverilog", "-g2012", "-Wall",
          "-I", str(RTL),
+         *(f"-P{tb_file.stem}.{key}={value}" for key, value in params.items()),
          "-o", str(out_vvp),
          str(tb_file), *[str(s) for s in rtl_sources]],
         f"compile {name}",

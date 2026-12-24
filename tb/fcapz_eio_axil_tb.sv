@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 //
-// Self-checking testbench for fcapz_eio_axil (EIO behind AXI4-Lite).  P3a.
+// Self-checking testbench for fcapz_eio_axil (EIO behind AXI4-Lite).
 //
 // The acceptance criterion is EIO in/out parity vs. the JTAG path, so this bench
 // is built as a differential test rather than a list of expected constants: a
@@ -15,7 +15,7 @@
 //   * probe_out actually reaches the fabric port (not just the register file),
 //   * probe_in reaches the host after the core's 2-FF synchroniser,
 //   * an AR burst walks the IN[] words -- the regbus burst path applied to a
-//     core with NO data window, which is what makes P0's adapter core-agnostic,
+//     core with NO data window, which is what makes the adapter core-agnostic,
 //   * a lone axi_rst clears the output registers and drops probe_out.
 //
 // Widths are deliberately non-multiples of 32 (IN_W=65, OUT_W=33) so the core's
@@ -223,7 +223,7 @@ module fcapz_eio_axil_tb;
         axi_read(ADDR_IN_BASE + 4, rd); check("IN[1] value", rd, 32'hDEAD_BEEF);
         axi_read(ADDR_IN_BASE + 8, rd); check("IN[2] value (padded)", rd, 32'h0000_0001);
 
-        // --- AR burst over IN[]: the P0 regbus burst path on a buffer-less core ---
+        // --- AR burst over IN[]: the regbus burst path on a buffer-less core ---
         beats = IN_WORDS;
         @(posedge axi_clk); #1;
         s_axi_araddr = ADDR_IN_BASE; s_axi_arlen = beats - 1;
