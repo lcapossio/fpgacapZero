@@ -911,7 +911,7 @@ def run_target(target: Target, args: argparse.Namespace, hdl: str) -> tuple[str,
         verbose=args.verbose,
         extra_env=extra_env,
     )
-    check_results(results_xml)
+    check_results(results_xml, target.testcase)
     print(f"cocotb {hdl} target passed: {target.name}")
     if coverage_info is None or coverage_json is None:
         return None

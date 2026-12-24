@@ -230,7 +230,7 @@ def main() -> None:
             **{f"{prefix}_PARAM_{name}": str(value) for name, value in parameters.items()},
         },
     )
-    check_results(results_xml)
+    check_results(results_xml, testcases)
     mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
     mode += ", no optional blocks" if args.minimal else ""
     print(f"cocotb AXI {prefix} [{args.hdl}, {mode}] OK: "

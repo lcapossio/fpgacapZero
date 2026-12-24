@@ -667,7 +667,7 @@ def main() -> None:
                 **{f"ELA_PARAM_{name}": str(value) for name, value in parameters.items()},
             },
         )
-        check_results(results_xml)
+        check_results(results_xml, target.testcases)
 
     merged = merge_coverage(build_dir, targets)
     print(f"cocotb ELA {args.hdl} suite complete: {build_dir.relative_to(ROOT)}")
