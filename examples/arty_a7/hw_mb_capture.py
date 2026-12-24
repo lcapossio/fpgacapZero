@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Hardware test for P2a/P2b: the MicroBlaze drives two ELAs, the host watches.
+"""Hardware test: the MicroBlaze drives two ELAs, the host watches.
 
 Programs arty_a7_mb_ela_top.bit and then talks ONLY to the mailbox scratch slave
 at 0x4001_0000.  The host never touches either ELA -- the on-chip CPU runs both
@@ -15,12 +15,12 @@ What each core proves:
 
   core 0 @ 0x4000_0000  STARTUP_ARM=0 -- the ordinary path.
   core 1 @ 0x4003_0000  STARTUP_ARM=1 -- it arms ITSELF out of reset, so the
-      driver has to recover a core it did not put into that state.  That is P2
-      acceptance criterion 2.  BOOT_STATUS1 is core 1's STATUS sampled by the CPU
+      driver has to recover a core it did not put into that state.  That is
+      the "establish idle before arming" case.  BOOT_STATUS1 is core 1's STATUS sampled by the CPU
       before it configured anything, so we can confirm the hazardous precondition
       genuinely existed instead of assuming it.
 
-P2b is interrupt-driven: completion arrives as a level irq_out through an
+The build is interrupt-driven: completion arrives as a level irq_out through an
 axi_intc into the MicroBlaze Interrupt pin.  IRQ_COUNT (ISR entries) must advance
 with every capture, and ERR_IRQ_TIMEOUT must stay clear -- together those stop a
 silent fall-back to STATUS polling from passing as a working interrupt path.
@@ -100,7 +100,8 @@ MB_SAMPLES0, MB_SAMPLES1 = 0x80, 0xC0
 READY_MAGIC = 0xFCA2_0A01
 
 ERR_NAMES = {0x1: "force_idle", 0x2: "wait_done", 0x4: "no_core",
-             0x8: "caplen", 0x10: "irq_timeout"}
+             0x8: "caplen", 0x10: "irq_timeout", 0x20: "lock_lost",
+             0x40: "readout"}
 
 # Must match the firmware's ELA_* defines and the top-level ELA parameters.
 SAMPLE_W, DEPTH, PRETRIG, POSTTRIG = 8, 16, 2, 3
@@ -121,7 +122,10 @@ def _counter_name(args):
 
 def _err_str(result: int) -> str:
     bits = [n for b, n in ERR_NAMES.items() if result & b]
-    return "|".join(bits) if bits else f"0x{result:08X}"
+    unnamed = result & ~sum(ERR_NAMES)
+    if unnamed or not bits:
+        bits.append(f"0x{unnamed:08X}")
+    return "|".join(bits)
 
 
 def main() -> int:
@@ -183,11 +187,11 @@ def main() -> int:
         if failures:
             return _report(failures)
 
-        # --- P2 criterion 2: the startup-arm precondition actually existed ---
+        # --- the startup-arm precondition actually existed ---
         boot_status1 = ctrl.axi_read(MB_BASE + MB_BOOT_STATUS1)
         print(f"[hw] core1 STATUS at boot (before any configure) = "
               f"0x{boot_status1:08X}")
-        # The hazard criterion 2 is about is a core sitting ARMED AND WAITING
+        # The hazard is a core sitting ARMED AND WAITING
         # when the driver arrives -- not merely a core that is non-idle.  A core
         # found in DONE is the same state class every ordinary request already
         # starts from, so accepting DONE here would make this check vacuous.
@@ -309,7 +313,7 @@ def main() -> int:
             # interrupt-driven build these are ISR entries, and because the
             # firmware's STATUS fallback would still produce correct samples if
             # the interrupt path were dead, the counter is what actually
-            # distinguishes P2b from P2a. On the polled build (--polled) the
+            # distinguishes it from polling. On the polled build (--polled) the
             # same counter is observed completions: it still rules out a driver
             # that published stale fields without seeing a capture finish, but
             # it says nothing about interrupts, so the diagnosis is worded for
