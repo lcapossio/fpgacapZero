@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
 """Host-compiled checks for the bare-metal ELA register interface."""
 
@@ -223,6 +224,104 @@ int main(void)
         encoding="utf-8",
     )
     executable = tmp_path / "force_idle.exe"
+    subprocess.run(
+        [cc, "-std=c11", "-Wall", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
+         "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
+         "-o", str(executable)],
+        check=True,
+    )
+    subprocess.run([str(executable)], check=True)
+
+
+def test_configure_writes_every_field_and_claim_takes_the_lock(tmp_path: Path) -> None:
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        pytest.skip("a host C compiler is required")
+    driver = Path(__file__).resolve().parents[1] / "examples/common/fcapz_fw"
+    hook = tmp_path / "hook.h"
+    hook.write_text("#include <stdint.h>\nuint32_t test_read(uintptr_t addr);\n", encoding="utf-8")
+    source = tmp_path / "configure.c"
+    source.write_text(
+        """
+#include <assert.h>
+#include <string.h>
+#include "fcapz_ela.h"
+#include "fcapz_ela_regs.h"
+
+#define TOKEN 0x1234u
+#define REG(name) regs[FCAPZ_ADDR_##name / 4u]
+static uint32_t regs[FCAPZ_REG_APERTURE_END / 4u];
+static uint32_t lock_reads;    // reads of LOCK so far
+static uint32_t lands_at;      // the read that first sees the claim, 0: none does
+static uint32_t other_owner;   // the client that holds the lock, 0: none
+
+uint32_t test_read(uintptr_t addr)
+{
+    if (addr == (uintptr_t)&REG(LOCK)) {
+        ++lock_reads;
+        if (other_owner != 0u) {
+            return other_owner;
+        }
+        if (lands_at == 0u || lock_reads < lands_at) {
+            return 0;
+        }
+    }
+    return *(volatile uint32_t *)addr;
+}
+
+static int claim(uint32_t lands, uint32_t other, uint32_t spins)
+{
+    REG(LOCK) = 0;
+    REG(LOCK_REL) = 0;
+    lock_reads = 0;
+    lands_at = lands;
+    other_owner = other;
+    return fcapz_lock_claim((uintptr_t)regs, TOKEN, spins);
+}
+
+static void configure(uint32_t caps)
+{
+    static const fcapz_ela_config cfg = {
+        .pretrigger = 1, .posttrigger = 2, .trig_mode = 3, .trig_value = 4,
+        .trig_mask = 5, .channel = 6, .decimation = 7, .ext_trigger_mode = 8,
+        .probe_sel = 9, .trigger_holdoff = 10, .trigger_delay = 11,
+    };
+    memset(regs, 0xff, sizeof regs);
+    REG(COMPARE_CAPS) = caps;
+    fcapz_ela_configure((uintptr_t)regs, &cfg);
+    assert(REG(PRETRIG) == 1 && REG(POSTTRIG) == 2 && REG(TRIG_MODE) == 3);
+    assert(REG(TRIG_VALUE) == 4 && REG(TRIG_MASK) == 5 && REG(CHAN_SEL) == 6);
+    assert(REG(DECIM) == 7 && REG(TRIG_EXT) == 8 && REG(PROBE_SEL) == 9);
+    assert(REG(TRIG_HOLDOFF) == 10 && REG(TRIG_DELAY) == 11);
+    assert(REG(STARTUP_ARM) == 0 && REG(SQ_MODE) == 0);
+    assert(REG(CTRL) == 0xffffffffu);  // neither armed nor reset
+}
+
+int main(void)
+{
+    // What another client left set is cleared where the core has it.
+    configure(FCAPZ_COMPARE_CAPS_DATA_OFFSET | FCAPZ_COMPARE_CAPS_STREAM);
+    assert(REG(DATA_OFFSET) == 0 && REG(STREAM_CTRL) == 0);
+    configure(0);
+    assert(REG(DATA_OFFSET) == 0xffffffffu && REG(STREAM_CTRL) == 0xffffffffu);
+
+    memset(regs, 0, sizeof regs);
+    REG(LOCK_CAPS) = FCAPZ_LOCK_CAPS_MAGIC;
+    assert(claim(1, 0, 4) == -1 && REG(LOCK) == 0);  // no lock in the core
+    REG(COMPARE_CAPS) = FCAPZ_COMPARE_CAPS_SEAM_LOCK;
+    assert(claim(1, 0, 4) == 0 && lock_reads == 1);
+    assert(REG(LOCK) == TOKEN && REG(LOCK_REL) == 0);
+    // Landed late, on the last try, and too late: then it is given back.
+    assert(claim(4, 0, 4) == 0 && lock_reads == 4 && REG(LOCK_REL) == 0);
+    assert(claim(5, 0, 4) == -1 && lock_reads == 4 && REG(LOCK_REL) == TOKEN);
+    // Another client's: no second try, and nothing to give back.
+    assert(claim(1, 0x5678, 4) == -1 && lock_reads == 1 && REG(LOCK_REL) == 0);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    executable = tmp_path / "configure.exe"
     subprocess.run(
         [cc, "-std=c11", "-Wall", "-DFCAPZ_REG_RD=test_read", "-include", str(hook),
          "-I", str(driver), str(source), str(driver / "fcapz_ela.c"),
