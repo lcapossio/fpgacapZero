@@ -120,7 +120,7 @@ _BITSTREAM_SOURCES_VERILOG = [
     _EXAMPLE_DIR / "legacy-microblaze" / "create_mb_bd.tcl",
     _EXAMPLE_DIR / "legacy-microblaze" / "build_fw.tcl",
     _EXAMPLE_DIR / "legacy-microblaze" / "fw" / "boot.S",
-    _EXAMPLE_DIR / "legacy-microblaze" / "fw" / "main.c",
+    _EXAMPLE_DIR / "legacy-microblaze" / "fw" / "traffic_main.c",
     _EXAMPLE_DIR / "legacy-microblaze" / "fw" / "lscript.ld",
 ]
 
