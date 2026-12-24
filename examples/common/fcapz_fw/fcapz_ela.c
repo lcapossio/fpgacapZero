@@ -39,7 +39,7 @@ uint32_t fcapz_ela_status(uintptr_t base)
 
 void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
 {
-    // Ordered to match analyzer.py:524-586. SAMPLE_W/DEPTH/etc. are read-only
+    // The subset of Analyzer.configure() this driver needs. SAMPLE_W/DEPTH/etc. are read-only
     // hardware parameters and are not written here.
     reg_wr(base, FCAPZ_ADDR_PRETRIG,      cfg->pretrigger);
     reg_wr(base, FCAPZ_ADDR_POSTTRIG,     cfg->posttrigger);
@@ -51,7 +51,7 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_TRIG_EXT,     cfg->ext_trigger_mode);
     reg_wr(base, FCAPZ_ADDR_PROBE_SEL,    cfg->probe_sel);
     // Clear the compile-time auto-arm so the following soft reset settles idle
-    // (defeats the STARTUP_ARM CDC re-arm race; analyzer.py:559).
+    // (defeats the STARTUP_ARM CDC re-arm race, as Analyzer.configure() does).
     reg_wr(base, FCAPZ_ADDR_STARTUP_ARM,  0u);
     reg_wr(base, FCAPZ_ADDR_TRIG_HOLDOFF, cfg->trigger_holdoff);
     reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);

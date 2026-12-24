@@ -43,8 +43,7 @@
 // segment, or under the 4 KB AXI boundary -- the host's read_block enforces those
 // splits and requests only capture_len samples. Trusted single-master bring-up;
 // a hardened aperture (range/4 KB guards, SLVERR) is deferred to the P3 DMA slave.
-// Each beat waits the seam's N+2 latency (not pipelined) -- rready-safe; see
-// docs/specs/axi_slave_attach.md "Burst contract & limits".
+// Each beat waits the seam's N+2 latency (not pipelined) -- rready-safe.
 //
 // The register seam only supports full 32-bit writes. REQUIRE_FULL_STRB=1
 // returns SLVERR for any WSTRB other than 4'b1111 without writing the register.

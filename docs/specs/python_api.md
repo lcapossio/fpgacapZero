@@ -3329,8 +3329,8 @@ unmodified `fcapz.analyzer.Analyzer` expects, mapping each access
 onto an AXI transaction through an `EjtagAxiController` at the ELA
 slave's AXI *base* address. The ELA register map is byte-address 1:1 with
 the AXI slave, so reading core offset `addr` is an AXI read at
-`base + addr` (see docs/specs/axi_slave_attach.md, "Host:
-AxiAnalyzerTransport"). Same register map, different path underneath — the
+`base + addr` (see docs/specs/axi_slave_attach.md, "Python
+access"). Same register map, different path underneath — the
 end-to-end proof point for P0.
 
 `base` must be word aligned, and both 64 KiB apertures must lie within

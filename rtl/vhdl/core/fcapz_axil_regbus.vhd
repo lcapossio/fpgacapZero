@@ -24,8 +24,7 @@
 -- which a host cannot tell from samples.
 -- Burst contract (cooperative, unbounded): beats walk araddr+4 with no window /
 -- segment / 4 KB guard -- the host's read_block enforces the splits; each beat
--- waits N+2 (not pipelined). See rtl/fcapz_axil_regbus.v and the spec's
--- "Burst contract & limits".
+-- waits N+2 (not pipelined). See rtl/fcapz_axil_regbus.v.
 
 library ieee;
 use ieee.std_logic_1164.all;

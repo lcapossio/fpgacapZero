@@ -240,9 +240,9 @@ output writes. Both wrappers are available in Verilog and VHDL and use the
 same core register offsets as their JTAG counterparts.
 
 The Arty A7 examples show JTAG control over EJTAG-AXI while a dedicated DMA
-reader copies samples into on-chip RAM. The [AXI attachment guide](docs/specs/axi_slave_attach.md)
+reader copies samples into on-chip RAM. The [AXI attachment guide](https://github.com/lcapossio/fpgacapZero/blob/main/docs/specs/axi_slave_attach.md)
 covers the interfaces, Python transport, C driver, and optional ownership lock.
-Build and hardware test commands are in the [Arty A7 README](examples/arty_a7/README.md#axi-attached-ela-and-eio).
+Build and hardware test commands are in the [Arty A7 README](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/README.md#axi-attached-ela-and-eio).
 
 ## Support status
 

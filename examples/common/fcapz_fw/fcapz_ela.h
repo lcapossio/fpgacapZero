@@ -6,7 +6,7 @@
 // over its AXI data bus, so this needs none of the JTAG transport's stale-first
 // read / idle-cycle handling -- reads and writes are direct 32-bit accesses.
 //
-// Canonical capture order (analyzer.py:365-372):
+// Canonical capture order (as Analyzer.claim_and_idle(), then arm()):
 //   configure() -> force_idle() -> arm() -> wait_done() -> read samples.
 // configure() before force_idle() is mandatory: it clears STARTUP_ARM (0xD8) so a
 // soft reset actually settles to idle rather than re-arming (the CDC race that
@@ -85,7 +85,7 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 
 // Read `n` samples from the data window into dst, masking each to sample_mask
 // ((1<<SAMPLE_W)-1). Assumes SAMPLE_W <= 32 (one word per sample); wide samples
-// would need little-endian chunk reassembly (analyzer.py:724-734).
+// would need little-endian chunk reassembly (as Analyzer.capture() does).
 // `gen` is what fcapz_ela_arm() stored, or fcapz_ela_capture_gen() for a capture
 // this client did not arm.
 // Returns 0 on success or -1 if the window cannot serve the requested capture

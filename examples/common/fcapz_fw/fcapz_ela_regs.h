@@ -4,7 +4,7 @@
 // fpgacapZero ELA register map -- bare-metal mirror of host/fcapz/analyzer.py.
 //
 // These offsets/bit definitions are a hand-maintained mirror of the Python
-// `_ADDR_*` / `_CTRL_*` / `_STATUS_*` constants (analyzer.py:17-126). They are
+// `_ADDR_*` / `_CTRL_*` / `_STATUS_*` constants in analyzer.py. They are
 // byte offsets into the core's 16-bit register aperture; consecutive 32-bit
 // words are 4 apart. Keep in sync with analyzer.py until the register map is
 // single-sourced (spec open question #11).

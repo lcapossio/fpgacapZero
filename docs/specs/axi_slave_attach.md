@@ -23,6 +23,11 @@ For control-only use, tie the sample interface inputs to idle values with
 `ARVALID` held low. This leaves control and status accessible. Capture
 readback still requires a master on the sample port.
 
+The wrapper takes the core's build parameters except `RLE_W`, `WIDE_TRIG`,
+`READBACK_RAM` and `BUILD_ID`, which keep the core's defaults: no run-length
+capture, a trigger compare on the low 32 probe bits only, and as build ID the
+one in `fcapz_build_id.vh` in Verilog and 0 in VHDL.
+
 Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
 resets both sides of the capture logic. The AXI transaction state resets
 only with `axi_rst`. A sample-only reset preserves responses already
