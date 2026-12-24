@@ -28,6 +28,10 @@ The wrapper takes the core's build parameters except `RLE_W`, `WIDE_TRIG`,
 capture, a trigger compare on the low 32 probe bits only, and as build ID the
 one in `fcapz_build_id.vh` in Verilog and 0 in VHDL.
 
+`AXI_ADDR_W` must be at least 8 to reach the control registers, and at least
+16 with `LOCK_EN=1`, because the ownership registers end the 64 KiB aperture.
+A smaller value stops the build.
+
 Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
 resets both sides of the capture logic. The AXI transaction state resets
 only with `axi_rst`. A sample-only reset preserves responses already
@@ -67,7 +71,8 @@ Run `python sim/run_cocotb_axil.py --hdl verilog` or `--hdl vhdl` for basic
 capture and reset tests. Add `--wide` for timestamps, burst validation,
 backpressure, and simultaneous control access. Use `--lock` for the ownership
 registers, and `--minimal` for the reset tests on a build without decimation
-or an external trigger. Add `--core eio` for the EIO wrapper, in either HDL.
+or an external trigger. `--narrow` runs a 12-bit control port on a build
+without the DATA window. Add `--core eio` for the EIO wrapper, in either HDL.
 
 ### TODO
 
@@ -114,6 +119,11 @@ the [EIO register map](register_map.md). AXI writes drive EIO outputs
 and AXI reads return probe inputs or output state. Unaligned accesses, and
 writes without all four byte strobes, return `SLVERR` and leave the outputs
 unchanged.
+
+`AXI_ADDR_W` must reach the last output word: at least 9 bits, and more above
+2,048 outputs. A smaller value stops the build. AXI4-Lite has no `ARLEN`, so
+tie `s_axi_arlen` to 0 behind an AXI4-Lite master. Left open, it can turn a
+read into a burst.
 
 The Arty A7 build script, examples/arty_a7/build_arty_axil.tcl, puts the
 ELA at 0x0000_0000 and the EIO at 0x0001_0000 behind the USER4 EJTAG-AXI
@@ -190,6 +200,10 @@ also exercises the masked-interrupt and recovery paths.
 Set LOCK_EN=1 on the ELA wrapper to enable the
 [ownership registers](register_map.md#regmap-seam-lock). The C driver and
 Python Analyzer both support claiming, checking, and releasing owner tokens.
+In Python these are `lock_supported()`, `claim(token)`, `release(token)`,
+`owned(token)`, a context manager that releases on exit, and
+`claim_and_idle(token, config)`. `force_release()` breaks another client's claim. Use
+it only when that client is gone.
 Choose a token other than 0 or the force-release key `0x464F5243`. Hold
 the claim from configuration through sample readout.
 A hardware reset of the core frees the lock without telling its owner. The

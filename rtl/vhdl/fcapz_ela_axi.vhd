@@ -30,8 +30,9 @@ entity fcapz_ela_axi is
         REL_COMPARE      : natural  := 0;
         DUAL_COMPARE     : natural  := 1;
         USER1_DATA_EN    : natural  := 1;
-        AXI_ADDR_W       : positive := 16;
-        -- Enable the advisory ownership registers on the control port.
+        AXI_ADDR_W       : positive := 16;   -- control port address bits (at least 8)
+        -- Enable the advisory ownership registers on the control port, at 0xFFF4
+        -- to 0xFFFC: needs AXI_ADDR_W of at least 16.
         LOCK_EN          : natural  := 0;
         AXI_ID_W         : positive := 4
     );
@@ -130,6 +131,15 @@ architecture rtl of fcapz_ela_axi is
 
 begin
 
+    -- A port too narrow for a register would leave the core advertising what
+    -- no address can reach.
+    assert AXI_ADDR_W >= 8
+        report "fcapz_ela_axi: AXI_ADDR_W must be at least 8"
+        severity failure;
+    assert LOCK_EN = 0 or AXI_ADDR_W >= 16
+        report "fcapz_ela_axi: LOCK_EN needs AXI_ADDR_W of at least 16"
+        severity failure;
+
     -- Reset the capture CDC together. Only AXI reset may discard transactions
     -- already accepted by the AXI interfaces.
     --
@@ -186,7 +196,7 @@ begin
             reg_wdata => reg_wdata, reg_rdata => reg_rdata
         );
 
-    -- P4: advisory ownership lock (transparent when LOCK_EN=0). Upstream of the
+    -- Advisory ownership lock (transparent when LOCK_EN=0). Upstream of the
     -- core so lock writes are consumed before the core sees them.
     u_lock : entity work.fcapz_seam_lock
         generic map (LOCK_EN => LOCK_EN)

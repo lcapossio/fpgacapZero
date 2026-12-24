@@ -24,8 +24,9 @@ module fcapz_ela_axi #(
     parameter REL_COMPARE = 0,
     parameter DUAL_COMPARE = 1,
     parameter USER1_DATA_EN = 1,
-    parameter AXI_ADDR_W = 16,  // AXI address bits mapped to the register offset
-    // Enable the advisory ownership registers on the control port.
+    parameter AXI_ADDR_W = 16,  // control port address bits (at least 8)
+    // Enable the advisory ownership registers on the control port, at 0xFFF4
+    // to 0xFFFC: needs AXI_ADDR_W of at least 16.
     parameter LOCK_EN = 0,
     parameter AXI_ID_W = 4
 ) (
@@ -78,6 +79,15 @@ module fcapz_ela_axi #(
 );
 
     localparam PTR_W = $clog2(DEPTH);
+
+    // Synthesis-safe traps: a port too narrow for a register would leave the
+    // core advertising what no address can reach.
+    generate
+        if (AXI_ADDR_W < 8)
+            AXI_ADDR_W_must_be_at_least_8 _addr_w_check_FAILED();
+        if (LOCK_EN != 0 && AXI_ADDR_W < 16)
+            LOCK_EN_needs_AXI_ADDR_W_of_at_least_16 _lock_addr_w_check_FAILED();
+    endgenerate
 
     // Reset both sides of the capture CDC together. Only AXI reset may
     // discard transactions already accepted by the AXI interfaces.
@@ -146,7 +156,7 @@ module fcapz_ela_axi #(
         .reg_wdata(reg_wdata), .reg_rdata(reg_rdata)
     );
 
-    // ---- P4: advisory ownership lock (transparent when LOCK_EN=0) ----
+    // ---- Advisory ownership lock (transparent when LOCK_EN=0) ----
     // Placed between the adapter and the core, not inside it: it is single-clock
     // so its formal parity closes (the full-core miter does not), and consuming
     // lock writes upstream means the core never sees them.

@@ -29,7 +29,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   is still crossing to the sample clock, and to read more samples than were
   captured. Capture completion starts a DMA burst
   into on-chip RAM through the ELA's dedicated sample port.  A DATA window
-  read on the ELA's control port returns `SLVERR`.  The parameters and ports
+  read on the ELA's control port returns `SLVERR`.  An `AXI_ADDR_W` too
+  narrow to reach the control registers, the lock or the last EIO output word
+  stops the build.  The parameters and ports
   this adds to `fcapz_ela` come last, so an instance connected by position
   keeps its meaning; Icarus Verilog refuses one that does not connect all 24
   ports, so connect it by name there.  In `fcapz_ela`

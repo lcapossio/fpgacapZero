@@ -3,27 +3,26 @@
 
 `timescale 1ns/1ps
 
-// fpgacapZero EIO behind an AXI4-Lite slave (no BSCAN/JTAG).  P3a.
+// fpgacapZero EIO behind an AXI4-Lite slave (no BSCAN/JTAG).
 //
 // fcapz_eio + fcapz_axil_regbus, exactly mirroring fcapz_ela_axi minus the
 // data plane.  The register map is unchanged: the AXI byte address maps 1:1 to
 // the core register offset, so a host reads `base + 0x10` for IN[0] exactly as
 // it reads offset 0x10 over JTAG today.
 //
-// This is the case the P0 adapter was built core-agnostic for -- the EIO has no
+// This is the case the adapter was built core-agnostic for -- the EIO has no
 // capture buffer, so there is no burst reader, no USER2 port and no tie-offs.
 // The regbus's AR-burst path still works and needs nothing special here: it just
 // increments the register offset per beat, so a multi-word probe_in reads back
 // as one incrementing burst over IN[0..N-1].
 //
-// Clocking (the P3a caveat, checked rather than assumed).  The ELA's P0 risk #1
-// was the config/arm toggle CDC being re-crossed against a fast axi_clk.  The
-// EIO has no such crossing: it is a SINGLE-CLOCK core.  probe_out is registered
+// Clocking.  The ELA's main risk behind this slave is its config/arm toggle CDC,
+// re-crossed against a fast axi_clk.  The EIO has no such crossing: it is a SINGLE-CLOCK core.  probe_out is registered
 // in the seam domain, and probe_in is brought in by a whole-bus 2-FF
 // synchroniser that lives inside fcapz_eio.  Re-clocking the seam from jtag_clk
 // to axi_clk therefore only changes which clock that synchroniser samples on --
 // there is no multi-cycle config bundle whose atomicity could be broken, and no
-// toggle whose edge could be duplicated.  So risk #1 does not transfer, and the
+// toggle whose edge could be duplicated.  So that risk does not transfer, and the
 // formal parity here is single-clock (SEC closes cleanly, unlike the ELA).
 //
 // probe_in is asynchronous to axi_clk by design and is synchronised, not
@@ -38,7 +37,9 @@
 module fcapz_eio_axil #(
     parameter IN_W  = 32,
     parameter OUT_W = 32,
-    parameter AXI_ADDR_W = 16   // AXI address bits mapped to the register offset
+    // AXI address bits mapped to the register offset. They must reach the last
+    // OUT word: at least 9.
+    parameter AXI_ADDR_W = 16
 ) (
     // ---- AXI4-Lite control interface ----
     input  wire                      axi_clk,
@@ -54,7 +55,9 @@ module fcapz_eio_axil #(
     output wire                      s_axi_bvalid,
     input  wire                      s_axi_bready,
     input  wire [AXI_ADDR_W-1:0]     s_axi_araddr,
-    input  wire [7:0]                s_axi_arlen,   // read burst length - 1
+    // Read burst length - 1. AXI4-Lite has no ARLEN: tie it to 0 for such a
+    // master. Left open, a read does not end after one beat.
+    input  wire [7:0]                s_axi_arlen,
     input  wire                      s_axi_arvalid,
     output wire                      s_axi_arready,
     output wire [31:0]               s_axi_rdata,
@@ -67,6 +70,13 @@ module fcapz_eio_axil #(
     input  wire [IN_W-1:0]           probe_in,      // any clock domain (2-FF synced)
     output wire [OUT_W-1:0]          probe_out      // axi_clk domain
 );
+
+    // Synthesis-safe trap: outputs past the port's range could not be driven.
+    localparam OUT_END = 32'h0100 + 4 * ((OUT_W + 31) / 32);
+    generate
+        if (AXI_ADDR_W < $clog2(OUT_END))
+            AXI_ADDR_W_must_reach_the_last_OUT_word _addr_w_check_FAILED();
+    endgenerate
 
     wire seam_rst;
 
