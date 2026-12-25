@@ -134,6 +134,10 @@ NARROW_TESTCASES = (
     "sample_port_refuses_without_data_window",
 )
 
+# A core that arms on its own after a reset, sampling much faster than axi_clk.
+STARTUP_PARAMETERS = {"STARTUP_ARM": 1}
+STARTUP_TESTCASES = ("sample_reset_again_during_its_release",)
+
 WIDE_TESTCASES = (
     "upper_address_bits_are_ignored",
     "sample_readback_during_control",
@@ -169,11 +173,16 @@ def parse_args() -> argparse.Namespace:
                         help="test the core without its optional blocks")
     parser.add_argument("--narrow", action="store_true",
                         help="test a 12-bit control port on a core without a sample window")
+    parser.add_argument("--startup", action="store_true",
+                        help="test repeated resets on a core that arms after reset")
     args = parser.parse_args()
-    if args.core == "eio" and (args.lock or args.wide or args.minimal or args.narrow):
-        parser.error("--lock, --wide, --minimal and --narrow apply to the ELA only")
+    if args.core == "eio" and (args.lock or args.wide or args.minimal or args.narrow
+                               or args.startup):
+        parser.error("--lock, --wide, --minimal, --narrow and --startup apply to the ELA only")
     if args.narrow and (args.lock or args.wide):
         parser.error("--narrow has no address for the lock")
+    if args.startup and (args.lock or args.wide or args.minimal or args.narrow):
+        parser.error("--startup runs on its own build")
     return args
 
 
@@ -202,6 +211,8 @@ def main() -> None:
         default_cases = MINIMAL_TESTCASES
     if args.narrow:
         default_cases = NARROW_TESTCASES
+    if args.startup:
+        default_cases = STARTUP_TESTCASES
     top, module, prefix = "fcapz_ela_axi", "axil_wrapper_test", "ELA"
     if args.core == "eio":
         top, module, prefix = "fcapz_eio_axil", "axil_eio_test", "EIO"
@@ -211,6 +222,7 @@ def main() -> None:
     suffix = "_eio" if args.core == "eio" else ""
     suffix += ("_wide" if args.wide else "") + ("_lock" if args.lock else "")
     suffix += ("_minimal" if args.minimal else "") + ("_narrow" if args.narrow else "")
+    suffix += "_startup" if args.startup else ""
     build_dir = BUILD_ROOT / f"{args.hdl}_{sim}{suffix}"
     results_xml = build_dir / "results.xml"
 
@@ -223,6 +235,8 @@ def main() -> None:
         parameters.update(MINIMAL_PARAMETERS)
     if args.narrow:
         parameters.update(NARROW_PARAMETERS)
+    if args.startup:
+        parameters.update(STARTUP_PARAMETERS)
 
     runner = get_runner(sim)
     runner.build(
@@ -258,6 +272,7 @@ def main() -> None:
     mode = "wide samples" if args.wide else "LOCK_EN=1 contention" if args.lock else "parity"
     mode += ", no optional blocks" if args.minimal else ""
     mode += ", 12-bit control port, no sample window" if args.narrow else ""
+    mode += ", armed after reset" if args.startup else ""
     print(f"cocotb AXI {prefix} [{args.hdl}, {mode}] OK: "
           f"{build_dir.relative_to(ROOT)}")
 

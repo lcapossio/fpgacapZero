@@ -271,6 +271,10 @@ jobs:
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --narrow
 
+      - name: Run AXI ELA simulation of repeated resets with a startup arm
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --startup
+
       - name: Run AXI-Lite EIO simulation
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --core eio

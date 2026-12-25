@@ -151,6 +151,9 @@ begin
     -- reset the sample side, whose first clocks in reset can overwrite the
     -- capture RAM: resetting it sooner lets a read return those samples as good.
     -- samp_req releases one edge before seam_rst, so the two resets overlap.
+    -- It holds itself while capture_req is high: if sample_rst comes back during
+    -- the release, seam_rst drops for one edge, and the sample side must not
+    -- leave reset with it.
     arst_common <= axi_rst or sample_rst;
 
     u_rst_bus : entity work.reset_sync
@@ -170,7 +173,7 @@ begin
             samp_req <= '1';
         elsif rising_edge(axi_clk) then
             seam_rst_ff <= seam_rst_ff(0) & capture_req;
-            samp_req <= capture_req and seam_rst;
+            samp_req <= capture_req and (seam_rst or samp_req);
         end if;
     end process;
     seam_rst <= seam_rst_ff(1);

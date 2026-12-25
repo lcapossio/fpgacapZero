@@ -100,6 +100,9 @@ module fcapz_ela_axi #(
     // reset the sample side, whose first clocks in reset can overwrite the
     // capture RAM: resetting it sooner lets a read return those samples as good.
     // samp_req releases one edge before seam_rst, so the two resets overlap.
+    // It holds itself while capture_req is high: if sample_rst comes back during
+    // the release, seam_rst drops for one edge, and the sample side must not
+    // leave reset with it.
     wire arst_common = axi_rst | sample_rst;
     wire bus_rst, capture_req, samp_rst;
     (* ASYNC_REG = "TRUE" *) reg [1:0] seam_rst_ff;
@@ -123,7 +126,7 @@ module fcapz_ela_axi #(
 
     always @(posedge axi_clk or posedge axi_rst) begin
         if (axi_rst) samp_req <= 1'b1;
-        else         samp_req <= capture_req && seam_rst;
+        else         samp_req <= capture_req && (seam_rst || samp_req);
     end
 
     // ---- AXI4-Lite -> register-bus seam ----

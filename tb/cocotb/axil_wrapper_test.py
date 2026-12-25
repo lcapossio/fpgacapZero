@@ -61,6 +61,7 @@ SAMPLE_W = env_int("ELA_PARAM_SAMPLE_W", 8)
 DEPTH = env_int("ELA_PARAM_DEPTH", 16)
 LOCK_EN = env_int("ELA_PARAM_LOCK_EN", 0)
 USER1_DATA_EN = env_int("ELA_PARAM_USER1_DATA_EN", 1)
+STARTUP_ARM = env_int("ELA_PARAM_STARTUP_ARM", 0)
 WORDS_PER_SAMPLE = (SAMPLE_W + 31) // 32
 
 
@@ -77,7 +78,10 @@ class AxilHarness:
         # Distinct clocks so the config/arm CDC is exercised (seam=axi 10ns,
         # sample 8ns), mirroring the SV wrapper bench.
         cocotb.start_soon(Clock(self.dut.axi_clk, 10, unit="ns").start())
-        cocotb.start_soon(Clock(self.dut.sample_clk, 8, unit="ns").start())
+        # The startup build samples ten times faster than axi_clk, so that the
+        # sample side can leave reset, arm and trigger within one axi_clk cycle.
+        sample_ns = 1 if STARTUP_ARM else 8
+        cocotb.start_soon(Clock(self.dut.sample_clk, sample_ns, unit="ns").start())
         self.dut.axi_rst.value = 1
         self.dut.sample_rst.value = 1
         self.dut.probe_in.value = 0
@@ -763,6 +767,39 @@ async def sample_reset_during_traffic(dut):
         if armed:
             await h.write_reg(ADDR_CTRL, 2)
             await ClockCycles(dut.axi_clk, 12)
+
+
+@cocotb.test()
+async def sample_reset_again_during_its_release(dut):
+    """sample_rst comes back while the resets release: the sample side must not
+    leave reset later on, while sample_rst is still high, and arm and trigger."""
+    assert STARTUP_ARM
+    await setup(dut)
+    starts = {"armed_out": 0, "trigger_out": 0}
+
+    async def count(name):
+        while True:
+            await RisingEdge(getattr(dut, name))
+            starts[name] += 1
+
+    for name in starts:
+        cocotb.start_soon(count(name))
+    for low in range(1, 100):
+        dut.sample_rst.value = 1
+        await ClockCycles(dut.axi_clk, 10)
+        await Timer(1, unit="ns")
+        dut.sample_rst.value = 0
+        await Timer(low, unit="ns")
+        dut.sample_rst.value = 1
+        # A release that had begun may still reach the sample side at first.
+        await ClockCycles(dut.axi_clk, 2)
+        before = dict(starts)
+        await ClockCycles(dut.axi_clk, 8)
+        assert starts == before, f"started in reset, sample_rst low for {low} ns"
+    # The build does arm and trigger once the reset is really over.
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 12)
+    assert starts == {name: n + 1 for name, n in before.items()}
 
 
 @cocotb.test()
