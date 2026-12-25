@@ -715,6 +715,9 @@ class Analyzer:
         self._config_write_only = False
         # CAPTURE_GEN this analyzer's own arms and resets account for.
         self._expected_gen: int | None = None
+        # Its ARM and RESET writes that may have counted on top of that: the
+        # transport failed before a read, or the write itself, showed it.
+        self._uncertain_commands = 0
         # STREAM_CTRL ring bits this analyzer's stream has set, whether it is
         # this analyzer's to turn off, and CAPTURE_GEN then (see _end_own_ring).
         self._ring_ctrl = 0
@@ -1005,8 +1008,7 @@ class Analyzer:
         self._check_lock_held()  # again: it can go during the wait
         self._armed_gen = None
         self._armed_from = None
-        self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
-        self._count_own_reset()
+        self._write_own_reset()
         self._armed_from = self._reset_origin()
         after = None if before is None else self._capture_gen()
         if state is not None:
@@ -1098,8 +1100,7 @@ class Analyzer:
                 self._check_lock_held()  # again: it can go during the wait
                 self._armed_gen = None
                 self._armed_from = None
-                self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
-                self._count_own_reset()
+                self._write_own_reset()
                 self._armed_from = self._reset_origin()
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
@@ -1397,6 +1398,7 @@ class Analyzer:
         self._config_state = None
         self._armed_gen = None
         self._expected_gen = None
+        self._uncertain_commands = 0
         self._startup_arm_written = None
         if config.pretrigger < 0 or config.posttrigger < 0:
             raise ValueError("pretrigger/posttrigger must be >= 0")
@@ -1730,6 +1732,7 @@ class Analyzer:
         previous = self._armed_from
         self._armed_gen = None
         self._armed_from = None
+        self._uncertain_commands += 1
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
         if previous == "startup":
             # The reset may have armed the core after the STATUS read: not known.
@@ -1740,7 +1743,12 @@ class Analyzer:
             # After a reset, DONE is a STATUS from before the reset: not known.
             self._armed_from = "done"
         # Read before the slot check, so it covers this read too.
-        after = None if before is None else self._capture_gen()
+        after = None
+        if before is not None:
+            after = self._capture_gen()
+            self._uncertain_commands = 0
+            if after == (before + 1) & 0xFFFF:
+                self._expected_gen = after
         if state is not None:
             after_state = self._slot_state()
             if after_state != state:
@@ -1752,7 +1760,7 @@ class Analyzer:
                 )
         if before is None:
             return
-        self._armed_gen = self._expected_gen = self._own_generation("arm", before, after)
+        self._armed_gen = self._own_generation("arm", before, after)
 
     @staticmethod
     def _own_generation(what: str, before: int, after: int | None) -> int:
@@ -2489,8 +2497,11 @@ class Analyzer:
             return None
         return int(self.transport.read_reg_stable(_ADDR_CAPTURE_GEN)) & 0xFFFF
 
-    def _count_own_reset(self) -> None:
-        """Count this analyzer's CTRL reset in the expected ``CAPTURE_GEN``."""
+    def _write_own_reset(self) -> None:
+        """Write the CTRL reset and count it in the expected ``CAPTURE_GEN``."""
+        self._uncertain_commands += 1
+        self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._uncertain_commands -= 1
         if self._expected_gen is not None:
             self._expected_gen = (self._expected_gen + 1) & 0xFFFF
 
@@ -2517,11 +2528,15 @@ class Analyzer:
         that starts the count over.  It only adds a refusal.  A trigger
         comparator wider than 32 bits is write-only: its select register shows a
         reset, but not that another controller wrote other bits, so there a
-        move this analyzer did not make raises."""
+        move this analyzer did not make raises.  An ARM or RESET of its own that
+        a transport failure left uncertain may have counted or not: both pass."""
         if gen is None:
             return
         read = self.transport.read_reg_stable
-        if (self._config_write_only and gen != self._expected_gen) or any(
+        moved = self._expected_gen is None or (
+            (gen - self._expected_gen) & 0xFFFF > self._uncertain_commands
+        )
+        if (self._config_write_only and moved) or any(
             (int(read(addr)) ^ (self._ring_ctrl if addr == _ADDR_STREAM_CTRL else value)) & bits
             for addr, value, bits in self._config_readback
         ):
@@ -2531,6 +2546,7 @@ class Analyzer:
                 "call configure() again"
             )
         self._expected_gen = gen
+        self._uncertain_commands = 0
 
     def _check_configured_state(self, when: str) -> _SlotState | None:
         """Raise :class:`ManagerResetError` unless this analyzer still reads

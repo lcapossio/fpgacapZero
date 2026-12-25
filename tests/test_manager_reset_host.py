@@ -915,6 +915,88 @@ class CaptureGenerationTests(unittest.TestCase):
                 with self.assertRaisesRegex(CaptureChangedError, "call configure"):
                     a.arm()
 
+    def wide_analyzer(self, *, managed=False, startup_arm=False):
+        a = self.analyzer(managed=managed)
+        self.t.regs[0x000C] = 40
+        self.t.regs[0x003C] = 0x0001_0161
+        self.t.regs[0x00E0] |= 1 << 18  # WIDE_TRIG
+        a.configure(replace(epoch_config(), sample_width=40, startup_arm=startup_arm))
+        return a
+
+    def fail_after_command(self, call, nth, *, lands=True):
+        """Run *call* with the transport failing on its CTRL write (*nth* 0)
+        or on the *nth* read after it.  False if there is no such read."""
+        read, write, left = self.t.read_reg, self.t.write_reg, None
+
+        def failing_read(addr):
+            nonlocal left
+            if left is not None:
+                left -= 1
+                if left == 0:
+                    raise ConnectionError("lost reply")
+            return read(addr)
+
+        def failing_write(addr, value):
+            nonlocal left
+            if addr != 0x0004:
+                write(addr, value)
+                return
+            if lands:
+                write(addr, value)
+            left = nth
+            if nth == 0:
+                raise ConnectionError("lost reply")
+
+        self.t.read_reg, self.t.write_reg = failing_read, failing_write
+        try:
+            call()
+        except ConnectionError:
+            return True
+        finally:
+            self.t.read_reg, self.t.write_reg = read, write
+        return False
+
+    def each_lost_reply(self):
+        """A wide-trigger analyzer after each access a command can fail on."""
+        for command in ("arm", "reset"):
+            for managed in (False, True):
+                for startup_arm in (False, True):
+                    for nth in range(20):
+                        for lands in (True, False) if nth == 0 else (True,):
+                            a = self.wide_analyzer(managed=managed, startup_arm=startup_arm)
+                            if not self.fail_after_command(getattr(a, command), nth, lands=lands):
+                                break
+                            with self.subTest(command=command, managed=managed,
+                                              startup_arm=startup_arm, nth=nth, lands=lands):
+                                yield a, getattr(a, command), nth, lands
+                        else:
+                            continue
+                        break
+                    if command == "arm":
+                        self.assertGreater(nth, 2 if managed else 1)
+
+    def test_wide_trigger_arms_again_after_a_lost_reply(self):
+        """The command may have counted or not; the settings are still there."""
+        for a, command, nth, lands in self.each_lost_reply():
+            self.fail_after_command(command, nth, lands=lands)
+            a.arm()
+            a.reset()
+            a.arm()
+
+    def test_wide_trigger_lost_reply_does_not_hide_another_controller(self):
+        for a, _, _, lands in self.each_lost_reply():
+            self.t.rearm()
+            if not lands:  # one move by either looks the same
+                self.t.rearm()
+            with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                a.arm()
+        # Nor does it excuse a move after a later arm() that was read.
+        for a, _, _, _ in self.each_lost_reply():
+            a.arm()
+            self.t.rearm()
+            with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                a.arm()
+
     def test_wide_trigger_after_a_failed_configure_does_not_arm(self):
         """The failed configure may have written the write-only words."""
         a = self.analyzer(managed=False)
