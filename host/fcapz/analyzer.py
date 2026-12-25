@@ -3247,6 +3247,17 @@ class Analyzer:
                     result.lost = lost
                     yield result
                     yielded += 1
+        except KeyboardInterrupt:
+            if owned:
+                owned = False
+                try:
+                    self._stream_stop(session, stream_gen)
+                except Exception as exc:  # noqa: BLE001 - the interrupt is raised
+                    _log.warning(
+                        "could not stop the continuous capture (%s): it runs "
+                        "until the core is configured or reset again", exc
+                    )
+            raise
         except (CaptureChangedError, ManagerResetError):
             owned = False  # someone else holds the core now; leave it alone
             raise

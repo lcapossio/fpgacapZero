@@ -110,9 +110,9 @@ def _bridge_command(method):
     bridge first.  Clearing up in an exception handler instead could itself be
     cut short.
 
-    This recovers the bridge, not the transport.  Ctrl-C while the hw_server or
-    OpenOCD transport waits for a reply leaves that reply queued, so every later
-    one is off by one until the caller reconnects.
+    This recovers the bridge, not the transport: one that could not tell where
+    an interrupted command's reply ends has dropped its session, and the caller
+    reconnects.
     """
     @functools.wraps(method)
     def run(self, *args, **kwargs):

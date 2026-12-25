@@ -2001,8 +2001,10 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                 if dropped:
                     raise ConnectionError(f"OpenOCD session {dropped}; reconnect")
                 raise RuntimeError("not connected — call connect() first")
+            sent = False
             try:
                 sock.sendall((tcl + "\x1a").encode())
+                sent = True
                 buf = bytearray()
                 while True:
                     chunk = sock.recv(4096)
@@ -2018,7 +2020,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         raise ConnectionError(
                             "OpenOCD sent data past the end of its reply"
                         )
-                    return buf[:end].decode().strip()
+                    break
             except OSError as exc:  # ConnectionError and socket timeouts too
                 self._retire(sock, f"dropped ({exc or type(exc).__name__})")
                 with self._life_lock:
@@ -2028,6 +2030,48 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         "OpenOCD transport cancelled; reconnect"
                     ) from exc
                 raise
+            except BaseException:
+                # Ctrl-C: the reply still comes, and the next command would
+                # take it for its own.
+                settled = False
+                try:
+                    settled = sent and self._drop_late_reply(sock)
+                finally:  # also when interrupted again
+                    if not settled:
+                        self._retire(sock, "interrupted in the middle of a command")
+                raise
+            return buf[:end].decode().strip()
+
+    # How long an interrupted command's reply may still take to arrive before
+    # the session is dropped instead.
+    _INTERRUPTED_REPLY_SEC = 1.0
+
+    def _drop_late_reply(self, sock: socket.socket) -> bool:
+        """Read and drop an interrupted command's reply; return whether the
+        next reply is the next command's.
+
+        The interrupt can come after a ``recv()`` that took the reply, or part
+        of it, and lose that.  So a marker command follows, and everything up
+        to its answer is dropped.
+        """
+        marker = secrets.token_hex(8)
+        deadline = time.monotonic() + self._INTERRUPTED_REPLY_SEC
+        buf = b""
+        try:
+            timeout = sock.gettimeout()
+            sock.sendall(f"set __fcapz_sync {marker}\x1a".encode())
+            while (left := deadline - time.monotonic()) > 0:
+                sock.settimeout(left)
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return False
+                buf += chunk
+                if buf.endswith(marker.encode() + b"\x1a"):
+                    sock.settimeout(timeout)
+                    return True
+        except OSError:
+            pass
+        return False
 
     def select_chain(self, chain: int) -> None:
         """Select BSCANE2 USER chain for subsequent register accesses."""
@@ -6202,45 +6246,35 @@ class XilinxHwServerTransport(Transport):
         with self._xsdb_io_lock:
             if self._poisoned:
                 raise RuntimeError(
-                    "xsdb transport was torn down after a timeout or cancel; "
-                    "reconnect before using it again"
+                    "xsdb transport was torn down after a timeout, an interrupt "
+                    "or a cancel; reconnect before using it again"
                 )
             if not self._proc or not self._proc.stdin or not self._proc.stdout:
                 raise RuntimeError("not connected — call connect() first")
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tcl> {wire}\n")
                 sys.stderr.flush()
-            self._proc.stdin.write(wire + "\n")
-            self._proc.stdin.write(f'puts "{self._SENTINEL}"\n')
-            self._proc.stdin.flush()
-
-            lines: list[str] = []
-            # One deadline for the whole exchange, not per line: a process
-            # dribbling one line per interval would otherwise reset the
-            # timeout forever and never finish.
-            deadline = time.monotonic() + budget
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._poison_after_timeout()
-                    raise TimeoutError(
-                        "timed out waiting for the xsdb response sentinel "
-                        f"after {budget:.1f}s; the session was torn down and "
-                        "must be reconnected"
-                    )
-                try:
-                    raw = self._stdout_lines.get(timeout=remaining)
-                except queue.Empty:
-                    continue
-                if raw is None:
-                    stderr = "\n".join(self._stderr_lines[-20:])
-                    raise ConnectionError(
-                        f"xsdb process exited unexpectedly. stderr:\n{stderr}"
-                    )
-                line = raw.rstrip("\n\r")
-                if line.strip() == self._SENTINEL:
-                    break
-                lines.append(line)
+            sent = answered = False
+            try:
+                self._proc.stdin.write(wire + "\n")
+                self._proc.stdin.write(f'puts "{self._SENTINEL}"\n')
+                self._proc.stdin.flush()
+                sent = True
+                lines = self._read_reply(budget)
+                answered = True
+            except KeyboardInterrupt:
+                # The reply still comes, and the next command would take it
+                # for its own.  Drop it if it is quick, else the session.
+                if sent:
+                    try:
+                        self._read_reply(self._INTERRUPTED_REPLY_SEC)
+                        answered = True
+                    except (OSError, RuntimeError):
+                        pass
+                raise
+            finally:
+                if not answered:
+                    self._poison()
             out = "\n".join(lines)
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tdo> {out!r}\n")
@@ -6255,10 +6289,43 @@ class XilinxHwServerTransport(Transport):
                         raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
             return out
 
-    def _poison_after_timeout(self) -> None:
+    # How long an interrupted command's reply may still take to arrive before
+    # the session is torn down instead.
+    _INTERRUPTED_REPLY_SEC = 1.0
+
+    def _read_reply(self, budget: float) -> list[str]:
+        """The lines xsdb prints up to the sentinel, within *budget* seconds."""
+        lines: list[str] = []
+        # One deadline for the whole exchange, not per line: a process
+        # dribbling one line per interval would otherwise reset the
+        # timeout forever and never finish.
+        deadline = time.monotonic() + budget
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "timed out waiting for the xsdb response sentinel "
+                    f"after {budget:.1f}s; the session was torn down and "
+                    "must be reconnected"
+                )
+            try:
+                raw = self._stdout_lines.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if raw is None:
+                stderr = "\n".join(self._stderr_lines[-20:])
+                raise ConnectionError(
+                    f"xsdb process exited unexpectedly. stderr:\n{stderr}"
+                )
+            line = raw.rstrip("\n\r")
+            if line.strip() == self._SENTINEL:
+                return lines
+            lines.append(line)
+
+    def _poison(self) -> None:
         """Kill the process so the next caller fails fast instead of hanging.
 
-        A process that missed its deadline has an unread reply in flight;
+        A process whose reply was not read to its end still has it in flight;
         reusing the pipe would pair that reply with the next request. Killing
         it also releases whatever the reader thread is blocked on.
         """
