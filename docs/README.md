@@ -57,6 +57,7 @@ and should be corrected.
 | [`specs/transport_api.md`](specs/transport_api.md) | The `Transport` ABC contract — required to implement when adding a new backend. |
 | [`specs/python_api.md`](specs/python_api.md) | Every public `fcapz` name with its signature and docstring, generated from the code by `tools/gen_docs.py`. |
 | [`specs/waveform_schema.md`](specs/waveform_schema.md) | JSON / CSV / VCD export formats, field-by-field. |
+| [`specs/axi_slave_attach.md`](specs/axi_slave_attach.md) | AXI ELA and EIO wrappers, split sample readback and DMA, Arty A7 examples, host and firmware access, and advisory ownership. |
 | [`specs/axi_monitor.md`](specs/axi_monitor.md) | **Partly implemented** (AXI4-Lite, see chapter 19). Design plan for `fcapz_axi_mon` — a portable, vendor-agnostic passive AXI monitor built as an AXI front-end over the ELA capture/trigger engine. |
 
 ## Conventions used in this manual

@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from typing import Sequence
 
 # Shared firmware sources live next to this script.
 _COMMON_FW_DIR = Path(__file__).resolve().parent
@@ -37,7 +38,7 @@ _LINK_LD = _COMMON_FW_DIR / "link.ld"
 # keeps the compiler from assuming a hosted libc. The pattern generator is pure
 # volatile loads/stores, so no libgcc/libc runtime is needed.
 _CFLAGS = [
-    "-march=rv32i", "-mabi=ilp32", "-O2",
+    "-mabi=ilp32", "-O2",
     "-ffreestanding",
     "-Wall", "-Wextra", "-std=c11",
     "-ffunction-sections", "-fdata-sections",
@@ -98,12 +99,47 @@ def _pack_mem(bin_path: Path, mem_path: Path) -> None:
     print(f"fcapz: wrote {mem_path.name} ({words} words / {len(data)} bytes)")
 
 
-def build_firmware(board_fw_dir: Path | str, out_dir: Path | None = None) -> Path:
+def build_firmware(
+    board_fw_dir: Path | str,
+    out_dir: Path | None = None,
+    extra_sources: Sequence[Path | str] = (),
+    include_dirs: Sequence[Path | str] = (),
+    libgcc: bool = False,
+    march: str = "rv32i",
+    extra_cflags: Sequence[str] = (),
+    mem_path: Path | str | None = None,
+) -> Path:
     """Compile + link + pack a board's firmware. Returns the path to fw.mem.
 
     ``board_fw_dir`` holds the board's ``main.c`` and receives ``fw.mem`` (where
     that board's ``$readmemh`` looks). ``out_dir`` (default: board_fw_dir) takes
     the intermediate elf/bin/map artefacts.
+
+    ``extra_sources`` are additional .c/.S files to compile in, and
+    ``include_dirs`` additional ``-I`` paths. Both default to empty, so existing
+    callers (the bus pattern generator) link exactly the same two files as
+    before. They exist so the ELA example can compile the CPU-AGNOSTIC ELA
+    driver shared at examples/common/fcapz_fw/ (fcapz_ela.c + its headers)
+    rather than forking a RISC-V copy of it -- that driver is pure volatile
+    MMIO and <stdint.h>, with nothing MicroBlaze-specific in it, and a second
+    copy would be free to drift away from the one the host tests validate.
+
+    ``libgcc`` appends -lgcc for firmware that needs the compiler runtime
+    (RV32I has no hardware multiply/divide, so __mulsi3 & friends come from
+    there). Left off by default: under -nostdlib an unneeded -lgcc contributes
+    nothing, but making it opt-in keeps the link closed, so a firmware that
+    unintentionally pulls in a runtime helper fails loudly instead of quietly
+    growing one.
+
+    ``march`` is the -march string. The default, plain ``rv32i``, is what the
+    pattern generator has always been built with. Firmware that touches CSRs
+    (interrupt setup) needs ``rv32i_zicsr``: since the 20191213 ISA spec the
+    CSR instructions are their own extension, and the assembler rejects them
+    without it. It adds no instructions the compiler emits on its own.
+
+    ``extra_cflags`` are appended verbatim (e.g. ``-D`` overrides for a
+    simulation build of the same firmware). ``mem_path`` redirects fw.mem away
+    from board_fw_dir, so such a build cannot overwrite the hardware image.
     """
     board_fw_dir = Path(board_fw_dir).resolve()
     main_c = board_fw_dir / "main.c"
@@ -119,17 +155,26 @@ def build_firmware(board_fw_dir: Path | str, out_dir: Path | None = None) -> Pat
     elf = out_dir / "fw.elf"
     binf = out_dir / "fw.bin"
     mapf = out_dir / "fw.map"
-    mem = board_fw_dir / "fw.mem"  # where this board's vex_cpu.v $readmemh looks
+    # Where this board's vex_cpu.v $readmemh looks, unless redirected.
+    mem = Path(mem_path).resolve() if mem_path else board_fw_dir / "fw.mem"
 
     # --build-id=none: some GCCs (e.g. the Vitis riscv build) emit a
     # .note.gnu.build-id by default, which the bare link script would place at
     # address 0 and collide with .text.init. We do not consume the note.
     # cwd=board_fw_dir so "main.c" resolves locally; boot.S/link.ld are shared.
-    link = [cc, *_CFLAGS, "-nostdlib",
+    incs = [f"-I{Path(d).resolve()}" for d in include_dirs]
+    srcs = [str(Path(s).resolve()) for s in extra_sources]
+    for s in srcs:
+        if not Path(s).is_file():
+            raise SystemExit(f"fcapz: extra firmware source missing: {s}")
+
+    link = [cc, f"-march={march}", *_CFLAGS, *extra_cflags, *incs, "-nostdlib",
             f"-Wl,-T,{_LINK_LD}",
             "-Wl,--build-id=none",
             "-Wl,--gc-sections", f"-Wl,-Map,{mapf}",
-            "-o", str(elf), str(_BOOT_S), "main.c"]
+            "-o", str(elf), str(_BOOT_S), "main.c", *srcs]
+    if libgcc:
+        link.append("-lgcc")
     _run(link, cwd=board_fw_dir)
     _run([objcopy, "-O", "binary", str(elf), str(binf)], cwd=board_fw_dir)
     _pack_mem(binf, mem)

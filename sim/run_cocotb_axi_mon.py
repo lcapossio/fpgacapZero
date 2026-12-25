@@ -141,7 +141,7 @@ def main() -> None:
                 "AXIMON_LAYOUT_ID": str(layout_id),
             },
         )
-        check_results(results_xml)
+        check_results(results_xml, target.testcases)
         print(f"cocotb AXI monitor [{args.hdl}][{target.name}] OK: {build_dir.relative_to(ROOT)}")
 
 

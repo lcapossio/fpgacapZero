@@ -233,7 +233,7 @@ class FakeBridgeTransport(Transport):
             cfg = self.burst_config
             base = cfg.get("addr", 0)
             count = cfg.get("len", 0) + 1
-            self.fifo = []
+            # As the RTL: only CMD_RESET empties the FIFO.
             for i in range(count):
                 a = base + i * 4
                 idx = self._addr_to_idx(a)
@@ -311,6 +311,40 @@ class BatchOnlyBridgeTransport(FakeBridgeTransport):
         out: list[int] = []
         for bits, width in scans:
             out.append(FakeBridgeTransport.raw_dr_scan(self, bits, width, chain=chain))
+        return out
+
+
+class _CutShort(FakeBridgeTransport):
+    """Raises *cut* once the bridge has taken a batch's commands, before the
+    polls that would collect the answers.  As the RTL, it then shows the
+    uncollected responses first, from the second scan of the next batch on."""
+
+    cut: type[BaseException] | None = None
+    cut_before = False  # raise before the first scan instead
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stale: list[int] = []
+
+    def raw_dr_scan_batch(
+        self, scans: list[tuple[int, int]], *, chain: int | None = None
+    ) -> list[int]:
+        cut, self.cut = self.cut, None
+        if cut is not None and self.cut_before:
+            raise cut
+        out: list[int] = []
+        for idx, (bits, width) in enumerate(scans):
+            cmd = (bits >> 68) & 0xF
+            if cut is not None and cmd in (CMD_NOP, CMD_BURST_RDATA):
+                raise cut
+            if cmd == CMD_RESET:
+                self.stale.clear()
+            word = self.raw_dr_scan(bits, width, chain=chain)
+            if cut is not None and cmd in (CMD_READ, CMD_READ_INC):
+                self.stale.append(self.prev_rdata)
+            elif self.stale and idx:
+                word = self._encode_out(self.stale.pop(0), 0, RESP_OKAY, 0x1)
+            out.append(word)
         return out
 
 
@@ -466,6 +500,101 @@ class EjtagAxiTests(unittest.TestCase):
         self.assertEqual(ctrl.burst_read(0x0000, 4), [0xCC00 + i for i in range(4)])
         self.assertFalse(t.owed)
         self.assertEqual(ctrl.axi_read(0x0004), 0xCC01)
+
+    def test_a_command_cut_short_leaves_nothing_for_the_next_one(self):
+        reads = {
+            "axi_read": (lambda c, a: [c.axi_read(a)], 1),
+            "read_block": (lambda c, a: c.read_block(a, 4), 4),
+            "burst_read": (lambda c, a: c.burst_read(a, 4), 4),
+        }
+        for error in (KeyboardInterrupt, RuntimeError):
+            for cut, (first, _) in reads.items():
+                for then, (second, words) in reads.items():
+                    with self.subTest(error=error.__name__, cut=cut, then=then):
+                        ctrl, t = self._make_ctrl(_CutShort())
+                        t.regs[:8] = [0xAAAA_0000 + i for i in range(4)] + [
+                            0xBBBB_0000 + i for i in range(4)
+                        ]
+                        t.cut = error
+                        with self.assertRaises(error):
+                            first(ctrl, 0x00)
+                        self.assertEqual(
+                            second(ctrl, 0x10), [0xBBBB_0000 + i for i in range(words)]
+                        )
+                        # Recovered once, not before every later command.
+                        t.scan_log.clear()
+                        second(ctrl, 0x10)
+                        self.assertNotIn(CMD_RESET, t.scan_log)
+
+    def test_a_recovery_cut_short_is_done_again(self):
+        ctrl, t = self._make_ctrl(_CutShort())
+        t.regs[:2] = [0xAAAA_0000, 0xBBBB_0000]
+        t.cut = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            ctrl.axi_read(0x0)
+        t.cut, t.cut_before = KeyboardInterrupt, True
+        with self.assertRaises(KeyboardInterrupt):  # in the recovery
+            ctrl.axi_read(0x4)
+        t.cut_before = False
+        self.assertEqual(ctrl.axi_read(0x4), 0xBBBB_0000)
+
+    def test_a_bridge_that_stays_busy_fails_the_recovery_and_not_silently(self):
+        ctrl, t = self._make_ctrl(_CutShort())
+        ctrl._RECOVER_S = 0.0
+        t.cut = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            ctrl.axi_read(0x0)
+        t.busy_count = 1000
+        with self.assertRaisesRegex(AXIError, "still busy"):
+            ctrl.axi_read(0x4)
+        t.busy_count = 20  # longer than one round of polls
+        t.regs[1] = 0x1234
+        ctrl._RECOVER_S = 1.0
+        self.assertEqual(ctrl.axi_read(0x4), 0x1234)
+
+    def test_axi_status_after_a_failure_sends_no_reset(self):
+        # A RESET changes what the status shows, such as a burst being collected.
+        ctrl, t = self._make_ctrl(_CutShort())
+        ctrl._safe_writes = True
+        t._config_regs[0x0030] = AXI_ST_COLLECTING
+        t.regs[:2] = [0xAAAA_0000, 0xBBBB_0000]
+        t.cut = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            ctrl.axi_read(0x0)
+        t.stale.clear()  # a CONFIG scan does not show it
+        t.scan_log.clear()
+        self.assertTrue(ctrl.axi_status()["collecting"])
+        self.assertNotIn(CMD_RESET, t.scan_log)
+        self.assertEqual(ctrl.axi_read(0x4), 0xBBBB_0000)
+        self.assertIn(CMD_RESET, t.scan_log)  # still owed to the next access
+
+    def test_commands_that_succeed_send_no_reset(self):
+        ctrl, t = self._make_ctrl()
+        ctrl._safe_writes = True
+        t.scan_log.clear()
+        for command in (
+            lambda: ctrl.axi_status(),
+            lambda: ctrl.axi_write(0x0, 1),
+            lambda: ctrl.axi_read(0x0),
+            lambda: ctrl.write_block(0x0, [1, 2]),
+            lambda: ctrl.read_block(0x0, 2),
+            lambda: ctrl.burst_write(0x0, [1, 2]),
+            lambda: ctrl.burst_read(0x0, 2),
+            lambda: ctrl.burst_write_range(0x0, [1] * 20),
+            lambda: ctrl.burst_read_range(0x0, 20),
+            lambda: ctrl.axi_status(),
+        ):
+            command()
+        ctrl.axi_read(0x0)
+        self.assertNotIn(CMD_RESET, t.scan_log)
+
+    def test_a_refused_argument_does_not_reset_the_bridge(self):
+        ctrl, t = self._make_ctrl()
+        with self.assertRaises(ValueError):
+            ctrl.burst_read(0x0, 0)
+        t.scan_log.clear()
+        ctrl.axi_read(0x0)
+        self.assertNotIn(CMD_RESET, t.scan_log)
 
     def test_burst_chunks_respect_fifo_depth_and_4k(self):
         ctrl, _ = self._make_ctrl()  # FIFO_DEPTH=16

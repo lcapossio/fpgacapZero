@@ -1376,8 +1376,10 @@ async def data_offset_moves_the_window(dut):
     # Into the timestamp window from the DATA window's addresses.
     await ela.write(ADDR_DATA_OFFSET, DEPTH * WORDS_PER_SAMPLE + 1)
     assert [await ela.read(ADDR_DATA_BASE + 4 * i) for i in range(3)] == ts[1:4]
-    # Past both windows: 0, however large the offset.
-    for offset in (total, total + 7, 0xFFFF_FFFF):
+    # Past both windows: 0, however large the offset. DATA_OFFSET reads back as
+    # written, so only the window shows an offset that wrapped around.
+    past = [1 << bit for bit in range(32) if 1 << bit >= total]
+    for offset in (total, total + 7, *past, 0xFFFF_FFFF):
         await ela.write(ADDR_DATA_OFFSET, offset)
         assert await ela.read(ADDR_DATA_OFFSET) == offset
         assert await ela.read(ADDR_DATA_BASE) == 0
@@ -1390,6 +1392,14 @@ async def data_offset_moves_the_window(dut):
         await ela.write(ADDR_DATA_OFFSET, 5)
         await ela.write(ADDR_CTRL, ctrl)
         assert await ela.read(ADDR_DATA_OFFSET) == 0, f"CTRL {ctrl:#x} kept DATA_OFFSET"
+    # The window moves back with it, before anything writes DATA_OFFSET again.
+    ela.dut.probe_in.value = 0x55
+    for ctrl in (0x2, 0x1, 0x3):
+        await ela.write(ADDR_DATA_OFFSET, total)
+        assert await ela.read(ADDR_DATA_BASE) == 0
+        await ela.write(ADDR_CTRL, ctrl)
+        await ela.wait_jtag(40)
+        assert await ela.read(ADDR_DATA_BASE) != 0, f"CTRL {ctrl:#x} left the window moved"
     # Other CTRL writes leave it.
     await ela.write(ADDR_DATA_OFFSET, 5)
     await ela.write(ADDR_CTRL, 0)
@@ -2967,6 +2977,81 @@ async def stream_off_keeps_segments_terminal(dut):
     assert await ela.read(ADDR_STREAM_STATUS) & 0x2 == 0
 
 
+async def _read_at_n2(dut, addr: int) -> int:
+    """Read the seam exactly as fcapz_axil_regbus does: jtag_rd_en for one
+    cycle, then take jtag_rdata two edges later. The address is changed right
+    after the request edge, so the reply must not depend on it afterwards."""
+    await RisingEdge(dut.jtag_clk)
+    dut.jtag_addr.value = addr
+    dut.jtag_rd_en.value = 1
+    await RisingEdge(dut.jtag_clk)
+    dut.jtag_rd_en.value = 0
+    dut.jtag_addr.value = ADDR_DATA_BASE
+    await RisingEdge(dut.jtag_clk)
+    await ReadOnly()
+    return int(dut.jtag_rdata.value)
+
+
+@cocotb.test()
+async def data_window_sweep(dut):
+    """Read every word of the data and timestamp windows at the exact N+2
+    reply cycle. Word k of sample i must be its own chunk of that sample, and
+    samples past CAPTURE_LEN must read zero. A sample of 3, 5 or 7 words
+    exercises the constant-divide index math (rtl dw_div_k)."""
+    ela = await setup(dut)
+    # Fill all but the last two samples: every in-range index is checked, and
+    # the tail still checks the zeroing past CAPTURE_LEN.
+    length = DEPTH - 2
+    pre, trig = length // 2, 0x40
+    post = length - pre - 1
+
+    def sample_words(count: int) -> list[int]:
+        return [(k << 24) | (count & 0xFFFFFF) for k in range(WORDS_PER_SAMPLE)]
+
+    async def drive() -> None:
+        count = 0
+        while True:
+            words = sample_words(count)
+            value = sum(w << (32 * k) for k, w in enumerate(words))
+            dut.probe_in.value = value & ((1 << SAMPLE_W) - 1)
+            await RisingEdge(dut.sample_clk)
+            count += 1
+
+    await ela.configure_value_capture(pre=pre, post=post, value=trig, mask=0xFF)
+    await ela.arm()
+    driver = cocotb.start_soon(drive())
+    assert await ela.wait_done(400) & 0x4
+    driver.cancel()
+    assert await ela.read(ADDR_CAPTURE_LEN) == length
+
+    # Every word of the window: in range, then zero for the unused samples.
+    for w in range(DEPTH * WORDS_PER_SAMPLE):
+        idx, chunk = divmod(w, WORDS_PER_SAMPLE)
+        got = await _read_at_n2(dut, ADDR_DATA_BASE + 4 * w)
+        if idx < length:
+            want = sample_words(trig - pre + idx)[chunk]
+            want &= (1 << min(32, SAMPLE_W - 32 * chunk)) - 1
+        else:
+            want = 0
+        assert got == want, (
+            f"data word {w} (sample {idx}, chunk {chunk}): 0x{got:08x} != 0x{want:08x}")
+
+    if TS_WORDS:
+        ts = []
+        for w in range(DEPTH * TS_WORDS):
+            idx, chunk = divmod(w, TS_WORDS)
+            got = await _read_at_n2(dut, ADDR_TS_DATA_BASE + 4 * w)
+            if idx >= length:
+                assert got == 0, f"ts word {w} past the capture: 0x{got:08x}"
+            elif chunk == 0:
+                ts.append(got)
+            else:
+                assert got == 0, f"ts word {w}: a short run has no upper word, got 0x{got:08x}"
+        steps = [(ts[i] - ts[i - 1]) & 0xFFFFFFFF for i in range(1, len(ts))]
+        assert steps == [1] * (length - 1), f"timestamps {ts}"
+    FUNCTIONAL_COVERAGE.hit("wide_sample")
+
+
 # -- Resets of one clock domain (BUG-336) -------------------------------------
 # A reset of sample_rst alone, or of jtag_rst alone, must leave the two
 # domains agreeing on the commands and snapshots in flight: no replayed ARM,
@@ -3317,6 +3402,28 @@ async def _stop(clk, gate: dict) -> None:
     await RisingEdge(clk)
     gate["run"] = False
     await Timer(20, unit="ns")
+
+
+@cocotb.test()
+async def capture_gen_counts_a_reset_with_the_register_clock_stopped(dut):
+    """A register-side reset that comes and goes with jtag_clk stopped, as
+    between two UART scans, counts once in CAPTURE_GEN."""
+    ela, _, jtag = await _setup_gated(dut)
+    gen = await ela.read(ADDR_CAPTURE_GEN)
+    for resets in (1, 2):  # without an edge between them two count as one
+        await _stop(dut.jtag_clk, jtag)
+        for _ in range(resets):
+            dut.sample_rst.value = 1
+            dut.jtag_rst.value = 1
+            await Timer(50, unit="ns")
+            dut.sample_rst.value = 0
+            dut.jtag_rst.value = 0
+            await Timer(50, unit="ns")
+        jtag["run"] = True
+        await ela.wait_jtag(4)
+        gen += 1
+        assert await ela.read(ADDR_CAPTURE_GEN) == gen & 0xFFFF
+        assert await ela.read(ADDR_CAPTURE_GEN) == gen & 0xFFFF
 
 
 @cocotb.test()

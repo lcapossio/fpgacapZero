@@ -22,7 +22,7 @@ RTL  = ROOT / "rtl"
 TB   = ROOT / "tb"
 SIM  = ROOT / "sim"
 
-# Each entry: (tb_file, [rtl_sources])
+# Each entry: (tb_file, [rtl_sources]), and optionally {testbench parameter: value}
 TESTBENCHES = {
     "trig_compare": (
         TB / "trig_compare_tb.sv",
@@ -221,9 +221,108 @@ TESTBENCHES = {
             TB / "xpm_fifo_async_stub.v",
         ],
     ),
+    "fcapz_axil_regbus_slots": (
+        TB / "fcapz_axil_regbus_slots_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+        ],
+    ),
+    "fcapz_eio_axil": (
+        TB / "fcapz_eio_axil_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_eio.v",
+            RTL / "fcapz_eio_axil.v",
+        ],
+    ),
+    "arty_a7_axi_route": (
+        TB / "arty_a7_axi_route_tb.sv",
+        [ROOT / "examples" / "arty_a7" / "arty_a7_axi_route.v"],
+    ),
+    "arty_a7_ela_dma": (
+        TB / "arty_a7_ela_dma_tb.sv",
+        [ROOT / "examples" / "arty_a7" / "arty_a7_ela_dma.v"],
+    ),
+    "fcapz_axil_regbus": (
+        TB / "fcapz_axil_regbus_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+        ],
+    ),
+    # A core whose DATA window answers one cycle later.
+    "fcapz_axil_regbus_rd_pipe": (
+        TB / "fcapz_axil_regbus_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+        ],
+        {"RD_PIPE": 1},
+    ),
+    "fcapz_axi_guard": (
+        TB / "fcapz_axi_guard_tb.sv",
+        [
+            RTL / "fcapz_axil_regbus.v",
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_guard.v",
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_mailbox.v",
+        ],
+    ),
+    "fcapz_ela_axi_lock": (
+        TB / "fcapz_ela_axi_lock_tb.sv",
+        [
+            ROOT / "examples" / "arty_a7" / "fcapz_axi_guard.v",
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_seam_lock.v",
+            RTL / "fcapz_ela_axi.v",
+        ],
+    ),
+    # Advisory ownership lock on the seam, both LOCK_EN branches.
+    "fcapz_seam_lock": (
+        TB / "fcapz_seam_lock_tb.sv",
+        [
+            RTL / "fcapz_seam_lock.v",
+        ],
+    ),
+    "fcapz_ela_axi": (
+        TB / "fcapz_ela_axi_tb.sv",
+        [
+            RTL / "reset_sync.v",
+            RTL / "fcapz_ela.v",
+            RTL / "dpram.v",
+            RTL / "trig_compare.v",
+            RTL / "fcapz_axil_regbus.v",
+            RTL / "fcapz_seam_lock.v",
+            RTL / "fcapz_ela_axi.v",
+        ],
+    ),
 }
 
 DEFAULT_TESTBENCHES = [
+    "fcapz_axil_regbus",
+    "fcapz_axil_regbus_rd_pipe",
+    "fcapz_eio_axil",
+    "arty_a7_axi_route",
+    "arty_a7_ela_dma",
+    "fcapz_axi_guard",
+    "fcapz_seam_lock",
+    "fcapz_ela_axi_lock",
+    "fcapz_axil_regbus_slots",
+    "fcapz_ela_axi",
     "trig_compare",
     "fcapz_ela",
     "fcapz_ela_bug_probe",
@@ -247,6 +346,8 @@ DEFAULT_TESTBENCHES = [
 ]
 
 LINT_TARGETS = [
+    RTL / "fcapz_axil_regbus.v",
+    RTL / "fcapz_ela_axi.v",
     RTL / "fcapz_spi_reg_iface.v",
     RTL / "dpram.v",
     RTL / "reset_sync.v",
@@ -327,7 +428,8 @@ def run_cmd(cmd: list[str], label: str) -> bool:
 
 
 def run_tb(name: str) -> bool:
-    tb_file, rtl_sources = TESTBENCHES[name]
+    tb_file, rtl_sources, *extra = TESTBENCHES[name]
+    params = extra[0] if extra else {}
     out_vvp = SIM / f"{name}_tb.vvp"
 
     # -I rtl makes `include "fcapz_version.vh"` resolvable in any RTL or
@@ -338,6 +440,7 @@ def run_tb(name: str) -> bool:
     ok = run_cmd(
         ["iverilog", "-g2012", "-Wall",
          "-I", str(RTL),
+         *(f"-P{tb_file.stem}.{key}={value}" for key, value in params.items()),
          "-o", str(out_vvp),
          str(tb_file), *[str(s) for s in rtl_sources]],
         f"compile {name}",

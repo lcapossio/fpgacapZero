@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import operator
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -217,6 +218,19 @@ _ADDR_DATA_BASE = 0x0100
 _ADDR_SHARED_EIO = 0x8000
 # Register reads per batch of Analyzer._read_settled.
 _SETTLED_READ_CHUNK = 512
+
+# Advisory seam lock (rtl/fcapz_seam_lock.v). Present only when the
+# bitstream was built with LOCK_EN=1, which sets COMPARE_CAPS bit 31: that is
+# how a driver tells "not implemented" from "free". Its registers are the last
+# three words of the 16-bit aperture (every address below the DATA window is
+# taken), so a lock build ends the DATA window at _ADDR_LOCK_CAPS; without the
+# lock those words are ordinary window words and CAPS can read anything.
+_COMPARE_CAPS_SEAM_LOCK = 1 << 31
+_ADDR_LOCK_CAPS = 0xFFF4
+_ADDR_LOCK = 0xFFF8
+_ADDR_LOCK_REL = 0xFFFC
+_LOCK_CAPS_MAGIC = 0x4C4B0001
+_LOCK_FORCE_KEY = 0x464F5243
 
 _STATUS_ARMED = 1 << 0
 _STATUS_TRIGGERED = 1 << 1
@@ -526,6 +540,42 @@ class CaptureChangedError(RuntimeError):
     samples and timestamps read may come from different captures."""
 
 
+class LockLostError(RuntimeError):
+    """The seam lock that :meth:`Analyzer.claim` took is no longer this
+    client's: a hardware reset of the core cleared it, or another client broke
+    it with a force release.  The core can be another client's by now, so
+    nothing more is written; claim the lock and configure again."""
+
+
+def _readable_settings(
+    writes: list[tuple[int, int]], sample_width: int, features: int, caps: int
+) -> list[tuple[int, int, int]]:
+    """(address, value, bits to compare) of the :meth:`Analyzer.configure`
+    writes that a core with ``CAPTURE_GEN`` reads back as written."""
+    lane = (1 << min(32, sample_width)) - 1  # some cores drop the bits above
+    bits = {
+        _ADDR_PRETRIG: 0xFFFF_FFFF, _ADDR_POSTTRIG: 0xFFFF_FFFF, _ADDR_TRIG_MODE: 0x3,
+        _ADDR_TRIG_VALUE: lane, _ADDR_TRIG_MASK: lane, _ADDR_CHAN_SEL: 0xFF,
+        _ADDR_DECIM: 0xFF_FFFF, _ADDR_TRIG_EXT: 0x3, _ADDR_PROBE_SEL: 0xFF,
+        _ADDR_STARTUP_ARM: 1, _ADDR_TRIG_HOLDOFF: 0xFFFF, _ADDR_TRIG_DELAY: 0xFFFF,
+        _ADDR_RLE_CTRL: _RLE_CTRL_ENABLE, _ADDR_RLE_POST_CLKS: 0xFFFF_FFFF,
+        _ADDR_STREAM_CTRL: _STREAM_CTRL_RING | _STREAM_CTRL_RAW,
+        _ADDR_WIDE_SEL: 0xFF,
+    }
+    if features & _FEATURE_STOR_QUAL:
+        bits.update({_ADDR_SQ_MODE: 0xF, _ADDR_SQ_VALUE: lane, _ADDR_SQ_MASK: lane})
+    dual = bool(caps & _COMPARE_CAP_DUAL)
+    stages = features & 0xF
+    for stage in range(stages if stages > 1 else 0):
+        base = _ADDR_SEQ_BASE + stage * _SEQ_STRIDE
+        bits[base] = 0xFFFF_FFFF if dual else 0xFFFF_FC0F  # no comparator B fields
+        bits.update({base + 4: lane, base + 8: lane})
+        if dual:
+            bits.update({base + 12: lane, base + 16: lane})
+    # The last write to each address: WIDE_SEL is written several times.
+    return [(addr, value, bits[addr]) for addr, value in dict(writes).items() if addr in bits]
+
+
 class _SlotState(NamedTuple):
     """The core-manager slot an analyzer reads, with ``MGR_SLOT_EPOCH`` of
     that slot, ``MGR_EPOCH`` and the other controllers' ``MGR_ACTIVE``
@@ -659,6 +709,24 @@ class Analyzer:
         # CAPTURE_GEN right after this analyzer's arm; None when it did not
         # arm the capture there is now, or the core has no CAPTURE_GEN.
         self._armed_gen: int | None = None
+        # (address, value, compared bits) of those settings, and whether the
+        # trigger has some that cannot be read back (see _check_settings_held).
+        self._config_readback: list[tuple[int, int, int]] = []
+        self._config_write_only = False
+        # CAPTURE_GEN this analyzer's own arms and resets account for.
+        self._expected_gen: int | None = None
+        # Its ARM and RESET writes that may have counted on top of that: the
+        # transport failed before a read, or the write itself, showed it.
+        self._uncertain_commands = 0
+        # STREAM_CTRL ring bits this analyzer's stream has set, whether it is
+        # this analyzer's to turn off, and CAPTURE_GEN then (see _end_own_ring).
+        self._ring_ctrl = 0
+        self._ring_armed = False
+        self._ring_gen: int | None = None
+        # CAPTURE_GEN at the start of the readout in progress (_read_window).
+        self._readout_gen: int | None = None
+        # Token of the seam lock this analyzer holds (_check_lock_held).
+        self._lock_token: int | None = None
 
     @property
     def bscan_chain(self) -> int:
@@ -705,36 +773,56 @@ class Analyzer:
 
         ``None`` leaves the active slot untouched and preserves legacy direct-ELA
         behavior for bitstreams without a manager.  Moving to another slot
-        drops the capture configuration: call :meth:`configure` again.  The
-        hub is left on the slot, so raw transport accesses that follow reach
-        it until another controller selects another one.
+        drops the capture configuration: call :meth:`configure` again.  It also
+        ends the checks of a lock claimed there: :meth:`release` it first.  If
+        the slot is refused, this analyzer keeps the old one and its
+        configuration.  The hub is left on the slot, so raw transport accesses
+        that follow reach it until another controller selects another one.
         """
         with self.transport.transaction_lock():
             new_instance = None if instance is None else int(instance)
+            old_instance, self._instance = self._instance, new_instance
+            try:
+                self._enter_slot()
+            except BaseException:
+                self._instance = old_instance
+                raise
             self._slot_bound_by_type = False
-            if new_instance != self._instance:
+            if not self._same_core(new_instance, old_instance):
                 # The configuration and geometry belong to the old slot; a
                 # capture read with them would misread the new slot's data.
                 self._config = None
                 self._config_state = None
                 self._armed_gen = None
                 self._armed_from = None
+                self._ring_ctrl = 0
+                self._ring_armed = False
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
-            self._instance = new_instance
+                self._lock_token = None  # the old slot's
             self._manager_caps = None
             self._manager_slot_caps = {}
             self._manager_found = None
-            with self._selected():
-                sel = self._slot_selection()
-                if sel is not None and self.transport.atomic_slot_select:
-                    # An atomic backend selects inside each access only: write
-                    # the slot once more, as a backend that selects on entry
-                    # does.  Nothing is written on an unidentified chain.
-                    self.transport.select_manager_instance_cached(
-                        sel.chain, sel.active_addr, sel.slot
-                    )
+
+    def _same_core(self, a: int | None, b: int | None) -> bool:
+        """Whether two ``instance`` values name one core.  A transport that
+        reaches a single core has it at slot 0, with or without the number."""
+        if getattr(self.transport, "standalone_core", False):
+            return (a or 0) == (b or 0)
+        return a == b
+
+    def _enter_slot(self) -> None:
+        """Leave the hub on this analyzer's slot; raises if it is refused."""
+        with self._selected():
+            sel = self._slot_selection()
+            if sel is not None and self.transport.atomic_slot_select:
+                # An atomic backend selects inside each access only: write
+                # the slot once more, as a backend that selects on entry
+                # does.  Nothing is written on an unidentified chain.
+                self.transport.select_manager_instance_cached(
+                    sel.chain, sel.active_addr, sel.slot
+                )
 
     def speaks_register_protocol(self, base_addr: int = 0) -> bool:
         """Whether VERSION at *base_addr* answers with an ELA or EIO identity.
@@ -886,6 +974,14 @@ class Analyzer:
             return "reset"
         return "startup"
 
+    def _reset_arms(self) -> bool:
+        """Whether a reset arms a core with ``CAPTURE_GEN``: STARTUP_ARM as
+        :meth:`configure` wrote it, or as the core has it if this session did
+        not write it (see :meth:`_open`)."""
+        if self._startup_arm_written is None and self._capture_gen() is not None:
+            return bool(self.transport.read_reg_stable(_ADDR_STARTUP_ARM) & 1)
+        return bool(self._startup_arm_written)
+
     @_selected_transaction
     def reset(self) -> None:
         """Soft-reset the ELA capture state (CTRL reset bit).
@@ -894,23 +990,38 @@ class Analyzer:
         (``CaptureConfig.startup_arm=True``); use :meth:`force_idle` when the
         next step needs a verified idle core.  Raises
         :class:`CommandPendingError` if the previous ARM or RESET never
-        reaches the sample clock.
+        reaches the sample clock.  Ends a :meth:`stream_segments` of this
+        analyzer.  With ``startup_arm=True`` this arms, so it raises
+        :class:`CaptureChangedError` as :meth:`arm` does if the core no longer
+        holds the settings or another controller arms or resets it at the same
+        time, and the capture read later must be this one.  Raises
+        :class:`LockLostError` if a lock this analyzer claimed is gone.
         """
+        self._check_lock_held()
         state = self._slot_state()
+        self._end_own_ring()
+        before = None
+        if self._config is not None and self._reset_arms():
+            before = self._capture_gen()
+            self._check_settings_held(before)
         self._wait_ctrl_cmd_idle()
+        self._check_lock_held()  # again: it can go during the wait
         self._armed_gen = None
         self._armed_from = None
-        self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._write_own_reset()
         self._armed_from = self._reset_origin()
+        after = None if before is None else self._capture_gen()
         if state is not None:
-            after = self._slot_state()
-            if after != state:
+            after_state = self._slot_state()
+            if after_state != state:
                 raise ManagerResetError(
                     "the core manager changed during reset() (slot, slot epoch, "
                     f"hub epoch, other controllers' selects {tuple(state)} "
-                    f"before, {tuple(after)} after): the reset may have gone to "
+                    f"before, {tuple(after_state)} after): the reset may have gone to "
                     "another slot"
                 )
+        if before is not None:
+            self._armed_gen = self._own_generation("reset", before, after)
 
     def force_idle(
         self,
@@ -975,6 +1086,7 @@ class Analyzer:
             CommandPendingError: (a ``RuntimeError``) if a previous ARM /
                 RESET has not reached the sample clock within ``timeout`` (at
                 most ``_CTRL_CMD_SETTLE_S``); no further reset is written.
+            LockLostError: if a lock this analyzer claimed is gone.
         """
         read_status = self.transport.read_reg_stable
         deadline = time.monotonic() + timeout
@@ -982,10 +1094,13 @@ class Analyzer:
         attempt = 0
         for attempt in range(max(1, max_resets)):
             with self._selected():
+                self._check_lock_held()
+                self._end_own_ring()
                 self._wait_ctrl_cmd_idle(deadline)
+                self._check_lock_held()  # again: it can go during the wait
                 self._armed_gen = None
                 self._armed_from = None
-                self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+                self._write_own_reset()
                 self._armed_from = self._reset_origin()
             # A re-armed core (startup-arm CDC race) will not clear on its own,
             # so cap each attempt's wait and fall through to another reset.
@@ -1017,6 +1132,232 @@ class Analyzer:
             f"If the core keeps re-arming, the runtime STARTUP_ARM register is "
             f"still set -- call configure() (startup_arm=False) before force_idle()."
         )
+
+    # ---- Advisory ownership lock (rtl/fcapz_seam_lock.v) ----------------
+    #
+    # The lock is ADVISORY. It serializes *cooperating* clients -- a host and an
+    # on-chip CPU that both call these methods -- and nothing else. The seam
+    # carries no master identity and AMD PG247 states SmartConnect IDs cannot
+    # supply one, so an uncooperative driver is not excluded. See
+    # rtl/fcapz_seam_lock.v for the full contract.
+
+    def _lock_read(self, addr: int) -> int:
+        """Read a lock register with the stale-tolerant accessor.
+
+        JTAG reads are stale-first, and the claim readback is the one read where
+        a stale value is actively dangerous: if we held this token earlier, a
+        stale read after a *lost* re-claim shows our own token and we conclude we
+        won -- then write configuration over another owner’s capture. That is
+        precisely the race the lock exists to prevent, so use the transport's
+        stable accessor here, as in force_idle().
+        """
+        return self.transport.read_reg_stable(addr) & 0xFFFFFFFF
+
+    def lock_supported(self) -> bool:
+        """True if this bitstream was built with ``LOCK_EN=1``.
+
+        COMPARE_CAPS bit 31 exists precisely so "lock not implemented" is
+        distinguishable from "lock free": without it a claimant could read a
+        free lock as a win. CAPS must read the lock's magic too; on a
+        ``LOCK_EN=0`` build that address is a DATA-window word, so it is never
+        trusted alone.
+        """
+        with self._selected():
+            if not self._lock_read(_ADDR_COMPARE_CAPS) & _COMPARE_CAPS_SEAM_LOCK:
+                return False
+            return self._lock_read(_ADDR_LOCK_CAPS) == _LOCK_CAPS_MAGIC
+
+    def lock_owner(self) -> int:
+        """Current owner token, or 0 if free. Meaningless unless :meth:`lock_supported`."""
+        with self._selected():
+            return self._lock_read(_ADDR_LOCK)
+
+    def claim(
+        self,
+        token: int,
+        *,
+        timeout: float = 1.0,
+        poll_interval: float = 0.01,
+    ) -> None:
+        """Take the advisory lock, or raise.
+
+        The claim is a test-and-set write followed by a readback, and the
+        readback is where the subtlety lives:
+
+        * an exact match on ``token`` means we own it;
+        * a **different non-zero** token means we lost -- another client holds it;
+        * **zero** does NOT mean we lost. It means the claim has not landed yet
+          (the read overtook the write, or the write is still in the adapter).
+          Treating 0 as a loss leaks the lock, so this retries until the timeout.
+
+        Raises:
+            ValueError: if ``token`` does not fit 32 bits, or is reserved for
+                "free" or force release.
+            RuntimeError: if the lock is absent (``LOCK_EN=0``) or held by
+                another client when the timeout expires.
+
+        A claim that fails without seeing another owner, such as a readback
+        that raises, may still have landed. It is released before raising,
+        unless this analyzer held the lock already.
+
+        A hardware reset of the core frees the lock without telling its owner.
+        Until :meth:`release`, :meth:`configure`, :meth:`force_idle`,
+        :meth:`reset`, :meth:`arm` and :meth:`stream_segments` therefore check
+        that ``token`` still owns it, and raise :class:`LockLostError` before
+        writing anything if not.
+        """
+        token = self._check_lock_token("claim", token)
+        if token == 0:
+            raise ValueError("claim: token 0 is reserved for 'lock free'")
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("claim: token 0x464f5243 is reserved for force release")
+        if not self.lock_supported():
+            raise RuntimeError(
+                "claim: this bitstream has no seam lock. Build with LOCK_EN=1 to enable it."
+            )
+        held = self._lock_token == token
+        deadline = time.monotonic() + timeout
+        owner = 0
+        try:
+            while True:
+                with self._selected():
+                    self.transport.write_reg(_ADDR_LOCK, token)
+                    owner = self._lock_read(_ADDR_LOCK)
+                if owner == token:
+                    self._lock_token = token
+                    return
+                if not time.monotonic() < deadline:  # also for a NaN timeout
+                    break
+                time.sleep(poll_interval)
+        except BaseException:
+            if not held:
+                self._release_after_error(token)
+            raise
+        if owner == 0:
+            if not held:
+                self._release_after_error(token)
+            raise RuntimeError(
+                f"claim: token 0x{token:08x} never landed within {timeout}s "
+                f"(LOCK still reads 0). The write path may be stalled."
+            )
+        raise RuntimeError(
+            f"claim: lock is held by 0x{owner:08x}, not 0x{token:08x}. "
+            f"Another client owns this core; do not touch its registers."
+        )
+
+    def _check_lock_held(self) -> None:
+        """Raise :class:`LockLostError` if this analyzer claimed the lock and no
+        longer owns it.  Costs nothing without a claim."""
+        if self._lock_token is None:
+            return
+        owner = self.lock_owner()
+        if owner != self._lock_token:
+            raise LockLostError(
+                f"the lock claimed with token 0x{self._lock_token:08x} is gone "
+                f"(LOCK reads 0x{owner:08x}): the core was reset, or another client "
+                "broke the lock. Claim it and configure() again"
+            )
+
+    @staticmethod
+    def _check_lock_token(action: str, token: int) -> int:
+        """Refuse a token the 32-bit register would cut short: what is left
+        could be another client's token."""
+        token = operator.index(token)  # int() would round 1.9 to another token
+        if not 0 <= token <= 0xFFFFFFFF:
+            raise ValueError(f"{action}: token {token:#x} does not fit 32 bits")
+        return token
+
+    def _release_after_error(self, token: int) -> None:
+        """Release a claim, which may not have landed, keeping the caller's
+        error.  The RTL ignores the release if another client owns the lock."""
+        try:
+            self.release(token)
+        except Exception as exc:  # noqa: BLE001 - the caller's own error is the one to report
+            _log.warning(
+                "could not release lock token 0x%08x after an error: %s", token, exc
+            )
+
+    def release(self, token: int) -> None:
+        """Release a lock we hold. A non-owner token is ignored by the RTL.
+
+        The claim is over for this analyzer even if the write raises; the core
+        may then still hold the lock, so release it again.
+        """
+        token = self._check_lock_token("release", token)
+        if token == _LOCK_FORCE_KEY:
+            raise ValueError("release: token 0x464f5243 is reserved for force release")
+        try:
+            with self._selected():
+                self.transport.write_reg(_ADDR_LOCK_REL, token)
+        finally:
+            if token == self._lock_token:
+                self._lock_token = None
+
+    def force_release(self) -> None:
+        """Break the lock regardless of owner.
+
+        This is REVOCATION, not safe takeover: the evicted owner may still have
+        writes in flight and is not told; an analyzer finds out at its next
+        checked step (:class:`LockLostError`). Any client can do it, so it is not a
+        privilege. Quiesce the previous owner before calling this.
+        """
+        with self._selected():
+            self.transport.write_reg(_ADDR_LOCK_REL, _LOCK_FORCE_KEY)
+        self._lock_token = None
+
+    @contextmanager
+    def owned(self, token: int, **claim_kwargs):
+        """Hold the lock for a whole capture operation.
+
+        The unit of exclusion is the *operation*, not the register access:
+        configure, force_idle, arm, wait and sample readback must all happen
+        under one claim, or another client can arm between our configure and our
+        arm and we read back its window::
+
+            with a.owned(0x4A544147):
+                a.configure(cfg)
+                a.force_idle()
+                a.arm()
+                result = a.capture()
+
+        With ``token`` held already, by an outer :meth:`owned` or a
+        :meth:`claim`, this only checks that it still is, and leaves the
+        release to whoever claimed it.
+        """
+        if self._lock_token == self._check_lock_token("owned", token):
+            self._check_lock_held()
+            yield self
+            return
+        self.claim(token, **claim_kwargs)
+        try:
+            yield self
+        except BaseException:
+            self._release_after_error(token)
+            raise
+        self.release(token)
+
+    def claim_and_idle(self, token: int, config: CaptureConfig, **claim_kwargs) -> None:
+        """Claim the lock, apply ``config``, and bring the core to verified idle.
+
+        Use a configuration with ``startup_arm=False`` so the core can settle
+        in idle. Configuration or idle failures, and a lock lost on the way
+        (:class:`LockLostError`), release the claim, unless this analyzer held
+        ``token`` before. On success
+        the caller holds the lock until :meth:`release`. Use :meth:`owned` to
+        manage ownership for a whole capture with a context manager.
+        """
+        if config.startup_arm:
+            raise ValueError("claim_and_idle requires startup_arm=False")
+        held = self._lock_token == self._check_lock_token("claim", token)
+        self.claim(token, **claim_kwargs)
+        try:
+            self.configure(config)
+            self.force_idle()
+            self._check_lock_held()
+        except BaseException:
+            if not held:
+                self._release_after_error(token)
+            raise
 
     @staticmethod
     def _validate_probes(probes: List[ProbeSpec], sample_width: int) -> None:
@@ -1050,11 +1391,14 @@ class Analyzer:
         ``instance``, the hub's active slot moved) while it was written,
         including a reset that cleared one of those two settings.  A
         configure that raises leaves the analyzer unconfigured: the core may
-        hold part of the new configuration.
+        hold part of the new configuration.  Raises :class:`LockLostError` if a
+        lock this analyzer claimed is gone.
         """
         self._config = None
         self._config_state = None
         self._armed_gen = None
+        self._expected_gen = None
+        self._uncertain_commands = 0
         self._startup_arm_written = None
         if config.pretrigger < 0 or config.posttrigger < 0:
             raise ValueError("pretrigger/posttrigger must be >= 0")
@@ -1081,6 +1425,8 @@ class Analyzer:
                 config.probe_layout_id,
                 allow_mismatch=config.allow_probe_layout_mismatch,
             )
+
+        self._check_lock_held()
 
         # Writes to a slot held in reset are lost; a reset during them loses
         # some, and a hub reset sends the rest to slot 0.  The slot state
@@ -1201,11 +1547,12 @@ class Analyzer:
                 "comparator A are programmable"
             )
 
-        self.transport.write_reg(_ADDR_PRETRIG, config.pretrigger)
-        self.transport.write_reg(_ADDR_POSTTRIG, config.posttrigger)
-        self.transport.write_reg(_ADDR_TRIG_MODE, mode_bits)
-        self.transport.write_reg(_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF)
+        writes: list[tuple[int, int]] = []
+        writes.append((_ADDR_PRETRIG, config.pretrigger))
+        writes.append((_ADDR_POSTTRIG, config.posttrigger))
+        writes.append((_ADDR_TRIG_MODE, mode_bits))
+        writes.append((_ADDR_TRIG_VALUE, config.trigger.value & 0xFFFF_FFFF))
+        writes.append((_ADDR_TRIG_MASK, config.trigger.mask & 0xFFFF_FFFF))
         # Comparator A above the low 32 bits.  On a WIDE_TRIG core the comparator
         # is full SAMPLE_W-wide in silicon and takes its value/mask from the wide
         # window (word 0 mirrors TRIG_VALUE/MASK, written above).  We must program
@@ -1217,23 +1564,67 @@ class Analyzer:
         if wide:
             words = (config.sample_width + 31) // 32
             for k in range(1, words):
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 0)  # value word k
-                self.transport.write_reg(
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 0))  # value word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.value >> (32 * k)) & 0xFFFF_FFFF
-                )
-                self.transport.write_reg(_ADDR_WIDE_SEL, (k << 4) | 1)  # mask word k
-                self.transport.write_reg(
+                ))
+                writes.append((_ADDR_WIDE_SEL, (k << 4) | 1))  # mask word k
+                writes.append((
                     _ADDR_WIDE_DATA, (config.trigger.mask >> (32 * k)) & 0xFFFF_FFFF
-                )
-        self.transport.write_reg(_ADDR_CHAN_SEL, config.channel)
-        self.transport.write_reg(_ADDR_DECIM, config.decimation)
-        self.transport.write_reg(_ADDR_TRIG_EXT, config.ext_trigger_mode)
-        self.transport.write_reg(_ADDR_PROBE_SEL, config.probe_sel)
+                ))
+        writes.append((_ADDR_CHAN_SEL, config.channel))
+        writes.append((_ADDR_DECIM, config.decimation))
+        writes.append((_ADDR_TRIG_EXT, config.ext_trigger_mode))
+        writes.append((_ADDR_PROBE_SEL, config.probe_sel))
         startup_arm = bool(config.startup_arm)
-        self.transport.write_reg(_ADDR_STARTUP_ARM, int(startup_arm))
+        writes.append((_ADDR_STARTUP_ARM, int(startup_arm)))
+        writes.append((_ADDR_TRIG_HOLDOFF, config.trigger_holdoff))
+        writes.append((_ADDR_TRIG_DELAY, config.trigger_delay))
+        if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            # A paged read puts it back to 0, but not one cut short.
+            writes.append((_ADDR_DATA_OFFSET, 0))
+        if raw_compare_caps & _COMPARE_CAPS_STREAM:
+            # Taken on arm: a ring left on by an earlier stream would turn
+            # the next segmented capture into one that never ends.
+            writes.append((_ADDR_STREAM_CTRL, 0))
+        # Always written, so mode 0 turns off a qualifier left by an earlier
+        # capture.
+        writes.append((_ADDR_SQ_MODE, sq_mode))
+        writes.append((_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF))
+        writes.append((_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF))
+        if self._hw_rle_w:
+            # Always written on RLE cores, so rle=False turns off a run-length
+            # capture left by an earlier configure().
+            writes.append((
+                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE if config.rle else 0
+            ))
+            # Clamped to the register: a larger limit would never be reached
+            # (a window of DEPTH entries spans fewer clocks).
+            post_clk_max = (1 << min(32, hw_depth.bit_length() + self._hw_rle_w)) - 1
+            writes.append((
+                _ADDR_RLE_POST_CLKS,
+                min(config.post_clocks, post_clk_max) if config.rle else 0,
+            ))
+
+        if sequence is not None:
+            for idx, stage in enumerate(sequence):
+                base = _ADDR_SEQ_BASE + idx * _SEQ_STRIDE
+                writes.append((base + 0, stage.pack_cfg()))
+                writes.append((base + 4, stage.value_a))
+                writes.append((base + 8, stage.mask_a))
+                writes.append((base + 12, stage.value_b))
+                writes.append((base + 16, stage.mask_b))
+
+        preflight = getattr(self.transport, "check_reg_writes", None)
+        if preflight is not None:
+            preflight(addr for addr, _ in writes)
+        # Before the writes: arm() then also notices a reset between two of them.
+        config_gen = self._capture_gen()
+        self._check_lock_held()  # again: many reads since the first check
+        for addr, value in writes:
+            self.transport.write_reg(addr, value)
         self._startup_arm_written = startup_arm
-        self.transport.write_reg(_ADDR_TRIG_HOLDOFF, config.trigger_holdoff)
-        self.transport.write_reg(_ADDR_TRIG_DELAY, config.trigger_delay)
+
         # No capability bit says a core has them: fcapz_ela reads both back,
         # a core without them (fcapz_ela_tiny) reads 0 and would capture at
         # the undelayed trigger.
@@ -1245,43 +1636,19 @@ class Analyzer:
                 # A slot reset between the write and the read clears it too.
                 self._raise_if_slot_moved(state_before)
                 raise ValueError(f"{name}={value} not supported: this core has no {name}")
-        if raw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
-            # A paged read puts it back to 0, but not one cut short.
-            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
-        if raw_compare_caps & _COMPARE_CAPS_STREAM:
-            # Taken on arm: a ring left on by an earlier stream would turn
-            # the next segmented capture into one that never ends.
-            self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
-        # Always written, so mode 0 turns off a qualifier left by an earlier
-        # capture.
-        self.transport.write_reg(_ADDR_SQ_MODE, sq_mode)
-        self.transport.write_reg(_ADDR_SQ_VALUE, config.stor_qual_value & 0xFFFF_FFFF)
-        self.transport.write_reg(_ADDR_SQ_MASK, config.stor_qual_mask & 0xFFFF_FFFF)
-        if self._hw_rle_w:
-            # Always written on RLE cores, so rle=False turns off a run-length
-            # capture left by an earlier configure().
-            self.transport.write_reg(
-                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE if config.rle else 0
-            )
-            # Clamped to the register: a larger limit would never be reached
-            # (a window of DEPTH entries spans fewer clocks).
-            post_clk_max = (1 << min(32, hw_depth.bit_length() + self._hw_rle_w)) - 1
-            self.transport.write_reg(
-                _ADDR_RLE_POST_CLKS,
-                min(config.post_clocks, post_clk_max) if config.rle else 0,
-            )
-
-        if sequence is not None:
-            for idx, stage in enumerate(sequence):
-                base = _ADDR_SEQ_BASE + idx * _SEQ_STRIDE
-                self.transport.write_reg(base + 0, stage.pack_cfg())
-                self.transport.write_reg(base + 4, stage.value_a)
-                self.transport.write_reg(base + 8, stage.mask_a)
-                self.transport.write_reg(base + 12, stage.value_b)
-                self.transport.write_reg(base + 16, stage.mask_b)
 
         self._config_state = self._raise_if_slot_moved(state_before)
         self._config = config
+        self._expected_gen = config_gen
+        self._ring_ctrl = 0  # written above
+        self._ring_armed = False
+        self._config_readback = _readable_settings(
+            writes, config.sample_width, hw_features, raw_compare_caps
+        )
+        # The sequencer compares the low 32 bits only, which read back.
+        self._config_write_only = (
+            wide and config.sample_width > 32 and hw_trig_stages < 2
+        )
         self._window_dirty.clear()  # written above
 
     def _raise_if_slot_moved(self, state_before):
@@ -1345,18 +1712,27 @@ class Analyzer:
         :meth:`configure`: it would arm its build defaults.  On a core with
         ``CAPTURE_GEN`` (``COMPARE_CAPS`` bit 21), raises
         :class:`CaptureChangedError` if another controller armed or reset the
-        core at the same time; the capture read later must be this arm's.
+        core at the same time; the capture read later must be this arm's.  It
+        raises that too, without arming, if the core was reset since
+        :meth:`configure` and no longer holds its settings.
         Raises :class:`CommandPendingError` if the previous ARM or RESET never
-        reaches the sample clock.
+        reaches the sample clock, and :class:`LockLostError` if a lock this
+        analyzer claimed is gone.
         """
+        self._check_lock_held()
         state = self._check_configured_state("at arm")
+        self._end_own_ring()
         before = self._capture_gen()
+        self._check_settings_held(before)
         # No further access before the ARM write: on a v0.4.x core the time
         # between a RESET and the ARM decides which samples are overwritten.
+        # (The lock is read only if it was claimed, and v0.4.x has none.)
         status = self._wait_ctrl_cmd_idle()
+        self._check_lock_held()  # again: it can go during the wait
         previous = self._armed_from
         self._armed_gen = None
         self._armed_from = None
+        self._uncertain_commands += 1
         self.transport.write_reg(_ADDR_CTRL, _CTRL_ARM)
         if previous == "startup":
             # The reset may have armed the core after the STATUS read: not known.
@@ -1367,7 +1743,12 @@ class Analyzer:
             # After a reset, DONE is a STATUS from before the reset: not known.
             self._armed_from = "done"
         # Read before the slot check, so it covers this read too.
-        after = None if before is None else self._capture_gen()
+        after = None
+        if before is not None:
+            after = self._capture_gen()
+            self._uncertain_commands = 0
+            if after == (before + 1) & 0xFFFF:
+                self._expected_gen = after
         if state is not None:
             after_state = self._slot_state()
             if after_state != state:
@@ -1379,16 +1760,24 @@ class Analyzer:
                 )
         if before is None:
             return
-        if after != (before + 1) & 0xFFFF:
+        self._armed_gen = self._own_generation("arm", before, after)
+
+    @staticmethod
+    def _own_generation(what: str, before: int, after: int | None) -> int:
+        """*after*, the ``CAPTURE_GEN`` of the capture that this analyzer's
+        *what* started, if it moved by that command alone."""
+        if after is None or after != (before + 1) & 0xFFFF:
             raise CaptureChangedError(
-                f"CAPTURE_GEN went from {before} to {after} across this arm, not "
+                f"CAPTURE_GEN went from {before} to {after} across this {what}, not "
                 "by one: another controller armed or reset the core at the same "
                 "time"
             )
-        self._armed_gen = after
+        return after
 
     def wait_done(self, timeout: float = 10.0, poll_interval: float = 0.05) -> bool:
         """Poll STATUS until the capture is done; ``False`` if ``timeout`` expires first.
+
+        Reads STATUS at least once, so ``timeout=0`` asks whether it is done now.
 
         A slot reset clears DONE, so a configured analyzer checks for one
         before it reports the timeout, and raises :class:`ManagerResetError`
@@ -1396,12 +1785,15 @@ class Analyzer:
         """
         deadline = time.monotonic() + timeout
         read_status = self.transport.read_reg_stable
-        while time.monotonic() < deadline:
+        while True:
             with self._selected():
                 status = read_status(_ADDR_STATUS)
             if status & _STATUS_DONE:
                 return True
-            time.sleep(poll_interval)
+            left = deadline - time.monotonic()
+            if not left > 0:  # also for a NaN timeout
+                break
+            time.sleep(min(poll_interval, left))
         if self._config_state is not None:
             with self._selected():
                 self._check_configured_state("while waiting for the capture")
@@ -1522,6 +1914,9 @@ class Analyzer:
         if self._no_data_window():
             return _ADDR_DATA_BASE
         end = _ADDR_MGR_VERSION if self._behind_manager() else REG_ADDR_SPACE_END
+        if self._hw_compare_caps & _COMPARE_CAPS_SEAM_LOCK:
+            # The seam lock shadows the last three aperture words.
+            end = min(end, _ADDR_LOCK_CAPS)
         if (
             self._hw_timestamp_w
             and self._config is not None
@@ -1591,9 +1986,10 @@ class Analyzer:
 
         An ELA window decodes ``(addr - 0x0100) / 4``, so ``0x8001`` reads the
         same word as ``0x8000``.  An EIO has its ID at ``0x8000`` and nothing,
-        so 0, at ``0x8001``.
+        so 0, at ``0x8001``.  A transport whose cores stand alone
+        (``standalone_core``) shares no bus, and nothing is read.
         """
-        if self._config is None:
+        if self._config is None or getattr(self.transport, "standalone_core", False):
             return False
         aux_w = self._hw_timestamp_w or self._hw_rle_w
         words = (self._config.sample_width + 31) // 32 + (aux_w + 31) // 32
@@ -1619,6 +2015,8 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
+        window_read = self.transport.read_window_block
+
         # Read the timestamps the way the samples were (see _read_data_words):
         # whole, for a core with wide samples, and on the control chain for one
         # that a two-chain burst cannot reach.
@@ -1642,10 +2040,7 @@ class Analyzer:
                     )
                     return [v & mask for v in raw]
             # No such burst: read the timestamp words directly (just slower).
-            raw = self._read_window(
-                ts_base, ts_word_count, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
             return _join_timestamp_words(raw, ts_words_per, mask)
 
         # read_timestamp_block returns whole timestamps.  Wider than one word
@@ -1671,10 +2066,7 @@ class Analyzer:
         ):
             raw = timestamp_burst(ts_base, total, self._hw_timestamp_w)
             return [v & mask for v in raw]
-        raw = self._read_window(
-            ts_base, ts_word_count, self.transport.read_block,
-            self.transport.read_window_block,
-        )
+        raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
         return _join_timestamp_words(raw, ts_words_per, mask)
 
     def _read_window(self, addr: int, words: int, read, page_read) -> list[int]:
@@ -1704,11 +2096,41 @@ class Analyzer:
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
-        with self._window_register(_ADDR_DATA_OFFSET, 0):
+        # As _window_register, but DATA_OFFSET is not written, not even back
+        # to 0, once another controller has armed the core: it may be reading
+        # its own pages by then.
+        self._window_dirty[_ADDR_DATA_OFFSET] = 0
+        try:
             for start in range(0, words, page):
+                self._check_readout_gen()
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
+            self._check_readout_gen()
+        except CaptureChangedError:
+            raise
+        except BaseException:
+            self._check_readout_gen()
+            self._restore_window_register(_ADDR_DATA_OFFSET)
+            raise
+        self._restore_window_register(_ADDR_DATA_OFFSET)
         return out
+
+    def _restore_window_register(self, addr: int) -> None:
+        self.transport.write_reg(addr, self._window_dirty[addr])
+        del self._window_dirty[addr]
+
+    def _check_readout_gen(self) -> None:
+        """Raise :class:`CaptureChangedError` if ``CAPTURE_GEN`` moved since
+        the readout in progress began."""
+        begin = self._readout_gen
+        if begin is None:
+            return
+        gen = self._capture_gen()
+        if gen != begin:
+            raise CaptureChangedError(
+                f"CAPTURE_GEN moved from {begin} to {gen} during the readout: "
+                "the core was armed or reset again"
+            )
 
     def _burst_chain_kwargs(self, on_control: bool) -> dict[str, bool]:
         """Arguments that pick the chain of a whole-sample burst.  A transport
@@ -1780,6 +2202,7 @@ class Analyzer:
         words_per = (lane_w + 31) // 32
         # Bit 0 is kept: it is taken on arm, and a re-arm without configure()
         # (continuous capture) must still capture run-length.
+        window_read = self.transport.read_window_block
         with (
             self._window_limit(),
             self._window_register(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE),
@@ -1787,10 +2210,7 @@ class Analyzer:
             self.transport.write_reg(
                 _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
             )
-            raw = self._read_window(
-                base, total * words_per, self.transport.read_block,
-                self.transport.read_window_block,
-            )
+            raw = self._read_window(base, total * words_per, window_read, window_read)
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]
 
     def _behind_manager(self) -> bool:
@@ -1812,9 +2232,14 @@ class Analyzer:
         manager returns 0.  The rest of the manager block must match too, and
         on a manager with several slots ``MGR_DESC_INDEX`` must take a write,
         which a standalone core ignores.
+
+        A transport whose cores stand alone (``standalone_core``) has no
+        manager, and nothing is read.
         """
         if self._manager_override is not None:
             return self._manager_override
+        if getattr(self.transport, "standalone_core", False):
+            return False
         if self._manager_found is None:
             with self._selected():
                 read = self.transport.read_reg_stable
@@ -2072,6 +2497,57 @@ class Analyzer:
             return None
         return int(self.transport.read_reg_stable(_ADDR_CAPTURE_GEN)) & 0xFFFF
 
+    def _write_own_reset(self) -> None:
+        """Write the CTRL reset and count it in the expected ``CAPTURE_GEN``."""
+        self._uncertain_commands += 1
+        self.transport.write_reg(_ADDR_CTRL, _CTRL_RESET)
+        self._uncertain_commands -= 1
+        if self._expected_gen is not None:
+            self._expected_gen = (self._expected_gen + 1) & 0xFFFF
+
+    def _end_own_ring(self) -> None:
+        """Turn off the ring that a :meth:`stream_segments` of this analyzer
+        left on, before another arm or reset.  Not if someone else armed or
+        reset the core since: the ring may be theirs, and :meth:`arm` then
+        finds it on and raises."""
+        if not self._ring_armed:
+            return
+        gen = self._capture_gen()
+        if gen is None or gen == self._ring_gen:
+            self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+        self._ring_ctrl = 0
+        self._ring_armed = False
+
+    def _check_settings_held(self, gen: int | None) -> None:
+        """Raise :class:`CaptureChangedError` if the core lost the settings
+        :meth:`configure` wrote.
+
+        Always reads them back.  *gen*, ``CAPTURE_GEN`` now, cannot show that
+        they held: a core reset can come and go between two scans (UART), swallow
+        a write that would have counted the same one, or follow a reprogram
+        that starts the count over.  It only adds a refusal.  A trigger
+        comparator wider than 32 bits is write-only: its select register shows a
+        reset, but not that another controller wrote other bits, so there a
+        move this analyzer did not make raises.  An ARM or RESET of its own that
+        a transport failure left uncertain may have counted or not: both pass."""
+        if gen is None:
+            return
+        read = self.transport.read_reg_stable
+        moved = self._expected_gen is None or (
+            (gen - self._expected_gen) & 0xFFFF > self._uncertain_commands
+        )
+        if (self._config_write_only and moved) or any(
+            (int(read(addr)) ^ (self._ring_ctrl if addr == _ADDR_STREAM_CTRL else value)) & bits
+            for addr, value, bits in self._config_readback
+        ):
+            raise CaptureChangedError(
+                f"the core was reset or configured again since configure() (CAPTURE_GEN "
+                f"{gen}, expected {self._expected_gen}), and may not hold its settings: "
+                "call configure() again"
+            )
+        self._expected_gen = gen
+        self._uncertain_commands = 0
+
     def _check_configured_state(self, when: str) -> _SlotState | None:
         """Raise :class:`ManagerResetError` unless this analyzer still reads
         the slot :meth:`configure` wrote, not reset since.  A hub reset alone
@@ -2118,6 +2594,7 @@ class Analyzer:
         if state is not None:
             start = int(self.transport.read_reg_stable(_ADDR_SEG_START))
         self._readout_start_ptr = start
+        self._readout_gen = gen
         return _Readout(state, self._tlr_count(), start, gen)
 
     def _readout_end(self, begin: _Readout) -> None:
@@ -2126,6 +2603,7 @@ class Analyzer:
         captures or slots, or from the build defaults, and a window read may
         have lost a command."""
         self._readout_start_ptr = None
+        self._readout_gen = None
         tlr = self._tlr_count()
         if tlr != begin.tlr_count:
             raise ManagerResetError(
@@ -2239,7 +2717,7 @@ class Analyzer:
             raise CaptureNotReady("capture did not complete within timeout")
 
         with self._selected():
-            return self._read_capture(None)
+            return self._read_capture(None, finished=True)
 
     def wait_all_segments_done(
         self, timeout: float = 10.0, poll_interval: float = 0.05
@@ -2247,14 +2725,22 @@ class Analyzer:
         """Wait until all segments have completed capture."""
         return self.wait_done(timeout, poll_interval)
 
-    @_selected_transaction
     def capture_segment(self, seg_idx: int, timeout: float = 10.0) -> CaptureResult:
-        """Read back data from a specific segment after all segments are done.
+        """Wait until all segments are done and read one of them back.
 
-        Raises like :meth:`capture`."""
+        Raises `ValueError` for a segment the core does not have, and like
+        :meth:`capture` otherwise."""
         if self._config is None:
             raise RuntimeError("call configure() before capture_segment()")
-        return self._read_capture(seg_idx)
+        seg_idx = operator.index(seg_idx)
+        if not 0 <= seg_idx < self._hw_num_segments:
+            raise ValueError(
+                f"segment must be 0..{self._hw_num_segments - 1}, got {seg_idx}"
+            )
+        if not self.wait_done(timeout):
+            raise CaptureNotReady("capture did not complete within timeout")
+        with self._selected():
+            return self._read_capture(seg_idx, finished=True)
 
     def _warn_old_capture(self, seg_idx: int | None) -> None:
         """Warn when a v0.4.x core may have put old samples in this capture.
@@ -2291,14 +2777,23 @@ class Analyzer:
                 "the design with a current release"
             )
 
-    def _read_capture(self, seg_idx: int | None) -> CaptureResult:
+    def _read_capture(self, seg_idx: int | None, *, finished: bool = False) -> CaptureResult:
         """Read the finished capture: segment *seg_idx* (selected through
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
         all_seg_done), or with ``None`` whichever SEG_SEL selects.  Call with
-        this analyzer selected, in a transaction."""
+        this analyzer selected, in a transaction.  With *finished* the whole
+        capture must still be done; a ring's windows are read while it runs."""
         readout = self._readout_begin(seg_idx)
         read_reg = self.transport.read_reg_stable
-        status = read_reg(_ADDR_STATUS)
+        status = int(read_reg(_ADDR_STATUS))
+        if finished and status & (_STATUS_DONE | _STATUS_CMD_BUSY) != _STATUS_DONE:
+            # Armed or reset after the caller saw DONE, before _readout_begin
+            # read CAPTURE_GEN; a slot reset explains it better.
+            self._readout_end(readout)
+            raise CaptureChangedError(
+                f"the capture is no longer finished (STATUS 0x{status:X}): another "
+                "controller armed or reset the core"
+            )
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
@@ -2645,6 +3140,8 @@ class Analyzer:
         storage qualification.  Raises :class:`CaptureNotReady` if no window
         completes within *timeout* seconds, and :class:`CaptureChangedError`
         if another controller arms the core or touches the ring meanwhile.
+        Raises :class:`LockLostError`, and leaves the core as it is, if a lock
+        this analyzer claimed is gone, also while the caller held a window.
         """
         config = self._config
         if config is None:
@@ -2683,14 +3180,35 @@ class Analyzer:
                 # another slot.  If the arm finds a command still pending,
                 # turn the ring back off rather than leave it on for a later
                 # arm; after a ManagerResetError the slot is someone else's.
+                self._check_lock_held()
                 self._check_configured_state("before streaming")
                 self._wait_ctrl_cmd_idle()
+                # arm() checks this too, but would then leave the ring on.
+                self._end_own_ring()
+                self._check_settings_held(self._capture_gen())
+                self._check_lock_held()  # again: it can go during the wait
                 self.transport.write_reg(_ADDR_STREAM_CTRL, ctrl)
+                self._ring_ctrl = ctrl
+                self._ring_gen = self._expected_gen
                 try:
                     self.arm()
                 except CommandPendingError:
+                    try:
+                        self._check_lock_held()
+                    except LockLostError:
+                        self._ring_ctrl = 0  # someone else's now
+                        raise
                     self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+                    self._ring_ctrl = 0
                     raise
+                except (CaptureChangedError, LockLostError, ManagerResetError):
+                    self._ring_ctrl = 0  # someone else's now
+                    raise
+                except BaseException:
+                    self._ring_armed = True  # the next arm turns it off
+                    raise
+                self._ring_armed = True
+                self._ring_gen = self._armed_gen
             owned = True
             # This stream's arm, kept: a later arm() on this analyzer moves
             # _armed_gen, and that capture is not this stream's to stop.
@@ -2700,7 +3218,7 @@ class Analyzer:
             yielded = 0
             while count == 0 or yielded < count:
                 completed = self._stream_wait_window(
-                    ctrl, session, next_seq, timeout, poll_interval
+                    ctrl, session, stream_gen, next_seq, timeout, poll_interval
                 )
                 ready = (completed - next_seq) & _STREAM_SEQ_MASK
                 if ready > nseg:
@@ -2714,6 +3232,7 @@ class Analyzer:
                 batch = []
                 with self._selected():
                     for _ in range(ready):
+                        self._check_lock_held()  # the read writes SEG_SEL
                         result = self._read_capture(next_seq % nseg)
                         status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
                         result.seq = next_seq
@@ -2731,13 +3250,20 @@ class Analyzer:
         except (CaptureChangedError, ManagerResetError):
             owned = False  # someone else holds the core now; leave it alone
             raise
+        except LockLostError:
+            owned = False
+            self._ring_ctrl = 0
+            self._ring_armed = False
+            raise
         finally:
             if owned:
                 self._stream_stop(session, stream_gen)
 
     def _stream_field(self, ctrl: int, index: int) -> int:
         """STREAM_DATA field *index*, selected in the same operation as the
-        read.  Call with this analyzer selected."""
+        read.  Call with this analyzer selected.  Raises
+        :class:`LockLostError` before the write if a claimed lock is gone."""
+        self._check_lock_held()
         (value,) = self.transport.read_regs_after_write(
             _ADDR_STREAM_CTRL, ctrl | (index << 4), [_ADDR_STREAM_DATA]
         )
@@ -2775,10 +3301,21 @@ class Analyzer:
     def _stream_stop(self, session: int | None, stream_gen: int | None) -> None:
         """Turn the ring off and reset the core, unless another controller
         has armed or reset it since this stream did (the session in
-        ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved): that capture is theirs.
+        ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved) or took the seam lock:
+        that capture is theirs.
         The check reads only, and the check, the write and the reset run in
         one scope, so no other client of this transport comes in between."""
+        try:
+            self._stream_stop_own(session, stream_gen)
+        except LockLostError:
+            # Not raised: it would replace the error the stream ended with.
+            self._ring_ctrl = 0
+            self._ring_armed = False
+
+    def _stream_stop_own(self, session: int | None, stream_gen: int | None) -> None:
+        """:meth:`_stream_stop`, raising :class:`LockLostError`."""
         with self._selected():
+            self._check_lock_held()
             status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
             gen = self._capture_gen()
             if (session is not None and (status >> 8) & 0xFF != session) or (
@@ -2786,15 +3323,26 @@ class Analyzer:
             ):
                 return
             self.transport.write_reg(_ADDR_STREAM_CTRL, 0)
+            self._ring_ctrl = 0
+            self._ring_armed = False
             self.reset()
 
     def _stream_wait_window(
-        self, ctrl: int, session: int, next_seq: int, timeout: float, poll_interval: float
+        self, ctrl: int, session: int, stream_gen: int | None, next_seq: int,
+        timeout: float, poll_interval: float,
     ) -> int:
-        """Poll until window *next_seq* has completed; return the count."""
+        """Poll until window *next_seq* has completed; return the count.
+        Polling writes ``STREAM_CTRL``, so not once the core was armed or
+        reset again, also by this analyzer while the caller held a window."""
         deadline = time.monotonic() + timeout
         while True:
             with self._selected():
+                gen = self._capture_gen() if stream_gen is not None else None
+                if gen != stream_gen:
+                    raise CaptureChangedError(
+                        f"CAPTURE_GEN moved from {stream_gen} to {gen} since this "
+                        "stream's arm: the core was armed or reset again"
+                    )
                 got, completed = self._stream_completed(ctrl)
             if got != session:
                 raise CaptureChangedError(
@@ -2821,6 +3369,7 @@ class Analyzer:
             # Another release in flight: a write now would be dropped.
             if time.monotonic() >= deadline:
                 raise CaptureChangedError("the ring's release mailbox stayed busy")
+        self._check_lock_held()
         self.transport.write_reg(_ADDR_STREAM_RELEASE, ((session & 0xFF) << 24) | through)
         while True:
             status = int(read(_ADDR_STREAM_STATUS))
@@ -2960,6 +3509,8 @@ class Analyzer:
         :func:`~fcapz.transport.register_pipe_identity`).
         """
         if self._instance is not None or (version & 0xFFFF) not in REGISTER_PIPE_CORE_IDS:
+            return None
+        if getattr(self.transport, "standalone_core", False):
             return None
         try:
             return CoreManager(self.transport, chain=self._chain)._first_capture_slot()

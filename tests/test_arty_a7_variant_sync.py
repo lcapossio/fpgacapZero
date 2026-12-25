@@ -96,3 +96,20 @@ def test_arty_builds_and_freshness_lists_include_the_manager_layers() -> None:
             assert re.search(pattern, block.group("body")), (
                 f"_BITSTREAM_SOURCES_{name} missing rtl/{layer}"
             )
+
+
+def test_microblaze_freshness_list_has_the_firmware_the_build_bakes() -> None:
+    build = _read(ARTY / "build_arty.tcl")
+    app = re.search(r"\[fcapz_build_fw\s+\S+\s+(\w+)\]", build)
+    assert app is not None, "build_arty.tcl does not name its firmware app"
+    fw_tcl = _read(ARTY / "legacy-microblaze" / "build_fw.tcl")
+    srcs = re.search(rf"\b{app[1]} \{{\s*set srcs \[list (?P<srcs>[^\]]*)\]", fw_tcl)
+    assert srcs is not None, f"build_fw.tcl has no source list for {app[1]}"
+    baked = set(re.findall(r"\$fw_dir/([\w.]+)", srcs["srcs"]))
+    assert baked
+
+    hw_test = _read(ARTY / "test_hw_integration.py")
+    block = re.search(r"_BITSTREAM_SOURCES_VERILOG\s*=\s*\[(?P<body>.*?)\n\]", hw_test, re.S)
+    assert block is not None
+    watched = set(re.findall(r'"legacy-microblaze" / "fw" / "([\w.]+)"', block["body"]))
+    assert watched == baked | {"boot.S", "lscript.ld"}

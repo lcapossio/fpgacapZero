@@ -55,6 +55,7 @@ from ..analyzer import (
     CaptureConfig,
     CaptureNotReady,
     CommandPendingError,
+    LockLostError,
 )
 from ..eio import EioController
 from ..ejtagaxi import EjtagAxiController
@@ -86,6 +87,7 @@ _LOGICAL_ERRORS = (
     ManagerResetError,
     CaptureChangedError,
     CommandPendingError,
+    LockLostError,
 )
 # Failures that are the link's for certain.
 _LINK_ERRORS = (ConnectionError, EOFError)

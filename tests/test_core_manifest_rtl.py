@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""core.json lists every RTL file the core-manager shells and tiny wrappers need."""
+"""The core.json RTL lists can build the manager shells, tiny and AXI wrappers."""
 
 from __future__ import annotations
 
@@ -28,16 +28,21 @@ STUBS = {
 }
 
 
-@unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
 class CoreManifestTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
     def test_manager_shells_elaborate_from_manifest_sources(self):
         self._elaborate_from_manifest(
             [(f"fcapz_debug_multi_{vendor}", stub) for vendor, stub in STUBS.items()]
         )
 
+    @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
     def test_tiny_wrappers_elaborate_from_manifest_sources(self):
         tops = [(f"fcapz_ela_tiny_{vendor}", stub) for vendor, stub in STUBS.items()]
         self._elaborate_from_manifest(tops + [("fcapz_ela_tiny_uart", None)])
+
+    @unittest.skipUnless(shutil.which("iverilog"), "iverilog not on PATH")
+    def test_axi_wrappers_elaborate_from_manifest_sources(self):
+        self._elaborate_from_manifest([("fcapz_ela_axi", None), ("fcapz_eio_axil", None)])
 
     def _elaborate_from_manifest(self, tops: list[tuple[str, Path | None]]) -> None:
         manifest = json.loads((ROOT / "core.json").read_text(encoding="utf-8"))
@@ -64,5 +69,23 @@ class CoreManifestTests(unittest.TestCase):
                         + ([str(stub)] if stub else []) + verilog,
                         capture_output=True,
                         text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("ghdl"), "ghdl not on PATH")
+    def test_vhdl_axi_tops_elaborate_from_manifest_sources(self):
+        manifest = json.loads((ROOT / "core.json").read_text(encoding="utf-8"))
+        sources = [str(ROOT / f) for f in manifest["files_vhdl"]]
+        with tempfile.TemporaryDirectory(prefix="core-manifest-vhdl-") as tmpdir:
+            result = subprocess.run(
+                ["ghdl", "-a", "--std=08", *sources],
+                cwd=tmpdir, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for top in ("fcapz_ela_axi", "fcapz_eio_axil"):
+                with self.subTest(top=top):
+                    result = subprocess.run(
+                        ["ghdl", "-e", "--std=08", top],
+                        cwd=tmpdir, capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)

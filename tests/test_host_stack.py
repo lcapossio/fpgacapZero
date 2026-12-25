@@ -3584,6 +3584,26 @@ class MultiSegmentTests(unittest.TestCase):
         self.assertEqual(t.regs.get(0x00C0, -1), 2,
                          "ADDR_SEG_SEL (0x00C0) should be written with seg_idx=2")
 
+    def test_capture_segment_waits_and_checks_the_segment(self):
+        from fcapz.analyzer import CaptureNotReady
+
+        t = self._make_4seg_transport()
+        analyzer = Analyzer(t)
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=0, posttrigger=0, sample_width=8, depth=1024,
+            trigger=TriggerConfig(mode="value_match", value=0, mask=0xFF),
+        ))
+        analyzer.arm()
+        for segment in (-1, 4):
+            with self.assertRaisesRegex(ValueError, "segment must be 0..3"):
+                analyzer.capture_segment(segment)
+        with mock.patch.object(analyzer, "wait_done", return_value=False) as wait:
+            with self.assertRaisesRegex(CaptureNotReady, "did not complete"):
+                analyzer.capture_segment(0, timeout=0.25)
+        wait.assert_called_once_with(0.25)
+        self.assertNotIn(0x00C0, t.regs)
+
     def test_capture_segment_raises_without_configure(self):
         t = self._make_4seg_transport()
         analyzer = Analyzer(t)
@@ -4106,6 +4126,216 @@ class StreamSegmentsTests(unittest.TestCase):
                 next(analyzer.stream_segments(count=1))
         self.assertNotIn(0x0094, [addr for addr, _ in t.writes])
 
+    def test_lost_settings_leave_the_ring_off(self):
+        from fcapz.analyzer import CaptureChangedError
+
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        t.regs[0x0018] = 0  # a core reset: POSTTRIG at its default
+        t.regs[0x00F8] += 1
+        t.writes.clear()
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            next(analyzer.stream_segments(count=1))
+        self.assertEqual(t.writes, [])
+
+    def test_own_reset_or_arm_ends_a_stream(self):
+        """Closing the generator after it leaves the capture alone, and the
+        ring this analyzer left on is not taken for lost settings."""
+        for command in ("reset", "force_idle", "arm"):
+            for close in ("before", "after", "never"):
+                with self.subTest(command=command, close=close):
+                    t = _RingTransport()
+                    analyzer = self._analyzer(t)
+                    stream = analyzer.stream_segments(count=0)
+                    next(stream)
+                    t.regs[0x0008] = 0
+                    getattr(analyzer, command)()
+                    self.assertEqual(t.stream_ctrl & 3, 0)
+                    if close == "before":
+                        stream.close()
+                    analyzer.arm()
+                    self.assertFalse(t.on)
+                    gen = t.regs[0x00F8]
+                    if close == "after":
+                        stream.close()
+                    self.assertEqual(t.regs[0x00F8], gen)
+                    again = analyzer.stream_segments(count=1)
+                    self.assertEqual(len(list(again)), 1)
+                    self.assertEqual(t.stream_ctrl & 3, 0)
+
+    def test_resuming_an_ended_stream_leaves_the_ring_off(self):
+        from fcapz.analyzer import CaptureChangedError
+
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        analyzer.arm()
+        with self.assertRaises(CaptureChangedError):
+            next(stream)
+        self.assertEqual(t.stream_ctrl & 3, 0)
+        analyzer.arm()
+
+    def _locked(self):
+        """An analyzer that holds the seam lock, the lock's owner, and every
+        address written from here on."""
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        owner = [0x4A544147]
+        analyzer._lock_token = owner[0]
+        analyzer.lock_owner = lambda: owner[0]  # type: ignore[method-assign]
+        writes: list[int] = []
+        write = t.write_reg
+
+        def recorded(addr, value):
+            writes.append(addr)
+            write(addr, value)
+
+        t.write_reg = recorded  # type: ignore[method-assign]
+        return t, analyzer, owner, writes
+
+    def test_a_stream_without_its_lock_writes_nothing(self):
+        from fcapz.analyzer import LockLostError
+
+        _t, analyzer, owner, writes = self._locked()
+        owner[0] = 0xDEADBEEF
+        with self.assertRaises(LockLostError):
+            next(analyzer.stream_segments(count=1))
+        self.assertEqual(writes, [])
+
+    def test_a_lock_lost_at_the_stream_arm_leaves_the_ring_to_its_owner(self):
+        from fcapz.analyzer import LockLostError
+
+        t, analyzer, owner, writes = self._locked()
+        write = t.write_reg
+
+        def lost(addr, value):
+            write(addr, value)
+            if addr == 0x0094:
+                owner[0] = 0xDEADBEEF
+
+        t.write_reg = lost  # type: ignore[method-assign]
+        with self.assertRaises(LockLostError):
+            next(analyzer.stream_segments(count=1))
+        self.assertEqual(writes, [0x0094])
+        self.assertEqual(analyzer._ring_ctrl, 0)
+        self.assertFalse(analyzer._ring_armed)
+
+    def test_ending_a_stream_whose_lock_is_lost_leaves_the_core_alone(self):
+        _t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        owner[0] = 0xDEADBEEF
+        writes.clear()
+        stream.close()
+        self.assertEqual(writes, [])
+
+    def test_resuming_a_stream_whose_lock_is_lost_writes_nothing(self):
+        from fcapz.analyzer import LockLostError
+
+        t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        owner[0] = 0xDEADBEEF
+        writes.clear()
+        with self.assertRaises(LockLostError):
+            for _ in range(8):  # windows read before the loss may still come
+                next(stream)
+        self.assertEqual(writes, [])
+        self.assertEqual((analyzer._ring_ctrl, analyzer._ring_armed), (0, False))
+
+    def test_a_lock_lost_while_a_stream_reads_stops_its_writes(self):
+        from fcapz.analyzer import LockLostError
+
+        # Lost at: the completion poll, the segment select, the release.
+        for lost_at in (0x0094, 0x00C0, 0x0098):
+            with self.subTest(lost_at=hex(lost_at)):
+                t, analyzer, owner, writes = self._locked()
+                stream = analyzer.stream_segments(count=0)
+                next(stream)
+                write = t.write_reg
+
+                def lost(addr, value, write=write, lost_at=lost_at, owner=owner):
+                    write(addr, value)
+                    if addr == lost_at:
+                        owner[0] = 0xDEADBEEF
+
+                t.write_reg = lost  # type: ignore[method-assign]
+                writes.clear()
+                with self.assertRaises(LockLostError):
+                    for _ in range(8):
+                        next(stream)
+                self.assertEqual(writes[writes.index(lost_at) + 1:], [])
+
+    def test_a_lock_lost_while_a_stream_ends_does_not_hide_its_error(self):
+        t, analyzer, owner, writes = self._locked()
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        write = t.write_reg
+
+        def lost(addr, value):
+            write(addr, value)
+            if addr == 0x0094 and value == 0:
+                owner[0] = 0xDEADBEEF
+
+        t.write_reg = lost  # type: ignore[method-assign]
+        writes.clear()
+        with self.assertRaisesRegex(ZeroDivisionError, "the caller's"):
+            stream.throw(ZeroDivisionError("the caller's"))
+        self.assertEqual(writes, [0x0094])  # no reset of the new owner's core
+
+    def test_a_failed_read_at_the_stream_arm_does_not_block_the_next(self):
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        read = t.read_reg
+
+        def broken(addr):
+            if t.stream_ctrl & 1 and addr == 0x0018:
+                raise RuntimeError("cable glitch")
+            return read(addr)
+
+        t.read_reg = broken  # type: ignore[method-assign]
+        with self.assertRaisesRegex(RuntimeError, "glitch"):
+            next(analyzer.stream_segments(count=1))
+        t.read_reg = read  # type: ignore[method-assign]
+        analyzer.arm()
+        self.assertEqual(t.stream_ctrl & 3, 0)
+
+    def test_an_invalid_configure_still_lets_reset_end_the_stream(self):
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        config = analyzer._config
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        with self.assertRaises(ValueError):
+            analyzer.configure(replace(config, pretrigger=-1))
+        analyzer.reset()
+        self.assertEqual(t.stream_ctrl & 3, 0)
+
+    def test_a_stream_does_not_touch_the_ring_of_another_slot(self):
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        analyzer.select_instance(1)
+        t.writes.clear()
+        analyzer.reset()
+        self.assertNotIn(0x0094, [addr for addr, _ in t.writes])
+
+    def test_a_ring_someone_else_armed_is_not_turned_off(self):
+        from fcapz.analyzer import CaptureChangedError
+
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        t.write_reg(0x0004, 1)
+        t.writes.clear()
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            analyzer.arm()
+        stream.close()
+        self.assertEqual([w for w in t.writes if w[0] in (0x0094, 0x0004)], [])
+
     def test_a_refused_arm_turns_the_ring_back_off(self):
         from fcapz.analyzer import CommandPendingError
 
@@ -4118,6 +4348,39 @@ class StreamSegmentsTests(unittest.TestCase):
                 next(analyzer.stream_segments(count=1))
         ring_writes = [v for a, v in t.writes if a == 0x0094]
         self.assertEqual(ring_writes[-2:], [0x1, 0x0])
+
+    def test_a_lock_lost_while_waiting_leaves_the_new_owners_ring_alone(self):
+        from fcapz.analyzer import CommandPendingError, LockLostError
+
+        for step in ("before the ring", "in the arm", "in configure"):
+            with self.subTest(step=step):
+                t = _RingTransport()
+                analyzer = self._analyzer(t)
+                analyzer._lock_token = owner = 0x1234
+                t.writes.clear()
+
+                def lose(*_args, **_kwargs):
+                    nonlocal owner
+                    owner = 0x5678
+
+                def refuse():
+                    lose()
+                    t.writes.clear()  # the ring write before the arm was ours
+                    raise CommandPendingError("still pending")
+
+                name, effect = {
+                    "before the ring": ("_wait_ctrl_cmd_idle", lose),
+                    "in the arm": ("arm", refuse),
+                    "in configure": ("_slot_state", lose),
+                }[step]
+                with mock.patch.object(analyzer, "lock_owner", side_effect=lambda: owner):
+                    with mock.patch.object(analyzer, name, side_effect=effect):
+                        with self.assertRaises(LockLostError):
+                            if step == "in configure":
+                                analyzer.configure(analyzer._config)
+                            else:
+                                next(analyzer.stream_segments(count=1))
+                self.assertEqual(t.writes, [])
 
     def test_a_manager_change_leaves_the_slot_alone(self):
         """After a ManagerResetError the active slot may be another

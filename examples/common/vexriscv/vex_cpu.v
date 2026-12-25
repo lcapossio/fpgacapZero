@@ -40,6 +40,13 @@ module vex_cpu #(
     input  wire        clk,
     input  wire        rst,               // active-high (VexRiscv reset polarity)
 
+    // Machine external interrupt lines, level-sensitive, synchronous to clk.
+    // The core ORs (irq & mask) into mip.MEIP, with LiteX's per-line mask in
+    // CSR 0xBC0 and masked-pending in CSR 0xFC0. Out of reset the mask,
+    // mie.MEIE and mstatus.MIE are all 0, so a design that ties this to 0 --
+    // or firmware that never enables them -- runs exactly as before.
+    input  wire [31:0] irq,
+
     // AXI4 master -> monitored traffic-generator slave. Single-beat (len = 0).
     output wire [31:0] m_axi_awaddr,
     output wire [7:0]  m_axi_awlen,
@@ -89,7 +96,7 @@ module vex_cpu #(
         .externalResetVector    (32'h0000_0000),
         .timerInterrupt         (1'b0),
         .softwareInterrupt      (1'b0),
-        .externalInterruptArray (32'h0000_0000),
+        .externalInterruptArray (irq),
         .iBusWishbone_CYC       (ibus_cyc),
         .iBusWishbone_STB       (ibus_stb),
         .iBusWishbone_ACK       (ibus_ack),

@@ -4,7 +4,7 @@
 // VexRiscv firmware for the Arty A7 fpgacapZero reference design.
 //
 // Deliberately identical in behaviour to the MicroBlaze firmware
-// (examples/arty_a7/mb/fw/main.c) so arty_a7_vex_top is a drop-in for the same
+// (examples/arty_a7/legacy-microblaze/fw/traffic_main.c) so arty_a7_vex_top is a drop-in for the same
 // hardware tests: the open-source VexRiscv replaces the proprietary MicroBlaze
 // as the second AXI master on the shared interconnect bus, generating the same
 // host-gated pattern traffic the AXI monitor (USER2) captures.

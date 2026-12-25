@@ -16,6 +16,29 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.
+- **AXI-attached ELA and EIO.** The Verilog and VHDL ELA has AXI4-Lite
+  control, a read-only AXI4 burst sample port, and a completion interrupt.
+  The EIO exposes its registers over AXI4-Lite. Python can reach either core through
+  AxiAnalyzerTransport. MCP connects to either core by AXI address and supports
+  separate ELA control and sample apertures. The Arty A7 examples include interrupt-driven
+  MicroBlaze and VexRiscv capture and an optional advisory lock for
+  cooperating CPU and JTAG clients. An analyzer that claimed the lock raises
+  `LockLostError` before it configures, resets or arms a core, or goes on
+  streaming from it, once a hardware reset or another client has taken the
+  lock away.  The bare-metal C driver refuses to arm while an earlier command
+  is still crossing to the sample clock, and to read more samples than were
+  captured. Capture completion starts a DMA burst
+  into on-chip RAM through the ELA's dedicated sample port.  A DATA window
+  read on the ELA's control port returns `SLVERR`.  An `AXI_ADDR_W` too
+  narrow to reach the control registers, the lock or the last EIO output word
+  stops the build, in VHDL also in Vivado, which skips VHDL assertions by
+  default.  The parameters and ports
+  this adds to `fcapz_ela` come last, so an instance connected by position
+  keeps its meaning; Icarus Verilog refuses one that does not connect all 24
+  ports, so connect it by name there.  In `fcapz_ela`
+  and `fcapz_ela_tiny`, the armed, triggered and overflow bits of `STATUS`
+  are now synchronized to the register clock, and DATA window words past
+  the sample buffer read 0 when a capture was longer than the buffer.
 - **DE0-Nano and Arty S7-25 examples** (contributed in #85).  ELA + EIO
   reference designs with build scripts and hardware tests for the Terasic
   DE0-Nano (Cyclone IV E, Quartus II 13.1, USB-Blaster) and the Digilent
@@ -66,6 +89,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **`Analyzer.arm()` takes more register accesses.**  On a core with
+  `CAPTURE_GEN` it reads the settings back before it arms (see the core-reset
+  entry under Fixed): about 17 to 40 accesses instead of 4, depending on the
+  core's options.  The gap between back-to-back captures grows by as much.
+- **`fcapz_ela` can take more LUTs with yosys.**  An 8-bit JTAG-only core,
+  synthesized with yosys' defaults, went from 665 to 804 LUTs on ECP5 and from
+  693 to 1197 on Gowin at a depth of 1024, and from 700 to 1118 and 747 to
+  1450 at 4096.  It is yosys' choice of wide multiplexers, not more logic: with
+  `-nowidelut` the same cores stay within 25 LUTs of before or get smaller
+  (ECP5 670 to 693 and 715 to 704, Gowin 699 to 666 and 741 to 719).
 - **`Analyzer.configure` refuses a trigger delay or holdoff the core does
   not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
   after it is written, and a core that drops it (`fcapz_ela_tiny`) raises
@@ -102,6 +135,47 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **An EJTAG-AXI command that was cut short no longer spoils the next one.**
+  After a transport error or Ctrl-C during a read, the bridge still held the
+  answer, and the next `axi_read()`, `read_block()` or `burst_read()` returned
+  those old words as its own, without an error.  The controller now resets the
+  bridge before the next command.  Commands of one controller also hold the
+  transport's transaction lock while they run.
+  This does not cover a Ctrl-C while the hw_server or OpenOCD transport waits
+  for a reply, which leaves that transport one reply behind: register reads
+  then return the previous read's value, without an error, as before.  Over
+  hw_server, AXI reads now raise `AXIError` instead of returning the previous
+  word.  Close the connection and connect again after such an interrupt.
+- **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
+  the build defaults back, and the capture that followed looked valid but used
+  the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
+  reads the settings back each time, and raises `CaptureChangedError` without
+  arming if they are not there.  So does `reset()` with `startup_arm=True`,
+  also after a reconnect.
+- **A capture started by `reset()` with `startup_arm=True` is checked like an
+  armed one.**  If another controller armed the core afterwards, `capture()`
+  returned that capture.  It now raises `CaptureChangedError`, and so does a
+  `reset()` that another controller's arm or reset coincides with.
+- **`CAPTURE_GEN` counts a reset that comes and goes while the register clock
+  is stopped**, in Verilog and VHDL.  Over UART the clock stops between scans,
+  so a board reset during a readout could pass unnoticed and the rest read as
+  zeros.  Rebuild the design to get this.  The first register clock after
+  power-up now counts too, so a core that was never reset starts at 1.
+- **`timeout=0` reads a finished capture.**  `wait_done()`, `capture()`,
+  `capture_segment()` and `wait_all_segments_done()` read `STATUS` at least
+  once, and with a longer timeout once more when it expires.
+- **`Analyzer.select_instance()` keeps the old slot and its configuration when
+  the new slot is refused.**  It dropped the configuration.
+- **The CLI refuses `--timeout nan`.**
+- **`arm()`, `reset()` and `force_idle()` end a running `stream_segments()`.**
+  They left the segment ring on, so the next capture ran as a stream.
+  Resuming the generator now raises `CaptureChangedError`.
+- **A paged readout leaves `DATA_OFFSET` alone once another controller has
+  armed the core.**  It moved the other controller's window.
+- **`Analyzer.capture_segment()` waits for the capture and checks the segment
+  number.**  It ignored `timeout`, could read an unfinished capture, and
+  accepted a segment the core does not have.  It now raises `CaptureNotReady`
+  and `ValueError`.
 - **`fcapz_ela_ecp5` can be placed.**  It instantiated `JTAGG` twice, one per
   user chain, but an ECP5 has a single `JTAGG` site, so place and route
   stopped in Verilog and VHDL alike.  Registers and burst readout now share

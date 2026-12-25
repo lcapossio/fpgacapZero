@@ -70,11 +70,14 @@ class EioController:
         chain: int | None = None,
         base_addr: int = 0,
         instance: int | None = None,
+        *,
+        manager: bool | None = None,
     ) -> None:
         self._t = transport
         self._chain = (1 if instance is not None else 3) if chain is None else int(chain)
         self._base_addr = int(base_addr) & 0xFFFF
         self._instance = None if instance is None else int(instance)
+        self._manager = manager
         self.in_w: int = 0
         self.out_w: int = 0
         self.version_major: int = 0
@@ -140,7 +143,9 @@ class EioController:
             return
         from .analyzer import Analyzer, CoreManager  # analyzer imports nothing from here
 
-        probe = Analyzer(self._t, chain=self._chain)
+        if self._manager is False:
+            return
+        probe = Analyzer(self._t, chain=self._chain, manager=self._manager)
         if (
             not probe.speaks_register_protocol(self._base_addr)
             or not probe._behind_manager()  # noqa: SLF001 - detection lives there
@@ -204,7 +209,7 @@ class EioController:
                     f"expected 0x{EIO_CORE_ID:04X} ('IO'), got 0x{core_id:04X}. "
                     f"Wrong JTAG chain, wrong bitstream, or core not loaded?"
                 )
-            if self._base_addr:
+            if self._base_addr and not getattr(self._t, "standalone_core", False):
                 # Behind a register core, base_addr may be a deep ELA's DATA
                 # window, where captured samples can read as this identity.
                 # The window decodes (addr - 0x0100) / 4, so base_addr + 1

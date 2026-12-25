@@ -789,6 +789,13 @@ class Transport(ABC):
         instance = int(instance)
         if instance < 0:
             raise ValueError(f"core-manager slot must be >= 0, got {instance}")
+        if self.standalone_core:
+            # The one core here is slot 0; there is no manager to look for.
+            if instance:
+                raise ValueError(
+                    f"no core-manager slot {instance}: this transport reaches a single core"
+                )
+            return
         standalone = self.__dict__.setdefault("_fcapz_manager_standalone_chains", set())
         if chain in standalone:
             return
@@ -1173,6 +1180,11 @@ class Transport(ABC):
     #: readout, to ``0x8000`` for a standalone one that shares its bus with an
     #: EIO (``EIO_EN=1``), which answers from there on.
     data_window_end: int = REG_ADDR_SPACE_END
+
+    #: Whether each core has this register space to itself: no core manager
+    #: and no EIO sharing it.  Hosts then skip the reads that look for one,
+    #: some of which use addresses that are not word aligned.
+    standalone_core: bool = False
 
     #: Set by :class:`~fcapz.analyzer.Analyzer` before a burst when the core
     #: sits behind a core manager with two or more slots that predates

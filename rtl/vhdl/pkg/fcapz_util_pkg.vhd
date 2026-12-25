@@ -18,6 +18,11 @@ package fcapz_util_pkg is
     -- window): timestamps, or run counts on a core without timestamps.
     -- Mirrors AUX_W in rtl/fcapz_ela.v.
     function fcapz_ela_aux_w(timestamp_w : natural; rle_w : natural) return natural;
+    -- Parameter check that also stops synthesis: 1 if ok, else 0 and the
+    -- message.  Assign it to a constant of type natural range 1 to 1.  Vivado
+    -- skips assertions without synth_design -assert, but not a constant that
+    -- is out of range, and its error names the constant's line.
+    function fcapz_require(ok : boolean; message : string) return natural;
 end package fcapz_util_pkg;
 
 library ieee;
@@ -81,5 +86,14 @@ package body fcapz_util_pkg is
             return timestamp_w;
         end if;
         return rle_w;
+    end function;
+
+    function fcapz_require(ok : boolean; message : string) return natural is
+    begin
+        assert ok report message severity failure;
+        if ok then
+            return 1;
+        end if;
+        return 0;
     end function;
 end package body fcapz_util_pkg;

@@ -158,6 +158,11 @@ architecture rtl of fcapz_ela_tiny is
     signal startup_pend_sync2 : std_logic := STARTUP_ARM_SL;
     signal ctrl_cmd_busy : std_logic;
 
+    -- ---- CDC: polled status bits (see fcapz_ela_tiny.v) ---------------------
+    signal armed_sync1, armed_sync2         : std_logic := '0';
+    signal triggered_sync1, triggered_sync2 : std_logic := '0';
+    signal overflow_sync1, overflow_sync2   : std_logic := '0';
+
     -- ---- Settings taken by an arm (see fcapz_ela_tiny.v) --------------------
     signal cfg_stage_en     : std_logic;
     signal cfg_staged       : std_logic := '0';
@@ -414,6 +419,20 @@ begin
     ctrl_cmd_busy <= (arm_toggle_jtag xor arm_ack_sync2) or
                      (reset_toggle_jtag xor reset_ack_sync2) or
                      startup_pend_sync2;
+
+    -- ---- CDC: polled status bits (armed / triggered / overflow) ------------
+    p_status_sync : process (jtag_clk, jtag_rst)
+    begin
+        if jtag_rst = '1' then
+            armed_sync1     <= '0'; armed_sync2     <= '0';
+            triggered_sync1 <= '0'; triggered_sync2 <= '0';
+            overflow_sync1  <= '0'; overflow_sync2  <= '0';
+        elsif rising_edge(jtag_clk) then
+            armed_sync1     <= armed;     armed_sync2     <= armed_sync1;
+            triggered_sync1 <= triggered; triggered_sync2 <= triggered_sync1;
+            overflow_sync1  <= overflow;  overflow_sync2  <= overflow_sync1;
+        end if;
+    end process;
 
     -- ---- Settings taken by an arm (sample_clk) ------------------------------
     -- After a reset of sample_rst alone a startup arm reads the reset values,
@@ -749,7 +768,9 @@ begin
     -- ---- DATA window readout (jtag_clk) -------------------------------------
     datawin_hit   <= '1' when unsigned(jtag_addr) >= ADDR_DATA_BASE else '0';
     datawin_index <= unsigned(jtag_addr(15 downto 2)) - to_unsigned(ADDR_DATA_BASE / 4, 14);
-    datawin_oob   <= '1' when datawin_index >= rb_capture_len_jtag else '0';
+    -- Words past the buffer read 0 too (see fcapz_ela_tiny.v).
+    datawin_oob   <= '1' when datawin_index >= DEPTH or
+                              datawin_index >= rb_capture_len_jtag else '0';
     mem_addr_b    <= unsigned(burst_rd_addr) when burst_rd_active = '1'
                      else rb_start_ptr_jtag + datawin_index(PTR_W - 1 downto 0);
 
@@ -759,8 +780,8 @@ begin
             when ADDR_VERSION =>
                 jtag_rdata_mux <= FCAPZ_ELA_VERSION_REG;
             when ADDR_STATUS =>
-                jtag_rdata_mux <= (31 downto 5 => '0') & ctrl_cmd_busy & overflow
-                                  & rb_done_jtag & triggered & armed;
+                jtag_rdata_mux <= (31 downto 5 => '0') & ctrl_cmd_busy & overflow_sync2
+                                  & rb_done_jtag & triggered_sync2 & armed_sync2;
             when ADDR_SAMPLE_W =>
                 jtag_rdata_mux <= std_logic_vector(to_unsigned(SAMPLE_W, 32));
             when ADDR_DEPTH =>

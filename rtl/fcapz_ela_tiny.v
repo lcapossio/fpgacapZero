@@ -381,6 +381,23 @@ module fcapz_ela_tiny #(
         done                = 1'b0;
     end
 
+    // ---- CDC: polled status bits (armed/triggered/overflow) ----------------
+    // Synchronized as in fcapz_ela, so STATUS reads the same on both cores.
+    (* ASYNC_REG = "TRUE" *) reg armed_sync1, armed_sync2;
+    (* ASYNC_REG = "TRUE" *) reg triggered_sync1, triggered_sync2;
+    (* ASYNC_REG = "TRUE" *) reg overflow_sync1, overflow_sync2;
+    always @(posedge jtag_clk or posedge jtag_rst) begin
+        if (jtag_rst) begin
+            armed_sync1     <= 1'b0; armed_sync2     <= 1'b0;
+            triggered_sync1 <= 1'b0; triggered_sync2 <= 1'b0;
+            overflow_sync1  <= 1'b0; overflow_sync2  <= 1'b0;
+        end else begin
+            armed_sync1     <= armed;     armed_sync2     <= armed_sync1;
+            triggered_sync1 <= triggered; triggered_sync2 <= triggered_sync1;
+            overflow_sync1  <= overflow;  overflow_sync2  <= overflow_sync1;
+        end
+    end
+
     wire pretrigger_ready = pre_count >= pretrig_len;
     // Sized one bit wider than a length so DEPTH + DEPTH - 1 + 1 cannot wrap.
     wire [LEN_W:0] config_capture_len =
@@ -633,7 +650,10 @@ module fcapz_ela_tiny #(
     // lands in jtag_rdata two clocks after the read strobe.
     wire        datawin_hit   = (jtag_addr >= ADDR_DATA_BASE);
     wire [13:0] datawin_index = jtag_addr[15:2] - (ADDR_DATA_BASE >> 2);
-    wire        datawin_oob   = (datawin_index >= rb_capture_len_jtag);
+    // Words past the buffer read 0 too: an oversize capture (overflow) has a
+    // CAPTURE_LEN above DEPTH, and its extra words would alias the first ones.
+    wire        datawin_oob   = (datawin_index >= DEPTH) ||
+                                (datawin_index >= rb_capture_len_jtag);
     assign mem_addr_b = burst_rd_active ? burst_rd_addr
                                         : rb_start_ptr_jtag + datawin_index[PTR_W-1:0];
 
@@ -654,8 +674,9 @@ module fcapz_ela_tiny #(
     always @(*) begin
         case (jtag_addr)
             ADDR_VERSION:      jtag_rdata_mux = `FCAPZ_ELA_VERSION_REG;
-            ADDR_STATUS:       jtag_rdata_mux = {27'h0, ctrl_cmd_busy, overflow,
-                                                 rb_done_jtag, triggered, armed};
+            ADDR_STATUS:       jtag_rdata_mux = {27'h0, ctrl_cmd_busy, overflow_sync2,
+                                                 rb_done_jtag, triggered_sync2,
+                                                 armed_sync2};
             ADDR_SAMPLE_W:     jtag_rdata_mux = SAMPLE_W;
             ADDR_DEPTH:        jtag_rdata_mux = DEPTH;
             ADDR_PRETRIG:      jtag_rdata_mux = rd_pretrig;
@@ -726,6 +747,9 @@ module fcapz_ela_tiny #(
         trig_value   = {SAMPLE_W{1'b0}};
         trig_mask    = {SAMPLE_W{1'b1}};
     probe_prev = {SAMPLE_W{1'b0}};
+        armed_sync1     = 1'b0; armed_sync2     = 1'b0;
+        triggered_sync1 = 1'b0; triggered_sync2 = 1'b0;
+        overflow_sync1  = 1'b0; overflow_sync2  = 1'b0;
         overflow       = 1'b0;
         wr_ptr         = {PTR_W{1'b0}};
         trig_ptr       = {PTR_W{1'b0}};

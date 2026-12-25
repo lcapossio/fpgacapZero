@@ -27,6 +27,9 @@
 module vex_sys (
     input  wire        Clk,
     input  wire        reset,             // active-high
+    // CPU machine external interrupt lines (level, synchronous to Clk); see
+    // vex_cpu. Tie to 0 where the firmware does not use interrupts.
+    input  wire [31:0] irq,
 
     // ---- M_EJTAG: AXI4 slave (EJTAG-AXI bridge master drives this) -----
     input  wire [31:0] M_EJTAG_awaddr,
@@ -106,6 +109,7 @@ module vex_sys (
     vex_cpu u_cpu (
         .clk          (Clk),
         .rst          (reset),
+        .irq          (irq),
         .m_axi_awaddr (cpu_awaddr), .m_axi_awlen  (cpu_awlen),
         .m_axi_awsize (cpu_awsize), .m_axi_awburst(cpu_awburst),
         .m_axi_awprot (cpu_awprot), .m_axi_awvalid(cpu_awvalid),

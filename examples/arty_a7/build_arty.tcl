@@ -168,7 +168,7 @@ set_property top arty_a7_top [current_fileset]
 # ── Firmware ELF baked into the LMB BRAM ──────────────────────
 # Compiled with the MicroBlaze GCC shipped alongside Vivado and associated with
 # microblaze_0 so write_bitstream initialises the BRAM with it.
-set fw_elf [fcapz_build_fw $project_dir]
+set fw_elf [fcapz_build_fw $project_dir traffic]
 if {[llength [get_files -quiet mb_fw.elf]] == 0} {
     add_files -norecurse $fw_elf
 }

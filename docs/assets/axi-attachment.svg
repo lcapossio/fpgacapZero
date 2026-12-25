@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 550" role="img" aria-labelledby="title description">
+  <title id="title">Arty A7 AXI attachment and sample DMA</title>
+  <desc id="description">The JTAG bridge and, in the CPU examples, a CPU access the ELA control registers through the AXI interconnect and address decoder. The ELA completion interrupt starts the DMA reader, which reads the separate AXI4 sample port and writes local RAM. The system bus reads that RAM through the ELA DATA window. The standalone example also connects EIO through AXI4-Lite.</desc>
+  <defs>
+    <marker id="bus-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path fill="#b2c0d4" d="m0 0 10 5L0 10z"/>
+    </marker>
+    <marker id="control-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path fill="#62e0c8" d="m0 0 10 5L0 10z"/>
+    </marker>
+    <marker id="sample-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path fill="#ffb37d" d="m0 0 10 5L0 10z"/>
+    </marker>
+    <marker id="irq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path fill="#c4a4ff" d="m0 0 10 5L0 10z"/>
+    </marker>
+    <style>
+      text { font-family: Arial, sans-serif; fill: #eef3fa; }
+      .node-title { font-size: 19px; font-weight: 700; text-anchor: middle; }
+      .detail { font-size: 15px; fill: #b2c0d4; text-anchor: middle; }
+      .label { font-size: 15px; font-weight: 600; text-anchor: middle; }
+      .mono { font-family: Consolas, monospace; }
+      .node { stroke-width: 1.5; }
+      .bus-link, .control-link, .sample-link, .irq-link { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+      .bus-link { stroke: #b2c0d4; marker-start: url(#bus-arrow); marker-end: url(#bus-arrow); }
+      .control-link { stroke: #62e0c8; marker-start: url(#control-arrow); marker-end: url(#control-arrow); }
+      .sample-link { stroke: #ffb37d; marker-end: url(#sample-arrow); }
+      .irq-link { stroke: #c4a4ff; stroke-dasharray: 6 4; marker-end: url(#irq-arrow); }
+      .control-text { fill: #62e0c8; }
+      .sample-text { fill: #ffb37d; }
+      .irq-text { fill: #c4a4ff; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1118" height="548" rx="20" fill="#101827" stroke="#40536d"/>
+
+  <rect class="node" x="694" y="171" width="174" height="222" rx="12" fill="#172336" stroke="#60748f"/>
+
+  <!-- Draw the connections beneath the nodes so the endpoints touch their borders. -->
+  <path class="bus-link" d="M122 122v40"/>
+  <path class="bus-link" d="M206 193h24v45h30"/>
+  <path class="bus-link" d="M206 326h24v-54h30"/>
+  <path class="bus-link" d="M418 255h45"/>
+  <path class="control-link" d="M339 215V100h160"/>
+  <path class="control-link" d="M613 255h39v-12h57"/>
+  <path class="sample-link" marker-start="url(#sample-arrow)" d="M853 314h97"/>
+  <path class="irq-link" d="M868 367h103v-12"/>
+  <path class="sample-link" d="M1020 355v107"/>
+  <path class="sample-link" marker-start="url(#sample-arrow)" d="M538 295v201h412"/>
+
+  <g>
+    <rect class="node" x="38" y="66" width="168" height="56" rx="10" fill="#172336" stroke="#60748f"/>
+    <text class="node-title" x="122" y="101">JTAG host</text>
+    <rect class="node" x="38" y="162" width="168" height="62" rx="10" fill="#172336" stroke="#60748f"/>
+    <text class="node-title" x="122" y="200">EJTAG-AXI</text>
+    <rect class="node" x="38" y="293" width="168" height="66" rx="10" fill="#172336" stroke="#60748f"/>
+    <text class="node-title" x="122" y="320">CPU</text>
+    <text class="detail" x="122" y="342">MicroBlaze or VexRiscv</text>
+  </g>
+
+  <g>
+    <rect class="node" x="260" y="215" width="158" height="80" rx="10" fill="#233149" stroke="#60748f"/>
+    <text class="node-title" x="339" y="251">AXI</text>
+    <text class="node-title" x="339" y="274">interconnect</text>
+    <rect class="node" x="463" y="215" width="150" height="80" rx="10" fill="#233149" stroke="#60748f"/>
+    <text class="node-title" x="538" y="251">ELA address</text>
+    <text class="node-title" x="538" y="274">decode</text>
+    <rect class="node" x="499" y="65" width="182" height="70" rx="10" fill="#143530" stroke="#62e0c8"/>
+    <text class="node-title" x="590" y="95">EIO</text>
+    <text class="detail" x="590" y="117">Standalone example</text>
+  </g>
+
+  <g>
+    <text class="node-title mono" x="781" y="202">fcapz_ela_axi</text>
+    <rect class="node" x="709" y="219" width="144" height="48" rx="8" fill="#143530" stroke="#62e0c8"/>
+    <text class="label control-text" x="781" y="249">Control registers</text>
+    <rect class="node" x="709" y="290" width="144" height="48" rx="8" fill="#38291f" stroke="#ffb37d"/>
+    <text class="label sample-text" x="781" y="320">Sample port</text>
+    <text class="label mono irq-text" x="781" y="373">irq_out</text>
+    <path d="M823 367h45" fill="none" stroke="#c4a4ff" stroke-width="2.5" stroke-dasharray="6 4"/>
+  </g>
+
+  <g>
+    <rect class="node" x="950" y="273" width="140" height="82" rx="10" fill="#38291f" stroke="#ffb37d"/>
+    <text class="node-title" x="1020" y="321">DMA reader</text>
+    <rect class="node" x="950" y="462" width="140" height="68" rx="10" fill="#38291f" stroke="#ffb37d"/>
+    <text class="node-title" x="1020" y="503">DMA RAM</text>
+  </g>
+
+  <!-- Labels are placed outside the lines and the node text. -->
+  <text class="label" x="151" y="147">JTAG</text>
+  <text class="label control-text" x="419" y="89">AXI4-Lite</text>
+  <text class="label control-text" x="650" y="225">AXI4-Lite</text>
+  <text class="label sample-text" x="911" y="287">Read-only</text>
+  <text class="label sample-text" x="911" y="304">AXI4</text>
+  <text class="label irq-text" x="927" y="390">Completion IRQ</text>
+  <text class="label sample-text" x="956" y="430">Sample writes</text>
+  <text class="label sample-text" x="744" y="482">DATA window reads</text>
+</svg>

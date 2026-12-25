@@ -792,6 +792,7 @@ class FcapzMcpSession:
     _capture_cache: "_CaptureCache | None" = field(default=None, init=False, repr=False)
     # The connected AXI bridge's address width, which bounds a confined write.
     _axi_addr_w: int | None = field(default=None, init=False, repr=False)
+    _eio_addressed: bool = field(default=False, init=False, repr=False)
     # (port, chain) of an ELA session on the serial backend: the only place a
     # serial EIO can go.
     _serial_session: tuple[str, int] | None = field(default=None, init=False, repr=False)
@@ -804,6 +805,10 @@ class FcapzMcpSession:
     _command_q: "queue.Queue[_HardwareCommand | None]" = field(
         default_factory=queue.Queue, init=False, repr=False
     )
+
+    def __post_init__(self) -> None:
+        if isinstance(self.rpc, RpcServer):
+            self.rpc.axi_core_write_guard = self._check_axi_core_write
 
     # Derived from the schema the agent is shown, so the two cannot drift.
     _CAPTURE_CONFIG_KEYS = frozenset(CaptureConfigDict.__annotations__)
@@ -1162,6 +1167,8 @@ class FcapzMcpSession:
 
     def _commit_connected(self, response: JsonDict, req: JsonDict) -> JsonDict:
         self.connected = True
+        if "axi_bridge" in response:
+            self._commit_axi_connected(response["axi_bridge"])
         chain = response.get("chain")
         self._serial_session = (
             (req["serial_port"], chain)
@@ -1180,10 +1187,15 @@ class FcapzMcpSession:
 
     def _commit_eio_connected(self, response: JsonDict) -> JsonDict:
         self.eio_connected = True
+        self._eio_addressed = "axi_base" in response
+        self.last_eio_read = None
+        if "axi_bridge" in response:
+            self._commit_axi_connected(response["axi_bridge"])
         return response
 
     def _commit_eio_closed(self, response: JsonDict) -> JsonDict:
         self.eio_connected = False
+        self._eio_addressed = False
         self.last_eio_read = None
         return response
 
@@ -1226,6 +1238,7 @@ class FcapzMcpSession:
         """Drop every connection flag and cached readout in one place."""
         self.connected = False
         self.eio_connected = False
+        self._eio_addressed = False
         self.axi_connected = False
         self._axi_addr_w = None
         self.uart_connected = False
@@ -1437,8 +1450,7 @@ class FcapzMcpSession:
             req["program"] = str(program_path)
         # Only once the request is known good: a refused reconnect keeps
         # the session it would have replaced.
-        if self.connected:
-            self.close()
+        self.close()
         return self._rpc_call(
             req, commit=lambda response: self._commit_connected(response, req)
         )
@@ -2737,7 +2749,7 @@ class FcapzMcpSession:
             tck_mhz=tck_mhz,
         )
         self._check_serial_side("eio", req)
-        if self.eio_connected:  # after validation, as in connect()
+        if self.eio_connected and not self._eio_addressed:
             self.eio_close()
         return self._rpc_call(req, commit=self._commit_eio_connected)
 
@@ -2855,6 +2867,13 @@ class FcapzMcpSession:
                 "burst": bool(burst),
             }
         )
+
+    def _check_axi_core_write(self, addr: int) -> None:
+        if not self.capabilities.allow_axi_write:
+            raise PermissionError(
+                "AXI writes are disabled; restart with --allow-axi-write to enable them"
+            )
+        self._check_axi_write_span(addr, 1)
 
     def _check_axi_write_span(self, addr: int, words: int) -> None:
         """Refuse a write any of whose bytes fall outside the allowed ranges.
@@ -2974,11 +2993,56 @@ class FcapzMcpSession:
     def uart_status(self) -> JsonDict:
         return self._rpc_call({"cmd": "uart_status"})
 
+    def _connect_addressed(
+        self, core: Core, *, axi_base: int | str, sample_base: int | str | None,
+        backend: Backend | None, chain: int | None, program: str | None,
+        single_chain_burst: bool, **link: Any,
+    ) -> JsonDict:
+        if core not in ("ela", "eio"):
+            raise ValueError("axi_base applies only to an ELA or EIO")
+        if sample_base is not None and core != "ela":
+            raise ValueError("sample_base applies only to an AXI ELA")
+        if not single_chain_burst:
+            raise ValueError("single_chain_burst applies only to a JTAG ELA")
+        if program is not None and core != "ela":
+            raise ValueError("program= applies to core='ela' only")
+        base = RpcServer._axi_core_base(axi_base)  # noqa: SLF001 - shared validation
+        sample = (
+            None if sample_base is None
+            else RpcServer._axi_core_base(sample_base)  # noqa: SLF001
+        )
+        if sample == base:
+            raise ValueError("omit sample_base for a combined AXI ELA aperture")
+
+        req: JsonDict = {"cmd": "connect" if core == "ela" else "eio_connect", "axi_base": base}
+        if sample is not None:
+            req["sample_base"] = sample
+        if chain is not None:
+            req["chain"] = int(chain)
+        # An EIO with no backend and no locator fields inherits the open
+        # bridge's (or board's) target. Anything named must match it.
+        if (
+            core == "ela" or backend is not None
+            or any(v is not None for v in link.values())
+        ):
+            backend = backend or "hw_server"
+            if backend == "serial":
+                raise ValueError("AXI cores are not available on the serial backend")
+            req["backend"] = backend
+            self._add_connection_fields(req, backend=backend, **link)
+            program_path = self._validated_program_path(program, backend=backend)
+            if program_path is not None:
+                req["program"] = str(program_path)
+        if core == "eio":
+            return self._rpc_call(req, commit=self._commit_eio_connected)
+        self.close()
+        return self._rpc_call(req, commit=lambda response: self._commit_connected(response, req))
+
     def connect_core(
         self,
         core: Core = "ela",
         *,
-        backend: Backend = "hw_server",
+        backend: Backend | None = None,
         host: str | None = None,
         port: int | None = None,
         tap: str | None = None,
@@ -2991,6 +3055,8 @@ class FcapzMcpSession:
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        axi_base: int | str | None = None,
+        sample_base: int | str | None = None,
         base_addr: int | str | None = None,
     ) -> JsonDict:
         """Open one debug core; the MCP surface has a single connect tool."""
@@ -3009,6 +3075,18 @@ class FcapzMcpSession:
         }
         if base_addr is not None and core in ("ela", "axi", "uart"):
             raise ValueError("base_addr applies to core='eio' only")
+        if axi_base is not None:
+            if base_addr is not None:
+                raise ValueError(
+                    "base_addr applies to a JTAG EIO; axi_base alone locates an AXI one"
+                )
+            return self._connect_addressed(
+                core, axi_base=axi_base, sample_base=sample_base, program=program,
+                single_chain_burst=single_chain_burst, **fields,
+            )
+        if sample_base is not None:
+            raise ValueError("sample_base requires an AXI ELA address")
+        fields["backend"] = backend or "hw_server"
         if core == "ela":
             return self.connect(
                 program=program, single_chain_burst=single_chain_burst, **fields
@@ -3463,7 +3541,7 @@ def build_mcp_server(
     )
     def fcapz_connect(
         core: Core = "ela",
-        backend: Backend = "hw_server",
+        backend: Backend | None = None,
         host: str | None = None,
         port: int | None = None,
         tap: str | None = None,
@@ -3476,13 +3554,24 @@ def build_mcp_server(
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        axi_base: int | str | None = None,
+        sample_base: int | str | None = None,
         base_addr: int | str | None = None,
     ) -> JsonDict:
         """Connect to a debug core: the ELA (default), EIO, AXI or UART bridge.
 
-        Each core is a separate session on the same cable; open the ones you
-        need, one call each. The EIO/AXI/UART sessions need the ELA session
-        open, and reconnecting the ELA closes them, so connect it first.
+        Pass axi_base for an AXI-attached ELA or EIO. The address is the
+        64 KiB-aligned control aperture base, as an integer or hex string.
+        For a separately mapped ELA sample port, pass sample_base as well.
+        Omit sample_base for the Arty boards' combined control and DMA window.
+        An addressed core can connect first and opens the AXI bridge.
+        Omit the backend and link settings on an addressed EIO to reuse the
+        open bridge; a backend named there must be the open bridge's.
+        In this mode chain selects the bridge and defaults to USER4.
+        Capture and EIO writes also require the server's AXI write permission.
+
+        For JTAG attachment, EIO, AXI and UART side sessions need the ELA
+        session open. Reconnecting the ELA starts a new board session.
         `chain` is the JTAG USER chain the core sits on:
         omit it for the ELA to probe the default and autodetect; it defaults
         to 3 (0 on usb_blaster) for "eio" and to 4 for "axi"/"uart".
@@ -3534,6 +3623,8 @@ def build_mcp_server(
             serial_port=serial_port,
             baudrate=baudrate,
             tck_mhz=tck_mhz,
+            axi_base=axi_base,
+            sample_base=sample_base,
             base_addr=base_addr,
         )
 

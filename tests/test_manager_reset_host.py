@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import types
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 from fcapz import _version_tuple
 from fcapz.analyzer import (
     CORE_MANAGER_CORE_ID,
     Analyzer,
     CaptureChangedError,
+    CaptureNotReady,
     CaptureConfig,
     ManagerResetError,
     TriggerConfig,
@@ -497,6 +500,32 @@ class SlotEpochAcrossCaptureTests(unittest.TestCase):
             self.a.capture(timeout=0.01)
 
 
+class RefusedSlotTests(unittest.TestCase):
+    """A slot the manager refuses leaves the analyzer on the old one, still
+    configured, although the refused selects were written and counted."""
+
+    def test_a_capture_still_works_after_a_refused_slot(self):
+        class Hub(EpochElaTransport):
+            def write_reg(self, addr, value):
+                if addr == 0xF008 and value >= self.manager[0xF004]:
+                    self.manager[ADDR_MGR_SELECT_COUNT] = (
+                        self.manager[ADDR_MGR_SELECT_COUNT] + 1) & 0xFFFF
+                    return  # counted, not taken
+                super().write_reg(addr, value)
+
+        for slot, error in ((5, RuntimeError), (-1, ValueError)):
+            with self.subTest(slot=slot):
+                t = Hub(capture_gen=True, slots=2)
+                analyzer = Analyzer(t, instance=0)
+                analyzer.connect()
+                analyzer.configure(epoch_config())
+                with self.assertRaises(error):
+                    analyzer.select_instance(slot)
+                self.assertEqual(analyzer.instance, 0)
+                analyzer.arm()
+                self.assertEqual(analyzer.capture(timeout=0).samples, [0, 1, 2, 3])
+
+
 class HubResetTests(unittest.TestCase):
     """A hub reset (MGR_CTRL bit 0) resets no slot but moves MGR_ACTIVE to 0:
     reads after it, until the next select, go to slot 0 (BUG-240)."""
@@ -675,6 +704,314 @@ class CaptureGenerationTests(unittest.TestCase):
         a.arm()
         a.reset()
         self.assertEqual(a.capture(timeout=0.01).samples, [0, 1, 2, 3])
+
+    def test_reset_between_configure_and_arm_raises(self):
+        """A core reset puts the build defaults back: arming would capture with
+        them, and the generation after the arm would make that look fine."""
+        a = self.analyzer(managed=False)
+        self.t.rearm()
+        self.t.regs[0x0018] = 0  # POSTTRIG at its reset value
+        writes = []
+        self.t.hooks[0x0004] = lambda: writes.append("armed")
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.arm()
+        self.assertEqual(writes, [])
+        a.configure(epoch_config())
+        a.arm()
+        self.assertEqual(writes, ["armed"])
+
+    def test_reset_during_configure_raises_at_arm(self):
+        a = self.analyzer(managed=False)
+
+        def reset():
+            self.t.rearm()
+            self.t.regs[0x0014] = self.t.regs[0x0018] = 0
+
+        self.t.hooks[0x0028] = reset  # PRETRIG and POSTTRIG already written
+        a.configure(epoch_config())
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.arm()
+
+    def test_moves_that_keep_the_settings_do_not_stop_an_arm(self):
+        a = self.analyzer(managed=False)
+        self.t.rearm()  # another controller's arm
+        a.arm()
+        self.t.regs[0x0008] = 0
+        a.reset()
+        a.force_idle()
+        a.arm()
+        a.arm()
+
+    def test_core_reset_that_swallows_an_own_reset_raises_at_arm(self):
+        """The write is lost and the reset's release counts one, as the write
+        would have: the generation alone looks right."""
+        for command in ("reset", "force_idle"):
+            with self.subTest(command=command):
+                a = self.analyzer(managed=False)
+                self.t.regs[0x0008] = 0
+                before = self.t.regs[_CAPTURE_GEN]
+
+                def lost():
+                    self.t.regs[0x0014] = self.t.regs[0x0018] = 0
+
+                self.t.hooks[0x0004] = lost
+                getattr(a, command)()
+                self.assertEqual(self.t.regs[_CAPTURE_GEN], (before + 1) & 0xFFFF)
+                with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                    a.arm()
+
+    def test_reset_the_generation_does_not_show_raises_at_arm(self):
+        """A core reset between two UART scans, or a second programming after
+        a reconnect: the settings are gone and CAPTURE_GEN is as it was."""
+        for reconnect in (False, True):
+            with self.subTest(reconnect=reconnect):
+                a = self.analyzer(managed=False)
+                if reconnect:
+                    a.close()
+                    a.connect()
+                self.t.regs[0x0014] = self.t.regs[0x0018] = 0
+                with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                    a.arm()
+
+    def test_core_reset_that_swallows_an_arm_raises_at_the_next(self):
+        a = self.analyzer(managed=False)
+
+        def lost():
+            self.t.regs[0x0014] = self.t.regs[0x0018] = 0
+
+        self.t.hooks[0x0004] = lost
+        a.arm()
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.arm()
+
+    def test_reset_that_would_arm_lost_settings_raises(self):
+        """With startup_arm=True a reset arms: the settings must be there."""
+        a = self.analyzer(managed=False)
+        a.configure(replace(epoch_config(), startup_arm=True))
+        a.reset()
+        self.t.regs[0x0014] = self.t.regs[0x0018] = 0
+        gen = self.t.regs[_CAPTURE_GEN]
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.reset()
+        self.assertEqual(self.t.regs[_CAPTURE_GEN], gen)
+        a.configure(epoch_config())
+        a.reset()
+
+    def test_capture_after_an_arming_reset_is_that_resets(self):
+        """With startup_arm=True a reset starts a capture; one that another
+        controller armed later is not it."""
+        a = self.analyzer(managed=False)
+        a.configure(replace(epoch_config(), startup_arm=True))
+        a.reset()
+        self.t.regs[0x0008] = 0x4
+        self.assertEqual(len(a.capture(timeout=0).samples), 4)
+        self.t.rearm()
+        with self.assertRaisesRegex(CaptureChangedError, "armed or reset again"):
+            a.capture(timeout=0)
+
+    def test_an_arming_reset_that_raced_another_arm_raises(self):
+        a = self.analyzer(managed=False)
+        a.configure(replace(epoch_config(), startup_arm=True))
+        self.t.hooks[0x0004] = self.t.rearm
+        with self.assertRaisesRegex(CaptureChangedError, "across this reset"):
+            a.reset()
+
+    def test_an_arming_reset_after_a_reconnect_is_checked_too(self):
+        """A new connection does not know STARTUP_ARM, so reset() reads it."""
+        for again in ("connect", "attach"):
+            with self.subTest(again=again):
+                a = self.analyzer(managed=False)
+                a.configure(replace(epoch_config(), startup_arm=True))
+                a.close()
+                getattr(a, again)()
+                a.reset()
+                self.t.regs[0x0008] = 0x4
+                self.assertEqual(len(a.capture(timeout=0).samples), 4)
+                self.t.rearm()
+                with self.assertRaisesRegex(CaptureChangedError, "armed or reset again"):
+                    a.capture(timeout=0)
+                getattr(a, again)()
+                self.t.regs[0x0014] = 0  # configured by someone else meanwhile
+                with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                    a.reset()
+
+    def test_a_reset_after_a_reconnect_that_does_not_arm_needs_no_settings(self):
+        a = self.analyzer(managed=False)
+        a.connect()
+        self.t.regs[0x0014] = 0
+        gen = self.t.regs[_CAPTURE_GEN]
+        a.reset()
+        self.assertEqual(self.t.regs[_CAPTURE_GEN], (gen + 1) & 0xFFFF)
+
+    def test_a_nan_timeout_reads_once_and_ends(self):
+        a = self.analyzer(managed=False)
+        a.arm()
+        self.t.regs[0x0008] = 0x1
+        with patch("fcapz.analyzer.time.sleep", side_effect=AssertionError("still polling")):
+            self.assertFalse(a.wait_done(timeout=float("nan")))
+
+    def test_timeout_zero_reads_a_finished_capture(self):
+        a = self.analyzer(managed=False)
+        a.arm()
+        self.t.regs[0x0008] = 0x4
+        self.assertTrue(a.wait_done(timeout=0))
+        self.assertEqual(len(a.capture_segment(0, timeout=0).samples), 4)
+        self.assertEqual(len(a.capture(timeout=0).samples), 4)
+        self.t.regs[0x0008] = 0x1
+        self.assertFalse(a.wait_done(timeout=0))
+        with self.assertRaises(CaptureNotReady):
+            a.capture_segment(0, timeout=0)
+
+    def test_ring_left_on_by_another_controller_raises_at_arm(self):
+        a = self.analyzer(managed=False)
+        self.t.regs[0x00E0] |= 1 << 23  # segmented core with a ring
+        a.configure(epoch_config())
+        self.t.regs[0x0094] = 1
+        self.t.rearm()
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.arm()
+
+    def test_rearm_after_done_is_not_read_as_finished(self):
+        for read in ("capture", "capture_segment"):
+            with self.subTest(read=read):
+                a = self.analyzer(managed=False)
+                a.reset()  # no generation of its own to compare with
+                self.t.regs[0x0008] = 0x4
+                wait = a.wait_done
+
+                def rearmed(*args, wait=wait, **kwargs):
+                    done = wait(*args, **kwargs)
+                    self.t.rearm()
+                    self.t.regs[0x0008] = 0x1  # armed
+                    return done
+
+                a.wait_done = rearmed
+                with self.assertRaisesRegex(CaptureChangedError, "no longer finished"):
+                    a.capture(timeout=0.01) if read == "capture" else a.capture_segment(0, 0.01)
+
+    def test_wide_settings(self):
+        """The simple trigger's upper bits are write-only; the sequencer has
+        none.  WIDE_SEL shows a reset in both."""
+        for stages in (1, 4):
+            with self.subTest(stages=stages):
+                a = self.analyzer(managed=False)
+                self.t.regs[0x000C] = 40
+                self.t.regs[0x003C] = 0x0001_0160 | stages
+                self.t.regs[0x00E0] |= 1 << 18  # WIDE_TRIG
+                self.t.regs[0x0008] = 0
+                config = replace(epoch_config(), sample_width=40)
+                a.configure(config)
+                a.reset()
+                a.arm()  # own resets keep every setting
+                self.t.rearm()
+                if stages == 1:
+                    with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                        a.arm()
+                    a.configure(config)
+                else:
+                    a.arm()
+                a.reset()
+                self.t.regs[0x00E4] = 0  # a core reset instead
+                with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                    a.arm()
+
+    def wide_analyzer(self, *, managed=False, startup_arm=False):
+        a = self.analyzer(managed=managed)
+        self.t.regs[0x000C] = 40
+        self.t.regs[0x003C] = 0x0001_0161
+        self.t.regs[0x00E0] |= 1 << 18  # WIDE_TRIG
+        a.configure(replace(epoch_config(), sample_width=40, startup_arm=startup_arm))
+        return a
+
+    def fail_after_command(self, call, nth, *, lands=True):
+        """Run *call* with the transport failing on its CTRL write (*nth* 0)
+        or on the *nth* read after it.  False if there is no such read."""
+        read, write, left = self.t.read_reg, self.t.write_reg, None
+
+        def failing_read(addr):
+            nonlocal left
+            if left is not None:
+                left -= 1
+                if left == 0:
+                    raise ConnectionError("lost reply")
+            return read(addr)
+
+        def failing_write(addr, value):
+            nonlocal left
+            if addr != 0x0004:
+                write(addr, value)
+                return
+            if lands:
+                write(addr, value)
+            left = nth
+            if nth == 0:
+                raise ConnectionError("lost reply")
+
+        self.t.read_reg, self.t.write_reg = failing_read, failing_write
+        try:
+            call()
+        except ConnectionError:
+            return True
+        finally:
+            self.t.read_reg, self.t.write_reg = read, write
+        return False
+
+    def each_lost_reply(self):
+        """A wide-trigger analyzer after each access a command can fail on."""
+        for command in ("arm", "reset"):
+            for managed in (False, True):
+                for startup_arm in (False, True):
+                    for nth in range(20):
+                        for lands in (True, False) if nth == 0 else (True,):
+                            a = self.wide_analyzer(managed=managed, startup_arm=startup_arm)
+                            if not self.fail_after_command(getattr(a, command), nth, lands=lands):
+                                break
+                            with self.subTest(command=command, managed=managed,
+                                              startup_arm=startup_arm, nth=nth, lands=lands):
+                                yield a, getattr(a, command), nth, lands
+                        else:
+                            continue
+                        break
+                    if command == "arm":
+                        self.assertGreater(nth, 2 if managed else 1)
+
+    def test_wide_trigger_arms_again_after_a_lost_reply(self):
+        """The command may have counted or not; the settings are still there."""
+        for a, command, nth, lands in self.each_lost_reply():
+            self.fail_after_command(command, nth, lands=lands)
+            a.arm()
+            a.reset()
+            a.arm()
+
+    def test_wide_trigger_lost_reply_does_not_hide_another_controller(self):
+        for a, _, _, lands in self.each_lost_reply():
+            self.t.rearm()
+            if not lands:  # one move by either looks the same
+                self.t.rearm()
+            with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                a.arm()
+        # Nor does it excuse a move after a later arm() that was read.
+        for a, _, _, _ in self.each_lost_reply():
+            a.arm()
+            self.t.rearm()
+            with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+                a.arm()
+
+    def test_wide_trigger_after_a_failed_configure_does_not_arm(self):
+        """The failed configure may have written the write-only words."""
+        a = self.analyzer(managed=False)
+        self.t.regs[0x000C] = 40
+        self.t.regs[0x003C] = 0x0001_0161
+        self.t.regs[0x00E0] |= 1 << 18  # WIDE_TRIG
+        config = replace(epoch_config(), sample_width=40)
+        a.configure(config)
+        write = self.t.write_reg
+        self.t.write_reg = lambda addr, value: write(addr, 0 if addr == 0x00D4 else value)
+        with self.assertRaisesRegex(ValueError, "trigger_delay"):
+            a.configure(replace(config, trigger_delay=5))
+        self.t.write_reg = write
+        with self.assertRaisesRegex(CaptureChangedError, "call configure"):
+            a.arm()
 
     def test_every_segment_of_one_capture(self):
         a = self.analyzer(managed=False)

@@ -382,6 +382,7 @@ module de25_nano_vex_top (
         .RAM_WORDS(16384)
     ) u_vex_cpu (
         .clk(CLOCK1_50), .rst(por_rst),
+        .irq(32'h0000_0000),   // the pattern generator polls nothing
         .m_axi_awaddr(gen_awaddr), .m_axi_awlen(gen_awlen), .m_axi_awsize(gen_awsize),
         .m_axi_awburst(gen_awburst), .m_axi_awprot(gen_awprot),
         .m_axi_awvalid(gen_awvalid), .m_axi_awready(gen_awready),

@@ -74,9 +74,11 @@ Select a core-manager slot for subsequent analyzer operations.
 
 `None` leaves the active slot untouched and preserves legacy direct-ELA
 behavior for bitstreams without a manager.  Moving to another slot
-drops the capture configuration: call `configure` again.  The
-hub is left on the slot, so raw transport accesses that follow reach
-it until another controller selects another one.
+drops the capture configuration: call `configure` again.  It also
+ends the checks of a lock claimed there: `release` it first.  If
+the slot is refused, this analyzer keeps the old one and its
+configuration.  The hub is left on the slot, so raw transport accesses
+that follow reach it until another controller selects another one.
 
 #### `Analyzer.speaks_register_protocol`
 
@@ -161,7 +163,12 @@ The core re-arms at once if the runtime STARTUP_ARM register is set
 (`CaptureConfig.startup_arm=True`); use `force_idle` when the
 next step needs a verified idle core.  Raises
 `CommandPendingError` if the previous ARM or RESET never
-reaches the sample clock.
+reaches the sample clock.  Ends a `stream_segments` of this
+analyzer.  With `startup_arm=True` this arms, so it raises
+`CaptureChangedError` as `arm` does if the core no longer
+holds the settings or another controller arms or resets it at the same
+time, and the capture read later must be this one.  Raises
+`LockLostError` if a lock this analyzer claimed is gone.
 
 #### `Analyzer.force_idle`
 
@@ -230,6 +237,125 @@ it and should use `reset`/`arm` directly.
 
 - `RuntimeError`: if the core is still busy after `max_resets` resets (e.g. `STARTUP_ARM` is still enabled because `configure` was not called first).
 - `CommandPendingError`: (a `RuntimeError`) if a previous ARM / RESET has not reached the sample clock within `timeout` (at most `_CTRL_CMD_SETTLE_S`); no further reset is written.
+- `LockLostError`: if a lock this analyzer claimed is gone.
+
+#### `Analyzer.lock_supported`
+
+```python
+lock_supported() -> bool
+```
+
+True if this bitstream was built with `LOCK_EN=1`.
+
+COMPARE_CAPS bit 31 exists precisely so "lock not implemented" is
+distinguishable from "lock free": without it a claimant could read a
+free lock as a win. CAPS must read the lock's magic too; on a
+`LOCK_EN=0` build that address is a DATA-window word, so it is never
+trusted alone.
+
+#### `Analyzer.lock_owner`
+
+```python
+lock_owner() -> int
+```
+
+Current owner token, or 0 if free. Meaningless unless `lock_supported`.
+
+#### `Analyzer.claim`
+
+```python
+claim(token: int, *, timeout: float = 1.0, poll_interval: float = 0.01) -> None
+```
+
+Take the advisory lock, or raise.
+
+The claim is a test-and-set write followed by a readback, and the
+readback is where the subtlety lives:
+
+* an exact match on `token` means we own it;
+* a **different non-zero** token means we lost -- another client holds it;
+* **zero** does NOT mean we lost. It means the claim has not landed yet
+  (the read overtook the write, or the write is still in the adapter).
+  Treating 0 as a loss leaks the lock, so this retries until the timeout.
+
+**Raises:**
+
+- `ValueError`: if `token` does not fit 32 bits, or is reserved for "free" or force release.
+- `RuntimeError`: if the lock is absent (`LOCK_EN=0`) or held by another client when the timeout expires.
+
+A claim that fails without seeing another owner, such as a readback
+that raises, may still have landed. It is released before raising,
+unless this analyzer held the lock already.
+
+A hardware reset of the core frees the lock without telling its owner.
+Until `release`, `configure`, `force_idle`,
+`reset`, `arm` and `stream_segments` therefore check
+that `token` still owns it, and raise `LockLostError` before
+writing anything if not.
+
+#### `Analyzer.release`
+
+```python
+release(token: int) -> None
+```
+
+Release a lock we hold. A non-owner token is ignored by the RTL.
+
+The claim is over for this analyzer even if the write raises; the core
+may then still hold the lock, so release it again.
+
+#### `Analyzer.force_release`
+
+```python
+force_release() -> None
+```
+
+Break the lock regardless of owner.
+
+This is REVOCATION, not safe takeover: the evicted owner may still have
+writes in flight and is not told; an analyzer finds out at its next
+checked step (`LockLostError`). Any client can do it, so it is not a
+privilege. Quiesce the previous owner before calling this.
+
+#### `Analyzer.owned`
+
+```python
+owned(token: int, **claim_kwargs)
+```
+
+Hold the lock for a whole capture operation.
+
+The unit of exclusion is the *operation*, not the register access:
+configure, force_idle, arm, wait and sample readback must all happen
+under one claim, or another client can arm between our configure and our
+arm and we read back its window:
+
+```text
+with a.owned(0x4A544147):
+    a.configure(cfg)
+    a.force_idle()
+    a.arm()
+    result = a.capture()
+```
+
+With `token` held already, by an outer `owned` or a
+`claim`, this only checks that it still is, and leaves the
+release to whoever claimed it.
+
+#### `Analyzer.claim_and_idle`
+
+```python
+claim_and_idle(token: int, config: CaptureConfig, **claim_kwargs) -> None
+```
+
+Claim the lock, apply `config`, and bring the core to verified idle.
+
+Use a configuration with `startup_arm=False` so the core can settle
+in idle. Configuration or idle failures, and a lock lost on the way
+(`LockLostError`), release the claim, unless this analyzer held
+`token` before. On success
+the caller holds the lock until `release`. Use `owned` to
+manage ownership for a whole capture with a context manager.
 
 #### `Analyzer.configure`
 
@@ -247,7 +373,8 @@ core's core-manager slot is held in reset, or was reset (or, with no
 `instance`, the hub's active slot moved) while it was written,
 including a reset that cleared one of those two settings.  A
 configure that raises leaves the analyzer unconfigured: the core may
-hold part of the new configuration.
+hold part of the new configuration.  Raises `LockLostError` if a
+lock this analyzer claimed is gone.
 
 #### `Analyzer.immediate_variant`
 
@@ -276,9 +403,12 @@ Raises `ManagerResetError` if the core's slot was reset since
 `configure`: it would arm its build defaults.  On a core with
 `CAPTURE_GEN` (`COMPARE_CAPS` bit 21), raises
 `CaptureChangedError` if another controller armed or reset the
-core at the same time; the capture read later must be this arm's.
+core at the same time; the capture read later must be this arm's.  It
+raises that too, without arming, if the core was reset since
+`configure` and no longer holds its settings.
 Raises `CommandPendingError` if the previous ARM or RESET never
-reaches the sample clock.
+reaches the sample clock, and `LockLostError` if a lock this
+analyzer claimed is gone.
 
 #### `Analyzer.wait_done`
 
@@ -287,6 +417,8 @@ wait_done(timeout: float = 10.0, poll_interval: float = 0.05) -> bool
 ```
 
 Poll STATUS until the capture is done; `False` if `timeout` expires first.
+
+Reads STATUS at least once, so `timeout=0` asks whether it is done now.
 
 A slot reset clears DONE, so a configured analyzer checks for one
 before it reports the timeout, and raises `ManagerResetError`
@@ -334,9 +466,10 @@ Wait until all segments have completed capture.
 capture_segment(seg_idx: int, timeout: float = 10.0) -> CaptureResult
 ```
 
-Read back data from a specific segment after all segments are done.
+Wait until all segments are done and read one of them back.
 
-Raises like `capture`.
+Raises `ValueError` for a segment the core does not have, and like
+`capture` otherwise.
 
 #### `Analyzer.export_json`
 
@@ -460,6 +593,8 @@ NUM_SEGMENTS &gt; 1); not with run-length capture or, with `raw=True`,
 storage qualification.  Raises `CaptureNotReady` if no window
 completes within *timeout* seconds, and `CaptureChangedError`
 if another controller arms the core or touches the ring meanwhile.
+Raises `LockLostError`, and leaves the core as it is, if a lock
+this analyzer claimed is gone, also while the caller held a window.
 
 #### `Analyzer.probe_optional`
 
@@ -2787,6 +2922,8 @@ EioController(
     chain: int | None = None,
     base_addr: int = 0,
     instance: int | None = None,
+    *,
+    manager: bool | None = None,
 ) -> None
 ```
 
@@ -2950,10 +3087,19 @@ _BUSY = 2
 _ERROR = 4
 _FIFO_NOTEMPTY = 8
 _MAX_BUSY_RETRIES = 16
+_RECOVER_S = 1.0
 _STREAM_SLOTS = 16384
 _STREAM_SLACK = 64
 _STREAM_MAX_EMPTY = 64
 ```
+
+#### `EjtagAxiController.transaction_lock`
+
+```python
+transaction_lock() -> threading.RLock
+```
+
+Share the physical transport's lock across adapters on this bridge.
 
 #### `EjtagAxiController.has_stream`
 
@@ -2988,6 +3134,10 @@ Read CFG_AXI_STATUS: what the bridge still owes the AXI slave.
 After a timeout (SLVERR) the bridge keeps any VALID it raised until the
 slave takes it and drains any read it started; this shows whether that
 is still going on.  Needs FEATURES[25].
+
+Sends no RESET after a command that failed, as the next bus access
+does: a RESET changes what is shown here.  A CONFIG scan does not
+show the responses still queued.
 
 #### `EjtagAxiController.connect`
 
@@ -3156,6 +3306,160 @@ If the bridge is busy (AXI transaction in flight), RESET only
 clears tck-side state but does not propagate to the AXI domain.
 We poll until busy clears, then re-issue RESET so it reaches
 the AXI FSM and clears fifo_wptr / resp state.
+
+### `AxiAnalyzerTransport`
+
+```python
+AxiAnalyzerTransport(
+    axi: EjtagAxiController,
+    base: int = 0,
+    *,
+    owns_controller: bool = True,
+    sample_base: int | None = None,
+    write_guard: Callable[[int], None] | None = None,
+) -> None
+```
+
+Subclass of `Transport`.
+
+`Transport` for an ELA attached as an AXI4-Lite slave.
+
+Presents the `read_reg`/`write_reg`/`read_block` register interface an
+unmodified `fcapz.analyzer.Analyzer` expects, mapping each access
+onto an AXI transaction through an `EjtagAxiController` at the ELA
+slave's AXI *base* address. The ELA register map is byte-address 1:1 with
+the AXI slave, so reading core offset `addr` is an AXI read at
+`base + addr` (see docs/specs/axi_slave_attach.md, "Python
+access"). Same register map, different path underneath.
+
+`base` must be word aligned, and both 64 KiB apertures must lie within
+32 bits and, once the bridge has been probed, within its address width.
+
+Scope: control plane + sample readback. `read_block` reads consecutive
+32-bit words (byte stride 4, matching the JTAG data-window semantics) over
+the AXI-Full read aperture with AXI4 read bursts (`burst_read`, split
+at the 4 KB boundary and the bridge FIFO / 256-beat limits). A read longer
+than one burst uses `EjtagAxiController.stream_read` instead when the
+bridge has the streaming read (FEATURES[24], `STREAM_EN=1`). Without a
+burst engine it falls back to one AXI read per word.
+
+For a split-port ELA, set `sample_base` to the 64 KiB-aligned start of
+the sample aperture. Register operations use `base` and single-beat
+accesses. Capture readback uses the same window offsets at `sample_base`.
+
+Lifecycle mirrors `fcapz.analyzer.Analyzer`/`EioController`:
+`connect` opens, `close` closes. Pass `owns_controller=False` to share
+an already-open bridge session (JTAG→AXI transport shared with, e.g., an
+ELA-over-JTAG controller); then `connect` primes via
+`EjtagAxiController.attach` and `close` leaves the shared
+transport open.
+
+Class constants:
+
+```python
+_AXI_MAX_BURST = 256
+```
+
+#### `AxiAnalyzerTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `AxiAnalyzerTransport.close`
+
+```python
+close() -> None
+```
+
+Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `AxiAnalyzerTransport.transaction_lock`
+
+```python
+transaction_lock() -> threading.RLock
+```
+
+Return the shared host-side lock for multi-register transactions.
+
+Analyzer and EIO controllers can share one physical JTAG transport while
+selecting different core-manager slots.  This lock serializes those
+higher-level register sequences so one controller cannot switch
+`MGR_ACTIVE` between another controller's read/modify/write halves.
+
+#### `AxiAnalyzerTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+No-op: a core on the bus has no JTAG user chains to choose between.
+
+The AXI address selects the core. Accepting any chain lets a
+controller whose default chain is not 1 (`EioController` uses 3) run
+unchanged over AXI.
+
+#### `AxiAnalyzerTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `AxiAnalyzerTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `AxiAnalyzerTransport.check_reg_writes`
+
+```python
+check_reg_writes(addresses: Iterable[int]) -> None
+```
+
+Validate a group of register writes before the first bus write.
+
+#### `AxiAnalyzerTransport.read_window_block`
+
+```python
+read_window_block(addr: int, words: int) -> list[int]
+```
+
+Read the memory-mapped sample window within its advertised bounds.
+
+AXI read bursts still access the same window and obey the same bounds.
+
+#### `AxiAnalyzerTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> list[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
 
 ### `AXIError`
 

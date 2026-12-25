@@ -53,6 +53,7 @@ module fcapz_ela_bug_probe_tb;
     fcapz_ela #(.SAMPLE_W(FULL_W), .DEPTH(FULL_DEPTH)) dut_full (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_full),
         .trigger_in(1'b0), .trigger_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_full), .jtag_rd_en(rd_full),
         .jtag_addr(addr_full), .jtag_wdata(wdata_full), .jtag_rdata(rdata_full),
@@ -94,6 +95,7 @@ module fcapz_ela_bug_probe_tb;
     fcapz_ela #(.SAMPLE_W(DEC_W), .DEPTH(DEC_DEPTH), .DECIM_EN(1)) dut_dec (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_dec),
         .trigger_in(1'b0), .trigger_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_dec), .jtag_rd_en(rd_dec),
         .jtag_addr(addr_dec), .jtag_wdata(wdata_dec), .jtag_rdata(rdata_dec),
@@ -134,6 +136,7 @@ module fcapz_ela_bug_probe_tb;
     fcapz_ela #(.SAMPLE_W(SEQ_W), .DEPTH(SEQ_DEPTH), .TRIG_STAGES(2)) dut_seq (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_seq),
         .trigger_in(1'b0), .trigger_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_seq), .jtag_rd_en(rd_seq),
         .jtag_addr(addr_seq), .jtag_wdata(wdata_seq), .jtag_rdata(rdata_seq),
@@ -174,6 +177,7 @@ module fcapz_ela_bug_probe_tb;
     fcapz_ela #(.SAMPLE_W(TS_W), .DEPTH(TS_DEPTH), .TIMESTAMP_W(48)) dut_ts (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_ts),
         .trigger_in(1'b0), .trigger_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_ts), .jtag_rd_en(rd_ts),
         .jtag_addr(addr_ts), .jtag_wdata(wdata_ts), .jtag_rdata(rdata_ts),
@@ -214,6 +218,7 @@ module fcapz_ela_bug_probe_tb;
     fcapz_ela #(.SAMPLE_W(W48), .DEPTH(W48_DEPTH)) dut_w48 (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_w48),
         .trigger_in(1'b0), .trigger_out(),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_w48), .jtag_rd_en(rd_w48),
         .jtag_addr(addr_w48), .jtag_wdata(wdata_w48), .jtag_rdata(rdata_w48),
@@ -263,6 +268,7 @@ module fcapz_ela_bug_probe_tb;
     ) dut_segtrig (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_segtrig),
         .trigger_in(ext_trig_segtrig), .trigger_out(), .armed_out(armed_out_segtrig),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_segtrig), .jtag_rd_en(rd_segtrig),
         .jtag_addr(addr_segtrig), .jtag_wdata(wdata_segtrig), .jtag_rdata(rdata_segtrig),
@@ -310,6 +316,7 @@ module fcapz_ela_bug_probe_tb;
     ) dut_roll (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(probe_roll),
         .trigger_in(ext_trig_roll), .trigger_out(), .armed_out(armed_out_roll),
+        .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
         .jtag_clk(jtag_clk), .jtag_rst(jtag_rst),
         .jtag_wr_en(wr_roll), .jtag_rd_en(rd_roll),
         .jtag_addr(addr_roll), .jtag_wdata(wdata_roll), .jtag_rdata(rdata_roll),

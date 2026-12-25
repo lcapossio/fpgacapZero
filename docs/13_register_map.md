@@ -12,9 +12,9 @@ Offsets such as `0x0004` are relative to the selected core.
 
 The [transport](14_transports.md) defines how requests reach that interface.
 The supplied JTAG and UART TAP-bridge wrappers use the same ELA register map.
-Direct SPI or AXI access requires a custom adapter. The EJTAG-AXI and
-EJTAG-UART bridges have their own scan commands. An EJTAG-AXI command's
-address targets the downstream AXI bus.
+The [AXI wrappers](specs/axi_slave_attach.md) and the SPI register adapter
+reach it without JTAG. The EJTAG-AXI and EJTAG-UART bridges have their own
+scan commands. An EJTAG-AXI command's address targets the downstream AXI bus.
 
 ## What's in `specs/register_map.md`
 

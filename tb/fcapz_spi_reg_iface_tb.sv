@@ -395,7 +395,8 @@ module fcapz_spi_reg_iface_standalone_case (
 
     fcapz_ela #(.SAMPLE_W(8), .DEPTH(16), .USER1_DATA_EN(1)) ela (
         .sample_clk(sample_clk), .sample_rst(sample_rst), .probe_in(8'b0),
-        .trigger_in(1'b0), .jtag_clk(reg_clk), .jtag_rst(reg_rst),
+        .trigger_in(1'b0), .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
+        .jtag_clk(reg_clk), .jtag_rst(reg_rst),
         .jtag_wr_en(ela_wr_en), .jtag_rd_en(ela_rd_en), .jtag_addr(ela_addr),
         .jtag_wdata(ela_wdata), .jtag_rdata(ela_rdata),
         .burst_rd_active(1'b0), .burst_rd_addr(4'b0)

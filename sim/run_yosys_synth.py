@@ -126,6 +126,10 @@ def synth_runs() -> list[SynthRun]:
         )
     ]
     runs += [
+        SynthRun("synth_ecp5", "fcapz_ela_axi", (rtl / "fcapz_ela_axi.v",), (), {"LOCK_EN": 1}),
+        SynthRun("synth_ecp5", "fcapz_eio_axil", (rtl / "fcapz_eio_axil.v",)),
+    ]
+    runs += [
         SynthRun("synth_gowin", top, example_sources(BRS100, top), ("FCAPZ_GOWIN_OSS",))
         for top in ("brs_100_gw1nr9_top", "brs_100_gw1nr9_manager_top")
     ]

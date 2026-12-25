@@ -241,6 +241,7 @@ architecture rtl of arty_a7_top is
         port (
             Clk             : in  std_logic;
             reset           : in  std_logic;
+            irq             : in  std_logic_vector(31 downto 0);
             -- M_EJTAG slave (bridge master -> crossbar)
             M_EJTAG_awaddr  : in  std_logic_vector(31 downto 0);
             M_EJTAG_awlen   : in  std_logic_vector(7 downto 0);
@@ -698,6 +699,7 @@ begin
         port map (
             Clk   => clk_100,
             reset => rst_100,
+            irq   => (others => '0'),   -- the pattern generator polls nothing
             M_EJTAG_awaddr  => bridge_awaddr,
             M_EJTAG_awlen   => bridge_awlen,
             M_EJTAG_awsize  => bridge_awsize,

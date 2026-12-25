@@ -77,6 +77,7 @@ jobs:
   test-host:
     name: Host unit tests (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -84,10 +85,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install system packages (iverilog + Qt runtime libs)
+      - name: Install HDL simulators and Qt runtime libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y iverilog libegl1 libgl1
+          sudo apt-get install -y iverilog ghdl libegl1 libgl1
       - name: Install package (dev + GUI deps for mocked Qt tests, MCP SDK)
         run: pip install -e ".[dev,gui,mcp]"
       - name: Run full unit test suite
@@ -156,6 +157,7 @@ jobs:
   lint-rtl:
     name: Strict RTL lint (Verilator, yosys check)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install Verilator and yosys (OSS CAD Suite)
@@ -178,12 +180,10 @@ jobs:
         run: python sim/run_yosys_clock_tree.py --self-test
       # The suite's Icarus is newer than apt's (used by the sim jobs) and
       # rejects a signal used before its declaration.
-      - name: Elaborate the RTL with the suite's Icarus
+      - name: Elaborate the RTL and run the Icarus testbenches
         run: |
           iverilog -V 2>&1 | sed -n 1p
-          python sim/run_sim.py --lint-only
-      - name: Run the SPI register integration regression
-        run: python sim/run_sim.py --skip-lint fcapz_spi_reg_iface
+          python sim/run_sim.py
 
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:
@@ -222,6 +222,7 @@ jobs:
   sim:
     name: RTL simulation (cocotb ${{ matrix.hdl }}) [${{ matrix.shard }}]
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # a hung bus would otherwise run for six hours
     strategy:
       fail-fast: false
       matrix:
@@ -249,3 +250,31 @@ jobs:
       - name: Run cocotb RTL regression (ELA shard)
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean ela
+
+      - name: Run AXI-Lite ELA simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }}
+
+      - name: Run AXI ELA lock contention simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --lock
+
+      - name: Run AXI ELA wide-sample simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --wide
+
+      - name: Run AXI ELA simulation without the optional blocks
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --minimal
+
+      - name: Run AXI ELA simulation with a 12-bit control port and no sample window
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --narrow
+
+      - name: Run AXI ELA simulation of repeated resets with a startup arm
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --startup
+
+      - name: Run AXI-Lite EIO simulation
+        if: matrix.shard == 'ela'
+        run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --core eio

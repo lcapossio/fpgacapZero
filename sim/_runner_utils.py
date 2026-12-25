@@ -14,6 +14,7 @@ import platform
 import shlex
 import subprocess
 import xml.etree.ElementTree as ET
+from collections.abc import Collection
 from pathlib import Path
 
 
@@ -58,9 +59,18 @@ def relaunch_in_wsl(root: Path, argv: list[str]) -> int:
     return subprocess.call(["wsl.exe", "-e", "bash", "-lc", script], cwd=root)
 
 
-def check_results(results_xml: Path) -> None:
-    """Raise SystemExit if the cocotb JUnit XML reports any failure/error."""
+def check_results(results_xml: Path, testcases: str | Collection[str]) -> None:
+    """Raise SystemExit unless every test case in ``testcases`` ran and passed.
+
+    cocotb exits normally when its filter matches no test, and lists the tests
+    the filter left out as skipped.
+    """
     results = ET.parse(results_xml).getroot()
+    expected = {testcases} if isinstance(testcases, str) else set(testcases)
+    ran = {case.get("name") for case in results.iter("testcase") if case.find("skipped") is None}
+    if not expected or not expected <= ran:
+        missing = ", ".join(sorted(expected - ran)) or "none requested"
+        raise SystemExit(f"cocotb test cases that did not run: {missing}: {results_xml}")
     failures = len(list(results.iter("failure")))
     errors = len(list(results.iter("error")))
     if failures or errors:
