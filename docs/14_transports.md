@@ -189,7 +189,9 @@ wedges whatever thread is driving the transport. When the deadline
 passes the process is killed and the transport refuses further use until
 reconnected, because the unread reply would otherwise be paired with the
 next request. `cancel()` (used by the MCP watchdog) does the same from
-another thread, ending a wait immediately. `fpga -file` gets its own,
+another thread, ending a wait immediately. After a Ctrl+C in a call the
+transport drops that call's reply if it ends within a second, and stays
+usable; otherwise it is torn down too. `fpga -file` gets its own,
 much longer budget — a large bitstream is minutes, not seconds.
 
 What `connect()` does:
@@ -428,6 +430,9 @@ depends mostly on the adapter path.
   priming scan is checked against the burst header.  A two-chain session
   bursts a managed slot on the control chain, the only chain a manager
   answers on.  Run-length counts burst too (`read_run_length_block`).
+- After a Ctrl+C in a call, the transport sends a marker command and drops
+  everything up to its answer.  If that takes more than a second the session
+  is dropped, and the next call raises `ConnectionError`: reconnect.
 - OpenOCD answers only when the whole line has run, so the read timeout
   grows with the burst: 5 s plus 50 ms per scan.
 

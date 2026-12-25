@@ -443,7 +443,8 @@ trigger has actually fired -- distinguishing "waiting for trigger" from
 capture(timeout: float = 10.0) -> CaptureResult
 ```
 
-Wait for the armed capture to finish and read it back.
+Wait for the armed capture to finish and read it back: on a
+segmented core segment 0 (`capture_segment` reads the others).
 
 Call `configure` and `arm` first.  Raises `TimeoutError` if the core
 is not done within `timeout` seconds.  Behind a core manager with
@@ -1280,6 +1281,7 @@ IR_TABLE_XILINX_ZYNQUS = {1: 2306, 2: 2307, 3: 2338, 4: 2339}
 IR_TABLE_US = {1: 2, 2: 3, 3: 34, 4: 35}
 USER1_IR = 2
 READ_IDLE_CYCLES = 20
+_INTERRUPTED_REPLY_SEC = 1.0
 _BATCH_TIMEOUT_SEC = 5.0
 _BATCH_TIMEOUT_PER_SCAN_SEC = 0.05
 _SCAN_TIMEOUT_PER_BIT_SEC = 5e-05
@@ -1489,6 +1491,7 @@ _BLOCK_CHUNK = 512
 _BURST_SCANS_PER_SEQUENCE = 256
 WRITE_IDLE_CYCLES_REGISTER = 100
 BURST_PREFILL_IDLE_CYCLES = 160
+_INTERRUPTED_REPLY_SEC = 1.0
 ```
 
 #### `XilinxHwServerTransport.connect`

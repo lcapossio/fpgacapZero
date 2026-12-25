@@ -175,7 +175,8 @@ aperture. `gen` is the value `fcapz_ela_arm(base, &gen)` stored, which identifie
 the capture. On a core with `CAPTURE_GEN`, both return -1 if no finished capture
 is held, or if another master armed or reset the core since that arm. Discard
 the destination buffer then. They also return -1 for more samples than
-`CAPTURE_LEN`. `fcapz_ela_arm()` itself returns -1 if another master armed or
+`CAPTURE_LEN`, and if another master moved `DATA_OFFSET` or `SEG_SEL` during the
+read. On a segmented core they read segment 0. `fcapz_ela_arm()` itself returns -1 if another master armed or
 reset the core at the same time, and, without arming, while the previous ARM or
 RESET has not reached the sample clock.
 

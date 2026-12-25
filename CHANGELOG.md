@@ -141,11 +141,26 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those old words as its own, without an error.  The controller now resets the
   bridge before the next command.  Commands of one controller also hold the
   transport's transaction lock while they run.
-  This does not cover a Ctrl-C while the hw_server or OpenOCD transport waits
-  for a reply, which leaves that transport one reply behind: register reads
-  then return the previous read's value, without an error, as before.  Over
-  hw_server, AXI reads now raise `AXIError` instead of returning the previous
-  word.  Close the connection and connect again after such an interrupt.
+- **Ctrl-C no longer leaves an hw_server or OpenOCD session one reply behind.**
+  Every register read after it returned the previous read's value, without an
+  error.  The transport now drops the interrupted command's reply.  If that
+  does not end within a second, it ends the session, and the next call raises
+  an error that says to reconnect.  A failed cleanup no longer replaces the
+  `KeyboardInterrupt` of a readout or of `stream_segments()`.
+- **`Analyzer.capture()` reads segment 0 of a segmented core.**  It read the
+  segment that `capture_segment()`, `stream_segments()` or another client had
+  selected last, and labelled it segment 0.  The bare-metal C driver read that
+  segment too; `fcapz_ela_configure()` and `fcapz_ela_read_samples()` now
+  select segment 0.
+- **A readout notices another client that moves its window.**  A client that
+  configures or reads the core without arming it can change `DATA_OFFSET`,
+  `RLE_CTRL` or `SEG_SEL` while a capture is read out, which returned samples of
+  another page or segment, or run counts as timestamps.  The host now
+  reads them back and raises `CaptureChangedError`; the C driver checks
+  `DATA_OFFSET` and `SEG_SEL` and returns -1.  On a core without `CAPTURE_GEN`,
+  `capture()` and `capture_segment()` also compare `STATUS`, `CAPTURE_LEN` and
+  `SEG_START` before and after.  A client that puts the value back before the
+  check still goes unseen: use the lock or the broker to share a core.
 - **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
   the build defaults back, and the capture that followed looked valid but used
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now
