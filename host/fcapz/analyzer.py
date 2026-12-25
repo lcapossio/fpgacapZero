@@ -2702,7 +2702,8 @@ class Analyzer:
         return [int(read(addr + i * 4)) for i in range(words)]
 
     def capture(self, timeout: float = 10.0) -> CaptureResult:
-        """Wait for the armed capture to finish and read it back.
+        """Wait for the armed capture to finish and read it back: on a
+        segmented core segment 0 (:meth:`capture_segment` reads the others).
 
         Call `configure` and `arm` first.  Raises `TimeoutError` if the core
         is not done within ``timeout`` seconds.  Behind a core manager with
@@ -2717,7 +2718,10 @@ class Analyzer:
             raise CaptureNotReady("capture did not complete within timeout")
 
         with self._selected():
-            return self._read_capture(None, finished=True)
+            # SEG_SEL keeps the last segment anyone read, through configure()
+            # and arm() too.
+            segment = 0 if self._hw_num_segments > 1 else None
+            return self._read_capture(segment, finished=True)
 
     def wait_all_segments_done(
         self, timeout: float = 10.0, poll_interval: float = 0.05
@@ -2780,7 +2784,7 @@ class Analyzer:
     def _read_capture(self, seg_idx: int | None, *, finished: bool = False) -> CaptureResult:
         """Read the finished capture: segment *seg_idx* (selected through
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
-        all_seg_done), or with ``None`` whichever SEG_SEL selects.  Call with
+        all_seg_done), or with ``None`` the only one there is.  Call with
         this analyzer selected, in a transaction.  With *finished* the whole
         capture must still be done; a ring's windows are read while it runs."""
         readout = self._readout_begin(seg_idx)

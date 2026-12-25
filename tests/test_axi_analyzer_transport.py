@@ -886,7 +886,12 @@ class McpOverAxiTest(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "0x400000c0|0x400000C0"):
             session.rpc._handle({**request, "segments": True})
         self.assertFalse(any(op[0] == "write" for op in bridge.ops))
-        # A plain capture does not write it.
+        # A plain capture writes it only on a core with several segments.
+        bridge.regs[0x00B8] = 4
+        with self.assertRaisesRegex(PermissionError, "0x400000c0|0x400000C0"):
+            session.rpc._handle(request)
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+        bridge.regs[0x00B8] = 1
         self.assertTrue(session.rpc._handle(request)["ok"])
 
     def test_an_eio_backend_that_is_not_the_open_bridges_is_refused(self):
