@@ -19,7 +19,6 @@ from .analyzer import (
     SequencerStage,
     TriggerConfig,
     _ADDR_CTRL,
-    _ADDR_NUM_SEGMENTS,
     _ADDR_SEG_SEL,
     _infer_ir_table_name,
     discover_boards,
@@ -1817,9 +1816,10 @@ class RpcServer:
             if self._addressed_ela():
                 # Before configuring: a range that allows only part of what a
                 # capture writes must not leave the core armed. configure()
-                # checks its own registers, among them the readout's page.
+                # checks its own registers and the readout's, but `segments`
+                # selects one on a core with a single segment too.
                 needed = [_ADDR_CTRL]
-                if req.get("segments") or analyzer.transport.read_reg(_ADDR_NUM_SEGMENTS) > 1:
+                if req.get("segments"):
                     needed.append(_ADDR_SEG_SEL)
                 analyzer.transport.check_reg_writes(needed)
             cfg = self._config_for(analyzer, req)

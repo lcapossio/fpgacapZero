@@ -7,16 +7,25 @@ SEG_SEL) while a capture is read out: none of them moves CAPTURE_GEN."""
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from test_data_offset_host import _CAPTURE_GEN, _RLE_CTRL, ElaWindowTransport
 from test_host_stack import _RingTransport
 
-from fcapz.analyzer import Analyzer, CaptureChangedError, CaptureConfig, TriggerConfig
+from fcapz.analyzer import (
+    Analyzer,
+    CaptureChangedError,
+    CaptureConfig,
+    LockLostError,
+    TriggerConfig,
+)
 
 _STATUS = 0x0008
 _CAPTURE_LEN = 0x001C
 _SEG_SEL = 0x00C0
 _SEG_START = 0x00C8
+_STREAM_STATUS = 0x00FC
+_DATA_OFFSET = 0x00F4
 
 
 class _SharedCore(ElaWindowTransport):
@@ -24,12 +33,16 @@ class _SharedCore(ElaWindowTransport):
 
     at = 0
     meddle = staticmethod(lambda: None)
+    after = staticmethod(lambda: None)  # once, right after that read
 
     def read_window_block(self, addr, words):
         self.at -= 1
         if self.at == 0:
             self.meddle()
-        return super().read_window_block(addr, words)
+        out = super().read_window_block(addr, words)
+        if self.at == 0:
+            self.after()
+        return out
 
 
 def _analyzer(t, *, depth, rle=False, posttrigger=None):
@@ -82,6 +95,50 @@ class WindowSelectorTests(unittest.TestCase):
                 self.assertEqual(t.offset, 7)
                 t.offset = 0
                 self.assertEqual(len(analyzer.capture(timeout=0.01).samples), 64)
+
+    def test_a_page_put_back_during_the_read(self):
+        """The other client was in its own page when this read began."""
+        analyzer, t = self.shared(depth=64, timestamp_w=32)
+        read = t.read_reg
+
+        def moved(addr):
+            if addr == _CAPTURE_LEN:  # after the readout began, before its reads
+                t.write_reg(_DATA_OFFSET, 7)
+            return read(addr)
+
+        t.at, t.after = 1, lambda: t.write_reg(_DATA_OFFSET, 0)
+        with patch.object(t, "read_reg", moved):
+            with self.assertRaisesRegex(CaptureChangedError, "DATA_OFFSET"):
+                analyzer.capture(timeout=0.01)
+
+    def test_run_counts_put_back_during_the_timestamps(self):
+        analyzer, t = self.shared(depth=64, timestamp_w=32, rle_w=16, rle=True)
+        t.at, t.after = 1, lambda: t.write_reg(_RLE_CTRL, 3)
+        read = t.read_window_block
+
+        def block(addr, words):
+            out = read(addr, words)
+            if t.at == -1:  # the timestamps, which these were not
+                t.write_reg(_RLE_CTRL, 1)
+            return out
+
+        t.read_window_block = block
+        with self.assertRaisesRegex(CaptureChangedError, "RLE_CTRL"):
+            analyzer.capture(timeout=0.01)
+
+    def test_a_selector_left_behind(self):
+        """By a client that died in a page: the first readout works, not only
+        the one after the next arm."""
+        for depth in (64, self.DEEP):
+            for addr, value in ((_DATA_OFFSET, 7), (_RLE_CTRL, 3)):
+                with self.subTest(depth=depth, register=hex(addr)):
+                    analyzer, t = self.shared(depth=depth, timestamp_w=32, rle_w=16, rle=True)
+                    want = analyzer.capture(timeout=0.01)
+                    t.write_reg(addr, value)
+                    got = analyzer.capture(timeout=0.01)
+                    self.assertEqual(got.samples, want.samples)
+                    self.assertEqual(got.timestamps, want.timestamps)
+                    self.assertEqual((t.offset, t.regs[_RLE_CTRL]), (0, 1))
 
     def test_run_counts_deselected(self):
         """A configure() without run-length: writing RLE_CTRL back would turn
@@ -167,6 +224,40 @@ class SegmentSelectorTests(unittest.TestCase):
             with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
                 capture(0.01)
 
+    def test_a_lost_lock_leaves_the_selectors_alone(self):
+        for one_segment in (False, True):
+            with self.subTest(one_segment=one_segment):
+                if one_segment:
+                    t = _SharedCore(sample_w=8, depth=64, capture_gen=True)
+                    analyzer = _analyzer(t, depth=64)
+                    t.write_reg(_DATA_OFFSET, 7)
+                else:
+                    analyzer, t = self.segmented()
+                    t.regs[_SEG_SEL] = 3
+                writes, write = [], t.write_reg
+                t.write_reg = lambda a, v, w=write, log=writes: (log.append(a), w(a, v))
+                with patch.object(analyzer, "_check_lock_held", side_effect=LockLostError):
+                    with self.assertRaises(LockLostError):
+                        analyzer.capture(timeout=0.01)
+                self.assertEqual(writes, [])
+
+    def test_the_gap_flag_is_of_the_segment_read(self):
+        """STREAM_STATUS follows SEG_SEL too."""
+        analyzer, t = self.segmented()
+        t.gap = [False, True, False, False]
+        read = t.read_reg
+
+        def meddled(addr):
+            if addr == _STREAM_STATUS:
+                t.regs[_SEG_SEL] = 0
+            return read(addr)
+
+        with analyzer._selected():
+            self.assertTrue(analyzer._read_capture(1).after_gap)
+            t.read_reg = meddled
+            with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
+                analyzer._read_capture(1)
+
     def test_one_segment_writes_no_seg_sel(self):
         t = _SharedCore(sample_w=8, depth=64, capture_gen=True)
         analyzer = _analyzer(t, depth=64)
@@ -189,6 +280,21 @@ class NoCaptureGenTests(unittest.TestCase):
                 t.meddle = lambda t=t, a=addr, v=value: t.regs.__setitem__(a, v)
                 with self.assertRaises(CaptureChangedError):
                     analyzer.capture(timeout=0.01)
+
+    def test_rearmed_right_after_the_status_check(self):
+        """It then captures during the whole readout, and nothing moves."""
+        t = _SharedCore(sample_w=8, depth=64, timestamp_w=32, data_offset=False)
+        t.window = True
+        analyzer = _analyzer(t, depth=64)
+        capture_marks = analyzer._capture_marks
+
+        def rearmed():
+            t.regs[_STATUS] = 0x1
+            return capture_marks()
+
+        with patch.object(analyzer, "_capture_marks", rearmed):
+            with self.assertRaisesRegex(CaptureChangedError, "no longer finished"):
+                analyzer.capture(timeout=0.01)
 
 
 if __name__ == "__main__":

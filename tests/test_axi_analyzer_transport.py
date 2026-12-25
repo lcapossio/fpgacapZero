@@ -891,6 +891,10 @@ class McpOverAxiTest(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "0x400000c0|0x400000C0"):
             session.rpc._handle(request)
         self.assertFalse(any(op[0] == "write" for op in bridge.ops))
+        # configure and arm on their own must not arm either.
+        with self.assertRaisesRegex(PermissionError, "0x400000c0|0x400000C0"):
+            session.rpc._handle({**request, "cmd": "configure"})
+        self.assertFalse(any(op[0] == "write" for op in bridge.ops))
         bridge.regs[0x00B8] = 1
         self.assertTrue(session.rpc._handle(request)["ok"])
 

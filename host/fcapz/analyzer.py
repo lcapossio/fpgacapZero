@@ -1618,7 +1618,10 @@ class Analyzer:
 
         preflight = getattr(self.transport, "check_reg_writes", None)
         if preflight is not None:
-            preflight(addr for addr, _ in writes)
+            # A readout's too: an address range that leaves one out must not
+            # leave the core armed with a capture that cannot be read.
+            select = [_ADDR_SEG_SEL] if self._hw_num_segments > 1 else []
+            preflight([addr for addr, _ in writes] + select)
         # Before the writes: arm() then also notices a reset between two of them.
         config_gen = self._capture_gen()
         self._check_lock_held()  # again: many reads since the first check
@@ -2105,14 +2108,16 @@ class Analyzer:
         *read*, which raises :class:`DataWindowError`.  *counts* says that
         these are run counts (:meth:`_run_counts_in_window`).
 
-        After each read the registers that move the window are read back
-        (:meth:`_check_window_held`).
+        Before and after each read the registers that move the window are
+        read back (:meth:`_check_window_held`): another client's page may
+        have been selected when the read began and gone when it ended.
         """
         end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             check_data_window(addr, words, self.transport.data_window_end)
             if self._has_first_burst_engine():
                 return self._read_settled([addr + 4 * i for i in range(words)])
+            self._check_window_held(0, addr, counts)
             out = read(addr, words)
             if any(out):
                 self._window_seen = True
@@ -2133,6 +2138,7 @@ class Analyzer:
             for start in range(0, words, page):
                 self._check_readout_gen()
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
+                self._check_window_held(first + start, addr, counts)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
                 self._check_window_held(first + start, addr, counts)
             self._check_readout_gen()
@@ -2151,13 +2157,13 @@ class Analyzer:
         return out
 
     def _check_window_held(self, offset: int, addr: int, counts: bool) -> None:
-        """Raise :class:`CaptureChangedError` unless the window read at window
-        address *addr* went where it was meant to: ``DATA_OFFSET`` is still
-        *offset*, and for the timestamp lane ``RLE_CTRL[1]`` still *counts*.
+        """Raise :class:`CaptureChangedError` unless a window read at window
+        address *addr* goes where it is meant to: ``DATA_OFFSET`` is
+        *offset*, and for the timestamp lane ``RLE_CTRL[1]`` is *counts*.
 
         Another client that configures the core, or reads it, moves them
-        without moving ``CAPTURE_GEN``.  One that has also put the value back
-        by now goes unseen: only the lock keeps it out.
+        without moving ``CAPTURE_GEN``.  One that moves and puts back the
+        value within a single read goes unseen: only the lock keeps it out.
         """
         read = self.transport.read_reg_stable
         if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
@@ -2633,7 +2639,8 @@ class Analyzer:
     def _readout_begin(self, seg_idx: int | None = None) -> _Readout:
         """Start of a readout: check the slot (:meth:`_check_configured_state`)
         and that the capture is the one this analyzer armed (``CAPTURE_GEN``),
-        select segment *seg_idx*, and record what :meth:`_readout_end`
+        select segment *seg_idx* and the window's first page, and record what
+        :meth:`_readout_end`
         compares: the slot state, ``MGR_TLR_COUNT``, ``SEG_START`` (which the
         readout's burst headers must also carry), ``CAPTURE_GEN`` and the
         segment."""
@@ -2646,7 +2653,9 @@ class Analyzer:
                 "the one this analyzer armed"
             )
         if seg_idx is not None:
+            self._check_lock_held()  # the segment is its owner's to select
             self.transport.write_reg(_ADDR_SEG_SEL, seg_idx)
+        self._reset_window_selectors()
         start = None
         if state is not None:
             start = int(self.transport.read_reg_stable(_ADDR_SEG_START))
@@ -2654,6 +2663,21 @@ class Analyzer:
         self._readout_gen = gen
         segment = seg_idx if self._hw_num_segments > 1 else None
         return _Readout(state, self._tlr_count(), start, gen, segment)
+
+    def _reset_window_selectors(self) -> None:
+        """Put back what moves the window, if another client left it moved:
+        one that died in a page, or whose page write an arm overtook.  An arm
+        clears ``DATA_OFFSET``, but nothing would before the next one.  A
+        client still at it reads these back itself."""
+        read = self.transport.read_reg_stable
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET and int(read(_ADDR_DATA_OFFSET)):
+            self._check_lock_held()
+            self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
+        if self._hw_rle_w:
+            ctrl = int(read(_ADDR_RLE_CTRL))
+            if ctrl & _RLE_CTRL_WINDOW_COUNTS:
+                self._check_lock_held()
+                self.transport.write_reg(_ADDR_RLE_CTRL, ctrl & ~_RLE_CTRL_WINDOW_COUNTS)
 
     def _readout_end(self, begin: _Readout) -> None:
         """End of a readout: raise when anything recorded at its start
@@ -2793,7 +2817,9 @@ class Analyzer:
         epochs, raises :class:`ManagerResetError` if the slot was reset (or,
         with no ``instance``, the hub's active slot moved) since
         :meth:`configure` or during the readout, and
-        :class:`CaptureChangedError` if the capture changed under it.
+        :class:`CaptureChangedError` if the capture changed under it.  On a
+        segmented core, raises :class:`LockLostError` before selecting the
+        segment if a lock this analyzer claimed is gone.
         """
         if self._config is None:
             raise RuntimeError("call configure() before capture()")
@@ -2869,7 +2895,8 @@ class Analyzer:
         SEG_SEL; the burst engine reads seg_start_ptr[seg_sel], stable after
         all_seg_done), or with ``None`` the only one there is.  Call with
         this analyzer selected, in a transaction.  With *finished* the whole
-        capture must still be done; a ring's windows are read while it runs."""
+        capture must still be done; a ring's windows are read while it runs,
+        and carry the segment's ``after_gap``."""
         readout = self._readout_begin(seg_idx)
         read_reg = self.transport.read_reg_stable
         status = int(read_reg(_ADDR_STATUS))
@@ -2883,6 +2910,12 @@ class Analyzer:
             )
         # A ring's windows come with CAPTURE_GEN.
         marks = self._capture_marks() if finished and readout.capture_gen is None else None
+        if marks is not None and not marks[0]:  # armed since the read of STATUS
+            self._readout_end(readout)
+            raise CaptureChangedError(
+                "the capture is no longer finished: another controller armed or "
+                "reset the core"
+            )
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
@@ -2921,6 +2954,10 @@ class Analyzer:
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         marks_after = None if marks is None else self._capture_marks()
+        gap = False
+        if not finished:
+            # Also selected by SEG_SEL, so before _readout_end() checks it.
+            gap = bool(self._read_late([_ADDR_STREAM_STATUS])[0] & _STREAM_STATUS_GAP)
         self._readout_end(readout)
         if marks_after != marks:
             raise CaptureChangedError(
@@ -2943,6 +2980,7 @@ class Analyzer:
             timestamps=timestamps,
             segment=0 if seg_idx is None else seg_idx,
             run_lengths=run_lengths,
+            after_gap=gap,
         )
 
     def export_json(self, result: CaptureResult) -> Dict:
@@ -3328,11 +3366,8 @@ class Analyzer:
                 batch = []
                 with self._selected():
                     for _ in range(ready):
-                        self._check_lock_held()  # the read writes SEG_SEL
                         result = self._read_capture(next_seq % nseg)
-                        status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
                         result.seq = next_seq
-                        result.after_gap = bool(status & _STREAM_STATUS_GAP)
                         batch.append(result)
                         next_seq = (next_seq + 1) & _STREAM_SEQ_MASK
                     lost = self._stream_field(ctrl, _STREAM_FIELD_LOST)
