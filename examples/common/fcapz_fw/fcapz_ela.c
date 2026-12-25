@@ -56,8 +56,9 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_TRIG_HOLDOFF, cfg->trigger_holdoff);
     reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);
     // Undo what another client of a shared core, such as the JTAG host, may
-    // have left set: a sample page, which a DMA would read from, continuous
-    // capture and storage qualification.
+    // have left set: a sample page, which a DMA would read from, the segment
+    // it read last (ignored by a core with one), continuous capture and
+    // storage qualification.
     uint32_t caps = reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS);
     if ((caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u) {
         reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, 0u);
@@ -65,6 +66,7 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     if ((caps & FCAPZ_COMPARE_CAPS_STREAM) != 0u) {
         reg_wr(base, FCAPZ_ADDR_STREAM_CTRL, 0u);
     }
+    reg_wr(base, FCAPZ_ADDR_SEG_SEL, 0u);
     reg_wr(base, FCAPZ_ADDR_SQ_MODE, 0u);
 }
 
@@ -245,6 +247,10 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
             return -1;
         }
     }
+    // Reads 0 on a core with one segment.
+    if (reg_rd(control_base, FCAPZ_ADDR_SEG_SEL) != 0u) {
+        reg_wr(control_base, FCAPZ_ADDR_SEG_SEL, 0u);
+    }
     uint32_t saved_offset = can_page ? reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) : 0u;
     for (uint32_t start = 0; start < n;) {
         uint32_t count = n - start;
@@ -260,6 +266,11 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         for (uint32_t i = 0; i < count; ++i) {
             dst[start + i] = reg_rd(sample_base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
         }
+        // Another client can move the page without moving CAPTURE_GEN. It is
+        // that client's now, so it is not written back.
+        if (can_page && reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) != start) {
+            return -1;
+        }
         start += count;
     }
     if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
@@ -267,6 +278,9 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
     }
     if (can_page && (n > page_words || saved_offset != 0u)) {
         reg_wr(control_base, FCAPZ_ADDR_DATA_OFFSET, saved_offset);
+    }
+    if (reg_rd(control_base, FCAPZ_ADDR_SEG_SEL) != 0u) {
+        return -1;                      // another client selected a segment
     }
     return 0;
 }

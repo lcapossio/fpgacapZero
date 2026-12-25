@@ -94,6 +94,10 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // or, on a core with CAPTURE_GEN, if no finished capture is held or the core was
 // armed or reset since `gen`: dst may then hold another capture, discard it, and
 // also what was read of this capture before, such as CAPTURE_LEN.
+// It also returns -1 if another client moved DATA_OFFSET or SEG_SEL during the
+// read, as a configure or a readout does: discard dst then too. A client that has
+// also put the value back by the time it is checked goes unseen.
+// On a core with several segments this reads segment 0, and leaves SEG_SEL there.
 // n = 0 returns 0 without checking anything.
 // The caller must hold the advisory lock when the core implements it.
 int fcapz_ela_read_samples(uintptr_t base, uint32_t gen, uint32_t *dst,
