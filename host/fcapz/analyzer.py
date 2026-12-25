@@ -598,6 +598,7 @@ class _Readout(NamedTuple):
     tlr_count: int | None
     start_ptr: int | None
     capture_gen: int | None
+    segment: int | None
 
 
 def _selected_transaction(method):
@@ -695,7 +696,7 @@ class Analyzer:
         # The STARTUP_ARM value the last configure() wrote (see _reset_origin).
         self._startup_arm_written: bool | None = None
         # Registers a window read changes for its own duration, with the value
-        # they go back to: those not known to be back (see _window_register).
+        # they go back to: those not known to be back (see _read_window).
         self._window_dirty: dict[int, int] = {}
         # (MGR_CAPS, MGR_COUNT), read once per session.
         self._manager_caps: tuple[int, int] | None = None
@@ -1929,26 +1930,47 @@ class Analyzer:
         return end
 
     @contextmanager
-    def _window_register(self, addr: int, restore: int):
-        """Let the block change register *addr*, which moves what the window
-        returns, and write *restore* back after.
-
-        Until that write succeeds the register counts as changed, and the next
-        readout writes it first (:meth:`_restore_window_registers`): a short
-        read that needs no page would otherwise return another page's words.
+    def _run_counts_in_window(self):
+        """Have the timestamp window return run counts (``RLE_CTRL[1]``) in
+        the block.  Bit 0 is kept: it is taken on arm, and a re-arm without
+        :meth:`configure` (continuous capture) must still capture run-length.
         """
-        self._window_dirty[addr] = restore
+        self._window_dirty[_ADDR_RLE_CTRL] = _RLE_CTRL_ENABLE
         try:
+            self.transport.write_reg(
+                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
+            )
             yield
-        finally:
-            self.transport.write_reg(addr, restore)
-            self._window_dirty.pop(addr, None)
+        except BaseException:
+            self._try_restore_window_register(_ADDR_RLE_CTRL)
+            raise
+        self._restore_window_register(_ADDR_RLE_CTRL)
 
     def _restore_window_registers(self) -> None:
-        """Write back what a failed :meth:`_window_register` left changed."""
-        for addr, value in list(self._window_dirty.items()):
-            self.transport.write_reg(addr, value)
-            self._window_dirty.pop(addr, None)
+        """Write back what a readout that failed left changed: a short read
+        that needs no page would otherwise return another page's words."""
+        for addr in list(self._window_dirty):
+            self._restore_window_register(addr)
+
+    def _restore_window_register(self, addr: int) -> None:
+        """Write *addr* back.  Until that succeeds it counts as changed, and
+        the next readout writes it first."""
+        if (
+            addr != _ADDR_RLE_CTRL
+            # Clear: another client has armed or configured the core since.
+            # The write would turn run-length capture on for its next arm.
+            or int(self.transport.read_reg_stable(addr)) & _RLE_CTRL_WINDOW_COUNTS
+        ):
+            self.transport.write_reg(addr, self._window_dirty[addr])
+        del self._window_dirty[addr]
+
+    def _try_restore_window_register(self, addr: int) -> None:
+        """:meth:`_restore_window_register` after an error, which a failure
+        here must not replace: the next readout tries again."""
+        try:
+            self._restore_window_register(addr)
+        except Exception as exc:  # noqa: BLE001 - the first error is raised
+            _log.debug("register 0x%04X not written back yet: %s", addr, exc)
 
     @contextmanager
     def _window_limit(self):
@@ -2069,7 +2091,9 @@ class Analyzer:
         raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
         return _join_timestamp_words(raw, ts_words_per, mask)
 
-    def _read_window(self, addr: int, words: int, read, page_read) -> list[int]:
+    def _read_window(
+        self, addr: int, words: int, read, page_read, *, counts: bool = False
+    ) -> list[int]:
         """Read *words* DATA / timestamp window words from window address *addr*.
 
         *read(addr, words)* reads them where the 16-bit address reaches, which
@@ -2078,7 +2102,11 @@ class Analyzer:
         DATA_OFFSET to its first word and reads ``0x0100`` on with
         *page_read*, a reader that never bursts (``read_block(0x0100)`` may),
         and DATA_OFFSET goes back to 0 after.  A core without it is left to
-        *read*, which raises :class:`DataWindowError`.
+        *read*, which raises :class:`DataWindowError`.  *counts* says that
+        these are run counts (:meth:`_run_counts_in_window`).
+
+        After each read the registers that move the window are read back
+        (:meth:`_check_window_held`).
         """
         end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
@@ -2092,32 +2120,66 @@ class Analyzer:
                 self._window_zero_lanes.append(
                     "sample" if addr == _ADDR_DATA_BASE else "timestamp"
                 )
+            self._check_window_held(0, addr, counts)
             return out
         page = (end - _ADDR_DATA_BASE) // 4
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
-        # As _window_register, but DATA_OFFSET is not written, not even back
-        # to 0, once another controller has armed the core: it may be reading
-        # its own pages by then.
+        # Once another client has moved DATA_OFFSET or armed the core, it is
+        # not written, not even back to 0: that client may be reading its own
+        # pages by then.
         self._window_dirty[_ADDR_DATA_OFFSET] = 0
         try:
             for start in range(0, words, page):
                 self._check_readout_gen()
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
+                self._check_window_held(first + start, addr, counts)
             self._check_readout_gen()
         except CaptureChangedError:
+            self._window_dirty.pop(_ADDR_DATA_OFFSET, None)
             raise
         except BaseException:
-            self._check_readout_gen()
-            self._restore_window_register(_ADDR_DATA_OFFSET)
+            try:
+                self._check_readout_gen()
+            except Exception as exc:  # noqa: BLE001 - the first error is raised
+                _log.debug("DATA_OFFSET not written back: %s", exc)
+            else:
+                self._try_restore_window_register(_ADDR_DATA_OFFSET)
             raise
         self._restore_window_register(_ADDR_DATA_OFFSET)
         return out
 
-    def _restore_window_register(self, addr: int) -> None:
-        self.transport.write_reg(addr, self._window_dirty[addr])
-        del self._window_dirty[addr]
+    def _check_window_held(self, offset: int, addr: int, counts: bool) -> None:
+        """Raise :class:`CaptureChangedError` unless the window read at window
+        address *addr* went where it was meant to: ``DATA_OFFSET`` is still
+        *offset*, and for the timestamp lane ``RLE_CTRL[1]`` still *counts*.
+
+        Another client that configures the core, or reads it, moves them
+        without moving ``CAPTURE_GEN``.  One that has also put the value back
+        by now goes unseen: only the lock keeps it out.
+        """
+        read = self.transport.read_reg_stable
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            now = int(read(_ADDR_DATA_OFFSET))
+            if now != offset:
+                self._check_readout_gen()  # an arm clears it, and says more
+                raise CaptureChangedError(
+                    f"DATA_OFFSET moved from {offset} to {now} during the "
+                    "readout: another client is using this core"
+                )
+        if addr != _ADDR_DATA_BASE and self._hw_rle_w:
+            ctrl = int(read(_ADDR_RLE_CTRL))
+            if bool(ctrl & _RLE_CTRL_WINDOW_COUNTS) != counts:
+                self._check_readout_gen()
+                if _ADDR_DATA_OFFSET in self._window_dirty:  # and still ours
+                    self._try_restore_window_register(_ADDR_DATA_OFFSET)
+                raise CaptureChangedError(
+                    f"RLE_CTRL is 0x{ctrl:X} during the readout, which selects "
+                    f"{'timestamps' if counts else 'run counts'} instead of "
+                    f"{'run counts' if counts else 'timestamps'}: another "
+                    "client is using this core"
+                )
 
     def _check_readout_gen(self) -> None:
         """Raise :class:`CaptureChangedError` if ``CAPTURE_GEN`` moved since
@@ -2200,17 +2262,11 @@ class Analyzer:
         words_per_sample = (self._config.sample_width + 31) // 32
         base = _ADDR_DATA_BASE + self._config.depth * words_per_sample * 4
         words_per = (lane_w + 31) // 32
-        # Bit 0 is kept: it is taken on arm, and a re-arm without configure()
-        # (continuous capture) must still capture run-length.
         window_read = self.transport.read_window_block
-        with (
-            self._window_limit(),
-            self._window_register(_ADDR_RLE_CTRL, _RLE_CTRL_ENABLE),
-        ):
-            self.transport.write_reg(
-                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
+        with self._window_limit(), self._run_counts_in_window():
+            raw = self._read_window(
+                base, total * words_per, window_read, window_read, counts=True
             )
-            raw = self._read_window(base, total * words_per, window_read, window_read)
         return [c + 1 for c in _join_timestamp_words(raw, words_per, mask)]
 
     def _behind_manager(self) -> bool:
@@ -2579,7 +2635,8 @@ class Analyzer:
         and that the capture is the one this analyzer armed (``CAPTURE_GEN``),
         select segment *seg_idx*, and record what :meth:`_readout_end`
         compares: the slot state, ``MGR_TLR_COUNT``, ``SEG_START`` (which the
-        readout's burst headers must also carry) and ``CAPTURE_GEN``."""
+        readout's burst headers must also carry), ``CAPTURE_GEN`` and the
+        segment."""
         state = self._check_configured_state("before the readout")
         gen = self._capture_gen()
         if self._armed_gen is not None and gen != self._armed_gen:
@@ -2595,7 +2652,8 @@ class Analyzer:
             start = int(self.transport.read_reg_stable(_ADDR_SEG_START))
         self._readout_start_ptr = start
         self._readout_gen = gen
-        return _Readout(state, self._tlr_count(), start, gen)
+        segment = seg_idx if self._hw_num_segments > 1 else None
+        return _Readout(state, self._tlr_count(), start, gen, segment)
 
     def _readout_end(self, begin: _Readout) -> None:
         """End of a readout: raise when anything recorded at its start
@@ -2618,6 +2676,9 @@ class Analyzer:
         if begin.state is not None:
             start = int(self.transport.read_reg_stable(_ADDR_SEG_START))
         gen = self._capture_gen()
+        segment = None
+        if begin.segment is not None:
+            (segment,) = self._read_late([_ADDR_SEG_SEL])
         if begin.state is not None:
             now = self._slot_state()
             if now != begin.state:
@@ -2640,6 +2701,28 @@ class Analyzer:
                 "readout: the core was armed or reset again, and the samples "
                 "read may mix two captures"
             )
+        if segment != begin.segment:
+            raise CaptureChangedError(
+                f"SEG_SEL moved from {begin.segment} to {segment} during the "
+                "readout: another client selected another segment"
+            )
+
+    def _read_late(self, addrs: list[int]) -> list[int]:
+        """Registers read after window reads, which leave the first read of a
+        v0.3.0 core one behind."""
+        if self._has_first_burst_engine():
+            return self._read_settled(addrs)
+        return [int(self.transport.read_reg_stable(a)) for a in addrs]
+
+    def _capture_marks(self) -> tuple[bool, int, int]:
+        """What another arm moves on a core without ``CAPTURE_GEN``: whether
+        the capture is finished, its length and its start pointer.  The same
+        three can also come from another capture, so equal proves nothing."""
+        status, length, start = self._read_late(
+            [_ADDR_STATUS, _ADDR_CAPTURE_LEN, _ADDR_SEG_START]
+        )
+        finished = status & (_STATUS_DONE | _STATUS_CMD_BUSY) == _STATUS_DONE
+        return finished, length, start
 
     def _read_data_block(self, total_words: int) -> list[int]:
         """DATA words from a slot with burst wiring: ``read_block`` when the
@@ -2798,6 +2881,8 @@ class Analyzer:
                 f"the capture is no longer finished (STATUS 0x{status:X}): another "
                 "controller armed or reset the core"
             )
+        # A ring's windows come with CAPTURE_GEN.
+        marks = self._capture_marks() if finished and readout.capture_gen is None else None
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
@@ -2835,7 +2920,14 @@ class Analyzer:
 
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
+        marks_after = None if marks is None else self._capture_marks()
         self._readout_end(readout)
+        if marks_after != marks:
+            raise CaptureChangedError(
+                "the capture (finished, CAPTURE_LEN, SEG_START) went from "
+                f"{marks} to {marks_after} during the readout: the core was armed "
+                "or reset again, and the samples read may mix two captures"
+            )
         if self._window_zero_lanes and not self._window_seen:
             _log.warning(
                 "every %s reads 0: either that is what was captured, or this "
