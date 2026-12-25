@@ -282,10 +282,15 @@ A plain `TimeoutError` from the transport means something else stopped
 answering, and is not.  On a segmented core it reads segment 0;
 `capture_segment()` reads the others.
 
-Raises `CaptureChangedError` if another client armed or reset the core, or
-moved `DATA_OFFSET`, `SEG_SEL` or `RLE_CTRL` during the readout.  A change that
-is undone before it is checked goes unseen, so share a core through the lock or
-the [broker](21_broker.md).
+Raises `CaptureChangedError` if another client armed or reset the core or
+selected another segment during the readout, or moved `DATA_OFFSET` or
+`RLE_CTRL[1]` while the DATA window was read (a burst readout does not depend on
+them).  The host checks before and after each window read, so a change that is
+made and undone within one goes unseen: share a core through the lock or the
+[broker](21_broker.md).  What a client left moved before the readout is put
+back first.  On a segmented core, or to put something back, `capture()` and
+`capture_segment()` raise `LockLostError` instead of writing if a lock this
+analyzer claimed is gone.
 
 When `TIMESTAMP_W > 0`, timestamps are read by burst (`BURST_PTR[31]=1`
 switches burst readout to the timestamp BRAM) only when the slot has a

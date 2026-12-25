@@ -141,14 +141,22 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those old words as its own, without an error.  The controller now resets the
   bridge before the next command.  Commands of one controller also hold the
   transport's transaction lock while they run.
-- **Ctrl-C no longer leaves an hw_server, OpenOCD, serial or UDP session one
-  reply behind.**
+- **Ctrl-C no longer leaves an hw_server, OpenOCD or serial session one reply
+  behind.**
   Every register read after it returned the previous read's value, without an
   error.  The transport now drops the interrupted command's reply.  If it
   cannot tell where that ends (hw_server and OpenOCD: within a second), it
   gives the session up, and the next call raises an error that says to
-  reconnect.  A failed cleanup no longer replaces the
-  `KeyboardInterrupt` of a readout or of `stream_segments()`.
+  reconnect, also when a second Ctrl-C cuts that short or the first one comes
+  as a command times out.  On a serial link a reply that starts more than 50 ms
+  late is still not told apart.  A failed cleanup no longer replaces the
+  `KeyboardInterrupt` of a readout, of `stream_segments()` or of
+  `EjtagAxiController.stream_read()`.
+- **Ctrl-C and closing an hw_server session no longer hang when `xsdb` has
+  stopped reading** its input: they wrote to its full pipe before killing it.
+- **A serial link that fails in the middle of a transaction must be
+  reconnected.**  The next command was sent anyway, and could take the rest of
+  the failed one's reply for its own.
 - **`Analyzer.capture()` reads segment 0 of a segmented core.**  It read the
   segment that `capture_segment()`, `stream_segments()` or another client had
   selected last, and labelled it segment 0.  The bare-metal C driver read that
@@ -157,12 +165,27 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A readout notices another client that moves its window.**  A client that
   configures or reads the core without arming it can change `DATA_OFFSET`,
   `RLE_CTRL` or `SEG_SEL` while a capture is read out, which returned samples of
-  another page or segment, or run counts as timestamps.  The host now
-  reads them back and raises `CaptureChangedError`; the C driver checks
-  `DATA_OFFSET` and `SEG_SEL` and returns -1.  On a core without `CAPTURE_GEN`,
-  `capture()` and `capture_segment()` also compare `STATUS`, `CAPTURE_LEN` and
-  `SEG_START` before and after.  A client that puts the value back before the
-  check still goes unseen: use the lock or the broker to share a core.
+  another page or segment, or run counts as timestamps.  The host now checks
+  them before and after each window read and raises `CaptureChangedError`; the
+  C driver checks `DATA_OFFSET` and `SEG_SEL` and returns -1.  `after_gap` of a
+  `stream_segments()` window is covered too.  On a core without `CAPTURE_GEN`,
+  `capture()` and `capture_segment()` also require `DONE`, and the same
+  `CAPTURE_LEN` and `SEG_START`, before and after.  A client that moves a
+  register and puts it back within one read still goes unseen: use the lock or
+  the broker to share a core.
+- **A readout puts back a `DATA_OFFSET` or run-count selection that another
+  client left moved**, for example one that was killed in the middle of a
+  readout.  It returned another page's samples.  The C driver now leaves
+  `DATA_OFFSET` at 0 instead of restoring it.
+- **The C driver checks the length of segment 0.**  On a core with segments and
+  run-length capture, where they differ, it used the length of the segment
+  selected last.  `fcapz_ela_capture_len()` and `fcapz_ela_raw_capture_len()`
+  now select segment 0 too.
+- **`capture()` and `capture_segment()` do not move the segment of a client
+  that has taken over the lock.**  They raise `LockLostError`.
+- **`Analyzer.configure()` over AXI refuses a write range that leaves out
+  `SEG_SEL` on a segmented core.**  The core was armed, and the readout then
+  failed.
 - **`Analyzer.arm()` notices a core reset since `configure()`.**  A reset puts
   the build defaults back, and the capture that followed looked valid but used
   the wrong trigger and lengths.  On a core with `CAPTURE_GEN`, `arm()` now

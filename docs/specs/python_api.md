@@ -451,7 +451,9 @@ is not done within `timeout` seconds.  Behind a core manager with
 epochs, raises `ManagerResetError` if the slot was reset (or,
 with no `instance`, the hub's active slot moved) since
 `configure` or during the readout, and
-`CaptureChangedError` if the capture changed under it.
+`CaptureChangedError` if the capture changed under it.  On a
+segmented core, raises `LockLostError` before selecting the
+segment if a lock this analyzer claimed is gone.
 
 #### `Analyzer.wait_all_segments_done`
 
@@ -1281,6 +1283,7 @@ IR_TABLE_XILINX_ZYNQUS = {1: 2306, 2: 2307, 3: 2338, 4: 2339}
 IR_TABLE_US = {1: 2, 2: 3, 3: 34, 4: 35}
 USER1_IR = 2
 READ_IDLE_CYCLES = 20
+_INTERRUPTED = 'interrupted in the middle of a command'
 _INTERRUPTED_REPLY_SEC = 1.0
 _BATCH_TIMEOUT_SEC = 5.0
 _BATCH_TIMEOUT_PER_SCAN_SEC = 0.05
