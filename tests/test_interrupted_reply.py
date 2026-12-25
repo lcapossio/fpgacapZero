@@ -6,13 +6,136 @@ for the next command's."""
 
 from __future__ import annotations
 
+import itertools
+import linecache
+import os
+import queue
 import re
+import signal
+import subprocess
+import sys
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import fcapz.transport
 from fcapz.transport import OpenOcdTransport, TapBridgeTransport, XilinxHwServerTransport
+
+
+def _interrupt(call, first, second=0):
+    """Run *call*, raising KeyboardInterrupt on the *first*-th line of
+    transport.py it reaches, and again at the *second*-th call it makes
+    after that (0: not again).  Return how many of the two came."""
+    source, seen, came = fcapz.transport.__file__, [0, 0], 0
+
+    def due(frame, which, at):
+        nonlocal came
+        if came != which or not at or frame.f_code.co_filename != source:
+            return
+        seen[which] += 1
+        if seen[which] == at:
+            came += 1
+            raise KeyboardInterrupt
+
+    def at_line(frame, *starts):
+        # Left out: a `try:`, where Python delivers no signal, and a `with`,
+        # where one could leave any lock held.
+        line = linecache.getline(source, frame.f_lineno)
+        return line.lstrip().startswith(starts)
+
+    def trace(frame, event, _arg):
+        if frame.f_code.co_filename != source:
+            return None
+        if event == "line" and not at_line(frame, "with ", "try:"):
+            due(frame, 0, first)
+        return trace
+
+    def profile(frame, event, _arg):
+        # Where Python delivers signals.
+        if event in ("call", "c_return") and not at_line(frame, "with "):
+            due(frame, 1, second)
+
+    # Python drops a trace function that raises, so the second interrupt
+    # comes from the profile function.
+    old = sys.gettrace(), sys.getprofile()
+    sys.setprofile(profile)
+    sys.settrace(trace)
+    try:
+        call()
+    except (KeyboardInterrupt, OSError, RuntimeError):
+        pass
+    finally:
+        sys.settrace(old[0])
+        sys.setprofile(old[1])
+    return came
+
+
+class InterruptAnywhereTests(unittest.TestCase):
+    """One or two interrupts at any point of a command: the next command
+    returns its own reply, or raises."""
+
+    def sweep(self, start):
+        """*start()* returns two commands, and what the second returns."""
+        points = refused = 0
+        for at in itertools.count(1):
+            for again in itertools.count(0):
+                first, following, want = start()
+                came = _interrupt(first, at, again)
+                if came == 0 or (again and came == 1):
+                    break
+                points += 1
+                try:
+                    self.assertEqual(following(), want, (at, again))
+                except (OSError, RuntimeError):
+                    refused += 1
+            if came == 0:
+                break
+        self.assertGreater(points, 40)
+        self.assertGreater(refused, 0)
+        self.assertLess(refused, points)
+
+    def test_openocd(self):
+        for late in (False, True):
+
+            def start(late=late):
+                t = OpenOcdTransport(tap="x.tap")
+                sock = t._sock = _PacedSocket(late=late)
+
+                def following():
+                    sock.late = False
+                    return t._cmd("cmd 2")
+
+                return lambda: t._cmd("cmd 1"), following, "reply 2"
+
+            with self.subTest(late=late):
+                self.sweep(start)
+
+    def test_hw_server(self):
+        for late in (False, True):
+
+            def start(late=late):
+                t = XilinxHwServerTransport()
+                t._stdout_lines = _PacedQueue()
+                proc = t._proc = _Xsdb(t, delay=None if late else 0.0)
+
+                def following():
+                    proc.answer(proc.held)
+                    proc.delay = 0.0
+                    return t._send("cmd 2")
+
+                return lambda: t._send("cmd 1"), following, "reply 2"
+
+            with self.subTest(late=late):
+                self.sweep(start)
+
+    def test_bridge(self):
+        def start():
+            t = _Bridge(at=-1)
+            return lambda: t._txn(b"\x01", 1), lambda: t._txn(b"\x02", 1), b"\x02"
+
+        with patch.object(TapBridgeTransport, "RESYNC_QUIET_S", 0.0):
+            self.sweep(start)
 
 
 class _OpenOcdSocket:
@@ -56,6 +179,33 @@ class _OpenOcdSocket:
 
     def close(self):
         self.closed = True
+
+
+class _PacedSocket(_OpenOcdSocket):
+    """One reply per ``recv()``, as they arrive.  *late*: not within the
+    socket's timeout, so the command ends with TimeoutError."""
+
+    def __init__(self, *, late):
+        super().__init__(late=not late, interrupts=0)
+        self.late = late
+
+    def recv(self, size):
+        if self.closed:
+            raise OSError("closed")
+        if self.late or not self.pending:
+            raise TimeoutError("timed out")
+        reply, _, self.pending = self.pending.partition(b"\x1a")
+        return reply + b"\x1a"
+
+
+class _PacedQueue(queue.Queue):
+    """Times out at once instead of waiting."""
+
+    def get(self, block=True, timeout=None):
+        try:
+            return super().get(block=False)
+        except queue.Empty:
+            raise TimeoutError("timed out") from None
 
 
 class _Bridge(TapBridgeTransport):
@@ -123,6 +273,14 @@ class BridgeInterruptTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 t._txn(b"\x01" * 7, 7)
         self.assertEqual(slept[0], 7.0)
+
+    def test_a_reported_error_keeps_the_link(self):
+        t = _Bridge(at=-1)
+        with patch.object(t, "_write_bytes", side_effect=lambda _d: setattr(
+                t, "pending", bytes([t.SOF_RSP, 1]))):
+            with self.assertRaisesRegex(RuntimeError, "rejected"):
+                t._txn(b"\x01", 1)
+        self.assertEqual(t._txn(b"\x02", 1), b"\x02")
 
     def test_a_link_that_is_not_known_to_be_in_step_refuses(self):
         for how in ({"babble": True}, {"interrupted_resync": True}):
@@ -192,6 +350,7 @@ class _Xsdb:
         self.stdin = self.stdout = self
         self.killed = False
         self.lines: list[str] = []
+        self.held: list[str] = []  # never answered
 
     def write(self, data):
         for line in data.splitlines():
@@ -207,6 +366,8 @@ class _Xsdb:
             self.answer(lines)
         elif self.delay is not None:
             threading.Timer(self.delay, self.answer, (lines,)).start()
+        else:
+            self.held += lines
 
     def answer(self, lines):
         for line in lines:
@@ -263,6 +424,84 @@ class HwServerInterruptTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 t._send("cmd 1")
         self.assertTrue(proc.killed)
+
+    def test_a_call_that_outlives_its_session_leaves_the_next_one_alone(self):
+        t = XilinxHwServerTransport()
+        old = t._proc = _Xsdb(t, delay=None)
+        errors = []
+
+        def waits():
+            try:
+                t._send("cmd 1")
+            except ConnectionError as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=waits)
+        thread.start()
+        while not old.held:
+            time.sleep(0.001)
+        # close() and connect(), before the call notices.
+        replies, t._stdout_lines = t._stdout_lines, queue.Queue()
+        new = t._proc = _Xsdb(t)
+        replies.put(None)
+        thread.join(5.0)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual((old.killed, new.killed), (True, False))
+        self.assertEqual(t._send("cmd 2"), "reply 2")
+
+    def test_a_reconnect_after_the_session_ended(self):
+        """close() of a session given up scans and writes nothing."""
+        t, proc = self.interrupted(delay=None)
+        proc.lines.clear()
+        with patch.object(t, "_release_ownership_on_close") as release:
+            t.close()
+        release.assert_not_called()
+        self.assertEqual(proc.lines, [])
+        t._proc = _Xsdb(t)
+        t._stdout_lines = queue.Queue()
+        self.assertEqual(t._send("cmd 2"), "reply 2")
+
+    def test_nothing_is_written_to_a_full_pipe(self):
+        """An xsdb that stopped reading would block the write, and Ctrl-C."""
+        for fast_close in (False, True):
+            with self.subTest(fast_close=fast_close):
+                t = XilinxHwServerTransport()
+                proc = t._proc = MagicMock()
+                if fast_close:
+                    t.close_fast()
+                    proc.stdin.write.assert_not_called()
+                else:
+                    proc.stdin.write.side_effect = KeyboardInterrupt
+                    with self.assertRaises(KeyboardInterrupt):
+                        t._send("cmd 1")
+                    proc.stdin.write.assert_called_once()
+                proc.stdin.flush.assert_not_called()
+                proc.kill.assert_called_once()
+                proc.stdin.buffer.raw.close.assert_called_once()
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs POSIX signals")
+    def test_a_real_full_pipe(self):
+        t = XilinxHwServerTransport()
+        # A launcher whose child holds the pipe too, as xsdb's does.
+        proc = t._proc = subprocess.Popen(
+            ["sh", "-c", "sleep 30 & sleep 30"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            start_new_session=True,
+        )
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(os.killpg, proc.pid, signal.SIGKILL)
+
+        def interrupt(*_args):
+            raise KeyboardInterrupt
+
+        previous = signal.signal(signal.SIGALRM, interrupt)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        start = time.monotonic()
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        with self.assertRaises(KeyboardInterrupt):
+            t._send("x" * 1_000_000)
+        self.assertLess(time.monotonic() - start, 5.0)
+        self.assertIsNotNone(proc.poll())
 
     def test_a_rejected_command_keeps_the_session(self):
         t = XilinxHwServerTransport()
