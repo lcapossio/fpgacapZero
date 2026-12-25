@@ -22,11 +22,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 import functools
+import logging
 import threading
 import time
 import warnings
 
 from .transport import REG_ADDR_SPACE_END, Transport, check_data_window
+
+_log = logging.getLogger(__name__)
 
 # Command codes
 CMD_NOP          = 0x0
@@ -861,11 +864,13 @@ class EjtagAxiController:
         lock = getattr(self._transport, "jtag_lock", None)
         unlock = getattr(self._transport, "jtag_unlock", None)
         while True:
-            if lock is not None:
-                lock()
+            words = None
             try:
+                # Inside: an interrupt can come once the lock is granted.
+                if lock is not None:
+                    lock()
                 try:
-                    return self._stream_run(base_addr, count, slots)
+                    words = self._stream_run(base_addr, count, slots)
                 except AXIError:
                     # The range's own response: the stream has already ended.
                     raise
@@ -882,9 +887,18 @@ class EjtagAxiController:
                             f"Stream read 0x{base_addr:08X}: {failures} "
                             f"attempt(s) failed, last: {exc}"
                         ) from exc
-            finally:
+            except BaseException:
                 if unlock is not None:
-                    unlock()
+                    try:
+                        unlock()
+                    except Exception as exc:  # noqa: BLE001 - the first error is raised
+                        # The session is gone, and its lock with it.
+                        _log.debug("JTAG lock not released: %s", exc)
+                raise
+            if unlock is not None:
+                unlock()
+            if words is not None:
+                return words
 
     def _abort_stream(self) -> None:
         """Best effort: take the bridge out of stream mode (RESET's scan
