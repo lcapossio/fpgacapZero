@@ -630,8 +630,8 @@ protocol tells them apart.  A bridge error status
 is a complete reply, and needs no resync.  A Ctrl+C in a call
 resyncs the same way, once the command has had time to go out.  The drain allows for the failed
 reply's own wire time, so a long burst reply on a slow link is drained rather
-than given up on; a link that still will not go quiet, or that fails in the
-middle of a transaction or of this wait, leaves the transport
+than given up on; a link that still will not go quiet, or whose port
+reports an error in the middle of a transaction or of this wait, leaves the transport
 **out of step**, and every later command raises `ConnectionError` until it is
 reconnected, since any reply could then be the tail of the old one.
 

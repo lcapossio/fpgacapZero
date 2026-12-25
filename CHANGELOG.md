@@ -152,11 +152,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   late is still not told apart.  A failed cleanup no longer replaces the
   `KeyboardInterrupt` of a readout, of `stream_segments()` or of
   `EjtagAxiController.stream_read()`.
-- **Ctrl-C and closing an hw_server session no longer hang when `xsdb` has
-  stopped reading** its input: they wrote to its full pipe before killing it.
-- **A serial link that fails in the middle of a transaction must be
-  reconnected.**  The next command was sent anyway, and could take the rest of
-  the failed one's reply for its own.
+- **Ctrl-C on an hw_server session no longer hangs when `xsdb` has stopped
+  reading** its input: the session was ended by writing to the full pipe.  A
+  plain `close()` still writes to it.
+- **A serial link whose port reports an error in the middle of a transaction
+  must be reconnected.**  The next command was sent anyway, and could take the
+  rest of the failed one's reply for its own.
 - **`Analyzer.capture()` reads segment 0 of a segmented core.**  It read the
   segment that `capture_segment()`, `stream_segments()` or another client had
   selected last, and labelled it segment 0.  The bare-metal C driver read that
