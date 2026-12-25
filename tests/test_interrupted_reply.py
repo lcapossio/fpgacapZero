@@ -40,7 +40,8 @@ def _interrupt(call, first, second=0):
 
     def at_line(frame, *starts):
         # Left out: a `try:`, where Python delivers no signal, and a `with`,
-        # where one could leave any lock held.
+        # where Python 3.14 can leave any lock held after one (the next
+        # command then waits, it does not return a wrong reply).
         line = linecache.getline(source, frame.f_lineno)
         return line.lstrip().startswith(starts)
 
@@ -72,7 +73,7 @@ def _interrupt(call, first, second=0):
 
 
 class InterruptAnywhereTests(unittest.TestCase):
-    """One or two interrupts at any point of a command: the next command
+    """One or two interrupts on the way through a command: the next command
     returns its own reply, or raises."""
 
     def sweep(self, start):
