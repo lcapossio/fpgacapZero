@@ -112,6 +112,18 @@ class BridgeInterruptTests(unittest.TestCase):
                 t = self.interrupted(**where)
                 self.assertEqual(t._txn(b"\x02", 1), b"\x02")
 
+    def test_it_waits_until_the_command_is_through(self):
+        slept = []
+        with (
+            patch.object(_Bridge, "_wire_time_s", lambda _self, n: float(n)),
+            patch("fcapz.transport.time.sleep", slept.append),
+            patch.object(TapBridgeTransport, "RESYNC_QUIET_S", 0.05),
+        ):
+            t = _Bridge()
+            with self.assertRaises(KeyboardInterrupt):
+                t._txn(b"\x01" * 7, 7)
+        self.assertEqual(slept[0], 7.0)
+
     def test_a_link_that_is_not_known_to_be_in_step_refuses(self):
         for how in ({"babble": True}, {"interrupted_resync": True}):
             with self.subTest(**how):

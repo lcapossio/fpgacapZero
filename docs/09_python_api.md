@@ -279,7 +279,13 @@ The full pipeline: `wait_done()`, read back the captured samples
 importable from `fcapz.analyzer`) if the trigger never fires within
 `timeout` seconds — the core is left armed and the call is safe to repeat.
 A plain `TimeoutError` from the transport means something else stopped
-answering, and is not.
+answering, and is not.  On a segmented core it reads segment 0;
+`capture_segment()` reads the others.
+
+Raises `CaptureChangedError` if another client armed or reset the core, or
+moved `DATA_OFFSET`, `SEG_SEL` or `RLE_CTRL` during the readout.  A change that
+is undone before it is checked goes unseen, so share a core through the lock or
+the [broker](21_broker.md).
 
 When `TIMESTAMP_W > 0`, timestamps are read by burst (`BURST_PTR[31]=1`
 switches burst readout to the timestamp BRAM) only when the slot has a

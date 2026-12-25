@@ -144,9 +144,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Ctrl-C no longer leaves an hw_server, OpenOCD, serial or UDP session one
   reply behind.**
   Every register read after it returned the previous read's value, without an
-  error.  The transport now drops the interrupted command's reply.  If that
-  does not end within a second, it ends the session, and the next call raises
-  an error that says to reconnect.  A failed cleanup no longer replaces the
+  error.  The transport now drops the interrupted command's reply.  If it
+  cannot tell where that ends (hw_server and OpenOCD: within a second), it
+  gives the session up, and the next call raises an error that says to
+  reconnect.  A failed cleanup no longer replaces the
   `KeyboardInterrupt` of a readout or of `stream_segments()`.
 - **`Analyzer.capture()` reads segment 0 of a segmented core.**  It read the
   segment that `capture_segment()`, `stream_segments()` or another client had

@@ -626,7 +626,8 @@ has been quiet for `RESYNC_QUIET_S` (50 ms), discarding anything that arrives,
 before raising.  By then the bridge has dropped whatever it was waiting on,
 and a late reply cannot be read as the header of the next command.  The next
 command therefore starts clean, without a board reset.  A bridge error status
-is a complete reply, and needs no resync.  A Ctrl+C in a call resyncs the same way.  The drain allows for the failed
+is a complete reply, and needs no resync.  A Ctrl+C in a call
+resyncs the same way, once the command has had time to go out.  The drain allows for the failed
 reply's own wire time, so a long burst reply on a slow link is drained rather
 than given up on; a link that still will not go quiet leaves the transport
 **out of step**, and every later command raises `ConnectionError` until it is

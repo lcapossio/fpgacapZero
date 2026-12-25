@@ -2650,6 +2650,9 @@ class TapBridgeTransport(Transport):
             # The reply is still on its way.  A second interrupt may cut the
             # resync short, and the link is out of step then.
             self._out_of_step = True
+            # Nothing comes before the command is through, and that silence
+            # must not pass for the end of the reply.
+            time.sleep(self._wire_time_s(len(command)))
             if self._resync(2 + resp_bytes):
                 self._out_of_step = False
             raise
