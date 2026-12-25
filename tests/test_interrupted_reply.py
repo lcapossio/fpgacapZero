@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fcapz.transport import OpenOcdTransport, XilinxHwServerTransport
+from fcapz.transport import OpenOcdTransport, TapBridgeTransport, XilinxHwServerTransport
 
 
 class _OpenOcdSocket:
@@ -56,6 +56,68 @@ class _OpenOcdSocket:
 
     def close(self):
         self.closed = True
+
+
+class _Bridge(TapBridgeTransport):
+    """A bridge that answers command ``n`` with payload byte ``n``.  The read
+    of the header (*at* 0) or payload (1) is interrupted once, after it took
+    *swallow* bytes.  With *babble* the link never goes quiet."""
+
+    def __init__(self, *, at=0, swallow=0, babble=False, interrupted_resync=False):
+        super().__init__()
+        self._open_channel = True
+        self.at, self.swallow, self.babble = at, swallow, babble
+        self.interrupted_resync = interrupted_resync
+        self.pending = b""
+        self.reads = 0
+
+    def _channel_name(self):
+        return "fake"
+
+    def _open(self):
+        pass
+
+    def _close(self):
+        pass
+
+    def _write_bytes(self, data):
+        self.pending += bytes([self.SOF_RSP, 0]) + data
+
+    def _read_bytes(self, count):
+        self.reads += 1
+        if self.reads == self.at + 1:
+            self.pending = self.pending[self.swallow:]
+            raise KeyboardInterrupt
+        out, self.pending = self.pending[:count], self.pending[count:]
+        return out
+
+    def _discard_input(self):
+        if self.interrupted_resync:
+            raise KeyboardInterrupt
+        dropped, self.pending = len(self.pending), b""
+        return dropped or int(self.babble)
+
+
+@patch.object(TapBridgeTransport, "RESYNC_QUIET_S", 0.0)
+class BridgeInterruptTests(unittest.TestCase):
+    def interrupted(self, **kwargs):
+        t = _Bridge(**kwargs)
+        with self.assertRaises(KeyboardInterrupt):
+            t._txn(b"\x01", 1)
+        return t
+
+    def test_the_late_reply_is_dropped(self):
+        for where in ({"at": 0}, {"at": 0, "swallow": 2}, {"at": 1}, {"at": 1, "swallow": 1}):
+            with self.subTest(**where):
+                t = self.interrupted(**where)
+                self.assertEqual(t._txn(b"\x02", 1), b"\x02")
+
+    def test_a_link_that_is_not_known_to_be_in_step_refuses(self):
+        for how in ({"babble": True}, {"interrupted_resync": True}):
+            with self.subTest(**how):
+                t = self.interrupted(**how)
+                with self.assertRaisesRegex(ConnectionError, "out of step"):
+                    t._txn(b"\x02", 1)
 
 
 class OpenOcdInterruptTests(unittest.TestCase):
@@ -119,18 +181,20 @@ class _Xsdb:
         self.killed = False
 
     def write(self, data):
+        lines = []
         for line in data.splitlines():
             if m := re.fullmatch(r"cmd (\d)", line):
-                self.answer(f"reply {m[1]}")
+                lines.append(f"reply {m[1]}")
             elif m := re.fullmatch(r'puts "(.*)"', line):
-                self.answer(m[1])
+                lines.append(m[1])
+        if self.delay == 0.0:
+            self.answer(lines)
+        elif self.delay is not None:  # one timer: a pipe keeps the order
+            threading.Timer(self.delay, self.answer, (lines,)).start()
 
-    def answer(self, line):
-        sink, delay = self.t._stdout_lines, self.delay
-        if delay == 0.0:
-            sink.put(line + "\n")
-        elif delay is not None:
-            threading.Timer(delay, sink.put, (line + "\n",)).start()
+    def answer(self, lines):
+        for line in lines:
+            self.t._stdout_lines.put(line + "\n")
 
     def flush(self):
         return None

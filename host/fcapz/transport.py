@@ -2645,6 +2645,18 @@ class TapBridgeTransport(Transport):
                 f"belong to the wrong command. Reconnect to recover."
             )
         try:
+            return self._exchange(command, resp_bytes)
+        except KeyboardInterrupt:
+            # The reply is still on its way.  A second interrupt may cut the
+            # resync short, and the link is out of step then.
+            self._out_of_step = True
+            if self._resync(2 + resp_bytes):
+                self._out_of_step = False
+            raise
+
+    def _exchange(self, command: bytes, resp_bytes: int) -> bytes:
+        """The transaction of :meth:`_txn`, on a link that is in step."""
+        try:
             self._write_bytes(command)
             header = self._read_bytes(2)
         except OSError as exc:
@@ -2692,8 +2704,9 @@ class TapBridgeTransport(Transport):
             )
         return payload
 
-    def _resync(self, outstanding: int = 0) -> None:
-        """Bring the link back into step after a failed transaction.
+    def _resync(self, outstanding: int = 0) -> bool:
+        """Bring the link back into step after a failed transaction, and
+        return whether it went quiet.
 
         Waits for :attr:`RESYNC_QUIET_S` of silence, dropping anything that
         arrives meanwhile.  *outstanding* is how many reply bytes may still be
@@ -2712,15 +2725,16 @@ class TapBridgeTransport(Transport):
             for _ in range(rounds):
                 time.sleep(self.RESYNC_QUIET_S)
                 if self._discard_input() == 0:
-                    return
+                    return True
         except OSError:
-            return
+            return False
         self._out_of_step = True
         _tap_log.warning(
             "%s did not go quiet after a failed transaction; refusing further "
             "commands until it is reconnected",
             self._channel_name(),
         )
+        return False
 
     # -- Transport API ------------------------------------------------------
     def select_chain(self, chain: int) -> None:

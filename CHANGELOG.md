@@ -141,7 +141,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those old words as its own, without an error.  The controller now resets the
   bridge before the next command.  Commands of one controller also hold the
   transport's transaction lock while they run.
-- **Ctrl-C no longer leaves an hw_server or OpenOCD session one reply behind.**
+- **Ctrl-C no longer leaves an hw_server, OpenOCD, serial or UDP session one
+  reply behind.**
   Every register read after it returned the previous read's value, without an
   error.  The transport now drops the interrupted command's reply.  If that
   does not end within a second, it ends the session, and the next call raises
