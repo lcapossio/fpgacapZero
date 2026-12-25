@@ -39,18 +39,21 @@ create_clock -name tck_bscan -period 100.0 \
 # axi_clk (CLKOUT0, 100 MHz) carries the CPU, the interconnect, the demux, the
 # EJTAG bridge and the ELA's register seam; sample_clk (CLKOUT1, ~76.9 MHz) is
 # the capture domain. They are genuinely asynchronous to each other and to
-# tck_bscan, and the ELA's config/arm/reset crossings rely on its own 2-flop
+# tck_bscan. The ELA's config/arm/reset toggles cross through its own 2-flop
 # synchronizers.
+# The groups leave every crossing untimed, the multi-bit bundles below too.
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]] \
     -group [get_clocks -of_objects [get_pins u_mmcm/CLKOUT1]] \
     -group [get_clocks tck_bscan]
 
-# -- ELA settings snapshot crossing -----------------------------------------
-# No bus constraint is needed here. An ARM or RESET write snapshots the
-# capture settings into the ELA's *_hold registers in the seam domain, and
-# they do not change again until the next ARM or RESET, which the host
-# issues only after STATUS[4] (command in flight) clears. The sample side
-# copies *_hold into *_stage only once the command's toggle has passed its
-# two synchronizer flops, so each *_hold bit has more than a sample period
-# to arrive; any on-chip route at these clocks meets that.
+# -- ELA multi-bit crossings ------------------------------------------------
+# An ARM or RESET write snapshots the capture settings into the ELA's *_hold
+# registers in the seam domain, and they do not change again until the next
+# ARM or RESET, which the host issues only after STATUS[4] (command in flight)
+# clears. The sample side takes them only once the command's toggle has passed
+# its two synchronizer flops, so each bit has more than a sample period to
+# arrive. The capture's counts and positions come back the same way. The
+# routes at these clocks are far shorter, but the clock groups above mean that
+# nothing checks it: with faster clocks, replace the axi/sample group by
+# set_max_delay -datapath_only (docs/specs/axi_slave_attach.md).

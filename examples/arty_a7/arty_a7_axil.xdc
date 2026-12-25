@@ -29,10 +29,14 @@ create_clock -name tck_bscan -period 100.0 \
 # ── Multi-clock CDC ────────────────────────────────────────────
 # The MMCM generates axi_clk (CLKOUT0, 100 MHz) and sample_clk (CLKOUT1, ~76.9
 # MHz) from board_clk. They are genuinely asynchronous to each other and to
-# tck_bscan; the ELA's config/arm/reset crossings rely on its 2-flop
-# synchronizers, so declare all three as independent clock groups (false-path
-# the crossings). This is what exercises the config-settled arm qualifier and
-# coherent reset across real, unrelated clocks on silicon.
+# tck_bscan, so declare all three as independent clock groups. The ELA's
+# config/arm/reset toggles cross through its 2-flop synchronizers. Its capture
+# settings and readback counts cross as multi-bit bundles that must arrive
+# before their synchronized toggle: the routes at these clocks are far shorter,
+# but the groups mean that nothing checks it. With faster clocks, replace the
+# axi/sample group by set_max_delay -datapath_only
+# (docs/specs/axi_slave_attach.md). This is what exercises the config-settled
+# arm qualifier and coherent reset across real, unrelated clocks on silicon.
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]] \
     -group [get_clocks -of_objects [get_pins u_mmcm/CLKOUT1]] \

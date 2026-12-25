@@ -31,7 +31,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   into on-chip RAM through the ELA's dedicated sample port.  A DATA window
   read on the ELA's control port returns `SLVERR`.  An `AXI_ADDR_W` too
   narrow to reach the control registers, the lock or the last EIO output word
-  stops the build.  The parameters and ports
+  stops the build, in VHDL also in Vivado, which skips VHDL assertions by
+  default.  The parameters and ports
   this adds to `fcapz_ela` come last, so an instance connected by position
   keeps its meaning; Icarus Verilog refuses one that does not connect all 24
   ports, so connect it by name there.  In `fcapz_ela`
@@ -88,6 +89,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **`Analyzer.arm()` takes more register accesses.**  On a core with
+  `CAPTURE_GEN` it reads the settings back before it arms (see the core-reset
+  entry under Fixed): about 17 to 40 accesses instead of 4, depending on the
+  core's options.  The gap between back-to-back captures grows by as much.
+- **`fcapz_ela` can take more LUTs with yosys.**  An 8-bit JTAG-only core,
+  synthesized with yosys' defaults, went from 665 to 804 LUTs on ECP5 and from
+  693 to 1197 on Gowin at a depth of 1024, and from 700 to 1118 and 747 to
+  1450 at 4096.  It is yosys' choice of wide multiplexers, not more logic: with
+  `-nowidelut` the same cores stay within 25 LUTs of before or get smaller
+  (ECP5 670 to 693 and 715 to 704, Gowin 699 to 666 and 741 to 719).
 - **`Analyzer.configure` refuses a trigger delay or holdoff the core does
   not keep.** A nonzero `trigger_delay` or `trigger_holdoff` is read back
   after it is written, and a core that drops it (`fcapz_ela_tiny`) raises

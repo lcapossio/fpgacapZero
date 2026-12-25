@@ -30,7 +30,8 @@ one in `fcapz_build_id.vh` in Verilog and 0 in VHDL.
 
 `AXI_ADDR_W` must be at least 8 to reach the control registers, and at least
 16 with `LOCK_EN=1`, because the ownership registers end the 64 KiB aperture.
-A smaller value stops the build.
+A smaller value stops the build, in VHDL also in Vivado, which skips VHDL
+assertions by default.
 
 Both AXI ports use `axi_clk`, and `sample_clk` clocks capture. Either reset
 resets both sides of the capture logic. The AXI transaction state resets
@@ -46,6 +47,30 @@ overwrote as good data. A write answered `OKAY` before the control side enters
 reset is lost, like one made just before `sample_rst`. After a reset, let the sample clock run for a few
 cycles before writing `ARM` or `RESET`
 (see [CTRL](register_map.md#regmap-ela-user1)).
+
+### Clock constraints
+
+With one clock for `axi_clk` and `sample_clk`, nothing is needed. With two,
+only the control toggles and status bits cross through synchronizer flops. The
+capture settings, and the counts and positions read back after a capture,
+cross as multi-bit bundles: they hold still while a synchronized toggle
+announces them, and must arrive before it does. Bound every path between the
+two clocks to one period of the faster one, here 10 ns:
+
+```tcl
+set axi_clk    [get_clocks axi_clk]
+set sample_clk [get_clocks sample_clk]
+set_max_delay -datapath_only -from $axi_clk    -to $sample_clk 10.0
+set_max_delay -datapath_only -from $sample_clk -to $axi_clk    10.0
+```
+
+`set_clock_groups -asynchronous` between the two clocks takes precedence over
+these bounds and leaves the bundles untimed, so do not use both. The Arty
+examples use clock groups only: their clocks are slow enough (100 MHz and 76.9 MHz)
+that the routes stay well inside a period, but nothing in the build checks it.
+
+The EIO wrapper has one clock. Its `probe_in` bits enter synchronizers, so
+paths into them from other clocks can be false paths.
 
 The active-high
 `irq_out` signal mirrors STATUS done in `axi_clk`. ARM or RESET clears it.
@@ -72,7 +97,8 @@ capture and reset tests. Add `--wide` for timestamps, burst validation,
 backpressure, and simultaneous control access. Use `--lock` for the ownership
 registers, and `--minimal` for the reset tests on a build without decimation
 or an external trigger. `--narrow` runs a 12-bit control port on a build
-without the DATA window. Add `--core eio` for the EIO wrapper, in either HDL.
+without the DATA window, and `--startup` repeats `sample_rst` during its own
+release on a build that arms after reset. Add `--core eio` for the EIO wrapper, in either HDL.
 
 ### TODO
 
@@ -121,7 +147,8 @@ writes without all four byte strobes, return `SLVERR` and leave the outputs
 unchanged.
 
 `AXI_ADDR_W` must reach the last output word: at least 9 bits, and more above
-2,048 outputs. A smaller value stops the build. AXI4-Lite has no `ARLEN`, so
+2,048 outputs. A smaller value stops the build, and so does an `OUT_W` above
+522,240, whose words would pass the 64 KiB register map. AXI4-Lite has no `ARLEN`, so
 tie `s_axi_arlen` to 0 behind an AXI4-Lite master. Left open, it can turn a
 read into a burst.
 
