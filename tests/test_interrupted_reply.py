@@ -179,25 +179,26 @@ class _Xsdb:
         self.t, self.delay = transport, delay
         self.stdin = self.stdout = self
         self.killed = False
+        self.lines: list[str] = []
 
     def write(self, data):
-        lines = []
         for line in data.splitlines():
             if m := re.fullmatch(r"cmd (\d)", line):
-                lines.append(f"reply {m[1]}")
+                self.lines.append(f"reply {m[1]}")
             elif m := re.fullmatch(r'puts "(.*)"', line):
-                lines.append(m[1])
+                self.lines.append(m[1])
+
+    def flush(self):
+        # One timer for all of them: a pipe keeps the order.
+        lines, self.lines = self.lines, []
         if self.delay == 0.0:
             self.answer(lines)
-        elif self.delay is not None:  # one timer: a pipe keeps the order
+        elif self.delay is not None:
             threading.Timer(self.delay, self.answer, (lines,)).start()
 
     def answer(self, lines):
         for line in lines:
             self.t._stdout_lines.put(line + "\n")
-
-    def flush(self):
-        return None
 
     def kill(self):
         self.killed = True
