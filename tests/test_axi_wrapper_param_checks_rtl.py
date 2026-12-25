@@ -32,6 +32,7 @@ SOURCES = {
 
 LOCK = ("LOCK_EN_needs_AXI_ADDR_W_of_at_least_16", "LOCK_EN needs AXI_ADDR_W of at least 16")
 WIDTH = ("AXI_ADDR_W_must_be_at_least_8", "AXI_ADDR_W must be at least 8")
+MAP = ("OUT_W_must_fit_the_register_map", "OUT_W must fit the 64 KiB register map")
 OUT = ("AXI_ADDR_W_must_reach_the_last_OUT_word", "AXI_ADDR_W must reach the last OUT word")
 
 # (wrapper, parameters, expected message in Verilog and VHDL, or None)
@@ -49,6 +50,8 @@ CASES = [
     (EIO, {"AXI_ADDR_W": 9, "OUT_W": 2048}, None),
     (EIO, {"AXI_ADDR_W": 8}, OUT),
     (EIO, {"AXI_ADDR_W": 9, "OUT_W": 2049}, OUT),
+    (EIO, {"AXI_ADDR_W": 17, "OUT_W": 522240}, None),
+    (EIO, {"AXI_ADDR_W": 17, "OUT_W": 522241}, MAP),
 ]
 
 
@@ -88,7 +91,7 @@ def test_vhdl(tmp_path: Path, top: str, params: dict[str, int], expected) -> Non
     assert code == 0, log
     code, log = _run(["ghdl", "-m", "--std=08", top], tmp_path)
     assert code == 0, log
-    # The asserts run at time 0.
+    # The checks run at elaboration.
     code, log = _run(
         ["ghdl", "-r", "--std=08", top, "--stop-time=1ns",
          *(f"-g{name}={value}" for name, value in params.items())],

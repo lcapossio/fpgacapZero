@@ -15,6 +15,7 @@ use ieee.std_logic_1164.all;
 
 library work;
 use work.fcapz_pkg.all;
+use work.fcapz_util_pkg.all;
 
 entity fcapz_eio_axil is
     generic (
@@ -66,12 +67,17 @@ architecture rtl of fcapz_eio_axil is
     signal reg_wdata : std_logic_vector(31 downto 0);
     signal reg_rdata : std_logic_vector(31 downto 0);
 
-begin
+    -- Outputs past the port's range, or past the 16-bit register address,
+    -- could not be driven.  See fcapz_require for the one-value range.
+    constant OUT_END : natural := 16#0100# + 4 * ((OUT_W + 31) / 32);
+    constant AXI_ADDR_W_must_reach_the_last_OUT_word : natural range 1 to 1 :=
+        fcapz_require(AXI_ADDR_W > 30 or 2 ** AXI_ADDR_W >= OUT_END,
+                      "fcapz_eio_axil: AXI_ADDR_W must reach the last OUT word");
+    constant OUT_W_must_fit_the_register_map : natural range 1 to 1 :=
+        fcapz_require(OUT_END <= 16#10000#,
+                      "fcapz_eio_axil: OUT_W must fit the 64 KiB register map");
 
-    -- Outputs past the port's range could not be driven.
-    assert AXI_ADDR_W > 30 or 2 ** AXI_ADDR_W >= 16#0100# + 4 * ((OUT_W + 31) / 32)
-        report "fcapz_eio_axil: AXI_ADDR_W must reach the last OUT word"
-        severity failure;
+begin
 
     u_rst_seam : entity work.reset_sync
         port map (clk => axi_clk, arst => axi_rst, srst => seam_rst);

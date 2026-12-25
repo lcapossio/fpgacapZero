@@ -18,6 +18,7 @@
     "top": "fcapz_eio_axil",
     "sources": [
       "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
+      "../../rtl/vhdl/pkg/fcapz_util_pkg.vhd",
       "../../rtl/vhdl/core/reset_sync.vhd",
       "../../rtl/vhdl/core/fcapz_axil_regbus.vhd",
       "../../rtl/vhdl/core/fcapz_eio.vhd",

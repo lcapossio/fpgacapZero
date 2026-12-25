@@ -129,16 +129,15 @@ architecture rtl of fcapz_ela_axi is
     constant RESP_OKAY   : std_logic_vector(1 downto 0) := "00";
     constant RESP_SLVERR : std_logic_vector(1 downto 0) := "10";
 
-begin
-
     -- A port too narrow for a register would leave the core advertising what
-    -- no address can reach.
-    assert AXI_ADDR_W >= 8
-        report "fcapz_ela_axi: AXI_ADDR_W must be at least 8"
-        severity failure;
-    assert LOCK_EN = 0 or AXI_ADDR_W >= 16
-        report "fcapz_ela_axi: LOCK_EN needs AXI_ADDR_W of at least 16"
-        severity failure;
+    -- no address can reach.  See fcapz_require for the one-value range.
+    constant AXI_ADDR_W_must_be_at_least_8 : natural range 1 to 1 :=
+        fcapz_require(AXI_ADDR_W >= 8, "fcapz_ela_axi: AXI_ADDR_W must be at least 8");
+    constant LOCK_EN_needs_AXI_ADDR_W_of_at_least_16 : natural range 1 to 1 :=
+        fcapz_require(LOCK_EN = 0 or AXI_ADDR_W >= 16,
+                      "fcapz_ela_axi: LOCK_EN needs AXI_ADDR_W of at least 16");
+
+begin
 
     -- Reset the capture CDC together. Only AXI reset may discard transactions
     -- already accepted by the AXI interfaces.

@@ -71,11 +71,14 @@ module fcapz_eio_axil #(
     output wire [OUT_W-1:0]          probe_out      // axi_clk domain
 );
 
-    // Synthesis-safe trap: outputs past the port's range could not be driven.
+    // Synthesis-safe traps: outputs past the port's range, or past the 16-bit
+    // register address, could not be driven.
     localparam OUT_END = 32'h0100 + 4 * ((OUT_W + 31) / 32);
     generate
         if (AXI_ADDR_W < $clog2(OUT_END))
             AXI_ADDR_W_must_reach_the_last_OUT_word _addr_w_check_FAILED();
+        if (OUT_END > 32'h10000)
+            OUT_W_must_fit_the_register_map _out_w_check_FAILED();
     endgenerate
 
     wire seam_rst;
