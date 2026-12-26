@@ -1883,6 +1883,10 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
         # Why the last session ended, when it did not end by close(): the
         # next command reports it instead of "not connected".
         self._dropped: str | None = None
+        # The socket whose last command has no complete reply yet.  Set before
+        # a command is sent, so that no exception, however timed, leaves a
+        # session one reply behind that looks usable.
+        self._unsettled: socket.socket | None = None
         self.burst = bool(burst)
         self.single_chain_burst = bool(single_chain_burst)
         self.burst_data_chain = int(burst_data_chain)
@@ -2001,8 +2005,14 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                 if dropped:
                     raise ConnectionError(f"OpenOCD session {dropped}; reconnect")
                 raise RuntimeError("not connected — call connect() first")
+            if self._unsettled is sock:  # the cleanup was interrupted as well
+                self._retire(sock, self._INTERRUPTED)
+                raise ConnectionError(f"OpenOCD session {self._INTERRUPTED}; reconnect")
+            self._unsettled = sock
+            sent = False
             try:
                 sock.sendall((tcl + "\x1a").encode())
+                sent = True
                 buf = bytearray()
                 while True:
                     chunk = sock.recv(4096)
@@ -2018,7 +2028,7 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         raise ConnectionError(
                             "OpenOCD sent data past the end of its reply"
                         )
-                    return buf[:end].decode().strip()
+                    break
             except OSError as exc:  # ConnectionError and socket timeouts too
                 self._retire(sock, f"dropped ({exc or type(exc).__name__})")
                 with self._life_lock:
@@ -2028,6 +2038,52 @@ class OpenOcdTransport(_ScanBurstMixin, Transport):
                         "OpenOCD transport cancelled; reconnect"
                     ) from exc
                 raise
+            except BaseException:
+                # Ctrl-C: the reply still comes, and the next command would
+                # take it for its own.
+                try:
+                    if sent and self._drop_late_reply(sock):
+                        self._unsettled = None
+                finally:  # also when interrupted again
+                    if self._unsettled is sock:
+                        self._retire(sock, self._INTERRUPTED)
+                raise
+            self._unsettled = None
+            return buf[:end].decode().strip()
+
+    _INTERRUPTED = "interrupted in the middle of a command"
+
+    # How long an interrupted command's reply may still take to arrive before
+    # the session is dropped instead.
+    _INTERRUPTED_REPLY_SEC = 1.0
+
+    def _drop_late_reply(self, sock: socket.socket) -> bool:
+        """Read and drop an interrupted command's reply; return whether the
+        next reply is the next command's.
+
+        The interrupt can come after a ``recv()`` that took the reply, or part
+        of it, and lose that.  So a marker command follows, and everything up
+        to its answer is dropped.
+        """
+        marker = secrets.token_hex(8)
+        deadline = time.monotonic() + self._INTERRUPTED_REPLY_SEC
+        buf = b""
+        try:
+            timeout = sock.gettimeout()
+            sock.settimeout(self._INTERRUPTED_REPLY_SEC)
+            sock.sendall(f"set __fcapz_sync {marker}\x1a".encode())
+            while (left := deadline - time.monotonic()) > 0:
+                sock.settimeout(left)
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return False
+                buf += chunk
+                if buf.endswith(marker.encode() + b"\x1a"):
+                    sock.settimeout(timeout)
+                    return True
+        except OSError:
+            pass
+        return False
 
     def select_chain(self, chain: int) -> None:
         """Select BSCANE2 USER chain for subsequent register accesses."""
@@ -2409,10 +2465,12 @@ class TapBridgeTransport(Transport):
             None if burst_dr_bits is None else int(burst_dr_bits)
         )
         self._has_burst = bool(burst)
-        # Set when a failed transaction could not be drained: the next reply
-        # might be the tail of the old one, so nothing more is sent until the
-        # channel is reopened.
-        self._out_of_step = False
+        # The sessions (see _session) whose transaction is running, or failed
+        # and could not be drained: the next reply might be the tail of the
+        # old one, so nothing more is sent until the channel is reopened.
+        # Per session, so that a call of an old one, ending after a
+        # reconnect, cannot clear the new one's (see _out_of_step).
+        self._unsteady: set[int] = set()
 
     transport_kind = "bytestream"
 
@@ -2482,6 +2540,25 @@ class TapBridgeTransport(Transport):
     # Counts cancel() calls, so a connect() that is still opening the
     # channel (open_channel not yet set) notices one.
     _cancel_seq = 0
+    # Counts connect() calls: the session a transaction belongs to.
+    _session = 0
+
+    @property
+    def _out_of_step(self) -> bool:
+        """Whether the current session is out of step (see ``_unsteady``)."""
+        return self._session in self._unsteady
+
+    @_out_of_step.setter
+    def _out_of_step(self, value: bool) -> None:
+        self._mark(self._session, value)
+
+    def _mark(self, session: int, value: bool) -> None:
+        """Mark *session* out of step, or back in step.  A set's add and
+        discard are atomic: no lock, and no other session touched."""
+        if value:
+            self._unsteady.add(session)
+        else:
+            self._unsteady.discard(session)
 
     def _channel_name(self) -> str:
         """Short identifier for error messages (a port name, say)."""
@@ -2514,7 +2591,7 @@ class TapBridgeTransport(Transport):
             except Exception:  # pragma: no cover - best effort
                 pass
             raise ConnectionError(f"link to {self._channel_name()} cancelled while opening")
-        self._out_of_step = False
+        self._session += 1  # a new session, in step
         try:
             self._identify()
         except BaseException:
@@ -2593,13 +2670,31 @@ class TapBridgeTransport(Transport):
         read, and ``ConnectionError`` if the channel fails mid-transaction or
         an earlier failure left it out of step.
         """
+        session = self._session
         self._require_open()
-        if self._out_of_step:
+        if session in self._unsteady:
             raise ConnectionError(
                 f"link to {self._channel_name()} is out of step: a failed "
-                f"transaction kept talking past the resync, so a reply could "
+                f"transaction was not read to its end, so a reply could "
                 f"belong to the wrong command. Reconnect to recover."
             )
+        # From before the first byte, so that no exception, however timed,
+        # leaves a link one reply behind that looks usable.
+        self._mark(session, True)
+        try:
+            payload = self._exchange(command, resp_bytes, session)
+        except KeyboardInterrupt:
+            # The reply is still on its way.  Nothing comes before the command
+            # is through, and that silence must not pass for the end of it.
+            time.sleep(self._wire_time_s(len(command)))
+            self._resync(2 + resp_bytes, session)
+            raise
+        self._mark(session, False)
+        return payload
+
+    def _exchange(self, command: bytes, resp_bytes: int, session: int) -> bytes:
+        """The transaction of :meth:`_txn`, in *session*.  An error that
+        leaves the link in step marks the session back in step."""
         try:
             self._write_bytes(command)
             header = self._read_bytes(2)
@@ -2610,13 +2705,13 @@ class TapBridgeTransport(Transport):
 
         if len(header) < 2:
             self._raise_if_cancelled()
-            self._resync(2 + resp_bytes - len(header))
+            self._resync(2 + resp_bytes - len(header), session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()} did not reply "
                 f"(got {len(header)} of 2 header bytes)"
             )
         if header[0] != self.SOF_RSP:
-            self._resync(2 + resp_bytes)
+            self._resync(2 + resp_bytes, session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()}: bad reply framing "
                 f"(expected SOF 0x{self.SOF_RSP:02X}, got 0x{header[0]:02X})"
@@ -2625,6 +2720,7 @@ class TapBridgeTransport(Transport):
         # is still in step, so there is nothing to resynchronise.
         status = header[1]
         if status != 0:
+            self._mark(session, False)
             text = self._STATUS_TEXT.get(status, "unknown error")
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()} rejected the "
@@ -2641,24 +2737,29 @@ class TapBridgeTransport(Transport):
             ) from exc
         if len(payload) < resp_bytes:
             self._raise_if_cancelled()
-            self._resync(resp_bytes - len(payload))
+            self._resync(resp_bytes - len(payload), session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()}: short reply "
                 f"({len(payload)} of {resp_bytes} bytes)"
             )
         return payload
 
-    def _resync(self, outstanding: int = 0) -> None:
-        """Bring the link back into step after a failed transaction.
+    def _resync(self, outstanding: int = 0, session: int | None = None) -> bool:
+        """Bring the link back into step after a failed transaction, and
+        return whether it went quiet.
 
         Waits for :attr:`RESYNC_QUIET_S` of silence, dropping anything that
         arrives meanwhile.  *outstanding* is how many reply bytes may still be
         on the way; their wire time is added to the drain budget, so a long
         reply on a slow link is drained rather than mistaken for a link that
-        never goes quiet.  If it still does not go quiet, the transport is
-        marked out of step and refuses further commands.  A channel error here
-        is left for the next transaction to report.
+        never goes quiet.  If it still does not go quiet, or the channel
+        fails here, the transport stays marked out of step and refuses further
+        commands.  *session* is the one whose transaction failed (default:
+        the current one); only its mark is cleared.
         """
+        if session is None:
+            session = self._session
+        self._mark(session, True)
         rounds = self.RESYNC_MAX_ROUNDS
         if self.RESYNC_QUIET_S > 0:
             rounds += math.ceil(
@@ -2668,15 +2769,16 @@ class TapBridgeTransport(Transport):
             for _ in range(rounds):
                 time.sleep(self.RESYNC_QUIET_S)
                 if self._discard_input() == 0:
-                    return
+                    self._mark(session, False)
+                    return True
         except OSError:
-            return
-        self._out_of_step = True
+            return False
         _tap_log.warning(
             "%s did not go quiet after a failed transaction; refusing further "
             "commands until it is reconnected",
             self._channel_name(),
         )
+        return False
 
     # -- Transport API ------------------------------------------------------
     def select_chain(self, chain: int) -> None:
@@ -4740,7 +4842,14 @@ class XilinxHwServerTransport(Transport):
         # the life of the process. A queue read has a deadline.
         self._stdout_lines: queue.Queue[str | None] = queue.Queue()
         self._stdout_thread: threading.Thread | None = None
-        self._poisoned = False
+        self._poisoned = False  # by cancel()
+        # The process whose last command has no complete reply yet: set before
+        # a command is sent, so that no exception, however timed, leaves a
+        # session one reply behind that looks usable.  And the one given up
+        # for that.  Both by identity: a call that outlives its session must
+        # not end the next one.
+        self._unsettled: subprocess.Popen | None = None
+        self._retired: subprocess.Popen | None = None
         if read_timeout_sec is None:
             read_timeout_sec = float(os.environ.get("FCAPZ_XSDB_TIMEOUT", "60"))
         self.read_timeout_sec = float(read_timeout_sec)
@@ -4792,6 +4901,12 @@ class XilinxHwServerTransport(Transport):
             )
 
         seq = self._cancel_seq
+        # The new process's queue before the process: the old queue can still
+        # hold an interrupted command's reply, and a command sent to the new
+        # process, by another thread or after a Ctrl-C in here, must not read
+        # that reply as its own.
+        self._stdout_lines = queue.Queue()
+        self._stderr_lines = []
         self._proc = subprocess.Popen(
             [xsdb],
             stdin=subprocess.PIPE,
@@ -4809,8 +4924,6 @@ class XilinxHwServerTransport(Transport):
             proc.communicate()
             raise ConnectionError("hw_server connect cancelled")
         self._poisoned = False
-        self._stdout_lines = queue.Queue()
-        self._stderr_lines = []
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, daemon=True
         )
@@ -5099,12 +5212,26 @@ class XilinxHwServerTransport(Transport):
         self._forget_hub_state()
 
     def close(self) -> None:
+        proc = self._proc
+        if proc is not None and self._unsettled is proc is not self._retired:
+            # Unless another thread's command runs, a Ctrl-C cut short the
+            # cleanup of one that did: the session ends as it would have,
+            # without a write to a pipe xsdb may have stopped reading.
+            if self._xsdb_io_lock.acquire(blocking=False):
+                try:
+                    if self._unsettled is proc is not self._retired:
+                        self._retire(proc)
+                finally:
+                    self._xsdb_io_lock.release()
+        if self._proc is not None and self._proc is self._retired:
+            self.close_fast()  # killed already
+            return
         if self._proc and self._proc.stdin:
             self._release_ownership_on_close()
             try:
                 self._proc.stdin.write("exit\n")
                 self._proc.stdin.flush()
-            except OSError:
+            except (OSError, ValueError):  # ValueError: closed by _retire()
                 pass
             try:
                 self._proc.wait(timeout=5)
@@ -5119,28 +5246,33 @@ class XilinxHwServerTransport(Transport):
     def close_fast(self) -> None:
         """Kill ``xsdb`` quickly for console interrupt; normal :meth:`close` may wait 5s."""
         proc = self._proc
-        if proc is None:
-            self._stdout_lines.put(None)
-            return
-        try:
-            if proc.stdin is not None:
-                try:
-                    proc.stdin.write("exit\n")
-                    proc.stdin.flush()
-                except OSError:
-                    pass
-        except (OSError, ValueError):
-            pass
+        if proc is not None:
+            # While another thread's command runs, its stdin is that thread's.
+            self._kill(proc, close_stdin=self._unsettled is not proc)
+            self._proc = None
+        self._stdout_lines.put(None)
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen, *, close_stdin: bool) -> None:
+        """Kill *proc* without waiting on its pipe: an xsdb that has stopped
+        reading blocks any write.  ``xsdb`` is a launcher script, and the end
+        of its input also ends the program it started."""
         try:
             proc.kill()
         except OSError:
             pass
+        if close_stdin:
+            # The raw file: closing the text layer would flush into the pipe.
+            raw = getattr(getattr(proc.stdin, "buffer", None), "raw", None)
+            try:
+                if raw is not None:
+                    raw.close()
+            except OSError:
+                pass
         try:
             proc.wait(timeout=0.2)
         except subprocess.TimeoutExpired:
             pass
-        self._proc = None
-        self._stdout_lines.put(None)
 
     def cancel(self) -> None:
         # Called from another thread while a _send may be waiting. Killing
@@ -6200,47 +6332,43 @@ class XilinxHwServerTransport(Transport):
         else:
             wire = tcl
         with self._xsdb_io_lock:
-            if self._poisoned:
+            proc, replies = self._proc, self._stdout_lines
+            if proc is not None and self._unsettled is proc is not self._retired:
+                self._retire(proc)  # the cleanup was interrupted as well
+            if self._poisoned or (proc is not None and self._retired is proc):
                 raise RuntimeError(
-                    "xsdb transport was torn down after a timeout or cancel; "
-                    "reconnect before using it again"
+                    "xsdb transport was torn down after a timeout, an interrupt "
+                    "or a cancel; reconnect before using it again"
                 )
-            if not self._proc or not self._proc.stdin or not self._proc.stdout:
+            if not proc or not proc.stdin or not proc.stdout:
                 raise RuntimeError("not connected — call connect() first")
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tcl> {wire}\n")
                 sys.stderr.flush()
-            self._proc.stdin.write(wire + "\n")
-            self._proc.stdin.write(f'puts "{self._SENTINEL}"\n')
-            self._proc.stdin.flush()
-
-            lines: list[str] = []
-            # One deadline for the whole exchange, not per line: a process
-            # dribbling one line per interval would otherwise reset the
-            # timeout forever and never finish.
-            deadline = time.monotonic() + budget
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._poison_after_timeout()
-                    raise TimeoutError(
-                        "timed out waiting for the xsdb response sentinel "
-                        f"after {budget:.1f}s; the session was torn down and "
-                        "must be reconnected"
-                    )
-                try:
-                    raw = self._stdout_lines.get(timeout=remaining)
-                except queue.Empty:
-                    continue
-                if raw is None:
-                    stderr = "\n".join(self._stderr_lines[-20:])
-                    raise ConnectionError(
-                        f"xsdb process exited unexpectedly. stderr:\n{stderr}"
-                    )
-                line = raw.rstrip("\n\r")
-                if line.strip() == self._SENTINEL:
-                    break
-                lines.append(line)
+            self._unsettled = proc
+            sent = answered = False
+            try:
+                proc.stdin.write(wire + "\n")
+                proc.stdin.write(f'puts "{self._SENTINEL}"\n')
+                proc.stdin.flush()
+                sent = True
+                lines = self._read_reply(replies, budget)
+                answered = True
+            except KeyboardInterrupt:
+                # The reply still comes, and the next command would take it
+                # for its own.  Drop it if it is quick, else the session.
+                if sent:
+                    try:
+                        self._read_reply(replies, self._INTERRUPTED_REPLY_SEC)
+                        answered = True
+                    except (OSError, RuntimeError):
+                        pass
+                raise
+            finally:
+                if answered:
+                    self._unsettled = None
+                else:
+                    self._retire(proc)
             out = "\n".join(lines)
             if log:
                 sys.stderr.write(f"[fcapz xsdb] tdo> {out!r}\n")
@@ -6255,15 +6383,49 @@ class XilinxHwServerTransport(Transport):
                         raise RuntimeError(f"xsdb rejected {tcl!r}: {detail}")
             return out
 
-    def _poison_after_timeout(self) -> None:
-        """Kill the process so the next caller fails fast instead of hanging.
+    # How long an interrupted command's reply may still take to arrive before
+    # the session is torn down instead.
+    _INTERRUPTED_REPLY_SEC = 1.0
 
-        A process that missed its deadline has an unread reply in flight;
+    def _read_reply(self, replies: queue.Queue[str | None], budget: float) -> list[str]:
+        """The lines xsdb prints up to the sentinel, within *budget* seconds."""
+        lines: list[str] = []
+        # One deadline for the whole exchange, not per line: a process
+        # dribbling one line per interval would otherwise reset the
+        # timeout forever and never finish.
+        deadline = time.monotonic() + budget
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "timed out waiting for the xsdb response sentinel "
+                    f"after {budget:.1f}s; the session was torn down and "
+                    "must be reconnected"
+                )
+            try:
+                raw = replies.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if raw is None:
+                stderr = "\n".join(self._stderr_lines[-20:])
+                raise ConnectionError(
+                    f"xsdb process exited unexpectedly. stderr:\n{stderr}"
+                )
+            line = raw.rstrip("\n\r")
+            if line.strip() == self._SENTINEL:
+                return lines
+            lines.append(line)
+
+    def _retire(self, proc: subprocess.Popen) -> None:
+        """Kill *proc* so the next caller fails fast instead of hanging.
+
+        A process whose reply was not read to its end still has it in flight;
         reusing the pipe would pair that reply with the next request. Killing
-        it also releases whatever the reader thread is blocked on.
+        it also releases whatever the reader thread is blocked on.  Only
+        *proc*: the caller may have been overtaken by a close() and connect().
         """
-        self._poisoned = True
-        self.close_fast()
+        self._retired = proc
+        self._kill(proc, close_stdin=True)
 
     def _drain_stderr(self) -> None:
         if not self._proc or not self._proc.stderr:

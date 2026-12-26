@@ -56,8 +56,9 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_TRIG_HOLDOFF, cfg->trigger_holdoff);
     reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);
     // Undo what another client of a shared core, such as the JTAG host, may
-    // have left set: a sample page, which a DMA would read from, continuous
-    // capture and storage qualification.
+    // have left set: a sample page, which a DMA would read from, the segment
+    // it read last (ignored by a core with one), continuous capture and
+    // storage qualification.
     uint32_t caps = reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS);
     if ((caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u) {
         reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, 0u);
@@ -65,6 +66,7 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     if ((caps & FCAPZ_COMPARE_CAPS_STREAM) != 0u) {
         reg_wr(base, FCAPZ_ADDR_STREAM_CTRL, 0u);
     }
+    reg_wr(base, FCAPZ_ADDR_SEG_SEL, 0u);
     reg_wr(base, FCAPZ_ADDR_SQ_MODE, 0u);
 }
 
@@ -195,14 +197,24 @@ int fcapz_ela_wait_done(uintptr_t base, uint32_t spins)
     return -1;
 }
 
+// On a core with several segments CAPTURE_LEN is the selected one's; the
+// readout is of segment 0. SEG_SEL reads 0 on a core with one.
+static void select_segment_0(uintptr_t base)
+{
+    if (reg_rd(base, FCAPZ_ADDR_SEG_SEL) != 0u) {
+        reg_wr(base, FCAPZ_ADDR_SEG_SEL, 0u);
+    }
+}
+
 uint32_t fcapz_ela_raw_capture_len(uintptr_t base)
 {
+    select_segment_0(base);
     return reg_rd(base, FCAPZ_ADDR_CAPTURE_LEN);
 }
 
 uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback)
 {
-    uint32_t n = reg_rd(base, FCAPZ_ADDR_CAPTURE_LEN);
+    uint32_t n = fcapz_ela_raw_capture_len(base);
     if (n == 0u || n > depth) {
         n = fallback;
     }
@@ -230,7 +242,6 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
     uint32_t page_words = (end - FCAPZ_ADDR_DATA_BASE) / 4u;
     if ((!can_page && ((caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u
                        || n > page_words))
-        || n > fcapz_ela_capture_len(control_base, depth, depth)
         || reg_rd(control_base, FCAPZ_ADDR_SAMPLE_W) > 32u) {
         return -1;
     }
@@ -245,13 +256,18 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
             return -1;
         }
     }
-    uint32_t saved_offset = can_page ? reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) : 0u;
+    if (n > fcapz_ela_capture_len(control_base, depth, depth)) {  // of segment 0
+        return -1;
+    }
+    // Not 0: left behind by another client, or its page. Not put back at the
+    // end: a client still reading must find that it moved.
+    int moved = can_page && reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) != 0u;
     for (uint32_t start = 0; start < n;) {
         uint32_t count = n - start;
         if (count > page_words) {
             count = page_words;
         }
-        if (can_page && (start != 0u || saved_offset != 0u)) {
+        if (can_page && (start != 0u || moved)) {
             if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
                 return -1;              // the offset is the new capture's now
             }
@@ -260,13 +276,21 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         for (uint32_t i = 0; i < count; ++i) {
             dst[start + i] = reg_rd(sample_base, FCAPZ_ADDR_DATA_BASE + i * 4u) & sample_mask;
         }
+        // Another client can move the page without moving CAPTURE_GEN. It is
+        // that client's now, so it is not written back.
+        if (can_page && reg_rd(control_base, FCAPZ_ADDR_DATA_OFFSET) != start) {
+            return -1;
+        }
         start += count;
     }
     if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
         return -1;                      // which also cleared DATA_OFFSET
     }
-    if (can_page && (n > page_words || saved_offset != 0u)) {
-        reg_wr(control_base, FCAPZ_ADDR_DATA_OFFSET, saved_offset);
+    if (can_page && n > page_words) {
+        reg_wr(control_base, FCAPZ_ADDR_DATA_OFFSET, 0u);
+    }
+    if (reg_rd(control_base, FCAPZ_ADDR_SEG_SEL) != 0u) {
+        return -1;                      // another client selected a segment
     }
     return 0;
 }

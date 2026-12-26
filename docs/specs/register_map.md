@@ -480,8 +480,16 @@ does not always show.  A `reset()` with `startup_arm=True` arms too, so it
 checks the same, and ties the readout to that capture.  A trigger wider than 32 bits
 without the sequencer cannot be read back in full, so there a move the analyzer
 did not make is enough to refuse.  A readout also requires `DONE` after its
-first `CAPTURE_GEN` read.
-These raise `CaptureChangedError`.  On a hub with
+first `CAPTURE_GEN` read.  Without `CAPTURE_GEN` it requires `DONE` at both ends
+of the readout, and the same `CAPTURE_LEN` and `SEG_START`; a re-arm that also
+finished with the same values cannot be told apart.  `DATA_OFFSET`,
+`RLE_CTRL[1]` and `SEG_SEL` move what a readout returns but not `CAPTURE_GEN`.
+At the start of a readout the host selects the segment and puts `DATA_OFFSET`
+back to 0.  It reads all three back before and after each window read that
+depends on them, and `SEG_SEL` again at the end.  It does not write
+`RLE_CTRL[1]` back, since that register also holds the run-length enable that
+another client may have configured: a run-count select left set fails the
+timestamp read.  These raise `CaptureChangedError`.  On a hub with
 `MGR_CAPS[6]` it also compares `MGR_TLR_COUNT` across each burst and readout,
 since a Test-Logic-Reset there cancels a burst after its header was checked.
 

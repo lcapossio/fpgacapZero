@@ -27,11 +27,14 @@ def test_separate_sample_aperture_and_reserved_lock_token(tmp_path: Path) -> Non
 #include "fcapz_ela_regs.h"
 
 static uint32_t reads_left;
+static uint32_t moved;      // the selector another client writes, 0: it arms
+static uint32_t moved_to;
 static uint32_t arms_seen;  // what an ARM adds to CAPTURE_GEN
+static uint32_t seg_len[4]; // CAPTURE_LEN of each segment; all 0: one for all
 static uint32_t controls[FCAPZ_REG_APERTURE_END / 4u];
 static uint32_t samples[FCAPZ_REG_APERTURE_END / 4u];
 
-// Arm the core again after a number of register reads.
+// Arm the core again, or move a selector, after a number of register reads.
 uint32_t test_read(uintptr_t addr)
 {
     if (controls[FCAPZ_ADDR_CTRL / 4u] != 0u) {
@@ -40,8 +43,15 @@ uint32_t test_read(uintptr_t addr)
             (controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] + arms_seen) & 0xffffu;
     }
     if (reads_left != 0u && --reads_left == 0u) {
-        controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
-        controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 0;
+        if (moved != 0u) {
+            controls[moved / 4u] = moved_to;
+        } else {
+            controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
+            controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 0;
+        }
+    }
+    if (addr == (uintptr_t)&controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] && seg_len[0] != 0u) {
+        return seg_len[controls[FCAPZ_ADDR_SEG_SEL / 4u]];
     }
     return *(volatile uint32_t *)addr;
 }
@@ -66,7 +76,9 @@ int main(void)
     assert(fcapz_ela_arm(control_base, &gen) == 0 && gen == FCAPZ_ELA_NO_GEN);
     assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x12 && result[1] == 0x34);
-    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+    // Not put back: a client still reading its page must find that it moved.
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+    controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 2;
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x56 && result[1] == 0x78);
 
@@ -90,12 +102,17 @@ int main(void)
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
-    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+    assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
 
-    // Another client armed and finished before the readout started.
+    // Another client armed and finished before the readout started: its
+    // selectors are left alone.
+    controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 2;
+    controls[FCAPZ_ADDR_SEG_SEL / 4u] = 1;
     controls[FCAPZ_ADDR_CAPTURE_GEN / 4u]++;
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 2);
+    assert(controls[FCAPZ_ADDR_SEG_SEL / 4u] == 1);
+    controls[FCAPZ_ADDR_SEG_SEL / 4u] = 0;
     // The caller can still ask for the capture that is there.
     gen = fcapz_ela_capture_gen(control_base);
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
@@ -115,7 +132,7 @@ int main(void)
     controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
     gen = held;
 
-    reads_left = 9;  // during the sample reads
+    reads_left = 10;  // during the sample reads
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);  // the new owner's
@@ -128,6 +145,37 @@ int main(void)
     assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 0x4000, 0xff) == -1);
     assert(reads_left == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+
+    // A client that configures or reads the core moves a selector and not
+    // CAPTURE_GEN. What it wrote stays.
+    gen = fcapz_ela_capture_gen(control_base);
+    moved = FCAPZ_ADDR_DATA_OFFSET;
+    moved_to = 7;
+    reads_left = 21;
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 0x4000, 0xff) == -1);
+    assert(reads_left == 0 && controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 7);
+    controls[FCAPZ_ADDR_DATA_OFFSET / 4u] = 0;
+    moved = FCAPZ_ADDR_SEG_SEL;
+    moved_to = 3;
+    reads_left = 10;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(reads_left == 0 && controls[FCAPZ_ADDR_SEG_SEL / 4u] == 3);
+    // Moved before the read: segment 0 is selected again.
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
+    assert(controls[FCAPZ_ADDR_SEG_SEL / 4u] == 0);
+    moved = 0;
+
+    // Segments of different lengths (run-length capture): the length is that
+    // of segment 0, whichever was selected.
+    seg_len[0] = 2;
+    seg_len[3] = 5;
+    controls[FCAPZ_ADDR_SEG_SEL / 4u] = 3;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 5, 0xff) == -1);
+    controls[FCAPZ_ADDR_SEG_SEL / 4u] = 3;
+    assert(fcapz_ela_capture_len(control_base, 0x4000, 9) == 2);
+    controls[FCAPZ_ADDR_SEG_SEL / 4u] = 3;
+    assert(fcapz_ela_raw_capture_len(control_base) == 2);
+    seg_len[0] = 0;
 
     // With the lock, a combined aperture's pages end at the lock registers;
     // a separate sample port has samples there.
@@ -314,7 +362,7 @@ static void configure(uint32_t caps)
     assert(REG(TRIG_VALUE) == 4 && REG(TRIG_MASK) == 5 && REG(CHAN_SEL) == 6);
     assert(REG(DECIM) == 7 && REG(TRIG_EXT) == 8 && REG(PROBE_SEL) == 9);
     assert(REG(TRIG_HOLDOFF) == 10 && REG(TRIG_DELAY) == 11);
-    assert(REG(STARTUP_ARM) == 0 && REG(SQ_MODE) == 0);
+    assert(REG(STARTUP_ARM) == 0 && REG(SQ_MODE) == 0 && REG(SEG_SEL) == 0);
     assert(REG(CTRL) == 0xffffffffu);  // neither armed nor reset
 }
 

@@ -1816,8 +1816,11 @@ class RpcServer:
             if self._addressed_ela():
                 # Before configuring: a range that allows only part of what a
                 # capture writes must not leave the core armed. configure()
-                # checks its own registers, among them the readout's page.
-                needed = (_ADDR_CTRL, _ADDR_SEG_SEL) if req.get("segments") else (_ADDR_CTRL,)
+                # checks its own registers and the readout's, but `segments`
+                # selects one on a core with a single segment too.
+                needed = [_ADDR_CTRL]
+                if req.get("segments"):
+                    needed.append(_ADDR_SEG_SEL)
                 analyzer.transport.check_reg_writes(needed)
             cfg = self._config_for(analyzer, req)
             # "Trigger Immediate": rewrite the config to an always-true trigger

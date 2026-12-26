@@ -4562,6 +4562,46 @@ class StreamSegmentsTests(unittest.TestCase):
         self.assertEqual(lines[4]["samples"][0]["value"], 8)
         self.assertIn("streamed 5 windows", printed.getvalue())
 
+    def test_cli_ctrl_c_stops_the_ring_when_the_session_survives(self):
+        import contextlib
+        import io
+        import tempfile
+
+        from fcapz.cli import _stream_to_jsonl, build_parser
+
+        for lost in (False, True):
+            with self.subTest(session_lost=lost), tempfile.TemporaryDirectory() as tmp:
+                t = _RingTransport()
+                analyzer = self._analyzer(t)
+                args = build_parser().parse_args(
+                    ["stream", "--pretrigger", "0", "--posttrigger", "1",
+                     "--out", str(Path(tmp) / "windows.jsonl")]
+                )
+                read_reg, read_block, blocks = t.read_reg, t.read_block, []
+
+                def gone(*_args):
+                    raise ConnectionError("reconnect")
+
+                def interrupted(addr, words):
+                    blocks.append(addr)
+                    if len(blocks) == 3:
+                        if lost:
+                            t.read_reg = t.write_reg = gone
+                        raise KeyboardInterrupt
+                    return read_block(addr, words)
+
+                t.read_block = interrupted
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    if lost:
+                        with self.assertLogs("fcapz.analyzer", "WARNING") as logged:
+                            self.assertEqual(_stream_to_jsonl(analyzer, args), 0)
+                        self.assertIn("could not stop", logged.output[0])
+                    else:
+                        self.assertEqual(_stream_to_jsonl(analyzer, args), 0)
+                self.assertIn("streamed ", printed.getvalue())
+                t.read_reg = read_reg
+                self.assertEqual(t.on, lost)
+
     def test_checks_the_core_and_config(self):
         t = FakeTransport()  # one segment, no ring
         analyzer = self._analyzer(t)

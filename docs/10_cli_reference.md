@@ -1126,7 +1126,10 @@ connecting is reported as `error: ...` with exit code 1.
 
 Ctrl+C is handled per command: `uart-monitor` prints `monitor stopped`,
 `stream` resets the core and prints its summary, and `openocd-bridge`
-prints `stopped`; all three then exit 0.  Other commands do not catch it,
+prints `stopped`; all three then exit 0.  When the interrupt also ended the
+connection (see [chapter 14](14_transports.md)), `stream` cannot reset the
+core: it logs a warning, and the core keeps capturing until the next
+`configure` or reset.  Other commands do not catch it,
 so Python's default applies (a traceback; on Linux and macOS the shell
 reports 130).
 

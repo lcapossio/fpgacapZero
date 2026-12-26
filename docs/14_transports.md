@@ -189,7 +189,9 @@ wedges whatever thread is driving the transport. When the deadline
 passes the process is killed and the transport refuses further use until
 reconnected, because the unread reply would otherwise be paired with the
 next request. `cancel()` (used by the MCP watchdog) does the same from
-another thread, ending a wait immediately. `fpga -file` gets its own,
+another thread, ending a wait immediately. After a Ctrl+C in a call the
+transport drops that call's reply if it ends within a second, and stays
+usable; otherwise it is torn down too. `fpga -file` gets its own,
 much longer budget — a large bitstream is minutes, not seconds.
 
 What `connect()` does:
@@ -428,6 +430,9 @@ depends mostly on the adapter path.
   priming scan is checked against the burst header.  A two-chain session
   bursts a managed slot on the control chain, the only chain a manager
   answers on.  Run-length counts burst too (`read_run_length_block`).
+- After a Ctrl+C in a call, the transport sends a marker command and drops
+  everything up to its answer.  If that takes more than a second the session
+  is dropped, and the next call raises `ConnectionError`: reconnect.
 - OpenOCD answers only when the whole line has run, so the read timeout
   grows with the burst: 5 s plus 50 ms per scan.
 
@@ -618,12 +623,15 @@ does so silently, and always before the scan starts, so a dropped command
 never touches the TAP.  On the host side, a transaction that fails without a
 complete reply (no reply, a short one, or bad framing) waits until the link
 has been quiet for `RESYNC_QUIET_S` (50 ms), discarding anything that arrives,
-before raising.  By then the bridge has dropped whatever it was waiting on,
-and a late reply cannot be read as the header of the next command.  The next
-command therefore starts clean, without a board reset.  A bridge error status
-is a complete reply, and needs no resync.  The drain allows for the failed
+before raising.  By then the bridge has dropped whatever it was waiting on, so
+the next command starts clean, without a board reset.  A reply that begins only
+after that quiet time would still be read as the next command's: nothing in the
+protocol tells them apart.  A bridge error status
+is a complete reply, and needs no resync.  A Ctrl+C in a call
+resyncs the same way, once the command has had time to go out.  The drain allows for the failed
 reply's own wire time, so a long burst reply on a slow link is drained rather
-than given up on; a link that still will not go quiet leaves the transport
+than given up on; a link that still will not go quiet, or whose port
+reports an error in the middle of a transaction or of this wait, leaves the transport
 **out of step**, and every later command raises `ConnectionError` until it is
 reconnected, since any reply could then be the tail of the old one.
 
