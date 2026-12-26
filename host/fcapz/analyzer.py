@@ -1748,6 +1748,17 @@ class Analyzer:
         elif status & _STATUS_DONE and not status & _STATUS_ARMED and previous != "reset":
             # After a reset, DONE is a STATUS from before the reset: not known.
             self._armed_from = "done"
+        if self._hw_rle_w and self._config is not None:
+            # Another client's run-count read writes RLE_CTRL with the bit 0
+            # it read; one between the readback above and the ARM is taken.
+            ctrl = int(self.transport.read_reg_stable(_ADDR_RLE_CTRL))
+            if bool(ctrl & _RLE_CTRL_ENABLE) != bool(self._config.rle):
+                raise CaptureChangedError(
+                    f"RLE_CTRL is 0x{ctrl:X} after the arm, and run-length capture "
+                    f"was configured {'on' if self._config.rle else 'off'}: "
+                    "another client wrote it, and the capture may not be the one "
+                    "configured. Call configure() and arm() again"
+                )
         # Read before the slot check, so it covers this read too.
         after = None
         if before is not None:
@@ -1937,14 +1948,17 @@ class Analyzer:
     @contextmanager
     def _run_counts_in_window(self):
         """Have the timestamp window return run counts (``RLE_CTRL[1]``) in
-        the block.  Bit 0 is kept: it is taken on arm, and a re-arm without
-        :meth:`configure` (continuous capture) must still capture run-length.
+        the block.  Bit 0 is written as read: it is taken on arm, and a
+        re-arm without :meth:`configure` (continuous capture) must still
+        capture run-length, while another client that configured the core
+        without it since must not get it back on its own arm.  (Its arm reads
+        the bit back after the ARM, for a configure() that lands between
+        this read and the write.)
         """
-        self._window_dirty[_ADDR_RLE_CTRL] = _RLE_CTRL_ENABLE
+        enable = int(self.transport.read_reg_stable(_ADDR_RLE_CTRL)) & _RLE_CTRL_ENABLE
+        self._window_dirty[_ADDR_RLE_CTRL] = enable
         try:
-            self.transport.write_reg(
-                _ADDR_RLE_CTRL, _RLE_CTRL_ENABLE | _RLE_CTRL_WINDOW_COUNTS
-            )
+            self.transport.write_reg(_ADDR_RLE_CTRL, enable | _RLE_CTRL_WINDOW_COUNTS)
             yield
         except BaseException:
             self._try_restore_window_register(_ADDR_RLE_CTRL)
@@ -1966,6 +1980,9 @@ class Analyzer:
             # The write would turn run-length capture on for its next arm.
             or int(self.transport.read_reg_stable(addr)) & _RLE_CTRL_WINDOW_COUNTS
         ):
+            # Kept as changed if the lock is gone: then each readout raises
+            # LockLostError here, until configure() starts over.
+            self._check_lock_held()
             self.transport.write_reg(addr, self._window_dirty[addr])
         del self._window_dirty[addr]
 

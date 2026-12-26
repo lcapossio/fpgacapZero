@@ -504,5 +504,64 @@ class SampleSideResetTests(unittest.TestCase):
             analyzer.capture(timeout=0.01)
 
 
+class RunLengthEnableTests(unittest.TestCase):
+    """RLE_CTRL holds the run-length enable another client's arm takes, and
+    the run-count select of this client's readout."""
+
+    def test_the_run_count_read_keeps_another_clients_enable(self):
+        t = _SharedCore(sample_w=8, depth=64, capture_gen=True, timestamp_w=32, rle_w=16)
+        analyzer = _analyzer(t, depth=64, rle=True)
+        t.regs[_RLE_CTRL] = 0  # another client's configure(rle=False)
+        writes, write = [], t.write_reg
+        t.write_reg = lambda a, v: (writes.append((a, v)), write(a, v))
+        self.assertEqual(len(analyzer.capture(timeout=0.01).run_lengths), 64)
+        self.assertEqual([v & 1 for a, v in writes if a == _RLE_CTRL], [0, 0])
+        self.assertEqual(t.regs[_RLE_CTRL], 0)
+
+    def test_an_enable_written_between_the_readback_and_the_arm(self):
+        """Another client's run-count read that read the enable before this
+        client's configure() writes it back just before the ARM."""
+        for rle in (False, True):
+            with self.subTest(rle=rle):
+                t = _SharedCore(sample_w=8, depth=64, capture_gen=True, rle_w=16)
+                analyzer = _analyzer(t, depth=64, rle=rle)
+                wait = analyzer._wait_ctrl_cmd_idle
+
+                def overtaken(*args, **kwargs):
+                    status = wait(*args, **kwargs)
+                    t.regs[_RLE_CTRL] = (0 if rle else 1) | 2
+                    return status
+
+                with patch.object(analyzer, "_wait_ctrl_cmd_idle", overtaken):
+                    with self.assertRaisesRegex(CaptureChangedError, "RLE_CTRL"):
+                        analyzer.arm()
+
+
+class LockedPutBackTests(unittest.TestCase):
+    def test_no_put_back_write_once_the_lock_is_gone(self):
+        """A run-count select left by a failed readout stays until the lock
+        is claimed and the core configured again."""
+        t = _SharedCore(sample_w=8, depth=64, capture_gen=True, timestamp_w=32, rle_w=16)
+        analyzer = _analyzer(t, depth=64, rle=True)
+        write = t.write_reg
+
+        def lost(addr, value):
+            if (addr, value) == (_RLE_CTRL, 1) and t.regs.get(_RLE_CTRL) != 1:
+                raise RuntimeError("link lost")
+            write(addr, value)
+
+        t.write_reg = lost
+        with self.assertRaisesRegex(RuntimeError, "link lost"):
+            analyzer.capture(timeout=0.01)
+        self.assertIn(_RLE_CTRL, analyzer._window_dirty)
+        writes = []
+        t.write_reg = lambda a, v: (writes.append(a), write(a, v))
+        with patch.object(analyzer, "_check_lock_held", side_effect=LockLostError("gone")):
+            with self.assertRaises(LockLostError):
+                analyzer.capture(timeout=0.01)
+        self.assertEqual(writes, [])
+        self.assertEqual(t.regs[_RLE_CTRL], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
