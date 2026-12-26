@@ -175,7 +175,22 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `capture()` and `capture_segment()` also require `DONE`, and the same
   `CAPTURE_LEN` and `SEG_START`, before and after.  A client that moves a
   register and puts it back within one read still goes unseen: use the lock or
-  the broker to share a core.
+  the broker to share a core.  `SEG_SEL` is also checked around each burst
+  and the `CAPTURE_LEN` read, which follow it.
+- **A readout notices a reset of the core's sample side alone**, which does not
+  move `CAPTURE_GEN`: `capture()` and `capture_segment()` raise
+  `CaptureChangedError` when `CAPTURE_LEN` reads 0 for a finished capture or
+  `DONE` clears during the readout, instead of returning the cleared buffer.
+  `fcapz_ela_read_samples()` returns -1 there, and without `CAPTURE_GEN` now
+  also requires `DONE` and the same `CAPTURE_LEN` and `SEG_START` at the end.
+- **Reading run counts no longer turns run-length capture back on** for another
+  client that configured the core without it: the host wrote `RLE_CTRL[0]` as
+  1.  It now writes the bit it reads, and `arm()` raises `CaptureChangedError`
+  if the bit taken is not the one configured.  `fcapz_ela_configure()` turns
+  run-length capture off, which its one word per sample cannot read.
+- **A serial bridge reconnect waits for a call of the old session still in
+  flight.**  That call could read its reply from the new port, another
+  command's bytes, and return them without an error.
 - **A readout puts back a `DATA_OFFSET` page that another client left
   selected**, for example one that was killed in the middle of a readout.  It
   returned another page's samples.  A run-count selection (`RLE_CTRL[1]`) left
@@ -188,7 +203,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   selected last.  `fcapz_ela_capture_len()` and `fcapz_ela_raw_capture_len()`
   now select segment 0 too.
 - **`capture()` and `capture_segment()` do not move the segment of a client
-  that has taken over the lock.**  They raise `LockLostError`.
+  that has taken over the lock.**  They raise `LockLostError`, also instead of
+  putting back a register that a failed readout left changed.
 - **`Analyzer.configure()` over AXI refuses a write range that leaves out
   `SEG_SEL` on a segmented core.**  The core was armed, and the readout then
   failed.
