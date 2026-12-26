@@ -72,8 +72,10 @@ int main(void)
     controls[FCAPZ_ADDR_DATA_BASE / 4u + 1u] = 0x78;
     samples[FCAPZ_ADDR_DATA_BASE / 4u] = 0x112;
     samples[FCAPZ_ADDR_DATA_BASE / 4u + 1u] = 0x234;
-    // Without CAPTURE_GEN.
+    // Without CAPTURE_GEN: only a finished capture too.
     assert(fcapz_ela_arm(control_base, &gen) == 0 && gen == FCAPZ_ELA_NO_GEN);
+    assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
     assert(fcapz_ela_read_samples_from(control_base, sample_base, gen, result, 2, 0xff) == 0);
     assert(result[0] == 0x12 && result[1] == 0x34);
     // Not put back: a client still reading its page must find that it moved.
@@ -91,8 +93,31 @@ int main(void)
     assert(fcapz_ela_read_samples(control_base, gen, result, 16, 0xff) == 0);
     assert(fcapz_ela_read_samples(control_base, gen, result, 17, 0xff) == -1);
     controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 2;
+    // An arm during the read shows only in what it moves: DONE, the length,
+    // where the segment starts.
+    moved = FCAPZ_ADDR_STATUS;
+    moved_to = 0;
+    reads_left = 9;  // during the sample reads
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(reads_left == 0);
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
+    moved = FCAPZ_ADDR_CAPTURE_LEN;
+    moved_to = 1;
+    reads_left = 9;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 1, 0xff) == -1);
+    assert(reads_left == 0);
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 2;
+    moved = FCAPZ_ADDR_SEG_START;
+    moved_to = 5;
+    reads_left = 9;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(reads_left == 0);
+    controls[FCAPZ_ADDR_SEG_START / 4u] = 0;
+    moved = 0;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
 
     // With CAPTURE_GEN: only a finished capture, held for the whole read.
+    controls[FCAPZ_ADDR_STATUS / 4u] = 0;
     controls[FCAPZ_ADDR_COMPARE_CAPS / 4u] |= FCAPZ_COMPARE_CAPS_CAPTURE_GEN;
     controls[FCAPZ_ADDR_CAPTURE_GEN / 4u] = 0xffff;
     arms_seen = 1;
@@ -103,6 +128,22 @@ int main(void)
     controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
     assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
     assert(controls[FCAPZ_ADDR_DATA_OFFSET / 4u] == 0);
+    // A reset of the sample side alone does not move CAPTURE_GEN; it clears
+    // DONE and CAPTURE_LEN, also during the read. A length of 0 is not taken
+    // for one the core does not report, as without CAPTURE_GEN.
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 0;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 17;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    controls[FCAPZ_ADDR_CAPTURE_LEN / 4u] = 2;
+    moved = FCAPZ_ADDR_STATUS;
+    moved_to = 0;
+    reads_left = 10;  // during the sample reads
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == -1);
+    assert(reads_left == 0);
+    moved = 0;
+    controls[FCAPZ_ADDR_STATUS / 4u] = FCAPZ_STATUS_DONE;
+    assert(fcapz_ela_read_samples(control_base, gen, result, 2, 0xff) == 0);
 
     // Another client armed and finished before the readout started: its
     // selectors are left alone.
@@ -348,7 +389,7 @@ static int claim(uint32_t lands, uint32_t other, uint32_t spins)
     return fcapz_lock_claim((uintptr_t)regs, TOKEN, spins);
 }
 
-static void configure(uint32_t caps)
+static void configure(uint32_t caps, uint32_t rle_w)
 {
     static const fcapz_ela_config cfg = {
         .pretrigger = 1, .posttrigger = 2, .trig_mode = 3, .trig_value = 4,
@@ -357,6 +398,7 @@ static void configure(uint32_t caps)
     };
     memset(regs, 0xff, sizeof regs);
     REG(COMPARE_CAPS) = caps;
+    REG(RLE_W) = rle_w;
     fcapz_ela_configure((uintptr_t)regs, &cfg);
     assert(REG(PRETRIG) == 1 && REG(POSTTRIG) == 2 && REG(TRIG_MODE) == 3);
     assert(REG(TRIG_VALUE) == 4 && REG(TRIG_MASK) == 5 && REG(CHAN_SEL) == 6);
@@ -369,10 +411,13 @@ static void configure(uint32_t caps)
 int main(void)
 {
     // What another client left set is cleared where the core has it.
-    configure(FCAPZ_COMPARE_CAPS_DATA_OFFSET | FCAPZ_COMPARE_CAPS_STREAM);
+    configure(FCAPZ_COMPARE_CAPS_DATA_OFFSET | FCAPZ_COMPARE_CAPS_STREAM, 16);
     assert(REG(DATA_OFFSET) == 0 && REG(STREAM_CTRL) == 0);
-    configure(0);
+    // Run-length capture, which one word per sample cannot read.
+    assert(REG(RLE_CTRL) == 0 && REG(RLE_POST_CLKS) == 0);
+    configure(0, 0);
     assert(REG(DATA_OFFSET) == 0xffffffffu && REG(STREAM_CTRL) == 0xffffffffu);
+    assert(REG(RLE_CTRL) == 0xffffffffu && REG(RLE_POST_CLKS) == 0xffffffffu);
 
     memset(regs, 0, sizeof regs);
     REG(LOCK_CAPS) = FCAPZ_LOCK_CAPS_MAGIC;

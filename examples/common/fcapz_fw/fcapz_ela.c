@@ -57,8 +57,9 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     reg_wr(base, FCAPZ_ADDR_TRIG_DELAY,   cfg->trigger_delay);
     // Undo what another client of a shared core, such as the JTAG host, may
     // have left set: a sample page, which a DMA would read from, the segment
-    // it read last (ignored by a core with one), continuous capture and
-    // storage qualification.
+    // it read last (ignored by a core with one), continuous capture, storage
+    // qualification and run-length capture, which this driver's one word
+    // per sample cannot read.
     uint32_t caps = reg_rd(base, FCAPZ_ADDR_COMPARE_CAPS);
     if ((caps & FCAPZ_COMPARE_CAPS_DATA_OFFSET) != 0u) {
         reg_wr(base, FCAPZ_ADDR_DATA_OFFSET, 0u);
@@ -68,6 +69,10 @@ void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg)
     }
     reg_wr(base, FCAPZ_ADDR_SEG_SEL, 0u);
     reg_wr(base, FCAPZ_ADDR_SQ_MODE, 0u);
+    if (reg_rd(base, FCAPZ_ADDR_RLE_W) != 0u) {
+        reg_wr(base, FCAPZ_ADDR_RLE_CTRL, 0u);
+        reg_wr(base, FCAPZ_ADDR_RLE_POST_CLKS, 0u);
+    }
 }
 
 int fcapz_ela_force_idle(uintptr_t base, uint32_t lock_token, uint32_t attempts,
@@ -246,17 +251,26 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
         return -1;
     }
     int has_gen = (caps & FCAPZ_COMPARE_CAPS_CAPTURE_GEN) != 0u;
-    if (has_gen) {
-        if (reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
-            return -1;                  // not the capture the caller means
-        }
-        // Generation first: an arm or reset after it shows at the end.
-        if ((reg_rd(control_base, FCAPZ_ADDR_STATUS)
-             & (FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY)) != FCAPZ_STATUS_DONE) {
-            return -1;
-        }
+    if (has_gen && reg_rd(control_base, FCAPZ_ADDR_CAPTURE_GEN) != gen) {
+        return -1;                      // not the capture the caller means
     }
-    if (n > fcapz_ela_capture_len(control_base, depth, depth)) {  // of segment 0
+    // After the generation: an arm or reset after it shows at the end. A
+    // reset of the sample side alone, which CAPTURE_GEN does not count,
+    // clears DONE and CAPTURE_LEN, so both are read again at the end too.
+    if ((reg_rd(control_base, FCAPZ_ADDR_STATUS)
+         & (FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY)) != FCAPZ_STATUS_DONE) {
+        return -1;
+    }
+    uint32_t raw_len = fcapz_ela_raw_capture_len(control_base);  // of segment 0
+    uint32_t seg_start = reg_rd(control_base, FCAPZ_ADDR_SEG_START);
+    uint32_t len = raw_len;
+    if (len == 0u || len > depth) {
+        if (has_gen) {
+            return -1;                  // a finished capture has a length
+        }
+        len = depth;                    // v0.4.x cores may report none
+    }
+    if (n > len) {
         return -1;
     }
     // Not 0: left behind by another client, or its page. Not put back at the
@@ -291,6 +305,15 @@ int fcapz_ela_read_samples_from(uintptr_t control_base, uintptr_t sample_base,
     }
     if (reg_rd(control_base, FCAPZ_ADDR_SEG_SEL) != 0u) {
         return -1;                      // another client selected a segment
+    }
+    // Still finished, with the same length and start: without CAPTURE_GEN
+    // that is all that shows an arm (one that finished again during the
+    // read), and with it, a reset of the sample side.
+    if ((reg_rd(control_base, FCAPZ_ADDR_STATUS)
+         & (FCAPZ_STATUS_DONE | FCAPZ_STATUS_CMD_BUSY)) != FCAPZ_STATUS_DONE
+        || reg_rd(control_base, FCAPZ_ADDR_CAPTURE_LEN) != raw_len
+        || reg_rd(control_base, FCAPZ_ADDR_SEG_START) != seg_start) {
+        return -1;
     }
     return 0;
 }
