@@ -380,5 +380,129 @@ class NoCaptureGenTests(unittest.TestCase):
                 analyzer.capture(timeout=0.01)
 
 
+class _BurstRing(_RingTransport):
+    """Bursts that read the segment SEG_SEL selects, as at a BURST_PTR
+    write.  *first* runs inside the sample burst, *second* at the start of
+    the timestamp or run-count one."""
+
+    def __init__(self, *, ts_w=32, rle_w=0, sw=8):
+        super().__init__()
+        self._chain_regs[1][0x000C] = sw
+        self._chain_regs[1][0x00C4] = ts_w
+        self._chain_regs[1][0x00CC] = rle_w
+        self.first = self.second = lambda: None
+        self.bank = [0, 1, 2, 3]  # segment n holds samples 2n, 2n + 1
+
+    def seg(self):
+        return self.regs.get(_SEG_SEL, 0) % self.NSEG
+
+    def bursts_data_window(self, *, timestamp=False):
+        return True
+
+    def read_block(self, addr, words):
+        self.first()
+        return super().read_block(addr, words)
+
+    def read_sample_block(self, addr, n, sw, **_kwargs):
+        self.first()
+        return [w for i in range(n) for w in (10 * self.seg() + i, 0)]
+
+    def read_timestamp_block(self, addr, total, width):
+        self.second()
+        return [1000 * self.seg() + i for i in range(total)]
+
+    def read_timestamp_block_single_chain(self, addr, total, width, **_kwargs):
+        self.second()
+        return [1000 * self.seg() + i for i in range(total)]
+
+    def read_run_length_block(self, total, lane_w, **_kwargs):
+        self.second()
+        return [100 * self.seg() + i for i in range(total)]
+
+
+class BurstSegmentTests(unittest.TestCase):
+    """A burst takes the segment at its BURST_PTR write, so SEG_SEL is read
+    around each burst, not only at the end of the readout."""
+
+    VARIANTS = {
+        "timestamps": {},
+        "run lengths": {"ts_w": 0, "rle_w": 16, "rle": True},
+        "wide samples": {"sw": 64},
+    }
+
+    def ring(self, *, ts_w=32, rle_w=0, sw=8, rle=False):
+        t = _BurstRing(ts_w=ts_w, rle_w=rle_w, sw=sw)
+        analyzer = Analyzer(t)
+        analyzer.connect()
+        analyzer.configure(CaptureConfig(
+            pretrigger=0, posttrigger=1, depth=1024, sample_width=sw, rle=rle,
+            trigger=TriggerConfig(mode="value_match", value=7, mask=0xFF),
+        ))
+        analyzer.arm()
+        return analyzer, t
+
+    def test_undisturbed(self):
+        for name, kwargs in self.VARIANTS.items():
+            with self.subTest(name):
+                analyzer, _t = self.ring(**kwargs)
+                self.assertEqual(analyzer.capture(timeout=0.01).segment, 0)
+
+    def test_moved_in_one_burst_and_put_back_before_the_next(self):
+        for name, kwargs in self.VARIANTS.items():
+            with self.subTest(name):
+                analyzer, t = self.ring(**kwargs)
+                t.first = lambda t=t: t.regs.__setitem__(_SEG_SEL, 1)
+                t.second = lambda t=t: t.regs.__setitem__(_SEG_SEL, 0)
+                with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
+                    analyzer.capture(timeout=0.01)
+
+    def test_the_length_is_read_with_the_segment_held(self):
+        """CAPTURE_LEN follows SEG_SEL on a segmented clock-limited
+        run-length core."""
+        analyzer, t = self.ring()
+        lengths, read = [2, 1, 2, 2], t.read_reg
+
+        def by_segment(addr):
+            if addr == _CAPTURE_LEN:
+                value = lengths[t.seg()]
+                t.regs[_SEG_SEL] = 0  # put back right after
+                return value
+            return read(addr)
+
+        reset = analyzer._reset_window_selectors
+
+        def moved_after_the_select():
+            reset()
+            t.regs[_SEG_SEL] = 1
+
+        t.read_reg = by_segment
+        with patch.object(analyzer, "_reset_window_selectors", moved_after_the_select):
+            with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
+                analyzer.capture(timeout=0.01)
+
+
+class SampleSideResetTests(unittest.TestCase):
+    """A reset of the sample side alone clears DONE, CAPTURE_LEN and the
+    buffer, and does not move CAPTURE_GEN."""
+
+    def core(self):
+        t = _SharedCore(sample_w=8, depth=64, capture_gen=True, timestamp_w=32)
+        return _analyzer(t, depth=64), t
+
+    def test_a_length_of_0_for_a_finished_capture(self):
+        analyzer, t = self.core()
+        read = t.read_reg
+        t.read_reg = lambda addr: 0 if addr == _CAPTURE_LEN else read(addr)
+        with self.assertRaisesRegex(CaptureChangedError, "CAPTURE_LEN reads 0"):
+            analyzer.capture(timeout=0.01)
+
+    def test_reset_during_the_reads(self):
+        analyzer, t = self.core()
+        self.assertEqual(len(analyzer.capture(timeout=0.01).samples), 64)
+        t.at, t.meddle = 1, lambda: t.regs.__setitem__(_STATUS, 0)
+        with self.assertRaisesRegex(CaptureChangedError, "no longer finished"):
+            analyzer.capture(timeout=0.01)
+
+
 if __name__ == "__main__":
     unittest.main()

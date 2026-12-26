@@ -2056,7 +2056,9 @@ class Analyzer:
             if callable(ts_single):
                 kwargs = self._burst_chain_kwargs(on_control)
                 try:
-                    raw = ts_single(ts_base, total, self._hw_timestamp_w, **kwargs)
+                    raw = self._segment_held(
+                        ts_single, ts_base, total, self._hw_timestamp_w, **kwargs
+                    )
                 except BurstUnavailableError as exc:
                     _log.info("timestamp burst unavailable (%s); reading the window", exc)
                 else:
@@ -2091,7 +2093,9 @@ class Analyzer:
             and has_burst
             and self.transport.bursts_data_window(timestamp=True)
         ):
-            raw = timestamp_burst(ts_base, total, self._hw_timestamp_w)
+            raw = self._segment_held(
+                timestamp_burst, ts_base, total, self._hw_timestamp_w
+            )
             return [v & mask for v in raw]
         raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
         return _join_timestamp_words(raw, ts_words_per, mask)
@@ -2118,7 +2122,10 @@ class Analyzer:
         if addr + 4 * words <= end or not self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             check_data_window(addr, words, self.transport.data_window_end)
             if self._has_first_burst_engine():
-                return self._read_settled([addr + 4 * i for i in range(words)])
+                # No DATA_OFFSET or run counts there, but segments.
+                return self._segment_held(
+                    self._read_settled, [addr + 4 * i for i in range(words)]
+                )
             self._check_window_held(0, addr, counts)
             out = read(addr, words)
             if any(out):
@@ -2169,15 +2176,7 @@ class Analyzer:
         value within a single read goes unseen: only the lock keeps it out.
         """
         read = self.transport.read_reg_stable
-        segment = self._readout_segment
-        if segment is not None:
-            now = int(read(_ADDR_SEG_SEL))
-            if now != segment:
-                self._check_readout_gen()
-                raise CaptureChangedError(
-                    f"SEG_SEL moved from {segment} to {now} during the readout: "
-                    "another client selected another segment"
-                )
+        self._check_segment_held()
         if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             now = int(read(_ADDR_DATA_OFFSET))
             if now != offset:
@@ -2200,6 +2199,33 @@ class Analyzer:
                     + ("" if counts else ", or stopped with run counts "
                        "selected (configure() clears that)")
                 )
+
+    def _check_segment_held(self) -> None:
+        """Raise :class:`CaptureChangedError` unless ``SEG_SEL`` still
+        selects the readout's segment (none to check on a core with one).
+
+        A window read, a burst (at its ``BURST_PTR`` write) and on some cores
+        ``CAPTURE_LEN`` follow it, so it is read before and after each: a
+        switch that is put back before the readout ends would otherwise mix
+        two segments' data unseen."""
+        segment = self._readout_segment
+        if segment is None:
+            return
+        (now,) = self._read_late([_ADDR_SEG_SEL])
+        if now != segment:
+            self._check_readout_gen()
+            raise CaptureChangedError(
+                f"SEG_SEL moved from {segment} to {now} during the readout: "
+                "another client selected another segment"
+            )
+
+    def _segment_held(self, read, *args, **kwargs):
+        """Burst *read* with ``SEG_SEL`` checked before and after it
+        (:meth:`_check_segment_held`)."""
+        self._check_segment_held()
+        out = read(*args, **kwargs)
+        self._check_segment_held()
+        return out
 
     def _check_readout_gen(self) -> None:
         """Raise :class:`CaptureChangedError` if ``CAPTURE_GEN`` moved since
@@ -2273,7 +2299,7 @@ class Analyzer:
                 else {}
             )
             try:
-                raw = burst(total, lane_w, **kwargs)
+                raw = self._segment_held(burst, total, lane_w, **kwargs)
             except BurstUnavailableError as exc:
                 _log.info("run-length burst unavailable (%s); reading the window", exc)
             else:
@@ -2769,7 +2795,9 @@ class Analyzer:
         """DATA words from a slot with burst wiring: ``read_block`` when the
         transport bursts it, else the register window, paged past its end."""
         if self.transport.bursts_data_window():
-            return self.transport.read_block(_ADDR_DATA_BASE, total_words)
+            return self._segment_held(
+                self.transport.read_block, _ADDR_DATA_BASE, total_words
+            )
         window_block = self.transport.read_window_block
         return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
 
@@ -2794,7 +2822,9 @@ class Analyzer:
                 n_samples = total_words // words_per_sample
                 kwargs = self._burst_chain_kwargs(on_control)
                 try:
-                    words = sample_burst(_ADDR_DATA_BASE, n_samples, sw, **kwargs)
+                    words = self._segment_held(
+                        sample_burst, _ADDR_DATA_BASE, n_samples, sw, **kwargs
+                    )
                 except BurstUnavailableError as exc:
                     # Raised before any scan: this session has no burst for
                     # the request.  A burst that ran and failed propagates.
@@ -2936,7 +2966,21 @@ class Analyzer:
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         # The length the marks compare, if there are any: one read apart
         # from them could come from another capture.
-        reported_total = marks[1] if marks is not None else int(read_reg(_ADDR_CAPTURE_LEN))
+        if marks is not None:
+            reported_total = marks[1]
+        else:
+            # On a segmented clock-limited run-length core it is SEG_SEL's.
+            self._check_segment_held()
+            reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
+            self._check_segment_held()
+            if finished and readout.capture_gen is not None and reported_total == 0:
+                # A finished capture has a length: a reset of the sample side
+                # alone, which CAPTURE_GEN does not count, cleared it.
+                self._readout_end(readout)
+                raise CaptureChangedError(
+                    "CAPTURE_LEN reads 0 for a finished capture: the core's sample "
+                    "side was reset, and its buffer no longer holds the capture"
+                )
         if 0 < reported_total <= self._config.depth:
             total = reported_total
         else:
@@ -2973,11 +3017,23 @@ class Analyzer:
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         marks_after = None if marks is None else self._capture_marks()
+        status_after = None
+        if finished and marks is None and readout.capture_gen is not None:
+            # A reset of the sample side alone does not move CAPTURE_GEN.
+            (status_after,) = self._read_late([_ADDR_STATUS])
         gap = False
         if not finished:
             # Also selected by SEG_SEL, so before _readout_end() checks it.
             gap = bool(self._read_late([_ADDR_STREAM_STATUS])[0] & _STREAM_STATUS_GAP)
         self._readout_end(readout)
+        if status_after is not None and (
+            status_after & (_STATUS_DONE | _STATUS_CMD_BUSY) != _STATUS_DONE
+        ):
+            raise CaptureChangedError(
+                f"the capture is no longer finished after the readout (STATUS "
+                f"0x{status_after:X}): the core's sample side was reset, and the "
+                "samples read may not be the capture's"
+            )
         if marks_after != marks:
             raise CaptureChangedError(
                 "the capture (finished, CAPTURE_LEN, SEG_START) went from "
