@@ -4901,6 +4901,12 @@ class XilinxHwServerTransport(Transport):
             )
 
         seq = self._cancel_seq
+        # The new process's queue before the process: the old queue can still
+        # hold an interrupted command's reply, and a command sent to the new
+        # process, by another thread or after a Ctrl-C in here, must not read
+        # that reply as its own.
+        self._stdout_lines = queue.Queue()
+        self._stderr_lines = []
         self._proc = subprocess.Popen(
             [xsdb],
             stdin=subprocess.PIPE,
@@ -4918,8 +4924,6 @@ class XilinxHwServerTransport(Transport):
             proc.communicate()
             raise ConnectionError("hw_server connect cancelled")
         self._poisoned = False
-        self._stdout_lines = queue.Queue()
-        self._stderr_lines = []
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, daemon=True
         )
@@ -5208,6 +5212,17 @@ class XilinxHwServerTransport(Transport):
         self._forget_hub_state()
 
     def close(self) -> None:
+        proc = self._proc
+        if proc is not None and self._unsettled is proc is not self._retired:
+            # Unless another thread's command runs, a Ctrl-C cut short the
+            # cleanup of one that did: the session ends as it would have,
+            # without a write to a pipe xsdb may have stopped reading.
+            if self._xsdb_io_lock.acquire(blocking=False):
+                try:
+                    if self._unsettled is proc is not self._retired:
+                        self._retire(proc)
+                finally:
+                    self._xsdb_io_lock.release()
         if self._proc is not None and self._proc is self._retired:
             self.close_fast()  # killed already
             return

@@ -492,6 +492,67 @@ class HwServerInterruptTests(unittest.TestCase):
         t._stdout_lines = queue.Queue()
         self.assertEqual(t._send("cmd 2"), "reply 2")
 
+    def test_a_command_sent_during_connect_never_reads_the_old_replies(self):
+        """The old queue can still hold an interrupted command's reply.  A
+        command sent at any line of connect(), from another thread or after
+        a Ctrl-C there, must not take it for its own."""
+
+        class Stop(Exception):
+            pass
+
+        code = XilinxHwServerTransport.connect.__code__
+        results = []
+        for at in itertools.count(1):
+            t = XilinxHwServerTransport(xsdb_path="fake")
+            t._proc = t._retired = _Xsdb(t)  # a session given up...
+            t._stdout_lines.put("reply 1\n")  # ...whose late reply came
+            t._stdout_lines.put(t._SENTINEL + "\n")
+            got, lines = [], [0]
+
+            def local(frame, event, _arg):
+                if event == "line":
+                    lines[0] += 1
+                    if lines[0] == at:
+                        try:
+                            got.append(t._send("cmd 2"))
+                        except (RuntimeError, ConnectionError) as exc:
+                            got.append(type(exc).__name__)
+                return local
+
+            previous = sys.gettrace()
+            with (
+                patch("subprocess.Popen", return_value=_Xsdb(t)),
+                patch.object(fcapz.transport, "hw_server_url", side_effect=Stop),
+                patch.object(fcapz.transport.threading, "Thread"),
+            ):
+                sys.settrace(lambda frame, _e, _a: local if frame.f_code is code else None)
+                try:
+                    t.connect()
+                except Stop:
+                    pass
+                finally:
+                    sys.settrace(previous)
+            if not got:
+                break  # past connect()'s last line
+            results.append(got[0])
+        self.assertNotIn("reply 1", results)
+        self.assertIn("reply 2", results)
+
+    def test_close_after_a_cut_short_cleanup_writes_nothing(self):
+        """A Ctrl-C as _send() starts to end the session: close() ends it
+        without writing to a pipe xsdb may have stopped reading."""
+        t = XilinxHwServerTransport()
+        t._stdout_lines = _PacedQueue()
+        proc = t._proc = MagicMock()
+        with patch.object(t, "_retire", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                t._send("cmd 1")
+        proc.stdin.write.reset_mock()
+        t.close()
+        proc.stdin.write.assert_not_called()
+        proc.kill.assert_called()
+        self.assertIsNone(t._proc)
+
     def test_nothing_is_written_to_a_full_pipe(self):
         """An xsdb that stopped reading would block the write, and Ctrl-C."""
         for fast_close in (False, True):
