@@ -535,6 +535,9 @@ class RunLengthEnableTests(unittest.TestCase):
                 with patch.object(analyzer, "_wait_ctrl_cmd_idle", overtaken):
                     with self.assertRaisesRegex(CaptureChangedError, "RLE_CTRL"):
                         analyzer.arm()
+                # The capture taken would be misread with this configuration.
+                with self.assertRaisesRegex(RuntimeError, "configure"):
+                    analyzer.capture(timeout=0.01)
 
 
 class LockedPutBackTests(unittest.TestCase):

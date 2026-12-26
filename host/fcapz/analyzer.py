@@ -1753,9 +1753,15 @@ class Analyzer:
             # it read; one between the readback above and the ARM is taken.
             ctrl = int(self.transport.read_reg_stable(_ADDR_RLE_CTRL))
             if bool(ctrl & _RLE_CTRL_ENABLE) != bool(self._config.rle):
+                # Unconfigured: a capture() read with this configuration
+                # would misread the capture taken.
+                configured = self._config.rle
+                self._config = None
+                self._config_state = None
+                self._armed_from = None
                 raise CaptureChangedError(
                     f"RLE_CTRL is 0x{ctrl:X} after the arm, and run-length capture "
-                    f"was configured {'on' if self._config.rle else 'off'}: "
+                    f"was configured {'on' if configured else 'off'}: "
                     "another client wrote it, and the capture may not be the one "
                     "configured. Call configure() and arm() again"
                 )

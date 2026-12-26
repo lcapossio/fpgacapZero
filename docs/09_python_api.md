@@ -267,8 +267,9 @@ usually because the sample clock is stopped or held in reset.
 
 On a run-length core, `arm()` reads `RLE_CTRL[0]` back after the ARM and raises
 `CaptureChangedError` if it is not what `configure()` set: another client's
-run-count read wrote the bit it had read before this `configure()`.  Call
-`configure()` and `arm()` again.
+run-count read wrote the bit it had read before this `configure()`.  The
+analyzer is then unconfigured, so `capture()` cannot misread that capture:
+call `configure()` and `arm()` again.
 
 ### `wait_done(timeout=10.0, poll_interval=0.05) -> bool`
 
