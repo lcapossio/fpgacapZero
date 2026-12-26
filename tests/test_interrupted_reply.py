@@ -290,35 +290,56 @@ class BridgeInterruptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ConnectionError, "out of step"):
                     t._txn(b"\x02", 1)
 
-    def test_a_call_that_outlives_its_session_leaves_the_next_one_alone(self):
-        """A call of the old session that ends after cancel() and connect()
-        must not mark the new one, left out of step, back in step."""
+    def test_connect_waits_for_a_call_of_the_old_session(self):
+        """cancel() closes the old channel at once, but connect() opens and
+        uses the new one only once the old call is out: neither reads the
+        other's reply, and the old call cannot mark the new session."""
         t = _Bridge(at=-1)
-        t._identify = lambda: None
-        took_reply, go_on = threading.Event(), threading.Event()
+        identified = []
+        t._identify = lambda: identified.append(t._txn(b"\x09", 1))
+        took_header, go_on = threading.Event(), threading.Event()
         read, pause = t._read_bytes, [True]
 
         def paused(count):
             out = read(count)
-            if count == 1 and pause:
+            if count == 2 and pause:
                 pause.pop()
-                took_reply.set()  # the reply is read, the call not yet done
+                took_header.set()  # the header is read, the payload not yet
                 go_on.wait(5)
             return out
 
         t._read_bytes = paused
-        old = threading.Thread(target=t._txn, args=(b"\x01", 1))
+        results = {}
+        old = threading.Thread(
+            target=lambda: results.setdefault("old", t._txn(b"\x01", 1))
+        )
         old.start()
-        self.assertTrue(took_reply.wait(5))
+        self.assertTrue(took_header.wait(5))
         t.cancel()
-        t.connect()
-        t.at, t.interrupted_resync = t.reads, True  # Ctrl-C, and again in the drain
-        with self.assertRaises(KeyboardInterrupt):
-            t._txn(b"\x02", 1)
+        reconnect = threading.Thread(target=t.connect)
+        reconnect.start()
+        reconnect.join(0.3)
+        self.assertTrue(reconnect.is_alive(), "connect() ran beside the old call")
+        self.assertEqual(identified, [])
         go_on.set()
         old.join(5)
+        reconnect.join(5)
+        self.assertFalse(reconnect.is_alive())
+        self.assertEqual((results["old"], identified), (b"\x01", [b"\x09"]))
+        self.assertEqual(t._txn(b"\x03", 1), b"\x03")
+
+    def test_a_reconnect_starts_a_new_session_in_step(self):
+        t = _Bridge(interrupted_resync=True)
+        t._identify = lambda: None
+        t._open = lambda: setattr(t, "pending", b"")  # a new channel
+        with self.assertRaises(KeyboardInterrupt):
+            t._txn(b"\x01", 1)
         with self.assertRaisesRegex(ConnectionError, "out of step"):
-            t._txn(b"\x03", 1)
+            t._txn(b"\x02", 1)
+        t.interrupted_resync = False
+        t.cancel()
+        t.connect()
+        self.assertEqual(t._txn(b"\x03", 1), b"\x03")
 
 
 class OpenOcdInterruptTests(unittest.TestCase):
@@ -552,6 +573,33 @@ class HwServerInterruptTests(unittest.TestCase):
         proc.stdin.write.assert_not_called()
         proc.kill.assert_called()
         self.assertIsNone(t._proc)
+
+    def test_a_ctrl_c_in_close_leaves_the_lock_free(self):
+        """close() does not take the I/O lock: a Ctrl-C between an acquire
+        and its try would leave it held, and every later command, the next
+        connect()'s included, would wait for it forever."""
+        t = XilinxHwServerTransport()
+        t._stdout_lines = _PacedQueue()
+        t._proc = MagicMock()
+        with patch.object(t, "_retire", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                t._send("cmd 1")
+        lock = t._xsdb_io_lock
+
+        class Interrupted:
+            def acquire(self, blocking=True, timeout=-1):
+                lock.acquire(blocking, timeout)
+                raise KeyboardInterrupt  # right after the acquire returned
+
+            def locked(self):
+                return lock.locked()
+
+        t._xsdb_io_lock = Interrupted()
+        try:
+            t.close()
+        except KeyboardInterrupt:
+            pass
+        self.assertFalse(lock.locked())
 
     def test_nothing_is_written_to_a_full_pipe(self):
         """An xsdb that stopped reading would block the write, and Ctrl-C."""

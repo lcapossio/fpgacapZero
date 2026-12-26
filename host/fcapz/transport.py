@@ -2471,6 +2471,12 @@ class TapBridgeTransport(Transport):
         # Per session, so that a call of an old one, ending after a
         # reconnect, cannot clear the new one's (see _out_of_step).
         self._unsteady: set[int] = set()
+        # Held by each transaction and by connect() while it opens and
+        # identifies the channel, never by cancel(): a transaction that a
+        # cancel() cut short ends on the channel it began on, and no call of
+        # an old session reads or writes the new one's.  Reentrant: connect()
+        # identifies through _txn.
+        self._io_lock = threading.RLock()
 
     transport_kind = "bytestream"
 
@@ -2580,28 +2586,34 @@ class TapBridgeTransport(Transport):
         # old one's managers holds.
         self._forget_hub_state()
         seq = self._cancel_seq
-        self._open()
-        self._open_channel = True
-        if seq != self._cancel_seq:
-            # cancel() ran while the channel was opening (it found nothing
-            # open to close): honour it now.
-            self._open_channel = False
+        # After a transaction of the old session still running: cancel()
+        # closed its channel, so it fails there soon.
+        with self._io_lock:
+            self._session += 1  # a new session, in step
+            self._open()
+            self._open_channel = True
+            if seq != self._cancel_seq:
+                # cancel() ran while the channel was opening (it found nothing
+                # open to close): honour it now.
+                self._open_channel = False
+                try:
+                    self._close()
+                except Exception:  # pragma: no cover - best effort
+                    pass
+                raise ConnectionError(
+                    f"link to {self._channel_name()} cancelled while opening"
+                )
             try:
-                self._close()
-            except Exception:  # pragma: no cover - best effort
-                pass
-            raise ConnectionError(f"link to {self._channel_name()} cancelled while opening")
-        self._session += 1  # a new session, in step
-        try:
-            self._identify()
-        except BaseException:
-            # The handshake is where a wrong port shows up (a bootloader, a
-            # console, a JTAG probe's virtual COM port).  Release the channel
-            # instead of leaving an exclusive OS handle owned by an object the
-            # caller is about to drop -- on Windows that handle blocks the next
-            # attempt, and on a probe it is hardware we should not be holding.
-            self.close()
-            raise
+                self._identify()
+            except BaseException:
+                # The handshake is where a wrong port shows up (a bootloader,
+                # a console, a JTAG probe's virtual COM port).  Release the
+                # channel instead of leaving an exclusive OS handle owned by an
+                # object the caller is about to drop -- on Windows that handle
+                # blocks the next attempt, and on a probe it is hardware we
+                # should not be holding.
+                self.close()
+                raise
 
     def close(self) -> None:
         if self._open_channel:
@@ -2670,27 +2682,29 @@ class TapBridgeTransport(Transport):
         read, and ``ConnectionError`` if the channel fails mid-transaction or
         an earlier failure left it out of step.
         """
-        session = self._session
-        self._require_open()
-        if session in self._unsteady:
-            raise ConnectionError(
-                f"link to {self._channel_name()} is out of step: a failed "
-                f"transaction was not read to its end, so a reply could "
-                f"belong to the wrong command. Reconnect to recover."
-            )
-        # From before the first byte, so that no exception, however timed,
-        # leaves a link one reply behind that looks usable.
-        self._mark(session, True)
-        try:
-            payload = self._exchange(command, resp_bytes, session)
-        except KeyboardInterrupt:
-            # The reply is still on its way.  Nothing comes before the command
-            # is through, and that silence must not pass for the end of it.
-            time.sleep(self._wire_time_s(len(command)))
-            self._resync(2 + resp_bytes, session)
-            raise
-        self._mark(session, False)
-        return payload
+        with self._io_lock:  # see _io_lock
+            session = self._session
+            self._require_open()
+            if session in self._unsteady:
+                raise ConnectionError(
+                    f"link to {self._channel_name()} is out of step: a failed "
+                    f"transaction was not read to its end, so a reply could "
+                    f"belong to the wrong command. Reconnect to recover."
+                )
+            # From before the first byte, so that no exception, however timed,
+            # leaves a link one reply behind that looks usable.
+            self._mark(session, True)
+            try:
+                payload = self._exchange(command, resp_bytes, session)
+            except KeyboardInterrupt:
+                # The reply is still on its way.  Nothing comes before the
+                # command is through, and that silence must not pass for the
+                # end of it.
+                time.sleep(self._wire_time_s(len(command)))
+                self._resync(2 + resp_bytes, session)
+                raise
+            self._mark(session, False)
+            return payload
 
     def _exchange(self, command: bytes, resp_bytes: int, session: int) -> bytes:
         """The transaction of :meth:`_txn`, in *session*.  An error that
@@ -5216,13 +5230,11 @@ class XilinxHwServerTransport(Transport):
         if proc is not None and self._unsettled is proc is not self._retired:
             # Unless another thread's command runs, a Ctrl-C cut short the
             # cleanup of one that did: the session ends as it would have,
-            # without a write to a pipe xsdb may have stopped reading.
-            if self._xsdb_io_lock.acquire(blocking=False):
-                try:
-                    if self._unsettled is proc is not self._retired:
-                        self._retire(proc)
-                finally:
-                    self._xsdb_io_lock.release()
+            # without a write to a pipe xsdb may have stopped reading.  Not
+            # taken: a Ctrl-C right after an acquire could leave it held.  A
+            # command that starts meanwhile fails on the killed process.
+            if not self._xsdb_io_lock.locked():
+                self._retire(proc)
         if self._proc is not None and self._proc is self._retired:
             self.close_fast()  # killed already
             return
