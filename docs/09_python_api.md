@@ -287,8 +287,10 @@ selected another segment during the readout, or moved `DATA_OFFSET` or
 `RLE_CTRL[1]` while the DATA window was read (a burst readout does not depend on
 them).  The host checks before and after each window read, so a change that is
 made and undone within one goes unseen: share a core through the lock or the
-[broker](21_broker.md).  What a client left moved before the readout is put
-back first.  On a segmented core, or to put something back, `capture()` and
+[broker](21_broker.md).  A `DATA_OFFSET` page that another client left
+selected is put back first.  A run-count selection (`RLE_CTRL[1]`) it left
+raises instead, because that register also holds run-length enable:
+`configure()` clears it.  On a segmented core, or to put something back, `capture()` and
 `capture_segment()` raise `LockLostError` instead of writing if a lock this
 analyzer claimed is gone.
 

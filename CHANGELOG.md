@@ -151,7 +151,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   as a command times out.  On a serial link a reply that starts more than 50 ms
   late is still not told apart.  A failed cleanup no longer replaces the
   `KeyboardInterrupt` of a readout, of `stream_segments()` or of
-  `EjtagAxiController.stream_read()`.
+  `EjtagAxiController.stream_read()`.  A Ctrl-C in the middle of
+  `XilinxHwServerTransport.connect()` no longer leaves the new `xsdb` session
+  taking an interrupted command's reply for its own.
 - **Ctrl-C on an hw_server session no longer hangs when `xsdb` has stopped
   reading** its input: the session was ended by writing to the full pipe.  A
   plain `close()` still writes to it.
@@ -174,10 +176,13 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `CAPTURE_LEN` and `SEG_START`, before and after.  A client that moves a
   register and puts it back within one read still goes unseen: use the lock or
   the broker to share a core.
-- **A readout puts back a `DATA_OFFSET` or run-count selection that another
-  client left moved**, for example one that was killed in the middle of a
-  readout.  It returned another page's samples.  The C driver now leaves
-  `DATA_OFFSET` at 0 instead of restoring it.
+- **A readout puts back a `DATA_OFFSET` page that another client left
+  selected**, for example one that was killed in the middle of a readout.  It
+  returned another page's samples.  A run-count selection (`RLE_CTRL[1]`) left
+  that way raises `CaptureChangedError` instead, and `configure()` clears it:
+  the register also holds run-length enable, which a write there could turn
+  off for a client that configured the core meanwhile.  The C driver now
+  leaves `DATA_OFFSET` at 0 instead of restoring it.
 - **The C driver checks the length of segment 0.**  On a core with segments and
   run-length capture, where they differ, it used the length of the segment
   selected last.  `fcapz_ela_capture_len()` and `fcapz_ela_raw_capture_len()`
