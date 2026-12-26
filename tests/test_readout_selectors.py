@@ -126,19 +126,54 @@ class WindowSelectorTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptureChangedError, "RLE_CTRL"):
             analyzer.capture(timeout=0.01)
 
-    def test_a_selector_left_behind(self):
+    def test_a_page_left_behind(self):
         """By a client that died in a page: the first readout works, not only
         the one after the next arm."""
         for depth in (64, self.DEEP):
-            for addr, value in ((_DATA_OFFSET, 7), (_RLE_CTRL, 3)):
-                with self.subTest(depth=depth, register=hex(addr)):
-                    analyzer, t = self.shared(depth=depth, timestamp_w=32, rle_w=16, rle=True)
-                    want = analyzer.capture(timeout=0.01)
-                    t.write_reg(addr, value)
-                    got = analyzer.capture(timeout=0.01)
-                    self.assertEqual(got.samples, want.samples)
-                    self.assertEqual(got.timestamps, want.timestamps)
-                    self.assertEqual((t.offset, t.regs[_RLE_CTRL]), (0, 1))
+            with self.subTest(depth=depth):
+                analyzer, t = self.shared(depth=depth, timestamp_w=32, rle_w=16, rle=True)
+                want = analyzer.capture(timeout=0.01)
+                t.write_reg(_DATA_OFFSET, 7)
+                got = analyzer.capture(timeout=0.01)
+                self.assertEqual(got.samples, want.samples)
+                self.assertEqual(got.timestamps, want.timestamps)
+                self.assertEqual((t.offset, t.regs[_RLE_CTRL]), (0, 1))
+
+    def test_run_counts_left_selected_by_another_client(self):
+        """RLE_CTRL also holds run-length enable, which another client may
+        have configured since: the readout raises instead of writing it."""
+        for depth in (64, self.DEEP):
+            with self.subTest(depth=depth):
+                analyzer, t = self.shared(depth=depth, timestamp_w=32, rle_w=16, rle=True)
+                t.write_reg(_RLE_CTRL, 3)
+                writes, write = [], t.write_reg
+                t.write_reg = lambda a, v, w=write: (writes.append(a), w(a, v))
+                with self.assertRaisesRegex(CaptureChangedError, "configure"):
+                    analyzer.capture(timeout=0.01)
+                self.assertNotIn(_RLE_CTRL, writes)
+                self.assertEqual(t.regs[_RLE_CTRL], 3)
+
+    def test_a_configure_between_the_read_and_the_write_is_kept(self):
+        """Another client turns run-length capture on while this readout
+        starts: nothing of this readout turns it off again."""
+        t = _SharedCore(sample_w=8, depth=64, capture_gen=True, rle_w=16)
+        analyzer = _analyzer(t, depth=64)
+        t.write_reg(_RLE_CTRL, 2)  # a run-count select another client left
+        read = t.read_reg
+
+        def configured_meanwhile(addr):
+            value = read(addr)
+            if addr == _RLE_CTRL:
+                t.read_reg = read
+                t.regs[_RLE_CTRL] = 1  # the other client's configure()
+            return value
+
+        writes, write = [], t.write_reg
+        t.read_reg = configured_meanwhile
+        t.write_reg = lambda a, v: (writes.append((a, v)), write(a, v))
+        analyzer.capture(timeout=0.01)
+        self.assertEqual([w for w in writes if w[0] == _RLE_CTRL], [])
+        self.assertTrue(t.regs[_RLE_CTRL] & 1 or t.regs[_RLE_CTRL] == 2)
 
     def test_run_counts_deselected(self):
         """A configure() without run-length: writing RLE_CTRL back would turn
@@ -224,6 +259,33 @@ class SegmentSelectorTests(unittest.TestCase):
             with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
                 capture(0.01)
 
+    def test_seg_sel_moved_and_put_back_across_window_reads(self):
+        """Each window read checks SEG_SEL, not only the end of the readout."""
+        analyzer, t = self.segmented()
+        t.regs[0xC4] = 32  # timestamps, which tell the segments apart
+        read, block = t.read_reg, t.read_block
+
+        def meddled(addr):
+            if addr == _CAPTURE_LEN:
+                t.regs[_SEG_SEL] = 1
+            return read(addr)
+
+        def by_segment(addr, words):
+            if addr == 0x100:
+                return block(addr, words)
+            return [100 * t.regs[_SEG_SEL] + i for i in range(words)]
+
+        t.read_reg, t.read_block = meddled, by_segment
+        run_lengths = analyzer._read_run_lengths
+
+        def put_back(total):
+            t.regs[_SEG_SEL] = 0
+            return run_lengths(total)
+
+        with patch.object(analyzer, "_read_run_lengths", put_back):
+            with self.assertRaisesRegex(CaptureChangedError, "SEG_SEL"):
+                analyzer.capture(timeout=0.01)
+
     def test_a_lost_lock_leaves_the_selectors_alone(self):
         for one_segment in (False, True):
             with self.subTest(one_segment=one_segment):
@@ -280,6 +342,27 @@ class NoCaptureGenTests(unittest.TestCase):
                 t.meddle = lambda t=t, a=addr, v=value: t.regs.__setitem__(a, v)
                 with self.assertRaises(CaptureChangedError):
                     analyzer.capture(timeout=0.01)
+
+    def test_the_length_is_the_one_the_marks_compare(self):
+        """CAPTURE_LEN read 64, 2, 64: a separate read of it is covered by
+        neither of the marks."""
+        t = _SharedCore(sample_w=8, depth=64, data_offset=False)
+        t.window = True
+        analyzer = _analyzer(t, depth=64)
+        read, seen = t.read_reg, []
+
+        def length(addr):
+            if addr == _CAPTURE_LEN:
+                seen.append(2 if len(seen) == 1 else 64)
+                return seen[-1]
+            return read(addr)
+
+        t.read_reg = length
+        try:
+            result = analyzer.capture(timeout=0.01)
+        except CaptureChangedError:
+            return
+        self.assertEqual(len(result.samples), 64)
 
     def test_rearmed_right_after_the_status_check(self):
         """It then captures during the whole readout, and nothing moves."""

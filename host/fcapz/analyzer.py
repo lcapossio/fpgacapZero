@@ -726,6 +726,8 @@ class Analyzer:
         self._ring_gen: int | None = None
         # CAPTURE_GEN at the start of the readout in progress (_read_window).
         self._readout_gen: int | None = None
+        # The segment the readout in progress selected (None: no segments).
+        self._readout_segment: int | None = None
         # Token of the seam lock this analyzer holds (_check_lock_held).
         self._lock_token: int | None = None
 
@@ -2159,13 +2161,23 @@ class Analyzer:
     def _check_window_held(self, offset: int, addr: int, counts: bool) -> None:
         """Raise :class:`CaptureChangedError` unless a window read at window
         address *addr* goes where it is meant to: ``DATA_OFFSET`` is
-        *offset*, and for the timestamp lane ``RLE_CTRL[1]`` is *counts*.
+        *offset*, for the timestamp lane ``RLE_CTRL[1]`` is *counts*, and
+        on a segmented core ``SEG_SEL`` is the readout's segment.
 
         Another client that configures the core, or reads it, moves them
         without moving ``CAPTURE_GEN``.  One that moves and puts back the
         value within a single read goes unseen: only the lock keeps it out.
         """
         read = self.transport.read_reg_stable
+        segment = self._readout_segment
+        if segment is not None:
+            now = int(read(_ADDR_SEG_SEL))
+            if now != segment:
+                self._check_readout_gen()
+                raise CaptureChangedError(
+                    f"SEG_SEL moved from {segment} to {now} during the readout: "
+                    "another client selected another segment"
+                )
         if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
             now = int(read(_ADDR_DATA_OFFSET))
             if now != offset:
@@ -2185,6 +2197,8 @@ class Analyzer:
                     f"{'timestamps' if counts else 'run counts'} instead of "
                     f"{'run counts' if counts else 'timestamps'}: another "
                     "client is using this core"
+                    + ("" if counts else ", or stopped with run counts "
+                       "selected (configure() clears that)")
                 )
 
     def _check_readout_gen(self) -> None:
@@ -2662,22 +2676,24 @@ class Analyzer:
         self._readout_start_ptr = start
         self._readout_gen = gen
         segment = seg_idx if self._hw_num_segments > 1 else None
+        self._readout_segment = segment
         return _Readout(state, self._tlr_count(), start, gen, segment)
 
     def _reset_window_selectors(self) -> None:
-        """Put back what moves the window, if another client left it moved:
-        one that died in a page, or whose page write an arm overtook.  An arm
-        clears ``DATA_OFFSET``, but nothing would before the next one.  A
-        client still at it reads these back itself."""
+        """Put ``DATA_OFFSET`` back to 0 if another client left it moved: one
+        that died in a page, or whose page write an arm overtook.  An arm
+        clears it, but nothing would before the next one.  A client still at
+        it reads it back itself.
+
+        Not ``RLE_CTRL[1]``: the register also holds run-length enable, and
+        a write from what was read here would undo another client's
+        configure() made in between.  A run-count select left by another
+        client fails the timestamp read instead (:meth:`_check_window_held`);
+        this analyzer's own is put back from ``_window_dirty``."""
         read = self.transport.read_reg_stable
         if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET and int(read(_ADDR_DATA_OFFSET)):
             self._check_lock_held()
             self.transport.write_reg(_ADDR_DATA_OFFSET, 0)
-        if self._hw_rle_w:
-            ctrl = int(read(_ADDR_RLE_CTRL))
-            if ctrl & _RLE_CTRL_WINDOW_COUNTS:
-                self._check_lock_held()
-                self.transport.write_reg(_ADDR_RLE_CTRL, ctrl & ~_RLE_CTRL_WINDOW_COUNTS)
 
     def _readout_end(self, begin: _Readout) -> None:
         """End of a readout: raise when anything recorded at its start
@@ -2686,6 +2702,7 @@ class Analyzer:
         have lost a command."""
         self._readout_start_ptr = None
         self._readout_gen = None
+        self._readout_segment = None
         tlr = self._tlr_count()
         if tlr != begin.tlr_count:
             raise ManagerResetError(
@@ -2917,7 +2934,9 @@ class Analyzer:
                 "reset the core"
             )
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
-        reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
+        # The length the marks compare, if there are any: one read apart
+        # from them could come from another capture.
+        reported_total = marks[1] if marks is not None else int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
             total = reported_total
         else:
