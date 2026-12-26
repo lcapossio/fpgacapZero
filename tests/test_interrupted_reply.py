@@ -290,6 +290,36 @@ class BridgeInterruptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ConnectionError, "out of step"):
                     t._txn(b"\x02", 1)
 
+    def test_a_call_that_outlives_its_session_leaves_the_next_one_alone(self):
+        """A call of the old session that ends after cancel() and connect()
+        must not mark the new one, left out of step, back in step."""
+        t = _Bridge(at=-1)
+        t._identify = lambda: None
+        took_reply, go_on = threading.Event(), threading.Event()
+        read, pause = t._read_bytes, [True]
+
+        def paused(count):
+            out = read(count)
+            if count == 1 and pause:
+                pause.pop()
+                took_reply.set()  # the reply is read, the call not yet done
+                go_on.wait(5)
+            return out
+
+        t._read_bytes = paused
+        old = threading.Thread(target=t._txn, args=(b"\x01", 1))
+        old.start()
+        self.assertTrue(took_reply.wait(5))
+        t.cancel()
+        t.connect()
+        t.at, t.interrupted_resync = t.reads, True  # Ctrl-C, and again in the drain
+        with self.assertRaises(KeyboardInterrupt):
+            t._txn(b"\x02", 1)
+        go_on.set()
+        old.join(5)
+        with self.assertRaisesRegex(ConnectionError, "out of step"):
+            t._txn(b"\x03", 1)
+
 
 class OpenOcdInterruptTests(unittest.TestCase):
     def interrupted(self, **kwargs):

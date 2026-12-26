@@ -2465,10 +2465,12 @@ class TapBridgeTransport(Transport):
             None if burst_dr_bits is None else int(burst_dr_bits)
         )
         self._has_burst = bool(burst)
-        # Set while a transaction runs, and left set when it failed and could
-        # not be drained: the next reply might be the tail of the old one, so
-        # nothing more is sent until the channel is reopened.
-        self._out_of_step = False
+        # The sessions (see _session) whose transaction is running, or failed
+        # and could not be drained: the next reply might be the tail of the
+        # old one, so nothing more is sent until the channel is reopened.
+        # Per session, so that a call of an old one, ending after a
+        # reconnect, cannot clear the new one's (see _out_of_step).
+        self._unsteady: set[int] = set()
 
     transport_kind = "bytestream"
 
@@ -2538,6 +2540,25 @@ class TapBridgeTransport(Transport):
     # Counts cancel() calls, so a connect() that is still opening the
     # channel (open_channel not yet set) notices one.
     _cancel_seq = 0
+    # Counts connect() calls: the session a transaction belongs to.
+    _session = 0
+
+    @property
+    def _out_of_step(self) -> bool:
+        """Whether the current session is out of step (see ``_unsteady``)."""
+        return self._session in self._unsteady
+
+    @_out_of_step.setter
+    def _out_of_step(self, value: bool) -> None:
+        self._mark(self._session, value)
+
+    def _mark(self, session: int, value: bool) -> None:
+        """Mark *session* out of step, or back in step.  A set's add and
+        discard are atomic: no lock, and no other session touched."""
+        if value:
+            self._unsteady.add(session)
+        else:
+            self._unsteady.discard(session)
 
     def _channel_name(self) -> str:
         """Short identifier for error messages (a port name, say)."""
@@ -2570,7 +2591,7 @@ class TapBridgeTransport(Transport):
             except Exception:  # pragma: no cover - best effort
                 pass
             raise ConnectionError(f"link to {self._channel_name()} cancelled while opening")
-        self._out_of_step = False
+        self._session += 1  # a new session, in step
         try:
             self._identify()
         except BaseException:
@@ -2649,8 +2670,9 @@ class TapBridgeTransport(Transport):
         read, and ``ConnectionError`` if the channel fails mid-transaction or
         an earlier failure left it out of step.
         """
+        session = self._session
         self._require_open()
-        if self._out_of_step:
+        if session in self._unsteady:
             raise ConnectionError(
                 f"link to {self._channel_name()} is out of step: a failed "
                 f"transaction was not read to its end, so a reply could "
@@ -2658,21 +2680,21 @@ class TapBridgeTransport(Transport):
             )
         # From before the first byte, so that no exception, however timed,
         # leaves a link one reply behind that looks usable.
-        self._out_of_step = True
+        self._mark(session, True)
         try:
-            payload = self._exchange(command, resp_bytes)
+            payload = self._exchange(command, resp_bytes, session)
         except KeyboardInterrupt:
             # The reply is still on its way.  Nothing comes before the command
             # is through, and that silence must not pass for the end of it.
             time.sleep(self._wire_time_s(len(command)))
-            self._resync(2 + resp_bytes)
+            self._resync(2 + resp_bytes, session)
             raise
-        self._out_of_step = False
+        self._mark(session, False)
         return payload
 
-    def _exchange(self, command: bytes, resp_bytes: int) -> bytes:
-        """The transaction of :meth:`_txn`.  An error that leaves the link in
-        step clears ``_out_of_step``."""
+    def _exchange(self, command: bytes, resp_bytes: int, session: int) -> bytes:
+        """The transaction of :meth:`_txn`, in *session*.  An error that
+        leaves the link in step marks the session back in step."""
         try:
             self._write_bytes(command)
             header = self._read_bytes(2)
@@ -2683,13 +2705,13 @@ class TapBridgeTransport(Transport):
 
         if len(header) < 2:
             self._raise_if_cancelled()
-            self._resync(2 + resp_bytes - len(header))
+            self._resync(2 + resp_bytes - len(header), session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()} did not reply "
                 f"(got {len(header)} of 2 header bytes)"
             )
         if header[0] != self.SOF_RSP:
-            self._resync(2 + resp_bytes)
+            self._resync(2 + resp_bytes, session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()}: bad reply framing "
                 f"(expected SOF 0x{self.SOF_RSP:02X}, got 0x{header[0]:02X})"
@@ -2698,7 +2720,7 @@ class TapBridgeTransport(Transport):
         # is still in step, so there is nothing to resynchronise.
         status = header[1]
         if status != 0:
-            self._out_of_step = False
+            self._mark(session, False)
             text = self._STATUS_TEXT.get(status, "unknown error")
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()} rejected the "
@@ -2715,14 +2737,14 @@ class TapBridgeTransport(Transport):
             ) from exc
         if len(payload) < resp_bytes:
             self._raise_if_cancelled()
-            self._resync(resp_bytes - len(payload))
+            self._resync(resp_bytes - len(payload), session)
             raise RuntimeError(
                 f"fcapz TAP bridge on {self._channel_name()}: short reply "
                 f"({len(payload)} of {resp_bytes} bytes)"
             )
         return payload
 
-    def _resync(self, outstanding: int = 0) -> bool:
+    def _resync(self, outstanding: int = 0, session: int | None = None) -> bool:
         """Bring the link back into step after a failed transaction, and
         return whether it went quiet.
 
@@ -2732,9 +2754,12 @@ class TapBridgeTransport(Transport):
         reply on a slow link is drained rather than mistaken for a link that
         never goes quiet.  If it still does not go quiet, or the channel
         fails here, the transport stays marked out of step and refuses further
-        commands.
+        commands.  *session* is the one whose transaction failed (default:
+        the current one); only its mark is cleared.
         """
-        self._out_of_step = True
+        if session is None:
+            session = self._session
+        self._mark(session, True)
         rounds = self.RESYNC_MAX_ROUNDS
         if self.RESYNC_QUIET_S > 0:
             rounds += math.ceil(
@@ -2744,7 +2769,7 @@ class TapBridgeTransport(Transport):
             for _ in range(rounds):
                 time.sleep(self.RESYNC_QUIET_S)
                 if self._discard_input() == 0:
-                    self._out_of_step = False
+                    self._mark(session, False)
                     return True
         except OSError:
             return False
