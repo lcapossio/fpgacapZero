@@ -315,6 +315,8 @@ Leonardo Capossio — [bard0 design](https://www.bard0.com) — <hello@bard0.com
 ## Contributors
 
 - [Brisbane Silicon](https://github.com/BrisbaneSilicon)
+- [Venkat Rangan](https://github.com/vr-tvai)
+- [AssassinK786](https://github.com/AssassinK786)
 
 ## Sponsoring
 
