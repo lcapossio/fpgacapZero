@@ -24,6 +24,7 @@ entity fcapz_ela_gowin is
         DUAL_COMPARE   : natural := 1;
         USER1_DATA_EN  : natural := 1;
         RLE_W          : natural := 0;  -- 0 = no run-length capture, 1..16 = run-count width
+        NUM_SEGMENTS   : positive := 1;
         BUILD_ID : std_logic_vector(31 downto 0) := x"00000000"
     );
     port (
@@ -139,6 +140,7 @@ begin
             generic map (
                 BUILD_ID => BUILD_ID,
                 SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
+                NUM_SEGMENTS => NUM_SEGMENTS,
                 TRIG_STAGES => TRIG_STAGES, STOR_QUAL => STOR_QUAL,
                 INPUT_PIPE => INPUT_PIPE, NUM_CHANNELS => NUM_CHANNELS,
                 TIMESTAMP_W => TIMESTAMP_W, REL_COMPARE => REL_COMPARE,
@@ -179,6 +181,7 @@ begin
             generic map (
                 BUILD_ID => BUILD_ID,
                 SAMPLE_W => SAMPLE_W, DEPTH => DEPTH,
+                NUM_SEGMENTS => NUM_SEGMENTS,
                 TRIG_STAGES => TRIG_STAGES, STOR_QUAL => STOR_QUAL,
                 INPUT_PIPE => INPUT_PIPE, NUM_CHANNELS => NUM_CHANNELS,
                 TIMESTAMP_W => TIMESTAMP_W, REL_COMPARE => REL_COMPARE,
