@@ -135,6 +135,31 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Waveform exports and viewers show what was captured.**  A VCD with 30
+  or more probes used identifiers past `~` and failed to write.  GTKWave save
+  files named offset probes and the timestamp with ranges the dump does not
+  have, so GTKWave skipped them.  The GUI waveform preview drew timed entries
+  between their edges.  Surfer kept the previous trigger marker when the
+  trigger's time moved but its sample index did not.  Merged VCD export no
+  longer rescans every timestamp for each sample.  Contributed by
+  linkin-parks-bassist.
+- **The AXI decoder no longer pairs a stalled response with a later
+  request.**  A request accepted after the response's VALID rose stays queued
+  for the next response.  Contributed by linkin-parks-bassist.
+- **GUI fixes.**  Selecting a managed EIO slot attaches that slot, and a
+  refused or failed switch leaves the selector on the core that receives
+  writes.  A saved FTDI instruction preset survives a settings reload.  AXI
+  dumps and file loads are split at the bridge FIFO depth and 4 KiB
+  boundaries.  Switching to an ELA core without decimation, storage
+  qualification or a sequencer clears those settings.  The UART terminal keeps
+  UTF-8 characters split across polls.  The settings dialog refuses duplicate
+  or half-filled probe-profile rows instead of dropping them.  The live log
+  keeps the same 4,000 records as its filtered view.  Contributed by
+  linkin-parks-bassist.
+- **CLI and launcher fixes.**  `--no-rle` on a run-length capture profile drops
+  the profile's `post_clocks`.  The web launcher skips OpenOCD files without
+  execute permission, and a start that a stop and restart overtook no longer
+  claims or removes the new OpenOCD.  Contributed by linkin-parks-bassist.
 - **An EJTAG-AXI command that was cut short no longer spoils the next one.**
   After a transport error or Ctrl-C during a read, the bridge still held the
   answer, and the next `axi_read()`, `read_block()` or `burst_read()` returned
