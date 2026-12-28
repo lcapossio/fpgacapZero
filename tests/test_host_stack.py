@@ -21,6 +21,7 @@ from fcapz.analyzer import (
     CoreManager,
     ELA_CORE_ID,
     ElaManager,
+    ProbeSpec,
     SequencerStage,
     TriggerConfig,
     entry_start_clocks,
@@ -1778,6 +1779,40 @@ class AnalyzerTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^#0$")
         self.assertRegex(text, r"(?m)^#5$")
         self.assertNotRegex(text, r"(?m)^#1000000$")
+
+    def test_vcd_many_probes(self):
+        analyzer = Analyzer(FakeTransport())
+        # At 30 probes the extra wire is the first ID beyond '~'. At 64
+        # probes the probe IDs themselves need more than one character.
+        for count in (30, 64):
+            probes = [ProbeSpec(f"pin{i}", 1, i) for i in range(count)]
+            cfg = replace(self._make_cfg(), sample_width=count, probes=probes)
+            samples = [1 << (count - 1), 0x15555555, 1 << 28]
+            first = CaptureResult(cfg, samples, timestamps=[10, 11, 12])
+            second = CaptureResult(cfg, samples[::-1], segment=1)
+            for extra, text, words, values in (
+                ("timestamp", analyzer.export_vcd_text(first), samples, first.timestamps),
+                ("segment", analyzer.export_vcd_text_segments([first, second]),
+                 samples + second.samples, [0, 1]),
+            ):
+                with self.subTest(count=count, extra=extra):
+                    signals = {}
+                    changes = {}
+                    for line in text.splitlines():
+                        if line.startswith("$var "):
+                            _, _, _, code, name, _ = line.split()
+                            self.assertRegex(code, r"^[!-~]+$")
+                            self.assertNotIn(code, signals)
+                            signals[code] = name
+                            changes[name] = []
+                        elif line.startswith("b"):
+                            bits, code = line.split()
+                            changes[signals[code]].append(int(bits[1:], 2))
+                    # Include the initial $dumpvars value for every wire.
+                    self.assertEqual(changes[extra], [0, *values])
+                    for probe in probes:
+                        expected = [(word >> probe.lsb) & 1 for word in words]
+                        self.assertEqual(changes[probe.name], [0, *expected])
 
     def test_export_files(self):
         analyzer = Analyzer(FakeTransport())
