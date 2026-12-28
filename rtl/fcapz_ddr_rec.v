@@ -81,8 +81,13 @@
 //     length does all of this, provided sample_clk and axi_clk run.  A
 //     command written meanwhile, or before the seam has seen the reset,
 //     completes as rejected.
-//   * axi_rst resets the AXI side, the FIFO and the capture side at once,
-//     abandoning any AXI transaction; the register seam keeps its settings.
+//   * axi_rst resets the AXI master at once, abandoning any AXI
+//     transaction; the capture side stops within three sample clocks, and
+//     the FIFO is reset once it has.  The register seam keeps its settings.
+//   * armed_out falls the moment either reset starts.  A command that the
+//     capture side answers in the few clocks it takes to see a reset may be
+//     reported accepted; the reset then ends that run (STATUS.resetting,
+//     and no done).
 //
 // v1 restrictions: SAMPLE_W is a power of two from 8 to AXI_DATA_W (pad a
 // narrower probe bus); BUF_SIZE is a power of two of at least one burst
@@ -266,10 +271,18 @@ module fcapz_ddr_rec #(
     // seen stopped (halt_a).  core_rst_q stays up until the capture side is
     // seen stopped too, so no beat can reach the FIFO after it.  rst_busy_q is
     // set by the catch itself and keeps the capture side in reset; it falls
-    // only after it has seen this request, then a core reset, then the end of
-    // that core reset.  It feeds only the capture reset synchronizer.
+    // only after it has seen this request, then a core reset under way after
+    // it, then the end of that core reset.  It feeds only the capture reset
+    // synchronizer.  axi_rst resets the AXI master at once (a_rst) and
+    // requests a core reset the same way (a_rst_q), so the FIFO and the state
+    // shared with the capture side are, here too, reset only once the
+    // capture side has stopped.
     wire a_rst;                     // axi_rst, released on axi_clk
     reset_sync u_rst_axi (.clk(axi_clk), .arst(axi_rst), .srst(a_rst));
+    (* ASYNC_REG = "TRUE" *) reg [1:0] a_rst_sync;
+    initial a_rst_sync = 2'b11;
+    always @(posedge axi_clk) a_rst_sync <= {a_rst_sync[0], a_rst};
+    wire a_rst_q = a_rst_sync[1];   // plain synchronous level
 
     wire srst_caught;               // sample_rst, caught on axi_clk
     reset_sync u_rst_req (.clk(axi_clk), .arst(sample_rst), .srst(srst_caught));
@@ -298,18 +311,15 @@ module fcapz_ddr_rec #(
     end
     wire a_quiet;                   // no burst in flight (AXI side, below)
 
-    always @(posedge axi_clk or posedge a_rst) begin
-        if (a_rst) begin
-            core_rst_q <= 1'b1;
-            drain_q    <= 1'b0;
-        end else if (core_rst_q) begin
-            // Held while sample_rst lasts and until the capture side is seen
-            // stopped (after axi_rst it may not be yet).
-            core_rst_q <= srst_req | !halt_a;
+    always @(posedge axi_clk) begin
+        if (core_rst_q) begin
+            // Held while a reset request lasts and until the capture side
+            // is seen stopped.
+            core_rst_q <= srst_req | a_rst_q | !halt_a;
             drain_q    <= 1'b0;
         end else begin
-            drain_q    <= drain_q | srst_req;
-            core_rst_q <= (drain_q | srst_req) & a_quiet & halt_a;
+            drain_q    <= drain_q | srst_req | a_rst_q;
+            core_rst_q <= (drain_q | srst_req | a_rst_q) & a_quiet & halt_a;
         end
     end
 
@@ -333,7 +343,8 @@ module fcapz_ddr_rec #(
     // synchronized copy s_rst_q, as a synchronous reset; s_rst itself drives
     // only s_ready, a status flop read through a synchronizer.
     wire s_rst;
-    reset_sync u_rst_samp (.clk(sample_clk), .arst(sample_rst | rst_busy_q | core_rst_q),
+    reset_sync u_rst_samp (.clk(sample_clk),
+                           .arst(sample_rst | a_rst | rst_busy_q | drain_q | core_rst_q),
                            .srst(s_rst));
     (* ASYNC_REG = "TRUE" *) reg [1:0] s_rst_sync;
     initial s_rst_sync = 2'b11;
@@ -343,14 +354,11 @@ module fcapz_ddr_rec #(
     // Capture side state shared with the AXI side (end count, ring settings,
     // FIFO beat counter) and the FIFO write side: only with a core reset.
     // The FIFO write pointer and the push counter share this reset; after a
-    // sample_rst it fires only once the capture side has stopped writing.
-    // axi_rst is the one exception: it asserts this reset at once, while the
-    // capture side may still run for a few clocks.  That run is abandoned,
-    // and everything this reset clears stays cleared until the capture side
-    // has stopped (core_rst_q waits for halt_a), so nothing of it survives.
+    // sample_rst or an axi_rst it fires only once the capture side has
+    // stopped writing, and the capture side stays stopped until it is over.
     wire s_core_rst;
     reset_sync u_rst_score (.clk(sample_clk), .arst(core_rst_q), .srst(s_core_rst));
-    wire a_fifo_rst = a_rst | core_rst_q;
+    wire a_fifo_rst = core_rst_q;
 
     // =====================================================================
     //  Register seam (jtag_clk)
@@ -616,7 +624,8 @@ module fcapz_ddr_rec #(
     assign res_tog_w = res_tog;
     assign rst_flag_w = rst_flag;
     assign live_w    = live;
-    assign armed_out = (s_state == S_RUN) && !s_rst_q && !triggered;
+    // s_ready falls the moment a reset starts, so armed_out does too.
+    assign armed_out = (s_state == S_RUN) && !s_rst_q && !triggered && s_ready;
 
     // ---- Alignment delay (free running; dly_fill says how much is valid)
     wire [SAMPLE_W-1:0] s_samp;
@@ -929,7 +938,7 @@ module fcapz_ddr_rec #(
         push_sync2   = {PC_W{1'b0}};
     end
     always @(posedge axi_clk) begin
-        if (a_rst || core_rst_q) begin
+        if (core_rst_q) begin
             end_req_sync <= 2'b00;
             push_sync1   <= {PC_W{1'b0}};
             push_sync2   <= {PC_W{1'b0}};
@@ -982,7 +991,7 @@ module fcapz_ddr_rec #(
                             (!end_seen || remaining >= BURST_LEN);
     wire last_burst_ready = end_seen && (remaining != 0) &&
                             ({{(CNT_W-PC_W){1'b0}}, avail} >= remaining);
-    wire may_issue = (a_state == A_RUN) && !drain_q && !srst_req && !awvalid_q &&
+    wire may_issue = (a_state == A_RUN) && !drain_q && !srst_req && !a_rst_q && !awvalid_q &&
                      (outstanding < MAX_OUTSTANDING) &&
                      (full_burst_ready || last_burst_ready);
     wire [8:0] issue_len = full_burst_ready ? BURST_LEN_9 : remaining[8:0];
@@ -1101,7 +1110,7 @@ module fcapz_ddr_rec #(
 
             // ---- Run sequencing
             case (a_state)
-                A_IDLE: if (!drain_q && !srst_req && (avail != 0 || end_req_a)) begin
+                A_IDLE: if (!drain_q && !srst_req && !a_rst_q && (avail != 0 || end_req_a)) begin
                     // A new run: its settings are static until it is DONE.
                     a_state    <= A_RUN;
                     a_base     <= c_base;

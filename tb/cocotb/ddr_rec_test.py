@@ -1277,3 +1277,50 @@ async def axi_error_gone_on_an_immediate_rearm(dut):
         await b.wait_cmd()
         await b.wr(CTRL, CMD_ABORT)
         await b.wait_done()
+
+
+@cocotb.test()
+async def fifo_reset_waits_for_capture_stop(dut):
+    """No reset clears the FIFO write side while the capture side still runs.
+
+    Resets land at many phases of a running, stalled capture with a slow
+    sample clock.  The FIFO write side (and the push counter with it) must
+    only be reset once the capture side has stopped, and armed_out must
+    drop the moment a reset starts.
+    """
+    sp = 40.0 * SLOW
+    b = await new_bench(dut, periods=(sp, 4.0, 6.0))
+    bad = []
+    armed = []
+
+    async def watch() -> None:
+        while True:
+            await RisingEdge(dut.s_core_rst)
+            if not int(dut.s_rst_q.value):
+                bad.append(get_sim_time("ns"))
+
+    watcher = cocotb.start_soon(watch())
+    cap = b.slave.size // SB
+    for which in ("axi_rst", "sample_rst"):
+        for k in range(12):
+            b.slave.w_ready_p = 0.0
+            await b.configure(post=cap)
+            await b.arm()
+            await ClockCycles(dut.sample_clk, 3 + k % 4)
+            await FallingEdge(dut.sample_clk)
+            await Timer(round(sp * 1000 * (k + 0.5) / 12), unit="ps")
+            sig = getattr(dut, which)
+            sig.value = 1
+            await Timer(1, unit="ns")
+            if int(dut.armed_out.value):
+                armed.append(f"{which} k={k}")
+            await ClockCycles(dut.axi_clk, 2)
+            sig.value = 0
+            b.slave.w_ready_p = 1.0
+            st = await b.wait_ready(limit=4000)
+            assert not st & (ST_BUSY | ST_DONE), f"{which} k={k}: {st:#x}"
+    watcher.cancel()
+    assert not bad, f"FIFO write side reset while capturing at {bad[:4]} ns"
+    assert not armed, f"armed_out still high after a reset started: {armed[:4]}"
+    b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+    await triggered_run(b, pre_cycles=40, post=10)

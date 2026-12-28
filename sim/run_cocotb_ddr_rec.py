@@ -81,6 +81,7 @@ TESTCASES = (
     "limit_on_the_last_sample_and_while_draining",
     "arm_across_a_reset_edge",
     "axi_error_gone_on_an_immediate_rearm",
+    "fifo_reset_waits_for_capture_stop",
 )
 
 
