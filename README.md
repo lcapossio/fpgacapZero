@@ -27,12 +27,13 @@ real board.
 > **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
 > the quick tour.
 
-![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
+![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, with a host driver that you supply. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
 
 ## What's in the box
 
 Five RTL cores with JTAG access. The ELA also supports a serial TAP bridge,
-and both ELA and EIO have memory-mapped AXI wrappers.
+and an [SPI adapter](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md#using-an-spi-register-bus)
+reaches the ELA and EIO (on `main`; simulated only, no host driver yet).
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
   with flexible triggers, and export to **VCD / CSV / JSON**. For small parts,
@@ -44,6 +45,9 @@ and both ELA and EIO have memory-mapped AXI wrappers.
 - **EIO — Embedded I/O** — read and drive fabric signals live at runtime.
 - **EJTAG-AXI** — a JTAG-to-AXI4 master bridge for memory-mapped bus access.
 - **EJTAG-UART** — a JTAG-to-UART console bridge.
+- **ELA and EIO on AXI** — the same two cores as slaves on your own bus
+  (`fcapz_ela_axi`, `fcapz_eio_axil`), with a capture-done interrupt and a
+  sample port for DMA. On `main`, not yet released.
 
 Plus a host stack: a **browser-based web interface** (`fcapz-web`) with an
 embedded **Surfer** waveform viewer that you can reach from the local machine or
@@ -63,6 +67,8 @@ controls to coding agents.
   fits in about **600 LUTs + 0.5 BRAM**. Extra triggers, timestamps,
   decimation, segmenting, and more are compile-time options you enable only
   when a design needs them.
+- **From JTAG or from your own CPU** — over AXI, firmware can arm a capture,
+  take the interrupt and read the samples, with no JTAG host attached.
 - **Verilog *and* VHDL** — the portable core ships as native Verilog and native
   VHDL, with shared regression coverage for both.
 - **Apache-2.0** — usable in proprietary designs.
@@ -233,16 +239,13 @@ The canonical register / shift maps live in
 
 ### AXI attachment
 
-Use `fcapz_ela_axi` for AXI4-Lite ELA control, a completion interrupt, and a
-separate read-only AXI4 sample port. A CPU, host bridge, or DMA engine can
-read the sample port. Use `fcapz_eio_axil` for AXI4-Lite probe reads and
-output writes. Both wrappers are available in Verilog and VHDL and use the
-same core register offsets as their JTAG counterparts.
+`fcapz_ela_axi` has an AXI4-Lite control port, an interrupt and a separate
+read-only AXI4 sample port. `fcapz_eio_axil` is AXI4-Lite only. Both come in
+Verilog and VHDL and keep the register offsets of the JTAG versions.
 
-The Arty A7 examples show JTAG control over EJTAG-AXI while a dedicated DMA
-reader copies samples into on-chip RAM. The [AXI attachment guide](https://github.com/lcapossio/fpgacapZero/blob/main/docs/specs/axi_slave_attach.md)
-covers the interfaces, Python transport, C driver, and optional ownership lock.
-Build and hardware test commands are in the [Arty A7 README](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/README.md#axi-attached-ela-and-eio).
+The [AXI attachment guide](https://github.com/lcapossio/fpgacapZero/blob/main/docs/specs/axi_slave_attach.md)
+covers the interfaces, Python and C drivers, and sharing a core between a CPU
+and JTAG. Working examples with DMA are in the [Arty A7 README](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/README.md#axi-attached-ela-and-eio).
 
 ## Support status
 
