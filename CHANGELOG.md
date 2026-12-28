@@ -20,6 +20,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **SPI register adapter.** `fcapz_spi_reg_iface` connects a mode-0 SPI host
   to a decoded ELA, EIO, or managed register bus. The RTL integration guide
   covers wiring, framing, and host requirements.
+- **`SpiRegisterTransport`: Python access through the SPI register adapter.**
+  It builds the adapter's frames and sends them through an SPI port function
+  that you supply (pyftdi, spidev or other), so the analyzer and EIO
+  controllers work over SPI. `examples/arty_a7/spi/` tests it with the adapter
+  on an Arty A7, without extra wiring.
 - **AXI-attached ELA and EIO.** The Verilog and VHDL ELA has AXI4-Lite
   control, a read-only AXI4 burst sample port, and a completion interrupt.
   The EIO exposes its registers over AXI4-Lite. Python can reach either core through
