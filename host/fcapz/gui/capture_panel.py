@@ -593,10 +593,11 @@ class CapturePanel(QGroupBox):
             self._decim.setEnabled(True)
             self._decim.setToolTip("")
         else:
+            self._decim.setValue(0)
             self._decim.setEnabled(False)
             self._decim.setToolTip(
                 "This ELA build has no decimation (FEATURES bit 5). "
-                "Use decimation=0 or rebuild with DECIM_EN.",
+                "Rebuild with DECIM_EN to enable it.",
             )
 
         if self._hw_has_ext_trigger:
@@ -619,12 +620,13 @@ class CapturePanel(QGroupBox):
             self._stor_val.setToolTip("")
             self._stor_mask.setToolTip("")
         else:
+            self._stor_mode.setValue(0)
             self._stor_mode.setEnabled(False)
             self._stor_val.setEnabled(False)
             self._stor_mask.setEnabled(False)
             tip = (
                 "Storage qualification was compiled out (FEATURES bit 4). "
-                "Set mode to 0 or rebuild with STOR_QUAL."
+                "Rebuild with STOR_QUAL to enable it."
             )
             self._stor_mode.setToolTip(tip)
             self._stor_val.setToolTip(tip)
@@ -867,6 +869,9 @@ class CapturePanel(QGroupBox):
             self._rle.setChecked(bool(entry["rle"]) and self._rle.isEnabled())
         if "trigger_sequence" in entry:
             self._apply_trigger_sequence_entry(entry["trigger_sequence"])
+        # History can come from a different core. Programmatic edits bypass
+        # disabled controls, so apply the same limits as a core switch.
+        self._apply_hw_feature_availability()
         self._refresh_pre_post_validity()
 
     def _apply_trigger_sequence_entry(self, raw: Any) -> None:
@@ -1189,9 +1194,12 @@ class CapturePanel(QGroupBox):
                 self._pre.setValue(min(8, max(0, usable_depth - 1)))
                 self._post.setValue(max(0, usable_depth - 1 - self._pre.value()))
             self._did_apply_first_connect_prepost_defaults = True
-        while self._seq_table.rowCount() > self._hw_trig_stages > 0:
-            self._seq_table.removeRow(self._seq_table.rowCount() - 1)
-        self._refresh_seq_ui_state()
+        if self._hw_trig_stages == 0:
+            self._apply_trigger_sequence_entry([])
+        else:
+            while self._seq_table.rowCount() > self._hw_trig_stages:
+                self._seq_table.removeRow(self._seq_table.rowCount() - 1)
+            self._refresh_seq_ui_state()
         self._apply_hw_feature_availability()
         self._refresh_pre_post_validity()
 

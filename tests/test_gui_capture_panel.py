@@ -109,6 +109,58 @@ class TestCapturePanelApplyHistory(unittest.TestCase):
         self.assertIsNotNone(stor)
         self.assertFalse(stor.isEnabled())
 
+    def test_switching_cores_clears_only_unavailable_capture_modes(self) -> None:
+        p = CapturePanel()
+        core = {"sample_width": 8, "depth": 1024, "trig_stages": 2}
+        p.set_hw_probe_info(core)
+        p.apply_trigger_history_entry({
+            "pretrigger": 4, "posttrigger": 27, "decimation": 7,
+            "stor_qual_mode": 1, "stor_qual_value": 3, "stor_qual_mask": 7,
+            "trigger_sequence": [{"is_final": True, "value_a": 5}],
+        })
+        original = p.build_capture_config()
+        self.assertEqual(original.decimation, 7)
+        self.assertEqual(original.sequence[0].value_a, 5)
+
+        p.set_hw_probe_info({**core, "has_decimation": False})
+        cfg = p.build_capture_config()
+        self.assertEqual(cfg.decimation, 0)
+        self.assertEqual((cfg.stor_qual_mode, cfg.stor_qual_value, cfg.stor_qual_mask), (1, 3, 7))
+        self.assertEqual(cfg.sequence, original.sequence)
+
+        p.set_hw_probe_info({**core, "has_storage_qualification": False})
+        cfg = p.build_capture_config()
+        self.assertEqual(cfg.stor_qual_mode, 0)
+        self.assertEqual((cfg.pretrigger, cfg.posttrigger), (4, 27))
+
+    def test_switching_to_core_without_sequencer_allows_basic_trigger(self) -> None:
+        p = CapturePanel()
+        core = {"sample_width": 8, "depth": 1024}
+        p.set_hw_probe_info({**core, "trig_stages": 2})
+        p.apply_trigger_history_entry({
+            "trigger_value": 42, "trigger_mask": 63,
+            "trigger_sequence": [{"is_final": True, "value_a": 9}],
+        })
+        self.assertEqual(p.build_capture_config().sequence[0].value_a, 9)
+        p.set_hw_probe_info({**core, "trig_stages": 0})
+        cfg = p.build_capture_config()
+        self.assertIsNone(cfg.sequence)
+        self.assertEqual((cfg.trigger.value, cfg.trigger.mask), (42, 63))
+
+    def test_history_cannot_reactivate_disabled_capture_controls(self) -> None:
+        p = CapturePanel()
+        p.set_hw_probe_info({
+            "sample_width": 8, "depth": 1024, "has_decimation": False,
+            "has_storage_qualification": False, "has_ext_trigger": False,
+        })
+        p.apply_trigger_history_entry({
+            "trigger_value": 17, "decimation": 5, "stor_qual_mode": 2,
+            "ext_trigger_mode": "or",
+        })
+        cfg = p.build_capture_config()
+        self.assertEqual((cfg.decimation, cfg.stor_qual_mode, cfg.ext_trigger_mode), (0, 0, 0))
+        self.assertEqual(cfg.trigger.value, 17)
+
     def test_build_capture_config_sequencer_disabled_no_sequence(self) -> None:
         p = CapturePanel()
         p.set_hw_probe_info(
