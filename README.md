@@ -35,7 +35,9 @@ Five RTL cores with JTAG access. The ELA also supports a serial TAP bridge,
 and both ELA and EIO have memory-mapped AXI wrappers.
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
-  with flexible triggers, and export to **VCD / CSV / JSON**. For small parts,
+  with flexible triggers, and export to **VCD / CSV / JSON**. The GUI can merge
+  captures into one trigger-aligned VCD with a timestamp wire per timestamped
+  capture. For small parts,
   the cut-down **[tiny ELA](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md#the-tiny-ela-fcapz_ela_tiny)**
   keeps one comparator and the same register map (1–32-bit probes, 4–8192
   samples).

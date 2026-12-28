@@ -24,7 +24,7 @@ def _result(*, pre: int, hz: int, probe: str, samples: list[int]) -> CaptureResu
         posttrigger=max(0, len(samples) - pre - 1),
         trigger=TriggerConfig("value_match", 0, 0xFF),
         sample_width=8,
-        depth=32,
+        depth=max(32, len(samples)),
         sample_clock_hz=hz,
         probes=[ProbeSpec(probe, 8, 0)],
     )
@@ -49,6 +49,44 @@ def test_merged_vcd_uses_one_scope_per_capture_and_aligns_triggers() -> None:
     # 130 MHz rounds to 8 ns/sample, so ELA1 starts at 6 ns to align its pretrigger at 14 ns.
     assert "#6\nb00001001 \"" in text
     assert "#14\nb00000011 !\nb00001010 \"" in text
+
+
+def test_merged_timestamp_widths_use_linear_work_per_capture() -> None:
+    class CountedTimestamps(list[int]):
+        visited = 0
+
+        def __iter__(self):
+            for value in super().__iter__():
+                self.visited += 1
+                yield value
+
+    n = 256
+    captures = []
+    for label, base in (("early", 0), ("late", 2**48 - n)):
+        result = _result(pre=64, hz=100_000_000, probe="bus", samples=list(range(n)))
+        # Both counters gain a bit on the final sample.
+        result.timestamps = CountedTimestamps(base + i + (i == n - 1) for i in range(n))
+        captures.append(WaveCapture(label, result))
+
+    text = export_merged_vcd_text(captures)
+    assert '$var wire 9 " timestamp $end' in text
+    assert "$var wire 49 $ timestamp $end" in text
+    header, *events = text.split("\n#")
+    assert f'b{"0" * 9} "\n' in header
+    assert f'b{"0" * 49} $\n' in header
+    assert len(events) == n
+    for i, event in enumerate(events):
+        tick = i + (i == n - 1)
+        assert event.splitlines() == [
+            str(tick * 10),
+            f"b{i:08b} !",
+            f'b{tick:09b} "',
+            f"b{i:08b} #",
+            f"b{2**48 - n + tick:049b} $",
+        ]
+    for cap in captures:
+        # Allow a few full passes, but never one scan per emitted sample.
+        assert cap.result.timestamps.visited <= 4 * n
 
 
 def test_merged_surfer_command_lists_hierarchical_signals(tmp_path: Path) -> None:
