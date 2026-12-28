@@ -488,6 +488,12 @@ def expand_run_lengths(result: CaptureResult, max_samples: int = 1 << 24) -> lis
     return out
 
 
+def _vcd_id(code: int) -> str:
+    # Keep existing single-character IDs until the last printable ASCII
+    # character. VCD also allows multi-character identifier codes.
+    return chr(code) if code <= ord("~") else f"v{code}"
+
+
 def vcd_simulation_times(result: CaptureResult) -> list[int]:
     """Per-sample times for VCD ``#`` lines (``len(result.samples)`` entries).
 
@@ -3179,7 +3185,7 @@ class Analyzer:
         next_id = ord("a")
         if cfg.probes:
             for probe in cfg.probes:
-                signals.append((chr(next_id), probe.name, probe.width, probe.lsb))
+                signals.append((_vcd_id(next_id), probe.name, probe.width, probe.lsb))
                 next_id += 1
         else:
             signals.append(("s", "sample", sig_w, 0))
@@ -3188,7 +3194,7 @@ class Analyzer:
         # Add timestamp signal if available
         ts_var_id = ""
         if result.timestamps:
-            ts_var_id = chr(next_id)
+            ts_var_id = _vcd_id(next_id)
 
         lines = [
             "$date",
@@ -3256,12 +3262,12 @@ class Analyzer:
         next_id = ord("a")
         if cfg.probes:
             for probe in cfg.probes:
-                signals.append((chr(next_id), probe.name, probe.width, probe.lsb))
+                signals.append((_vcd_id(next_id), probe.name, probe.width, probe.lsb))
                 next_id += 1
         else:
             signals.append(("s", "sample", sig_w, 0))
             next_id = ord("t")
-        seg_var_id = chr(next_id)
+        seg_var_id = _vcd_id(next_id)
         seg_w = max(1, max(int(r.segment) for r in results).bit_length())
 
         lines = [
