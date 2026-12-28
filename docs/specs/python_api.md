@@ -445,6 +445,9 @@ capture(timeout: float = 10.0) -> CaptureResult
 
 Wait for the armed capture to finish and read it back.
 
+On a segmented core, read and report the currently selected segment
+without changing `SEG_SEL`. Use `capture_segment` to select one.
+
 Call `configure` and `arm` first.  Raises `TimeoutError` if the core
 is not done within `timeout` seconds.  Behind a core manager with
 epochs, raises `ManagerResetError` if the slot was reset (or,

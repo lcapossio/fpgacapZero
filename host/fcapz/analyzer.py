@@ -2704,6 +2704,9 @@ class Analyzer:
     def capture(self, timeout: float = 10.0) -> CaptureResult:
         """Wait for the armed capture to finish and read it back.
 
+        On a segmented core, read and report the currently selected segment
+        without changing ``SEG_SEL``. Use :meth:`capture_segment` to select one.
+
         Call `configure` and `arm` first.  Raises `TimeoutError` if the core
         is not done within ``timeout`` seconds.  Behind a core manager with
         epochs, raises :class:`ManagerResetError` if the slot was reset (or,
@@ -2794,6 +2797,8 @@ class Analyzer:
                 f"the capture is no longer finished (STATUS 0x{status:X}): another "
                 "controller armed or reset the core"
             )
+        if seg_idx is None:
+            seg_idx = int(read_reg(_ADDR_SEG_SEL)) if self._hw_num_segments > 1 else 0
         fallback_total = self._config.pretrigger + self._config.posttrigger + 1
         reported_total = int(read_reg(_ADDR_CAPTURE_LEN))
         if 0 < reported_total <= self._config.depth:
@@ -2845,7 +2850,7 @@ class Analyzer:
             samples=samples,
             overflow=bool(status & _STATUS_OVERFLOW),
             timestamps=timestamps,
-            segment=0 if seg_idx is None else seg_idx,
+            segment=seg_idx,
             run_lengths=run_lengths,
         )
 

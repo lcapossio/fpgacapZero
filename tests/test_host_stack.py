@@ -3547,6 +3547,22 @@ class MultiSegmentTests(unittest.TestCase):
         t.data = [0xA0, 0xA1, 0xA2, 0xA3]
         return t
 
+    def _armed(self):
+        t = self._make_4seg_transport()
+        a = Analyzer(t)
+        a.connect()
+        a.configure(CaptureConfig(0, 0, TriggerConfig("value_match", 0, 0xFF)))
+        a.arm()
+        return a, t
+
+    def test_capture_reports_current_segment_without_reselecting(self):
+        a, t = self._armed()
+        a.capture_segment(3)
+        self.assertEqual(a.capture().segment, 3)
+        self.assertEqual(t.regs[0x00C0], 3)
+        t.regs[0x00C0] = 1  # another client selected a different window
+        self.assertEqual(a.capture().segment, 1)
+
     def test_capture_segment_returns_correct_segment_index(self):
         t = self._make_4seg_transport()
         analyzer = Analyzer(t)
