@@ -197,12 +197,21 @@ class OpenOcdLauncher:
                     proc=proc, log_path=log_path, config=cfg_name
                 )
                 spawned = True
+            managed = self._managed[port]
+
+        def check_owner(*, remove: bool = False) -> None:
+            # A stop and restart can reuse this port while a probe is in
+            # flight. Its result belongs only to the original registration.
+            with self._lock:
+                if self._managed.get(port) is not managed:
+                    raise RuntimeError(f"openocd on TCL port {port} stopped during startup")
+                if remove:
+                    del self._managed[port]
 
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                with self._lock:
-                    self._managed.pop(port, None)
+                check_owner(remove=True)
                 tail = self._log_tail(log_path)
                 self._cleanup_log(log_path)
                 raise RuntimeError(
@@ -210,6 +219,7 @@ class OpenOcdLauncher:
                     f"Output:\n{tail}"
                 )
             if self._port_open(port):
+                check_owner()
                 return {
                     "started": spawned,
                     "already_running": not spawned,
@@ -220,11 +230,14 @@ class OpenOcdLauncher:
                 }
             time.sleep(0.15)
 
-        self._terminate(proc)
-        with self._lock:
-            self._managed.pop(port, None)
+        # A caller joining an existing start owns only its own deadline.
+        if spawned:
+            check_owner()
+            self._terminate(proc)
+            check_owner(remove=True)
         tail = self._log_tail(log_path)
-        self._cleanup_log(log_path)
+        if spawned:
+            self._cleanup_log(log_path)
         raise RuntimeError(
             f"openocd did not open TCL port {port} within {wait_sec:.0f}s. "
             f"Output:\n{tail}"
