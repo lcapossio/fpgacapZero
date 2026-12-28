@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import codecs
+
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
@@ -31,6 +33,7 @@ class UartPanel(QGroupBox):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("UART bridge", parent)
         self._uart: EjtagUartController | None = None
+        self._rx_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
         self._chain_spin = QSpinBox()
         self._chain_spin.setRange(1, 8)
@@ -79,6 +82,7 @@ class UartPanel(QGroupBox):
     def clear(self) -> None:
         self._poll_timer.stop()
         self._poll_rx.setChecked(False)
+        self._finish_rx()
         self._uart = None
         self._info.setText("Not attached.")
         self._send_btn.setEnabled(False)
@@ -87,6 +91,7 @@ class UartPanel(QGroupBox):
         self._attach.setEnabled(ok)
 
     def bind_uart(self, uart: EjtagUartController, info: dict) -> None:
+        self._finish_rx()
         self._uart = uart
         maj = info["version_major"]
         minor = info["version_minor"]
@@ -105,10 +110,14 @@ class UartPanel(QGroupBox):
         else:
             self._poll_timer.stop()
 
-    def _append_rx(self, chunk: bytes) -> None:
-        if not chunk:
+    def _finish_rx(self) -> None:
+        # An incomplete character cannot continue on a different bridge.
+        self._append_text(self._rx_decoder.decode(b"", final=True))
+        self._rx_decoder.reset()
+
+    def _append_text(self, text: str) -> None:
+        if not text:
             return
-        text = chunk.decode("utf-8", errors="replace")
         self._term.moveCursor(QTextCursor.MoveOperation.End)
         self._term.insertPlainText(text)
         self._term.moveCursor(QTextCursor.MoveOperation.End)
@@ -123,14 +132,14 @@ class UartPanel(QGroupBox):
             self._poll_rx.setChecked(False)
             QMessageBox.warning(self, "UART recv", str(exc))
             return
-        self._append_rx(data)
+        self._append_text(self._rx_decoder.decode(data))
 
     def _do_send(self) -> None:
         if self._uart is None:
             return
-        s = self._send_edit.text()
+        payload = self._send_edit.text().encode("utf-8")
         try:
-            self._uart.send(s.encode("utf-8"))
-            self._append_rx(f"\n>> sent {len(s)} bytes\n".encode())
+            self._uart.send(payload)
+            self._append_text(f"\n>> sent {len(payload)} bytes\n")
         except (OSError, RuntimeError, TimeoutError) as exc:
             QMessageBox.warning(self, "UART send", str(exc))
