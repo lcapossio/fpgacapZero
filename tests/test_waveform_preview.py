@@ -20,6 +20,7 @@ if PySide6 is not None:
     import numpy as np
 
     from fcapz.gui.waveform_preview import (
+        WaveformPreviewWidget,
         _x_axis_and_label,
         _x_edges_for_step_plot,
         lanes_from_capture,
@@ -88,6 +89,35 @@ class TestLanesFromCapture(unittest.TestCase):
         self.assertEqual(e.tolist(), [-0.5, 0.5, 1.5, 2.5, 3.5])
         e1 = _x_edges_for_step_plot(np.array([5.0]))
         self.assertEqual(e1.tolist(), [4.5, 5.5])
+
+
+@pytest.mark.skipif(PySide6 is None, reason="PySide6 not installed")
+@pytest.mark.parametrize(
+    "samples, timestamps, runs, edges_ns",
+    [
+        ([0, 1, 0], [], [4, 2, 9], [0, 40, 60, 150]),
+        ([1], [], [37], [0, 370]),
+        ([1, 0, 1], [500, 503, 514], [], [0, 30, 140, 150]),
+    ],
+    ids=["unequal-runs", "single-run", "irregular-timestamps"],
+)
+def test_preview_plots_captured_intervals(qtbot, samples, timestamps, runs, edges_ns):
+    pytest.importorskip("pyqtgraph")
+    preview = WaveformPreviewWidget()
+    qtbot.addWidget(preview)
+    cfg = CaptureConfig(
+        pretrigger=0, posttrigger=len(samples) - 1,
+        trigger=TriggerConfig(mode="value_match", value=0, mask=1),
+        sample_width=1, depth=64, sample_clock_hz=100_000_000,
+    )
+    preview.show_result(CaptureResult(
+        config=cfg, samples=samples, timestamps=timestamps, run_lengths=runs,
+    ))
+
+    (lane,) = preview._plot.listDataItems()
+    x, y = lane.getData()
+    np.testing.assert_array_equal(y, samples)
+    np.testing.assert_allclose(x * 1e9, edges_ns, atol=1e-9)
 
 
 if __name__ == "__main__":
