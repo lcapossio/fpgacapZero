@@ -105,16 +105,14 @@
 //                       [3] done       last run finished, results valid
 //                       [4] cmd_pending
 //                       [5] ring_full  at least capacity samples stored
-//                       [6] overflow   [8] aborted
-//                       [7] axi_err    last run got a non-OKAY BRESP
-//                                      (shown only while done)
+//                       [6] overflow   [7] axi_err   [8] aborted
 //                       [9] cfg_err    last ARM refused: bad settings
 //                       [10] cmd_rejected  a CTRL write since the last
 //                            accepted one was refused or not carried out
 //                       [11] resetting the capture side is in reset, or
 //                            the seam has not yet seen it come out
 //                       [12] limit     run ended at the sample-count limit
-//                       Bits 2, 5, 6, 8, 12 are those of the last run while
+//                       Bits 2, 5-8, 12 are those of the last run while
 //                       done, and live otherwise.  Any capture reset clears
 //                       done, even one that comes and goes while jtag_clk is
 //                       stopped.
@@ -259,7 +257,9 @@ module fcapz_ddr_rec #(
     // drain_q holds it until the AXI side is quiet and core_rst_q has
     // fired.  rst_busy_q is set by the catch itself, asynchronously, and
     // falls only once that core reset is over; it keeps the capture side in
-    // reset with no gap from the first edge of sample_rst to the end.
+    // reset with no gap from the first edge of sample_rst to the end.  Being
+    // set asynchronously, it feeds only that reset synchronizer, never logic;
+    // the AXI side reads the synchronized srst_req and drain_q instead.
     wire a_rst;                     // axi_rst, released on axi_clk
     reset_sync u_rst_axi (.clk(axi_clk), .arst(axi_rst), .srst(a_rst));
 
@@ -375,9 +375,9 @@ module fcapz_ddr_rec #(
     reg         cfg_err, cmd_rejected;
 
     // Synchronizers into jtag_clk (no reset)
-    wire        cmd_ack, cmd_nack, s_ready_w, res_tog_w, rst_flag_w;
+    wire        cmd_ack, cmd_nack, s_ready_w, res_tog_w, rst_flag_w, a_err_w;
     wire [6:0]  live_w;
-    (* ASYNC_REG = "TRUE" *) reg [1:0] cmd_ack_sync, cmd_nack_sync, ready_sync, res_tog_sync, rst_flag_sync;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] cmd_ack_sync, cmd_nack_sync, ready_sync, res_tog_sync, rst_flag_sync, aerr_sync;
     (* ASYNC_REG = "TRUE" *) reg [6:0] live_sync1, live_sync2;
     reg res_tog_seen;
     reg rst_ack;               // seam has seen the capture side's reset flag
@@ -387,6 +387,7 @@ module fcapz_ddr_rec #(
         ready_sync    = 2'b00;
         res_tog_sync  = 2'b00;
         rst_flag_sync = 2'b11;
+        aerr_sync     = 2'b00;
         live_sync1    = 7'd0;
         live_sync2    = 7'd0;
         res_tog_seen  = 1'b0;
@@ -398,6 +399,7 @@ module fcapz_ddr_rec #(
         ready_sync    <= {ready_sync[0],    s_ready_w};
         res_tog_sync  <= {res_tog_sync[0],  res_tog_w};
         rst_flag_sync <= {rst_flag_sync[0], rst_flag_w};
+        aerr_sync     <= {aerr_sync[0],     a_err_w};
         rst_ack       <= rst_flag_sync[1];
         live_sync1    <= live_w;
         live_sync2    <= live_sync1;
@@ -869,6 +871,19 @@ module fcapz_ddr_rec #(
 
     assign done_ack = a_done_ack;
 
+    // Live AXI error for STATUS, shown only once the AXI side has started the
+    // current run (that start clears a_err), so an error left by the run
+    // before never shows on a new one.  One flop, so one synchronizer.
+    reg a_err_live;
+    initial a_err_live = 1'b0;
+    always @(posedge axi_clk or posedge a_rst) begin
+        if (a_rst)
+            a_err_live <= 1'b0;
+        else
+            a_err_live <= a_err && (a_state != A_IDLE) && !core_rst_q;
+    end
+    assign a_err_w = a_err_live;
+
     // Beats written to the FIFO and not yet given to a burst.  push_a lags
     // the writer, so this never overstates what is there.
     wire [PC_W-1:0]  avail     = push_a - res_total;
@@ -877,7 +892,7 @@ module fcapz_ddr_rec #(
                             (!end_seen || remaining >= BURST_LEN);
     wire last_burst_ready = end_seen && (remaining != 0) &&
                             ({{(CNT_W-PC_W){1'b0}}, avail} >= remaining);
-    wire may_issue = (a_state == A_RUN) && !rst_busy_q && !awvalid_q &&
+    wire may_issue = (a_state == A_RUN) && !drain_q && !srst_req && !awvalid_q &&
                      (outstanding < MAX_OUTSTANDING) &&
                      (full_burst_ready || last_burst_ready);
     wire [8:0] issue_len = full_burst_ready ? BURST_LEN_9 : remaining[8:0];
@@ -996,7 +1011,7 @@ module fcapz_ddr_rec #(
 
             // ---- Run sequencing
             case (a_state)
-                A_IDLE: if (!rst_busy_q && (avail != 0 || end_req_a)) begin
+                A_IDLE: if (!drain_q && !srst_req && (avail != 0 || end_req_a)) begin
                     // A new run: its settings are static until it is DONE.
                     a_state    <= A_RUN;
                     a_base     <= c_base;
@@ -1080,7 +1095,7 @@ module fcapz_ddr_rec #(
         cmd_rejected,                           // 10
         cfg_err,                                // 9
         j_done ? j_abort : lv[4],               // 8 aborted
-        j_done & j_aerr,                        // 7 axi_err (last run)
+        j_done ? j_aerr  : aerr_sync[1],        // 7 axi_err
         j_done ? j_ovf   : lv[3],               // 6 overflow
         j_done ? j_full  : lv[5],               // 5 ring_full
         cmd_pending,                            // 4

@@ -533,6 +533,8 @@ async def write_errors_are_reported(dut):
     await b.configure(post=cap // 2)
     await b.arm()
     await b.trigger_after(cap)
+    st = await b.rd(STATUS)
+    assert st & ST_BUSY and st & ST_AXIERR, f"error not shown live: {st:#x}"
     await b.wait_done()
     r = await b.results()
     assert r["status"] & ST_AXIERR
