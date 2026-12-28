@@ -234,7 +234,28 @@ class SettingsDialog(QDialog):
                 "Default viewer is “Custom command” but custom argv is empty.",
             )
             return
+        try:
+            self._probe_profiles()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Probe profiles", str(exc))
+            return
         self.accept()
+
+    def _probe_profiles(self) -> dict[str, ProbeProfile]:
+        profiles: dict[str, ProbeProfile] = {}
+        for r in range(self._prof_table.rowCount()):
+            n_item = self._prof_table.item(r, 0)
+            p_item = self._prof_table.item(r, 1)
+            name = n_item.text().strip() if n_item else ""
+            probes = p_item.text().strip() if p_item else ""
+            if not name and not probes:
+                continue
+            if not name or not probes:
+                raise ValueError(f"Row {r + 1} needs both a profile name and probes.")
+            if name in profiles:
+                raise ValueError(f"Row {r + 1} repeats the profile name {name!r}.")
+            profiles[name] = ProbeProfile(name=name, probes=probes)
+        return profiles
 
     def merged_settings(self) -> GuiSettings:
         custom_lines = [ln.strip() for ln in self._custom.toPlainText().splitlines() if ln.strip()]
@@ -248,17 +269,6 @@ class SettingsDialog(QDialog):
             open_viewer_after_capture=self._open_after_capture.isChecked(),
             reuse_external_viewer=self._reuse_viewer.isChecked(),
         )
-        profiles: dict[str, ProbeProfile] = {}
-        for r in range(self._prof_table.rowCount()):
-            n_item = self._prof_table.item(r, 0)
-            p_item = self._prof_table.item(r, 1)
-            name = (n_item.text().strip() if n_item else "") or ""
-            probes = (p_item.text().strip() if p_item else "") or ""
-            if not name and not probes:
-                continue
-            if not name:
-                continue
-            profiles[name] = ProbeProfile(name=name, probes=probes)
         font_pt = max(8, min(24, int(self._font_pt.value())))
         log_font_pt = max(7, min(24, int(self._log_font_pt.value())))
         ui = UiSettings(font_size_pt=font_pt, log_font_size_pt=log_font_pt)
@@ -266,7 +276,7 @@ class SettingsDialog(QDialog):
             connection=self._base.connection,
             viewers=viewers,
             ui=ui,
-            probe_profiles=profiles,
+            probe_profiles=self._probe_profiles(),
             trigger_history=list(self._base.trigger_history),
             capture_profiles=dict(self._base.capture_profiles),
             unreadable_capture_profiles=dict(self._base.unreadable_capture_profiles),
