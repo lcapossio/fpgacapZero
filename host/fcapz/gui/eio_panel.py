@@ -342,6 +342,11 @@ class EioPanel(QGroupBox):
         self._slot_value.setText(f"slot {int(data)}")
         if self._transport is not None:
             self.attach_requested.emit()
+            # A busy capture or failed attach leaves the previous controller
+            # bound. Keep the selector aligned with the target of writes.
+            if self._eio is not None and self._eio.instance is not None:
+                self._instance_spin.setValue(self._eio.instance)
+                self._slot_value.setText(f"slot {self._eio.instance}")
 
     def _sync_core_combo_to_instance(self, value: int) -> None:
         idx = self._core_combo.findData(int(value))
