@@ -551,9 +551,6 @@ class ConnectionPanel(QGroupBox):
         self._set_tap_text(conn.tap)
         self._hardware.setText(conn.hardware or "")
         self._quartus_stp.setText(conn.quartus_stp or "")
-        ir_idx = self._ir.findData(conn.ir_table)
-        if ir_idx >= 0:
-            self._ir.setCurrentIndex(ir_idx)
         burst_idx = self._burst_path.findData(conn.burst_path)
         if burst_idx >= 0:
             self._burst_path.setCurrentIndex(burst_idx)
@@ -570,6 +567,12 @@ class ConnectionPanel(QGroupBox):
         # Changing the backend can fire _on_backend_changed before the saved TAP
         # is loaded; run it again now so legacy TAP migration sees final fields.
         self._on_backend_changed()
+        # Selecting FTDI defaults to auto, but a saved manual preset wins.
+        # Auto detection is only available on FTDI.
+        if conn.ir_table != "auto" or self._backend.currentData() == "ftdi":
+            ir_idx = self._ir.findData(conn.ir_table)
+            if ir_idx >= 0:
+                self._ir.setCurrentIndex(ir_idx)
 
     def set_connected(self, connected: bool, message: str | None = None) -> None:
         self._connected = connected
