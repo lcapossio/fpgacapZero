@@ -139,6 +139,57 @@ class TransactionReassemblyTests(unittest.TestCase):
         self.assertEqual(pending["addr"], "0x00001000")
         self.assertIn("no_response_in_window", pending["flags"])
 
+    def test_stalled_read_response_cannot_take_address_on_first_rvalid(self):
+        trace = _Trace()
+        trace.cycle(rvalid=1, rdata=0xAA, arvalid=1, arready=1, araddr=0x40)
+        trace.cycle(rvalid=1, rready=1, rdata=0xAA)
+        trace.cycle(rvalid=1, rready=1, rdata=0xBB)
+        out = trace.decode()
+
+        orphan, read = out["transactions"]
+        self.assertNotIn("addr", orphan)
+        self.assertIn("request_not_observed", orphan["flags"])
+        self.assertEqual(orphan["data"], "0x000000aa")
+        self.assertEqual(orphan["stall_cycles"], {"resp": 1})
+        self.assertEqual((read["addr"], read["data"]), ("0x00000040", "0x000000bb"))
+        self.assertEqual(read["cycles"], {"addr": 0, "resp": 2})
+        self.assertEqual(read["latency"], 2)
+        self.assertIn("pairing_suspect", read["flags"])
+
+    def test_stalled_write_error_cannot_take_beats_during_backpressure(self):
+        trace = _Trace()
+        trace.cycle(bvalid=1, bresp=2)
+        trace.cycle(bvalid=1, bresp=2, awvalid=1, awready=1, awaddr=0x80)
+        trace.cycle(bvalid=1, bresp=2, wvalid=1, wready=1, wdata=0x55, wstrb=0xF)
+        trace.cycle(bvalid=1, bresp=2, bready=1)
+        trace.cycle(bvalid=1, bready=1, bresp=0)
+        out = trace.decode()
+
+        orphan, write = out["transactions"]
+        self.assertEqual(orphan["cycles"], {"resp": 3})
+        self.assertEqual(orphan["resp"], "SLVERR")
+        self.assertEqual(orphan["stall_cycles"], {"resp": 3})
+        self.assertIn("request_not_observed", orphan["flags"])
+        self.assertEqual(write["cycles"], {"addr": 1, "data": 2, "resp": 4})
+        self.assertEqual((write["addr"], write["data"]), ("0x00000080", "0x00000055"))
+        self.assertEqual(write["resp"], "OKAY")
+        self.assertEqual(out["pairing"]["pre_window_traffic_observed"], ["write"])
+
+    def test_stalled_response_keeps_only_write_beats_before_bvalid(self):
+        # The first write's W was outside the window. Its AW is visible,
+        # but the W accepted while B is stalled belongs to the next write.
+        trace = _Trace()
+        trace.cycle(awvalid=1, awready=1, awaddr=0x10)
+        trace.cycle(bvalid=1, wvalid=1, wready=1, wdata=0x22, wstrb=0xF)
+        trace.cycle(bvalid=1, bready=1, awvalid=1, awready=1, awaddr=0x20)
+        trace.cycle(bvalid=1, bready=1)
+        first, second = trace.decode()["transactions"]
+
+        self.assertEqual(first["cycles"], {"addr": 0, "resp": 2})
+        self.assertIn("request_not_observed", first["flags"])
+        self.assertEqual(second["cycles"], {"data": 1, "addr": 2, "resp": 3})
+        self.assertEqual((second["addr"], second["data"]), ("0x00000020", "0x00000022"))
+
     def test_pre_window_traffic_marks_later_pairings_suspect(self):
         # One unmatched response proves the window opened mid-flight, so the
         # in-order pairing of everything else in that direction is unsound.

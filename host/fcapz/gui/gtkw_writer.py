@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from ..analyzer import CaptureResult
@@ -14,19 +15,26 @@ from ..analyzer import CaptureResult
 _VCD_SCOPE = "logic"
 
 
-def _hier_trace(name: str, width: int, lsb: int) -> str:
-    """GTKWave 3.3 expects bit indices on multi-bit vars."""
+def _hier_trace(name: str, width: int) -> str:
+    """Each extracted probe is a separate zero-based vector in the VCD."""
     if width <= 1:
         return f"{_VCD_SCOPE}.{name}"
-    msb = lsb + width - 1
-    return f"{_VCD_SCOPE}.{name}[{msb}:{lsb}]"
+    return f"{_VCD_SCOPE}.{name}[{width - 1}:0]"
 
 
-def _infer_timestamp_width(result: CaptureResult) -> int:
-    if not result.timestamps:
-        return 32
-    m = max(result.timestamps)
-    return max(m.bit_length(), 1)
+def _timestamp_width(vcd_path: Path) -> int:
+    # Small counter values don't tell us how wide the exported wire is.
+    # Read only the Analyzer header, falling back to its default width if
+    # the sidecar is being prepared before the dump exists.
+    if vcd_path.is_file():
+        with vcd_path.open("rb") as dump:
+            for line in dump:
+                if line.startswith(b"$enddefinitions"):
+                    break
+                match = re.match(rb"\$var wire (\d+) \S+ timestamp \$end", line)
+                if match:
+                    return int(match.group(1))
+    return 32
 
 
 def write_gtkw_for_capture(
@@ -50,14 +58,12 @@ def write_gtkw_for_capture(
     traces: list[str] = []
     if cfg.probes:
         for p in cfg.probes:
-            traces.append(_hier_trace(p.name, p.width, p.lsb))
+            traces.append(_hier_trace(p.name, p.width))
     else:
-        traces.append(_hier_trace("sample", cfg.sample_width, 0))
+        traces.append(_hier_trace("sample", cfg.sample_width))
     if result.timestamps:
-        tw = timestamp_width if timestamp_width is not None else _infer_timestamp_width(
-            result,
-        )
-        traces.append(_hier_trace("timestamp", tw, 0))
+        tw = timestamp_width if timestamp_width is not None else _timestamp_width(vcd_path)
+        traces.append(_hier_trace("timestamp", tw))
 
     # @22: hex data format for following signals (GTKWave 3.3 analyzer flags).
     lines = [

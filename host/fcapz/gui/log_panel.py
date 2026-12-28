@@ -182,12 +182,24 @@ class LogPanel(QWidget):
                 self._stderr_handler = None
 
     def _on_line_received(self, line: str) -> None:
-        s = line.rstrip()
+        # Normalize Qt paragraph breaks so each newline counts one block.
+        s = line.rstrip().replace("\r\n", "\n").replace("\r", "\n").replace("\u2029", "\n")
+        evicted = self._lines[0] if len(self._lines) == self._lines.maxlen else None
         self._lines.append(s)
         if self._filter_substring():
             self._refresh_display()
         else:
             self._edit.appendPlainText(s)
+            if evicted is not None:
+                # The deque bounds records, not Qt blocks: a traceback can
+                # occupy several blocks. Remove it without redrawing the log.
+                cur = QTextCursor(self._edit.document())
+                cur.movePosition(
+                    QTextCursor.MoveOperation.NextBlock,
+                    QTextCursor.MoveMode.KeepAnchor,
+                    evicted.count("\n") + 1,
+                )
+                cur.removeSelectedText()
             if self._autoscroll.isChecked():
                 sb = self._edit.verticalScrollBar()
                 sb.setValue(sb.maximum())

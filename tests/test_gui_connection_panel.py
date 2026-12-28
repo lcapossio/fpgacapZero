@@ -141,6 +141,30 @@ class TestConnectionPanel(unittest.TestCase):
         p._ir.setCurrentIndex(p._ir.findData("gowin"))
         self.assertFalse(p._burst_path.isEnabled())
 
+    def test_saved_ftdi_ir_preset_reaches_transport(self) -> None:
+        from fcapz.gui.transport_from_settings import transport_from_connection
+        from fcapz.transport import OpenOcdTransport
+
+        panel = ConnectionPanel()
+        panel._backend.setCurrentIndex(panel._backend.findData("ftdi"))
+        panel._hardware.setText("Embedded FlashPro5 A")
+        panel._ir.setCurrentIndex(panel._ir.findData("polarfire"))
+
+        restored = ConnectionPanel()
+        restored.load_from_settings(panel.connection_settings())
+        settings = restored.connection_settings()
+        self.assertEqual(settings.hardware, "Embedded FlashPro5 A")
+        self.assertEqual(transport_from_connection(settings).ir_table,
+                         OpenOcdTransport.IR_TABLE_POLARFIRE)
+
+    def test_reloading_ftdi_settings_replaces_previous_ir_preset(self) -> None:
+        panel = ConnectionPanel()
+        panel.load_from_settings(ConnectionSettings(backend="ftdi", ir_table="auto"))
+        panel.load_from_settings(ConnectionSettings(backend="ftdi", ir_table="gowin"))
+        self.assertEqual(panel.connection_settings().ir_table, "gowin")
+        panel.load_from_settings(ConnectionSettings(backend="ftdi", ir_table="auto"))
+        self.assertEqual(panel.connection_settings().ir_table, "auto")
+
     def test_ftdi_backend_fields(self) -> None:
         p = ConnectionPanel()
         p.load_from_settings(ConnectionSettings(backend="hw_server"))

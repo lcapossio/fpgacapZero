@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -134,6 +136,64 @@ def test_start_waits_on_pending_spawn_instead_of_double_spawn(tmp_path, monkeypa
     assert spawned["popen"] is False  # no second OpenOCD
     assert r["started"] is False and r["already_running"] is True
     assert r["mine"] is True and r["pid"] == 1111
+
+
+@pytest.mark.parametrize("probe_result", [False, True], ids=["closed", "open"])
+def test_pending_start_cannot_claim_or_forget_replacement(tmp_path, monkeypatch, probe_result):
+    launcher = _launcher(tmp_path)
+    first, replacement = _FakeProc(pid=1111), _FakeProc(pid=2222)
+    processes = iter((first, replacement))
+    probing = threading.Event()
+    resume = threading.Event()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: next(processes))
+    monkeypatch.setattr(launcher, "_terminate", lambda proc: proc.terminate())
+
+    def port_open(port, timeout=0.3):
+        if port not in launcher._managed:
+            return False  # pre-spawn check
+        if launcher._managed[port].proc is first:
+            probing.set()
+            assert resume.wait(5)
+            return probe_result
+        return True
+
+    monkeypatch.setattr(launcher, "_port_open", port_open)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(launcher.start, port=6666)
+        try:
+            assert probing.wait(5)
+            assert launcher.stop(port=6666)["stopped"]
+            assert launcher.start(port=6666)["pid"] == 2222
+        finally:
+            resume.set()
+        with pytest.raises(RuntimeError):
+            pending.result(timeout=5)
+
+    assert launcher.status()["running"] == [
+        {"port": 6666, "pid": 2222, "config": "brd", "listening": True}
+    ]
+    assert launcher.stop(port=6666)["stopped"]
+    assert replacement.terminated
+
+
+def test_short_waiter_timeout_does_not_stop_pending_start(tmp_path, monkeypatch):
+    launcher = _launcher(tmp_path)
+    proc = _FakeProc(pid=1111)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(launcher, "_terminate", lambda p: p.terminate())
+
+    def port_open(port, timeout=0.3):
+        if not launcher._managed:
+            return False
+        # A second caller's deadline expires while the original probe waits.
+        with pytest.raises(RuntimeError, match="did not open"):
+            launcher.start(port=port, wait_sec=0)
+        return True
+
+    monkeypatch.setattr(launcher, "_port_open", port_open)
+    assert launcher.start(port=6666)["pid"] == 1111
+    assert not proc.terminated
+    assert launcher.stop(port=6666)["stopped"]
 
 
 def test_stop_foreign_port_is_noop(tmp_path):

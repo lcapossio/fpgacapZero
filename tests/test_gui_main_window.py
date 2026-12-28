@@ -531,6 +531,53 @@ def test_eio_detach_reenables_managed_slot_choice(qtbot: Any, tmp_path: Path) ->
 
 
 @pytest.mark.gui
+@pytest.mark.parametrize("outcome", ["success", "unavailable", "busy"])
+def test_managed_eio_switch_keeps_outputs_on_displayed_slot(
+    qtbot: Any, tmp_path: Path, outcome: str
+) -> None:
+    with ExitStack() as ex:
+        analyzer = _enter_successful_connect_mocks(ex, tmp_path / "gui.toml")
+        w = MainWindow(restore_saved_layout=False, persist_window_layout=False)
+        qtbot.addWidget(w)
+        w._analyzer = analyzer
+        panel = w._eio_panel
+        panel.set_transport(analyzer.transport)
+        panel.set_managed_eio_slots([2, 3])
+        cores = {}
+        for slot in (2, 3):
+            core = MagicMock(instance=slot, bscan_chain=1, in_w=4, out_w=4)
+            core.read_outputs.return_value = 0
+            cores[slot] = core
+        w._eio = cores[2]
+        panel.bind_eio(analyzer.transport, cores[2])
+        # A general discovery sweep returns the first responsive slot.
+        ex.enter_context(patch.object(w, "_discover_eio", return_value=cores[2]))
+        factory = ex.enter_context(
+            patch("fcapz.gui.app_window.EioController", return_value=cores[3])
+        )
+        ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.warning"))
+        ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.information"))
+        if outcome == "unavailable":
+            cores[3].attach.side_effect = RuntimeError("slot unavailable")
+        with patch.object(w, "_capture_running", return_value=outcome == "busy"):
+            panel._core_combo.setCurrentIndex(1)
+
+        expected = 3 if outcome == "success" else 2
+        assert panel._core_combo.currentData() == panel.instance() == expected
+        assert panel._slot_value.text() == f"slot {expected}"
+        assert w._eio is cores[expected]
+        if outcome == "busy":
+            factory.assert_not_called()
+        else:
+            assert factory.call_args.kwargs["instance"] == 3
+            cores[3].attach.assert_called_once()
+        panel._out_checks[1].click()
+        cores[expected].set_bit.assert_called_once_with(1, 1)
+        other = 2 if expected == 3 else 3
+        cores[other].set_bit.assert_not_called()
+
+
+@pytest.mark.gui
 def test_jtag_hierarchy_shows_managed_slots(qtbot: Any, tmp_path: Path) -> None:
     gui_path = tmp_path / "gui.toml"
     with ExitStack() as ex:

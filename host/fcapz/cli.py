@@ -1375,8 +1375,14 @@ def _apply_capture_profile(
         defaults["sample_clock_hz"] = profile["sample_clock_hz"]
         if args.probes is None and args.profile is None and profile["probes"]:
             defaults["probes"] = profile["probes"]
+    # Only inherit the profile's clock limit if RLE is still enabled.
+    # Preserve explicit --post-clocks (including zero) for normal validation.
+    defaults["post_clocks"] = None
     args._capture_parsers[args.cmd].set_defaults(**defaults)
-    return parser.parse_args(argv)
+    parsed = parser.parse_args(argv)
+    if parsed.post_clocks is None:
+        parsed.post_clocks = profile["post_clocks"] if parsed.rle else 0
+    return parsed
 
 
 def _apply_named_probe_profile(args: argparse.Namespace) -> str | None:

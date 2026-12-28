@@ -88,7 +88,7 @@ def export_merged_vcd_text(captures: list[WaveCapture]) -> str:
     trigger_origin_ns = merged_trigger_time_ns(captures)
 
     var_counter = 0
-    scopes: list[tuple[str, WaveCapture, list[tuple[str, str, int, int]], str]] = []
+    scopes: list[tuple[str, WaveCapture, list[tuple[str, str, int, int]], str, int]] = []
     for idx, cap in enumerate(captures):
         scope = _scope_name(cap.label, f"capture_{idx}")
         signals = []
@@ -96,10 +96,12 @@ def export_merged_vcd_text(captures: list[WaveCapture]) -> str:
             signals.append((_vcd_id(var_counter), _scope_name(name, "sample"), width, lsb))
             var_counter += 1
         ts_id = ""
+        tw = 0
         if cap.result.timestamps:
             ts_id = _vcd_id(var_counter)
+            tw = max(1, max(int(t).bit_length() for t in cap.result.timestamps))
             var_counter += 1
-        scopes.append((scope, cap, signals, ts_id))
+        scopes.append((scope, cap, signals, ts_id, tw))
 
     lines = [
         "$date",
@@ -113,25 +115,23 @@ def export_merged_vcd_text(captures: list[WaveCapture]) -> str:
         "$end",
         "$scope module fcapz $end",
     ]
-    for scope, cap, signals, ts_id in scopes:
+    for scope, _, signals, ts_id, tw in scopes:
         lines.append(f"$scope module {scope} $end")
         for var_id, name, width, _ in signals:
             lines.append(f"$var wire {width} {var_id} {name} $end")
         if ts_id:
-            tw = max(1, max(int(t).bit_length() for t in cap.result.timestamps))
             lines.append(f"$var wire {tw} {ts_id} timestamp $end")
         lines.append("$upscope $end")
     lines.extend(["$upscope $end", "$enddefinitions $end", "$dumpvars"])
-    for _, cap, signals, ts_id in scopes:
+    for _, _, signals, ts_id, tw in scopes:
         for var_id, _, width, _ in signals:
             lines.append(f"b{'0' * width} {var_id}")
         if ts_id:
-            tw = max(1, max(int(t).bit_length() for t in cap.result.timestamps))
             lines.append(f"b{'0' * tw} {ts_id}")
     lines.append("$end")
 
     events: dict[int, list[str]] = {}
-    for _, cap, signals, ts_id in scopes:
+    for _, cap, signals, ts_id, tw in scopes:
         times = _global_times(cap.result, trigger_origin_ns)
         for i, sample in enumerate(cap.result.samples):
             changes = events.setdefault(times[i], [])
@@ -139,7 +139,6 @@ def export_merged_vcd_text(captures: list[WaveCapture]) -> str:
                 val = (int(sample) >> lsb) & ((1 << width) - 1)
                 changes.append(f"b{val:0{width}b} {var_id}")
             if ts_id and i < len(cap.result.timestamps):
-                tw = max(1, max(int(t).bit_length() for t in cap.result.timestamps))
                 changes.append(f"b{int(cap.result.timestamps[i]):0{tw}b} {ts_id}")
 
     for t in sorted(events):

@@ -41,3 +41,34 @@ def test_log_panel_ring_buffer_cap(qtbot) -> None:
     assert len(p._lines) == _MAX_LINES
     assert "line 0" not in p._lines
     assert any("line 4049" in ln for ln in p._lines)
+
+
+def test_live_log_matches_retained_history_after_rollover(qtbot) -> None:
+    p = LogPanel()
+    qtbot.addWidget(p)
+    for i in range(_MAX_LINES + 125):
+        p._on_line_received(f"capture {i}: read 512 samples")
+
+    expected = [f"capture {i}: read 512 samples" for i in range(125, _MAX_LINES + 125)]
+    assert p._edit.document().blockCount() == _MAX_LINES
+    assert p._edit.toPlainText().splitlines() == expected
+    p._filter.setText("capture 126:")
+    assert p._edit.toPlainText() == expected[1]
+    p._filter.clear()
+    assert p._edit.toPlainText().splitlines() == expected
+
+
+def test_log_rollover_evicts_whole_multiline_records(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr("fcapz.gui.log_panel._MAX_LINES", 3)
+    p = LogPanel()
+    qtbot.addWidget(p)
+    p._on_line_received("read failed\r\n  device disconnected\r  retrying")
+    p._on_line_received("connected")
+    p._on_line_received("capture failed\n  timeout")
+    p._on_line_received("capture restarted")
+    assert p._edit.toPlainText() == "connected\ncapture failed\n  timeout\ncapture restarted"
+    p._filter.setText("timeout")
+    assert p._edit.toPlainText() == "capture failed\n  timeout"
+    p._filter.clear()
+    p._on_line_received("capture complete")
+    assert p._edit.toPlainText() == "capture failed\n  timeout\ncapture restarted\ncapture complete"

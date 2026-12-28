@@ -6,6 +6,8 @@ config auto-discovery (``--openocd-cfg-dir``)."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -109,6 +111,35 @@ def test_is_shim():
 def test_find_openocd_explicit_wins(monkeypatch):
     monkeypatch.setattr(web_main.shutil, "which", lambda name: "/on/path/openocd")
     assert _find_openocd("/my/openocd") == "/my/openocd"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX execute permissions")
+def test_find_openocd_skips_non_executable_install(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(web_main, "_openocd_search_roots", lambda: [tmp_path])
+    for version, mode in (("0.11", 0o644), ("0.12", 0o755)):
+        binary = tmp_path / f"xpack-openocd-{version}" / "bin" / "openocd"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"#!/bin/sh\necho 'OpenOCD {version}'\n")
+        binary.chmod(mode)
+
+    found = _find_openocd(None)
+    assert found == str(tmp_path / "xpack-openocd-0.12" / "bin" / "openocd")
+    assert subprocess.check_output([found, "--version"], text=True) == "OpenOCD 0.12\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX execute permissions")
+def test_launcher_disabled_when_only_install_is_not_executable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(web_main, "_openocd_search_roots", lambda: [tmp_path])
+    binary = tmp_path / "openocd-0.12" / "bin" / "openocd"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o644)
+    cfg = _write_cfg(tmp_path, "arty_a7.cfg")
+
+    assert _build_openocd_launcher(None, [str(cfg)]) is None
+    assert "stays disabled" in capsys.readouterr().err
 
 
 def test_find_openocd_prefers_real_exe_over_shim(tmp_path, monkeypatch):
