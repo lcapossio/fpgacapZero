@@ -357,6 +357,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(cfg.trigger, _full_config().trigger)
         self.assertTrue(cfg.startup_arm)
 
+    def test_no_rle_clears_only_the_inherited_clock_limit(self):
+        path = self.dir / "bounded.json"
+        save_capture_profile(path, _full_config())
+        args = ("--capture-profile", str(path))
+        cfg = self._config(*args, "--no-rle")
+        self.assertFalse(cfg.rle)
+        self.assertEqual(cfg.post_clocks, 0)
+        self.assertEqual(cfg.posttrigger, _full_config().posttrigger)
+        self.assertEqual(self._config(*args, "--no-rle", "--rle").post_clocks, 12345)
+        self.assertEqual(self._config(*args, "--post-clocks", "0").post_clocks, 0)
+
+    def test_save_without_rle_drops_profile_clock_limit(self):
+        code, _, err = self._run("capture-profile", "save", "bounded", "--rle",
+                                 "--post-clocks", "256", "--posttrigger", "12")
+        self.assertEqual(code, 0, err)
+        args = ("capture-profile", "save", "plain", "--capture-profile", "bounded", "--no-rle")
+        code, _, err = self._run(*args)
+        self.assertEqual(code, 0, err)
+        plain = self._config("--capture-profile", "plain")
+        self.assertEqual((plain.rle, plain.post_clocks, plain.posttrigger), (False, 0, 12))
+        self.assertEqual(self._config("--capture-profile", "bounded").post_clocks, 256)
+        # An explicit contradictory option must still reach validation.
+        code, _, err = self._run(*args, "--post-clocks", "256")
+        self.assertEqual(code, 2)
+        self.assertIn("post_clocks", err)
+
     def test_the_command_line_turns_off_a_profiles_rle_and_startup_arm(self):
         self._run("capture-profile", "save", "on", "--rle", "--startup-arm")
         cfg = self._config("--capture-profile", "on")
