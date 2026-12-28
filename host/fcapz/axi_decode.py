@@ -78,6 +78,12 @@ class _Pending:
     stall: int = 0
 
 
+def _pop_before(queue: list[_Pending], valid_cycle: int) -> _Pending | None:
+    if queue and queue[0].cycle < valid_cycle:
+        return queue.pop(0)
+    return None
+
+
 @dataclass
 class AxiTransaction:
     """One reconstructed AXI4-Lite read or write."""
@@ -179,18 +185,16 @@ class _Decoder:
                 if self._stalled(sample, channel):
                     stalls[channel] += 1
 
-            # Responses are matched *before* this cycle's requests are queued.
-            # AXI forbids a combinational VALID-to-VALID path, so a response
-            # sampled on the same edge as a request can never belong to it;
-            # popping first keeps a same-cycle request out of reach and lets
-            # an empty queue report the truth (the request was not observed)
-            # instead of inventing a zero-latency pairing.
+            # Request beats must precede the first cycle of response VALID.
+            # Backpressure delays the handshake, but requests accepted while
+            # READY is low cannot belong to the response already on the bus.
             if self._hs(sample, "b"):
+                bvalid_cycle = cycle - stalls["b"]
                 transactions.append(
                     self._write(
                         len(transactions),
-                        aw.pop(0) if aw else None,
-                        w.pop(0) if w else None,
+                        _pop_before(aw, bvalid_cycle),
+                        _pop_before(w, bvalid_cycle),
                         cycle,
                         self.field(sample, "bresp"),
                         stalls["b"],
@@ -201,7 +205,7 @@ class _Decoder:
                 transactions.append(
                     self._read(
                         len(transactions),
-                        ar.pop(0) if ar else None,
+                        _pop_before(ar, cycle - stalls["r"]),
                         cycle,
                         self.field(sample, "rdata"),
                         self.field(sample, "rresp"),
