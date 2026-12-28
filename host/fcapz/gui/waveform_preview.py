@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from ..analyzer import CaptureResult, vcd_simulation_times
+from ..analyzer import CaptureResult, _last_entry_clocks, vcd_simulation_times
 
 try:
     import numpy as np
@@ -64,19 +64,19 @@ def _x_edges_for_step_plot(x: np.ndarray) -> np.ndarray:
     return np.concatenate([[first], mid.astype(np.float64), [last]])
 
 
-def _x_axis_and_label(result: CaptureResult) -> tuple[list[float], str]:
-    cfg = result.config
+def _has_time_axis(result: CaptureResult) -> bool:
     n = len(result.samples)
-    hz = max(1.0, float(cfg.sample_clock_hz))
-    if (result.timestamps and len(result.timestamps) == n) or (
-        n and len(result.run_lengths) == n
-    ):
+    return n > 0 and (len(result.timestamps) == n or len(result.run_lengths) == n)
+
+
+def _x_axis_and_label(result: CaptureResult) -> tuple[list[float], str]:
+    if _has_time_axis(result):
         # Match VCD: times are zero-based per capture so continuous updates do not
         # pan the preview to a wildly different absolute counter range each shot.
         # A run-length capture places each entry at its start clock.
-        scale_s = 1.0 / hz
+        scale_s = 1.0 / max(1.0, float(result.config.sample_clock_hz))
         return [float(t) * scale_s for t in vcd_simulation_times(result)], "Time (s)"
-    return [float(i) for i in range(n)], "Sample index"
+    return [float(i) for i in range(len(result.samples))], "Sample index"
 
 
 class WaveformPreviewWidget(QWidget):
@@ -131,8 +131,13 @@ class WaveformPreviewWidget(QWidget):
 
         x_list, x_label = _x_axis_and_label(result)
         lanes = lanes_from_capture(result)
-        x_centers = np.asarray(x_list, dtype=np.float64)
-        x_step = _x_edges_for_step_plot(x_centers)
+        if _has_time_axis(result):
+            # Timed entries start at their recorded edges, not halfway
+            # between them. Close the final interval at the end of its run.
+            hz = max(1.0, float(result.config.sample_clock_hz))
+            x_step = np.append(x_list, x_list[-1] + _last_entry_clocks(result) / hz)
+        else:
+            x_step = _x_edges_for_step_plot(np.asarray(x_list, dtype=np.float64))
         lane_gap = 0.45
         lane_height = 1.0
 
