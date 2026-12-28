@@ -1,0 +1,1163 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""cocotb bench for fcapz_ddr_rec, the DDR deep-capture recorder.
+
+The probe bus carries the sample-clock cycle number, so every stored sample
+says which clock it came from: the scoreboard checks that the ring holds an
+unbroken run of samples, that the sample stored with the trigger is the one
+ALIGN clocks before the pulse, and that nothing outside the window was
+written.  The AXI side is a Python write slave that checks the protocol
+rules the recorder promises (aligned bursts inside the ring, no 4 KB
+crossing, WLAST on the right beat, stable payloads under backpressure) and
+can stall, delay responses and answer SLVERR.
+
+Parameters come from DDR_PARAM_* (set by sim/run_cocotb_ddr_rec.py).
+"""
+
+from __future__ import annotations
+
+import os
+import random
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, FallingEdge, First, RisingEdge, Timer
+from cocotb.utils import get_sim_time
+
+SAMPLE_W = int(os.environ.get("DDR_PARAM_SAMPLE_W", "32"))
+AXI_DATA_W = int(os.environ.get("DDR_PARAM_AXI_DATA_W", "128"))
+BURST_LEN = int(os.environ.get("DDR_PARAM_BURST_LEN", "16"))
+MAX_OUTSTANDING = int(os.environ.get("DDR_PARAM_MAX_OUTSTANDING", "4"))
+FIFO_DEPTH = int(os.environ.get("DDR_PARAM_FIFO_DEPTH", "512"))
+ALIGN_DEFAULT = int(os.environ.get("DDR_PARAM_ALIGN_DEFAULT", "3"))
+ALIGN_MAX = int(os.environ.get("DDR_PARAM_ALIGN_MAX", "15"))
+
+SB = SAMPLE_W // 8
+SPB = AXI_DATA_W // SAMPLE_W
+# The memory model must keep up with the samples in the tests that expect no
+# overflow: slow the sample clock when a beat carries few samples or only one
+# burst can be in flight.
+SLOW = max(1, 2 // SPB) * (2 if MAX_OUTSTANDING == 1 else 1)
+BEAT_BYTES = AXI_DATA_W // 8
+BURST_BYTES = BURST_LEN * BEAT_BYTES
+MASK = (1 << SAMPLE_W) - 1
+FILL = 0xA5
+
+# Register map
+VERSION, CTRL, STATUS, R_SAMPLE_W, GEOMETRY, R_FIFO_DEPTH = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14
+BASE_LO, BASE_HI, SIZE_LO, SIZE_HI = 0x18, 0x1C, 0x20, 0x24
+POSTTRIG, ALIGN, TRIG_CFG, R_AXI_ADDR_W = 0x28, 0x2C, 0x30, 0x34
+TRIG_IDX_LO, TRIG_IDX_HI, END_IDX_LO, END_IDX_HI = 0x40, 0x44, 0x48, 0x4C
+BERR_COUNT, BERR_FIRST, RUN_COUNT = 0x50, 0x54, 0x58
+
+ST_BUSY, ST_ARMED, ST_TRIG, ST_DONE, ST_PEND = 1, 2, 4, 8, 16
+ST_FULL, ST_OVF, ST_AXIERR, ST_ABORT, ST_CFGERR, ST_REJECT = 32, 64, 128, 256, 512, 1024
+ST_RESETTING, ST_LIMIT = 2048, 4096
+
+CMD_ARM, CMD_ABORT, CMD_TRIG = 1, 2, 4
+
+
+# ---------------------------------------------------------------------------
+# AXI4 write slave with protocol checks
+# ---------------------------------------------------------------------------
+class AxiWriteSlave:
+    def __init__(self, dut, base: int, size: int):
+        self.dut = dut
+        self.set_ring(base, size)
+        self.aw_ready_p = 1.0
+        self.w_ready_p = 1.0
+        self.b_delay = (0, 0)
+        self.stall_aw = False
+        self.b_hold = False                 # answer no write responses
+        self.aw_wait_w = False              # AWREADY only once WVALID is seen
+        self.err_bursts: set[int] = set()   # burst numbers that answer SLVERR
+        self.bursts = 0
+        self.errors: list[str] = []
+        self.max_outstanding_seen = 0
+        self._reset_state()
+
+    def set_ring(self, base: int, size: int) -> None:
+        self.base, self.size = base, size
+        self.mem = bytearray([FILL]) * size
+
+    def _reset_state(self) -> None:
+        self.aw_q: list[tuple[int, int]] = []     # accepted (addr, beats)
+        self.w_cur = None                         # [addr, beats, done]
+        self.w_q: list[tuple[int, int, int]] = [] # W beats not yet matched to an AW
+        self.b_q: list[list[int]] = []            # [ready_cycle, resp]
+        self.held_aw = None
+        self.held_w = None
+        self.cycle = 0
+
+    def fail(self, msg: str) -> None:
+        self.errors.append(f"cycle {self.cycle}: {msg}")
+
+    async def run(self) -> None:
+        d = self.dut
+        d.m_axi_awready.value = 0
+        d.m_axi_wready.value = 0
+        d.m_axi_bvalid.value = 0
+        d.m_axi_bresp.value = 0
+        d.m_axi_bid.value = 0
+        while True:
+            await RisingEdge(d.axi_clk)
+            self.cycle += 1
+            if int(d.axi_rst.value):
+                self._reset_state()
+                d.m_axi_awready.value = 0
+                d.m_axi_wready.value = 0
+                d.m_axi_bvalid.value = 0
+                continue
+
+            awvalid, awready = int(d.m_axi_awvalid.value), int(d.m_axi_awready.value)
+            wvalid, wready = int(d.m_axi_wvalid.value), int(d.m_axi_wready.value)
+            bvalid = int(d.m_axi_bvalid.value)
+
+            # ---- AW
+            if awvalid:
+                aw = (int(d.m_axi_awaddr.value), int(d.m_axi_awlen.value),
+                      int(d.m_axi_awsize.value), int(d.m_axi_awburst.value))
+                if self.held_aw is not None and self.held_aw != aw:
+                    self.fail(f"AW changed while waiting: {self.held_aw} -> {aw}")
+                if awready:
+                    self._accept_aw(*aw)
+                    self.held_aw = None
+                else:
+                    self.held_aw = aw
+            elif self.held_aw is not None:
+                self.fail("AWVALID dropped before AWREADY")
+                self.held_aw = None
+
+            # ---- W
+            if wvalid:
+                w = (int(d.m_axi_wdata.value), int(d.m_axi_wstrb.value),
+                     int(d.m_axi_wlast.value))
+                if self.held_w is not None and self.held_w != w:
+                    self.fail("W payload changed while waiting")
+                if wready:
+                    self.w_q.append(w)
+                    self.held_w = None
+                else:
+                    self.held_w = w
+            elif self.held_w is not None:
+                self.fail("WVALID dropped before WREADY")
+                self.held_w = None
+
+            while self.w_q and (self.w_cur is not None or self.aw_q):
+                self._accept_w(*self.w_q.pop(0))
+            if len(self.w_q) > 4 * BURST_LEN:
+                self.fail("W ran far ahead of AW")
+
+            # ---- B
+            if bvalid:          # bready is tied high in the RTL
+                if not int(d.m_axi_bready.value):
+                    self.fail("BREADY low")
+                self.b_q.pop(0)
+            if self.b_q and self.b_q[0][0] <= self.cycle and not self.b_hold:
+                d.m_axi_bvalid.value = 1
+                d.m_axi_bresp.value = self.b_q[0][1]
+            else:
+                d.m_axi_bvalid.value = 0
+
+            outstanding = len(self.aw_q) + (1 if self.w_cur else 0) + len(self.b_q)
+            self.max_outstanding_seen = max(self.max_outstanding_seen, outstanding)
+
+            aw_ok = not self.stall_aw and random.random() < self.aw_ready_p
+            if self.aw_wait_w:
+                aw_ok = aw_ok and (bool(self.w_q) or (wvalid and not wready))
+            d.m_axi_awready.value = int(aw_ok)
+            d.m_axi_wready.value = int(random.random() < self.w_ready_p)
+
+    def _accept_aw(self, addr: int, awlen: int, awsize: int, awburst: int) -> None:
+        beats = awlen + 1
+        if awsize != (BEAT_BYTES.bit_length() - 1):
+            self.fail(f"AWSIZE {awsize}")
+        if awburst != 1:
+            self.fail(f"AWBURST {awburst}")
+        if addr % BEAT_BYTES:
+            self.fail(f"unaligned AWADDR {addr:#x}")
+        if addr % BURST_BYTES:
+            self.fail(f"burst does not start on a burst boundary: {addr:#x}")
+        end = addr + beats * BEAT_BYTES
+        if (addr // 4096) != ((end - 1) // 4096):
+            self.fail(f"burst crosses 4 KB: {addr:#x} + {beats} beats")
+        if addr < self.base or end > self.base + self.size:
+            self.fail(f"burst outside the ring: {addr:#x}..{end:#x}")
+        if beats > BURST_LEN:
+            self.fail(f"burst of {beats} beats > BURST_LEN")
+        self.aw_q.append((addr, beats))
+
+    def _accept_w(self, data: int, strb: int, last: int) -> None:
+        if self.w_cur is None:
+            addr, beats = self.aw_q.pop(0)
+            self.w_cur = [addr, beats, 0]
+        addr, beats, done = self.w_cur
+        beat_addr = addr + done * BEAT_BYTES
+        off = beat_addr - self.base
+        for b in range(BEAT_BYTES):
+            if (strb >> b) & 1 and 0 <= off + b < self.size:
+                self.mem[off + b] = (data >> (8 * b)) & 0xFF
+        done += 1
+        if bool(last) != (done == beats):
+            self.fail(f"WLAST={last} on beat {done}/{beats}")
+        if done == beats:
+            resp = 2 if self.bursts in self.err_bursts else 0
+            self.bursts += 1
+            delay = random.randint(*self.b_delay)
+            self.b_q.append([self.cycle + 1 + delay, resp])
+            self.w_cur = None
+        else:
+            self.w_cur[2] = done
+
+    def sample(self, k: int) -> int:
+        off = (k * SB) % self.size
+        return int.from_bytes(self.mem[off:off + SB], "little")
+
+
+# ---------------------------------------------------------------------------
+# Bench
+# ---------------------------------------------------------------------------
+class Bench:
+    def __init__(self, dut, base: int = 0x10000, size: int = 8192,
+                 periods: tuple[float, float, float] | None = None):
+        self.dut = dut
+        self.slave = AxiWriteSlave(dut, base, size)
+        self.cycle = 0          # sample-clock cycle, = value on probe_in
+        self.periods = periods
+        self.trig_at: int | None = None
+        self.trig_hold = False
+
+    async def start(self) -> None:
+        d = self.dut
+        s, a, j = self.periods or (10.0 * SLOW, 8.0, 31.0)
+        cocotb.start_soon(Clock(d.sample_clk, s, unit="ns").start())
+        cocotb.start_soon(Clock(d.axi_clk, a, unit="ns").start())
+        cocotb.start_soon(Clock(d.jtag_clk, j, unit="ns").start())
+        d.probe_in.value = 0
+        d.trigger_in.value = 0
+        d.jtag_wr_en.value = 0
+        d.jtag_rd_en.value = 0
+        d.jtag_addr.value = 0
+        d.jtag_wdata.value = 0
+        d.sample_rst.value = 1
+        d.axi_rst.value = 1
+        d.jtag_rst.value = 1
+        cocotb.start_soon(self.slave.run())
+        cocotb.start_soon(self._probe())
+        await Timer(200, unit="ns")
+        d.sample_rst.value = 0
+        d.axi_rst.value = 0
+        d.jtag_rst.value = 0
+        await self.wait_ready()
+
+    async def wait_ready(self, limit: int = 2000) -> int:
+        for _ in range(limit):
+            st = await self.rd(STATUS)
+            if not st & ST_RESETTING:
+                return st
+        raise AssertionError("capture side never left reset")
+
+    async def _probe(self) -> None:
+        d = self.dut
+        while True:
+            await FallingEdge(d.sample_clk)
+            self.cycle += 1
+            d.probe_in.value = self.cycle & MASK
+            if self.trig_hold or (self.trig_at is not None and self.trig_at == self.cycle):
+                d.trigger_in.value = 1
+            else:
+                d.trigger_in.value = 0
+
+    # ---- register seam
+    async def wr(self, addr: int, data: int) -> None:
+        d = self.dut
+        await FallingEdge(d.jtag_clk)
+        d.jtag_addr.value = addr
+        d.jtag_wdata.value = data & 0xFFFFFFFF
+        d.jtag_wr_en.value = 1
+        await FallingEdge(d.jtag_clk)
+        d.jtag_wr_en.value = 0
+
+    async def rd(self, addr: int) -> int:
+        d = self.dut
+        await FallingEdge(d.jtag_clk)
+        d.jtag_addr.value = addr
+        d.jtag_rd_en.value = 1
+        await FallingEdge(d.jtag_clk)
+        d.jtag_rd_en.value = 0
+        await FallingEdge(d.jtag_clk)
+        return int(d.jtag_rdata.value)
+
+    async def rd64(self, lo: int) -> int:
+        return await self.rd(lo) | (await self.rd(lo + 4) << 32)
+
+    async def wait_cmd(self, limit: int = 400) -> int:
+        for _ in range(limit):
+            st = await self.rd(STATUS)
+            if not st & ST_PEND:
+                return st
+        raise AssertionError("command never completed")
+
+    async def configure(self, post: int, align: int | None = None, trig_en: int = 1,
+                        base: int | None = None, size: int | None = None) -> None:
+        base = self.slave.base if base is None else base
+        size = self.slave.size if size is None else size
+        await self.wr(BASE_LO, base & 0xFFFFFFFF)
+        await self.wr(BASE_HI, base >> 32)
+        await self.wr(SIZE_LO, size & 0xFFFFFFFF)
+        await self.wr(SIZE_HI, size >> 32)
+        await self.wr(POSTTRIG, post)
+        await self.wr(ALIGN, ALIGN_DEFAULT if align is None else align)
+        await self.wr(TRIG_CFG, trig_en)
+
+    async def arm(self) -> int:
+        self.slave.mem[:] = bytearray([FILL]) * self.slave.size
+        await self.wr(CTRL, CMD_ARM)
+        st = await self.wait_cmd()
+        return st
+
+    async def trigger_after(self, cycles: int) -> int:
+        """Pulse trigger_in once, *cycles* sample clocks from now; return T."""
+        self.trig_at = self.cycle + cycles
+        while self.cycle <= self.trig_at:
+            await FallingEdge(self.dut.sample_clk)
+        return self.trig_at
+
+    async def wait_done(self, limit: int = 20000) -> int:
+        for _ in range(limit):
+            st = await self.rd(STATUS)
+            if st & ST_DONE and not st & (ST_BUSY | ST_PEND):
+                return st
+        raise AssertionError(f"run never finished, STATUS={st:#x}")
+
+    def check_slave(self) -> None:
+        assert not self.slave.errors, "AXI protocol errors:\n" + "\n".join(self.slave.errors[:10])
+        assert self.slave.max_outstanding_seen <= MAX_OUTSTANDING, \
+            f"{self.slave.max_outstanding_seen} bursts outstanding"
+
+    async def results(self) -> dict:
+        return {
+            "status": await self.rd(STATUS),
+            "trig_idx": await self.rd64(TRIG_IDX_LO),
+            "end_idx": await self.rd64(END_IDX_LO),
+            "berr": await self.rd(BERR_COUNT),
+            "berr_first": await self.rd(BERR_FIRST),
+            "runs": await self.rd(RUN_COUNT),
+        }
+
+    def check_window(self, end_idx: int, trig_idx: int | None = None,
+                     trig_value: int | None = None) -> list[int]:
+        """Check the ring holds an unbroken run of samples ending at end_idx."""
+        cap = self.slave.size // SB
+        first = max(0, end_idx - cap)
+        vals = [self.slave.sample(k) for k in range(first, end_idx)]
+        for i in range(1, len(vals)):
+            assert (vals[i] - vals[i - 1]) & MASK == 1, (
+                f"break at sample {first + i}: {vals[i - 1]:#x} -> {vals[i]:#x}")
+        if end_idx < cap:
+            tail = self.slave.mem[end_idx * SB:]
+            bad = [i for i, b in enumerate(tail) if b != FILL]
+            assert not bad, f"bytes written past the last sample at +{bad[0]}"
+        if trig_idx is not None and trig_value is not None and trig_idx >= first:
+            got = self.slave.sample(trig_idx)
+            assert got == trig_value & MASK, (
+                f"trigger sample {trig_idx} holds {got:#x}, want {trig_value & MASK:#x}")
+        return vals
+
+
+async def new_bench(dut, **kw) -> Bench:
+    bench = Bench(dut, **kw)
+    await bench.start()
+    return bench
+
+
+async def triggered_run(b: Bench, pre_cycles: int, post: int, align: int = ALIGN_DEFAULT):
+    await b.configure(post=post, align=align)
+    st = await b.arm()
+    assert st & ST_BUSY and st & ST_ARMED, f"not armed: {st:#x}"
+    t = await b.trigger_after(pre_cycles)
+    st = await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_TRIG and not r["status"] & (ST_OVF | ST_AXIERR | ST_ABORT), \
+        f"STATUS {r['status']:#x}"
+    assert r["end_idx"] == r["trig_idx"] + post + 1, r
+    b.check_window(r["end_idx"], r["trig_idx"], t - align)
+    b.check_slave()
+    return r
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+@cocotb.test()
+async def identity(dut):
+    b = await new_bench(dut)
+    assert await b.rd(VERSION) & 0xFFFF == 0x4452
+    assert await b.rd(R_SAMPLE_W) == SAMPLE_W
+    geo = await b.rd(GEOMETRY)
+    assert geo & 0xFFFF == AXI_DATA_W
+    assert (geo >> 16) & 0x1FF == BURST_LEN
+    assert geo >> 28 == MAX_OUTSTANDING
+    assert await b.rd(R_FIFO_DEPTH) == FIFO_DEPTH
+    al = await b.rd(ALIGN)
+    assert al & 0xFF == ALIGN_DEFAULT and (al >> 16) & 0xFF == ALIGN_MAX
+    assert await b.rd(TRIG_CFG) == 1
+    st = await b.rd(STATUS)
+    assert st == 0, f"idle STATUS {st:#x}"
+
+
+@cocotb.test()
+async def trigger_without_wrap(dut):
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    r = await triggered_run(b, pre_cycles=cap // 4, post=cap // 8 + 3)
+    assert r["end_idx"] < cap
+    assert not r["status"] & ST_FULL
+
+
+@cocotb.test()
+async def trigger_after_wraps(dut):
+    """Pretrigger history laps the ring several times; the last beat is partial."""
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    r = await triggered_run(b, pre_cycles=3 * cap + 17, post=cap // 3 + 1)
+    assert r["status"] & ST_FULL
+    assert r["end_idx"] > cap
+
+
+@cocotb.test()
+async def alignment_settings(dut):
+    """Every ALIGN value stores the sample ALIGN clocks before the pulse."""
+    b = await new_bench(dut)
+    for align in sorted({0, 1, ALIGN_DEFAULT, ALIGN_MAX}):
+        await triggered_run(b, pre_cycles=40 + align, post=5 + align, align=align)
+
+
+@cocotb.test()
+async def post_zero_and_first_sample_trigger(dut):
+    b = await new_bench(dut)
+    await b.configure(post=0)
+    # Hold the trigger high from before ARM: the first sample is the trigger.
+    b.trig_hold = True
+    await b.arm()
+    await b.wait_done()
+    b.trig_hold = False
+    r = await b.results()
+    assert r["trig_idx"] == 0 and r["end_idx"] == 1, r
+    b.check_window(r["end_idx"])
+    b.check_slave()
+    # post=0 with a pulse later on: the trigger sample is the last one stored.
+    await triggered_run(b, pre_cycles=77, post=0)
+
+
+@cocotb.test()
+async def backpressure_and_back_to_back_runs(dut):
+    """Random AW/W stalls and B delays, several runs, odd clock ratios."""
+    random.seed(1234)
+    b = await new_bench(dut, periods=(9.0 * max(1, 8 // SPB) * SLOW, 7.0, 23.0))
+    b.slave.aw_ready_p = 0.4
+    b.slave.w_ready_p = 0.6
+    b.slave.b_delay = (0, 12)
+    cap = b.slave.size // SB
+    runs = 0
+    for pre, post in ((50, 10), (cap + 5, 1), (2 * cap - 1, cap // 2), (7, 300)):
+        await triggered_run(b, pre_cycles=pre, post=post)
+        runs += 1
+        assert await b.rd(RUN_COUNT) == runs
+
+
+@cocotb.test()
+async def outstanding_limit(dut):
+    """With every write response held back, exactly MAX_OUTSTANDING bursts go out."""
+    b = await new_bench(dut)
+    b.slave.b_hold = True
+    beats = (MAX_OUTSTANDING + 1) * BURST_LEN
+    await b.configure(post=beats * SPB - 1, trig_en=0)
+    await b.arm()
+    await b.wr(CTRL, CMD_TRIG)
+    await b.wait_cmd()
+    await ClockCycles(dut.sample_clk, beats * SPB + 50)
+    await ClockCycles(dut.axi_clk, 200)
+    assert b.slave.bursts == MAX_OUTSTANDING, f"{b.slave.bursts} bursts sent with no BRESP"
+    assert int(dut.m_axi_awvalid.value) == 0
+    st = await b.rd(STATUS)
+    assert st & ST_BUSY and not st & ST_DONE, f"{st:#x}"
+    b.slave.b_hold = False
+    await b.wait_done()
+    r = await b.results()
+    assert not r["status"] & ST_OVF
+    b.check_window(r["end_idx"])
+    b.check_slave()
+
+
+@cocotb.test()
+async def slow_axi_clock(dut):
+    """axi_clk slower than sample_clk but wide enough to keep up."""
+    if SPB < 2:
+        return
+    b = await new_bench(dut, periods=(5.0 * SLOW, 9.0, 29.0))
+    cap = b.slave.size // SB
+    await triggered_run(b, pre_cycles=2 * cap, post=cap // 2)
+
+
+@cocotb.test()
+async def overflow_ends_the_run(dut):
+    """The memory stops accepting bursts: the run ends with good data only."""
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    await b.configure(post=10 * cap)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 50)
+    b.slave.stall_aw = True
+    t = await b.trigger_after(10)
+    for _ in range(FIFO_DEPTH * (AXI_DATA_W // SAMPLE_W) + 200):
+        await RisingEdge(dut.sample_clk)
+    b.slave.stall_aw = False
+    st = await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_OVF, f"STATUS {r['status']:#x}"
+    if r["status"] & ST_TRIG:
+        assert r["trig_idx"] < r["end_idx"], r
+    b.check_window(r["end_idx"], r["trig_idx"], t - ALIGN_DEFAULT)
+    b.check_slave()
+    # A clean run afterwards
+    await triggered_run(b, pre_cycles=100, post=50)
+
+
+@cocotb.test()
+async def write_errors_are_reported(dut):
+    b = await new_bench(dut)
+    b.slave.err_bursts = {2, 5}
+    cap = b.slave.size // SB
+    await b.configure(post=cap // 2)
+    await b.arm()
+    await b.trigger_after(cap)
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_AXIERR
+    assert r["berr"] == 2 and r["berr_first"] == 2, r
+    b.check_slave()
+    # A sample reset forgets them...
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.sample_clk, 3)
+    dut.sample_rst.value = 0
+    st = await b.wait_ready()
+    assert not st & (ST_AXIERR | ST_DONE), f"{st:#x}"
+    # ...and so does the next run.
+    b.slave.err_bursts = set()
+    b.slave.bursts = 0
+    r = await triggered_run(b, pre_cycles=40, post=40)
+    assert r["berr"] == 0
+
+
+@cocotb.test()
+async def abort_and_force_trigger(dut):
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    # Abort without a trigger: what was taken is flushed.
+    await b.configure(post=5, trig_en=0)
+    await b.arm()
+    b.trig_at = b.cycle + 20          # ignored: trigger_in disabled
+    await ClockCycles(dut.sample_clk, 300)
+    await b.wr(CTRL, CMD_ABORT)
+    await b.wait_cmd()
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_ABORT and not r["status"] & ST_TRIG, f"{r['status']:#x}"
+    assert 300 <= r["end_idx"] < cap
+    b.check_window(r["end_idx"])
+    b.check_slave()
+    # Forced trigger
+    await b.configure(post=33, trig_en=0)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 100)
+    await b.wr(CTRL, CMD_TRIG)
+    await b.wait_cmd()
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_TRIG and not r["status"] & ST_ABORT
+    assert r["end_idx"] == r["trig_idx"] + 34
+    b.check_window(r["end_idx"])
+    # Arm then abort at once: an empty or tiny run still completes.
+    await b.configure(post=5)
+    b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+    await b.wr(CTRL, CMD_ARM)
+    await b.wait_cmd()
+    await b.wr(CTRL, CMD_ABORT)
+    await b.wait_cmd()
+    await b.wait_done()
+    r = await b.results()
+    b.check_window(r["end_idx"])
+    b.check_slave()
+
+
+@cocotb.test()
+async def bad_settings_are_refused(dut):
+    b = await new_bench(dut)
+    for base, size in ((0x10000, 6000), (0x10000, BURST_BYTES // 2), (0x10100, 8192),
+                       (0x10000, 0), (1 << 40, 8192)):
+        await b.configure(post=1, base=base, size=size)
+        await b.wr(CTRL, CMD_ARM)
+        st = await b.wait_cmd()
+        assert st & ST_CFGERR and not st & ST_BUSY, f"{base:#x}/{size}: {st:#x}"
+    await b.configure(post=1, align=ALIGN_MAX + 1)
+    await b.wr(CTRL, CMD_ARM)
+    st = await b.wait_cmd()
+    assert st & ST_CFGERR
+    # A good ARM clears it.
+    r = await triggered_run(b, pre_cycles=30, post=30)
+    assert not r["status"] & ST_CFGERR
+
+
+@cocotb.test()
+async def sample_reset_mid_run_keeps_the_bus_clean(dut):
+    """sample_rst while bursts are in flight: they finish, nothing new starts."""
+    random.seed(99)
+    b = await new_bench(dut)
+    b.slave.aw_ready_p = 0.5
+    b.slave.w_ready_p = 0.3
+    b.slave.b_delay = (5, 30)
+    cap = b.slave.size // SB
+    await b.configure(post=cap)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, cap // 2)
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.axi_clk, 400)
+    dut.sample_rst.value = 0
+    await b.wait_ready()
+    b.check_slave()
+    assert b.slave.w_cur is None and not b.slave.aw_q, "a burst was left unfinished"
+    st = await b.rd(STATUS)
+    assert not st & (ST_BUSY | ST_DONE), f"STATUS after reset {st:#x}"
+    b.slave.aw_ready_p = b.slave.w_ready_p = 1.0
+    b.slave.b_delay = (0, 0)
+    await triggered_run(b, pre_cycles=200, post=100)
+
+
+@cocotb.test()
+async def axi_reset_recovers(dut):
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    await b.configure(post=cap)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, cap // 3)
+    dut.axi_rst.value = 1
+    await ClockCycles(dut.axi_clk, 10)
+    dut.axi_rst.value = 0
+    await b.wait_ready()
+    st = await b.rd(STATUS)
+    assert not st & (ST_BUSY | ST_DONE), f"STATUS after reset {st:#x}"
+    await triggered_run(b, pre_cycles=150, post=60)
+
+
+@cocotb.test()
+async def jtag_reset_does_not_disturb_a_run(dut):
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    post = cap // 4
+    await b.configure(post=post)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 100)
+    dut.jtag_rst.value = 1
+    await ClockCycles(dut.jtag_clk, 3)
+    dut.jtag_rst.value = 0
+    t = await b.trigger_after(cap)
+    await b.wait_done()
+    r = await b.results()
+    assert r["end_idx"] == r["trig_idx"] + post + 1
+    b.check_window(r["end_idx"], r["trig_idx"], t - ALIGN_DEFAULT)
+    b.check_slave()
+
+
+@cocotb.test()
+async def commands_while_pending_are_dropped(dut):
+    """A slow sample clock keeps a command in flight; a second one is dropped."""
+    b = await new_bench(dut, periods=(97.0, 8.0, 5.0))
+    await b.configure(post=8)
+    await b.wr(CTRL, CMD_ARM)
+    await b.wr(CTRL, CMD_ABORT)
+    st = await b.rd(STATUS)
+    assert st & ST_REJECT and st & ST_PEND, f"{st:#x}"
+    st = await b.wait_cmd(limit=2000)
+    assert st & ST_ARMED and st & ST_REJECT, f"{st:#x}"
+    t = await b.trigger_after(30)
+    await b.wait_done(limit=40000)
+    r = await b.results()
+    b.check_window(r["end_idx"], r["trig_idx"], t - ALIGN_DEFAULT)
+    b.check_slave()
+
+
+@cocotb.test()
+async def short_sample_reset_pulse(dut):
+    """A sample_rst pulse of one clock while bursts are stalled resets it all."""
+    random.seed(7)
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    for when in (cap // 3, 37):
+        b.slave.w_ready_p = 0.2
+        b.slave.b_delay = (20, 40)
+        await b.configure(post=cap)
+        await b.arm()
+        await ClockCycles(dut.sample_clk, when)
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 1
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 0
+        st = await b.wait_ready()
+        assert not st & (ST_BUSY | ST_DONE), f"{st:#x}"
+        b.check_slave()
+        assert b.slave.w_cur is None and not b.slave.aw_q and not b.slave.w_q, \
+            "a burst was left unfinished"
+        b.slave.w_ready_p = 1.0
+        b.slave.b_delay = (0, 0)
+        await triggered_run(b, pre_cycles=90, post=70)
+
+
+@cocotb.test()
+async def sample_reset_during_end_handshake(dut):
+    """Reset while the last write responses are held back, then a clean run."""
+    b = await new_bench(dut)
+    await b.configure(post=20)
+    await b.arm()
+    b.slave.b_hold = True
+    await b.trigger_after(60)
+    await ClockCycles(dut.sample_clk, 80)
+    st = await b.rd(STATUS)
+    assert st & ST_BUSY and not st & ST_DONE, f"{st:#x}"
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.sample_clk, 2)
+    dut.sample_rst.value = 0
+    await ClockCycles(dut.axi_clk, 50)
+    b.slave.b_hold = False
+    st = await b.wait_ready()
+    assert not st & (ST_BUSY | ST_DONE), f"{st:#x}"
+    b.check_slave()
+    await triggered_run(b, pre_cycles=100, post=33)
+
+
+@cocotb.test()
+async def slave_waits_for_wvalid(dut):
+    """A legal slave that raises AWREADY only after WVALID (AXI4 A3.3.1)."""
+    b = await new_bench(dut)
+    b.slave.aw_wait_w = True
+    cap = b.slave.size // SB
+    await triggered_run(b, pre_cycles=cap + 11, post=cap // 4 + 1)
+
+
+@cocotb.test()
+async def minimum_ring(dut):
+    """A ring of one burst, lapped many times."""
+    b = await new_bench(dut, size=BURST_BYTES)
+    cap = BURST_BYTES // SB
+    await triggered_run(b, pre_cycles=7 * cap + 3, post=cap // 2)
+    await triggered_run(b, pre_cycles=5, post=3 * cap)
+
+
+@cocotb.test()
+async def high_address_ring(dut):
+    """A ring above 4 GB when the address bus is wider than 32 bits."""
+    aw = int(os.environ.get("DDR_PARAM_AXI_ADDR_W", "32"))
+    if aw <= 32:
+        return
+    base = (1 << (aw - 1)) + 0x40000
+    b = await new_bench(dut, base=base, size=4096)
+    assert await b.rd(R_AXI_ADDR_W) == aw
+    await triggered_run(b, pre_cycles=2000, post=300)
+
+
+@cocotb.test()
+async def forced_trigger_is_the_sample_taken(dut):
+    """TRIGGER makes the sample taken as it executes the trigger sample."""
+    b = await new_bench(dut)
+    seen = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.sample_clk)
+            if int(dut.cmd_trig.value):
+                seen.append(int(dut.idx.value))
+
+    task = cocotb.start_soon(watch())
+    await b.configure(post=0, trig_en=0)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 123)
+    await b.wr(CTRL, CMD_TRIG)
+    st = await b.wait_cmd()
+    assert not st & ST_REJECT, f"{st:#x}"
+    await b.wait_done()
+    task.cancel()
+    r = await b.results()
+    assert seen == [r["trig_idx"]], (seen, r)
+    assert r["end_idx"] == r["trig_idx"] + 1
+    b.check_window(r["end_idx"])
+    # TRIGGER and ABORT with nothing running are rejected.
+    for cmd in (CMD_TRIG, CMD_ABORT):
+        await b.wr(CTRL, cmd)
+        st = await b.wait_cmd()
+        assert st & ST_REJECT and st & ST_DONE, f"{st:#x}"
+
+
+@cocotb.test()
+async def jtag_reset_during_a_command(dut):
+    """jtag_rst while a command crosses neither loses it nor the next one."""
+    b = await new_bench(dut, periods=(97.0, 8.0, 5.0))
+    await b.configure(post=10, trig_en=0)
+    await b.wr(CTRL, CMD_ARM)
+    dut.jtag_rst.value = 1
+    await ClockCycles(dut.jtag_clk, 2)
+    dut.jtag_rst.value = 0
+    st = await b.wait_cmd(limit=2000)
+    assert st & ST_ARMED, f"{st:#x}"
+    await b.wr(CTRL, CMD_TRIG)
+    dut.jtag_rst.value = 1
+    await ClockCycles(dut.jtag_clk, 2)
+    dut.jtag_rst.value = 0
+    await b.wait_cmd(limit=2000)
+    await b.wr(CTRL, CMD_ABORT)        # the run may already be over
+    await b.wait_cmd(limit=2000)
+    st = await b.wait_done(limit=40000)
+    r = await b.results()
+    assert r["status"] & ST_TRIG, f"{r['status']:#x}"
+    b.check_window(r["end_idx"])
+    b.check_slave()
+
+
+@cocotb.test()
+async def commands_around_a_reset_are_never_silent(dut):
+    """ARM during or just after a reset either runs or is reported rejected."""
+    b = await new_bench(dut, periods=(97.0, 8.0, 5.0))
+    await b.configure(post=10)
+    # Written while the capture side is in reset.
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.jtag_clk, 3)
+    await b.wr(CTRL, CMD_ARM)
+    dut.sample_rst.value = 0
+    st = await b.wait_cmd(limit=4000)
+    assert st & ST_REJECT and not st & ST_BUSY, f"{st:#x}"
+    # Right after the reset the ALIGN history is not full yet.
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.sample_clk, 2)
+    dut.sample_rst.value = 0
+    await b.wait_ready()
+    await b.configure(post=10, align=ALIGN_MAX)
+    await b.wr(CTRL, CMD_ARM)
+    st = await b.wait_cmd(limit=4000)
+    if ALIGN_MAX > 6:
+        assert st & ST_REJECT and not st & ST_BUSY, f"{st:#x}"
+    elif not st & ST_REJECT:
+        # A short delay line can already be full: the ARM ran.
+        await b.wr(CTRL, CMD_ABORT)
+        await b.wait_cmd(limit=4000)
+        await b.wait_done(limit=40000)
+    await ClockCycles(dut.sample_clk, ALIGN_MAX + 2)
+    await triggered_run(b, pre_cycles=40, post=10, align=ALIGN_MAX)
+    assert not await b.rd(STATUS) & ST_REJECT
+
+
+@cocotb.test()
+async def run_ends_at_the_sample_limit(dut):
+    b = await new_bench(dut)
+    await b.configure(post=5, trig_en=0)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 40)
+    await FallingEdge(dut.sample_clk)
+    dut.idx.value = (1 << 48) - 30
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_LIMIT and not r["status"] & ST_TRIG, f"{r['status']:#x}"
+    assert r["end_idx"] == (1 << 48) - 1, r
+    b.check_slave()
+    r = await triggered_run(b, pre_cycles=30, post=30)
+    assert not r["status"] & ST_LIMIT
+
+
+# ---------------------------------------------------------------------------
+# Round-2 review regressions
+# ---------------------------------------------------------------------------
+async def arm_until_accepted(b: Bench, tries: int = 8) -> int:
+    """ARM, retrying while the ALIGN history refills after a reset."""
+    for _ in range(tries):
+        b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+        await b.wr(CTRL, CMD_ARM)
+        st = await b.wait_cmd(limit=4000)
+        if not st & ST_REJECT:
+            return st
+    raise AssertionError(f"ARM never accepted, STATUS={st:#x}")
+
+
+@cocotb.test()
+async def ready_means_the_old_run_is_gone(dut):
+    """After a short sample_rst, nothing of the old run reaches the next ring."""
+    b = await new_bench(dut, periods=(6.0, 88.0, 8.0))
+    size = b.slave.size
+    ring_a, ring_b = b.slave.base, b.slave.base + 4 * size
+    await b.configure(post=1 << 30, base=ring_a)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 60)          # FIFO holds data, AXI is slow
+    await FallingEdge(dut.sample_clk)
+    dut.sample_rst.value = 1
+    await FallingEdge(dut.sample_clk)
+    dut.sample_rst.value = 0
+    await b.wait_ready(limit=4000)
+    assert int(dut.core_rst_q.value) == 0 and int(dut.drain_q.value) == 0
+    assert b.slave.w_cur is None and not b.slave.aw_q and not b.slave.b_q, \
+        "ready before the old bursts were finished"
+    b.check_slave()
+    b.slave.set_ring(ring_b, size)
+    await b.configure(post=1 << 30, base=ring_b, align=0)
+    st = await arm_until_accepted(b)
+    assert st & ST_BUSY, f"{st:#x}"
+    await ClockCycles(dut.sample_clk, 20)
+    await b.wr(CTRL, CMD_ABORT)
+    await b.wait_done(limit=40000)
+    r = await b.results()
+    b.check_window(r["end_idx"])
+    b.check_slave()
+
+
+@cocotb.test()
+async def rearm_before_results_arrive(dut):
+    """A second ARM never cancels or hides the first run's results.
+
+    The first run is timed to publish its results just after the JTAG edge
+    that raises cmd_req for the second ARM, which then reaches the capture
+    side once it is done.  With POSTTRIG 0 and the trigger held, that second run can
+    publish before the seam's next clock, so both results arrive together.
+    """
+    jp = 220.0
+    b = await new_bench(dut, periods=(4.0 * SLOW, 4.0, jp))
+    await b.configure(post=0)
+
+    async def toggle_time() -> float:
+        await First(RisingEdge(dut.res_tog), FallingEdge(dut.res_tog))
+        return get_sim_time("ns")
+
+    # Calibrate: trigger to published results.
+    await b.arm()
+    b.trig_hold = True
+    await RisingEdge(dut.trigger_in)
+    t_set = get_sim_time("ns")
+    latency = await toggle_time() - t_set
+    await b.wait_done(limit=400)
+    b.trig_hold = False
+    await ClockCycles(dut.sample_clk, 4)
+
+    for k in range(-6, 7):
+        await b.arm()                                   # run 1, waiting
+        await FallingEdge(dut.jtag_clk)
+        f0 = get_sim_time("ns")
+        n = 2 + int(latency // jp)
+        launch = f0 + n * jp + jp / 2                   # edge that takes the write
+        # cmd_req rises one JTAG clock after the write is taken and reaches
+        # the capture side a few sample clocks later: aim just past that edge.
+        target = launch + jp + 4.0 * SLOW - latency + k * 4.0 * SLOW
+
+        async def trigger_at() -> None:
+            await Timer(round((target - get_sim_time("ns")) * 1000), unit="ps")
+            b.trig_hold = True
+
+        cocotb.start_soon(trigger_at())
+        for _ in range(n):
+            await FallingEdge(dut.jtag_clk)
+        dut.jtag_addr.value = CTRL
+        dut.jtag_wdata.value = CMD_ARM
+        dut.jtag_wr_en.value = 1
+        await FallingEdge(dut.jtag_clk)
+        dut.jtag_wr_en.value = 0
+        st = await b.wait_cmd()
+        st = await b.wait_done(limit=400)
+        assert not st & (ST_BUSY | ST_ARMED), f"k {k}: {st:#x}"
+        r = await b.results()
+        assert r["status"] & ST_TRIG and r["end_idx"] == r["trig_idx"] + 1, (k, r)
+        b.trig_hold = False
+        await ClockCycles(dut.sample_clk, 4)
+    b.check_slave()
+
+
+@cocotb.test()
+async def reset_never_erases_a_rejection(dut):
+    """TRIGGER while idle is rejected, whatever a reset does meanwhile."""
+    b = await new_bench(dut)
+    for delay in range(14):
+        await b.wr(CTRL, CMD_TRIG)
+        await ClockCycles(dut.sample_clk, delay)
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 1
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 0
+        st = await b.wait_cmd(limit=4000)
+        assert st & ST_REJECT, f"delay {delay}: TRIGGER reported carried out, {st:#x}"
+        await b.wait_ready(limit=4000)
+    await triggered_run(b, pre_cycles=40, post=10)
+
+
+@cocotb.test()
+async def arm_written_during_reset_is_refused(dut):
+    """An ARM written while STATUS.resetting never runs, however reset ends."""
+    # SLOW keeps the clean run at the end within the AXI bandwidth.
+    b = await new_bench(dut, periods=(6.0 * SLOW, 8.0, 110.0))
+    await b.configure(post=10)
+    for release in range(0, 16, 3):
+        dut.sample_rst.value = 1
+        while not await b.rd(STATUS) & ST_RESETTING:
+            pass
+        await FallingEdge(dut.jtag_clk)
+        dut.jtag_addr.value = CTRL
+        dut.jtag_wdata.value = CMD_ARM
+        dut.jtag_wr_en.value = 1
+        await ClockCycles(dut.sample_clk, release)
+        dut.sample_rst.value = 0
+        await FallingEdge(dut.jtag_clk)
+        dut.jtag_wr_en.value = 0
+        st = await b.wait_cmd(limit=4000)
+        assert st & ST_REJECT and not st & ST_BUSY, f"release {release}: {st:#x}"
+        await b.wait_ready(limit=4000)
+    await ClockCycles(dut.sample_clk, ALIGN_MAX + 2)
+    b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+    b.slave.w_ready_p = 1.0
+    await triggered_run(b, pre_cycles=20, post=10)
+
+
+@cocotb.test()
+async def reset_between_jtag_edges_clears_done(dut):
+    """A whole reset between two JTAG clocks still invalidates DONE."""
+    b = await new_bench(dut, periods=(6.0, 8.0, 400.0))
+    b.trig_hold = True
+    for offset in (20, 80, 200):
+        await b.configure(post=0, align=0)
+        await arm_until_accepted(b)
+        await b.wait_done(limit=400)
+        await RisingEdge(dut.jtag_clk)
+        await Timer(offset, unit="ns")
+        dut.sample_rst.value = 1
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 0
+        await ClockCycles(dut.jtag_clk, 3)       # past the seam's synchronizer
+        st = await b.rd(STATUS)
+        assert not st & ST_DONE, f"offset {offset}: stale DONE, {st:#x}"
+        await b.wait_ready(limit=400)
+        st = await b.rd(STATUS)
+        assert not st & ST_DONE, f"offset {offset}: stale DONE after reset, {st:#x}"
+    b.trig_hold = False
+
+
+@cocotb.test()
+async def settings_written_while_pending_are_kept(dut):
+    """Settings are never dropped, and a running run ignores new ones."""
+    b = await new_bench(dut)
+    size = b.slave.size
+    ring_b = b.slave.base + 4 * size
+    await b.configure(post=20)
+    await b.wr(CTRL, CMD_ABORT)                    # idle: pending, then rejected
+    await b.wr(BASE_LO, ring_b & 0xFFFFFFFF)
+    st = await b.wait_cmd()
+    assert st & ST_REJECT, f"{st:#x}"
+    b.slave.set_ring(ring_b, size)
+    st = await b.arm()
+    assert st & ST_BUSY, f"{st:#x}"
+    await b.wr(BASE_LO, (ring_b + size) & 0xFFFFFFFF)   # for the next run only
+    await b.wr(POSTTRIG, 1000)
+    t = await b.trigger_after(50)
+    await b.wait_done()
+    r = await b.results()
+    assert r["end_idx"] == r["trig_idx"] + 21, r
+    b.check_window(r["end_idx"], r["trig_idx"], t - ALIGN_DEFAULT)
+    b.check_slave()
+
+
+@cocotb.test()
+async def axi_error_does_not_leak_into_the_next_run(dut):
+    # A slow sample clock: the next run's first beat comes long after its ARM.
+    b = await new_bench(dut, size=2 * BURST_BYTES, periods=(2000.0, 8.0, 31.0))
+    b.slave.err_bursts = {0}
+    cap = b.slave.size // SB
+    await b.configure(post=cap // 2)
+    await b.arm()
+    await b.trigger_after(cap)
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_AXIERR, r
+    b.slave.err_bursts = set()
+    b.slave.bursts = 0
+    await b.configure(post=40)
+    st = await b.arm()
+    assert st & ST_BUSY and not st & ST_AXIERR, f"{st:#x}"
+    st = await b.rd(STATUS)
+    assert not st & ST_AXIERR, f"{st:#x}"
+    t = await b.trigger_after(40)
+    await b.wait_done()
+    r = await b.results()
+    assert not r["status"] & ST_AXIERR and r["berr"] == 0, r
+    b.check_window(r["end_idx"], r["trig_idx"], t - ALIGN_DEFAULT)
+
+
+@cocotb.test()
+async def armed_out_marks_the_waiting_samples(dut):
+    """armed_out is high on every sample that could trigger, and only then."""
+    b = await new_bench(dut)
+    bad: list[str] = []
+    seen_trig = []
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.sample_clk)
+            armed = int(dut.armed_out.value)
+            if int(dut.trig_now.value):
+                seen_trig.append(1)
+                if not armed:
+                    bad.append("armed_out low on the trigger sample")
+            if not int(dut.running.value) and armed:
+                bad.append("armed_out high while not running")
+            if int(dut.running.value) and int(dut.triggered.value) and armed:
+                bad.append("armed_out high after the trigger")
+
+    w = cocotb.start_soon(watch())
+    b.trig_hold = True
+    await b.configure(post=0)
+    await b.arm()
+    await b.wait_done()
+    b.trig_hold = False
+    await b.configure(post=8)
+    await b.arm()
+    await b.trigger_after(12)
+    await b.wait_done()
+    w.cancel()
+    assert len(seen_trig) == 2, seen_trig
+    assert not bad, bad[:5]
+
+
+@cocotb.test()
+async def limit_on_the_last_sample_and_while_draining(dut):
+    b = await new_bench(dut)
+    # A trigger on the last countable sample, POSTTRIG 0: ends at the limit.
+    await b.configure(post=0, trig_en=0)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 10)
+    b.trig_hold = True
+    await FallingEdge(dut.sample_clk)
+    dut.idx.value = (1 << 48) - 2
+    dut.c_trig_en.value = 1
+    await b.wait_done()
+    b.trig_hold = False
+    r = await b.results()
+    assert r["status"] & ST_LIMIT and r["status"] & ST_TRIG, f"{r['status']:#x}"
+    assert r["trig_idx"] == (1 << 48) - 2 and r["end_idx"] == (1 << 48) - 1, r
+    # Limit reached while the bus is stalled: shown live, before DONE.
+    b.slave.w_ready_p = 0.0
+    await b.configure(post=5, trig_en=0)
+    await b.arm()
+    await ClockCycles(dut.sample_clk, 10)
+    await FallingEdge(dut.sample_clk)
+    dut.idx.value = (1 << 48) - 4
+    await ClockCycles(dut.sample_clk, 20)
+    st = await b.rd(STATUS)
+    assert st & ST_LIMIT and not st & ST_DONE, f"{st:#x}"
+    b.slave.w_ready_p = 1.0
+    await b.wait_done()
+    r = await b.results()
+    assert r["status"] & ST_LIMIT and r["end_idx"] == (1 << 48) - 1, r
+    b.check_slave()
+    r = await triggered_run(b, pre_cycles=30, post=30)
+    assert not r["status"] & ST_LIMIT
+
