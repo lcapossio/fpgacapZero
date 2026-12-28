@@ -79,6 +79,8 @@ TESTCASES = (
     "axi_error_does_not_leak_into_the_next_run",
     "armed_out_marks_the_waiting_samples",
     "limit_on_the_last_sample_and_while_draining",
+    "arm_across_a_reset_edge",
+    "axi_error_gone_on_an_immediate_rearm",
 )
 
 

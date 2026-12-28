@@ -1163,3 +1163,117 @@ async def limit_on_the_last_sample_and_while_draining(dut):
     r = await triggered_run(b, pre_cycles=30, post=30)
     assert not r["status"] & ST_LIMIT
 
+
+
+# ---------------------------------------------------------------------------
+# Round-3 review regressions
+# ---------------------------------------------------------------------------
+async def settle(b: Bench) -> int:
+    """Wait for no command, no reset and no run, then a few more clocks."""
+    d = b.dut
+    for _ in range(400):
+        st = await b.rd(STATUS)
+        if not st & (ST_PEND | ST_RESETTING | ST_BUSY):
+            break
+    else:
+        raise AssertionError(f"never settled, STATUS={st:#x}")
+    await ClockCycles(d.jtag_clk, 6)
+    return await b.rd(STATUS)
+
+
+async def check_settled(b: Bench, tag: str) -> None:
+    d = b.dut
+    st = await settle(b)
+    if st & ST_DONE:
+        runs = await b.rd(RUN_COUNT)
+        assert runs == int(d.run_count.value), \
+            f"{tag}: DONE shows run {runs}, capture side is at {int(d.run_count.value)}"
+    assert not int(d.run_out.value), f"{tag}: ARM locked out, STATUS={st:#x}"
+
+
+@cocotb.test()
+async def arm_across_a_reset_edge(dut):
+    """ARMs written around a reset edge never lose a run or lock ARM out.
+
+    The trigger is held off, so an ARM that got through is still waiting
+    once the reset and the command have settled: the seam must then be
+    tracking it, and it must end with DONE and its own results.
+    """
+    jp = 400.0
+    b = await new_bench(dut, periods=(6.0 * SLOW, 8.0, jp))
+    await b.configure(post=0, align=0)
+    again = [0]
+
+    async def count_again() -> None:
+        # A second reset that lands while the first one's acknowledgement is
+        # still returning to zero: the sweep must reach that case.
+        while True:
+            await RisingEdge(dut.rst_again)
+            again[0] += 1
+
+    watcher = cocotb.start_soon(count_again())
+    for second in (None, 500.0, 1100.0, 1700.0, 2300.0):
+        for step in range(-16, 9):
+            offset = step * jp / 8
+            tag = f"second {second} offset {offset}"
+            await FallingEdge(dut.jtag_clk)
+            f0 = get_sim_time("ns")
+
+            async def pulse(at: float) -> None:
+                await Timer(round((at - get_sim_time("ns")) * 1000), unit="ps")
+                dut.sample_rst.value = 1
+                await ClockCycles(dut.sample_clk, 2)
+                dut.sample_rst.value = 0
+
+            first = f0 + 3.5 * jp + offset    # relative to the edge that takes the write
+            cocotb.start_soon(pulse(first))
+            if second is not None:
+                cocotb.start_soon(pulse(first + second))
+            for _ in range(3):
+                await FallingEdge(dut.jtag_clk)
+            for _ in range(2):                # two ARMs back to back
+                dut.jtag_addr.value = CTRL
+                dut.jtag_wdata.value = CMD_ARM
+                dut.jtag_wr_en.value = 1
+                await FallingEdge(dut.jtag_clk)
+                dut.jtag_wr_en.value = 0
+                await FallingEdge(dut.jtag_clk)
+            await Timer(round((second or 0) + 3 * jp), unit="ns")
+            for _ in range(400):
+                st = await b.rd(STATUS)
+                if not st & (ST_PEND | ST_RESETTING):
+                    break
+            await ClockCycles(dut.jtag_clk, 6)
+            st = await b.rd(STATUS)
+            if st & ST_BUSY:
+                assert int(dut.run_out.value), f"{tag}: a run the seam is not tracking"
+                b.trig_hold = True
+                st = await b.wait_done(limit=400)
+                b.trig_hold = False
+            await check_settled(b, tag)
+    watcher.cancel()
+    assert again[0] > 0, "the sweep never reset during the acknowledgement's return"
+    b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+    await triggered_run(b, pre_cycles=40, post=10, align=0)
+
+
+@cocotb.test()
+async def axi_error_gone_on_an_immediate_rearm(dut):
+    """Rearming the moment a failed run is done never shows its error."""
+    b = await new_bench(dut, size=2 * BURST_BYTES, periods=(20.0 * SLOW, 60.0, 6.0))
+    cap = b.slave.size // SB
+    for _ in range(3):
+        b.slave.err_bursts = {b.slave.bursts}
+        await b.configure(post=cap)
+        await b.arm()
+        await b.trigger_after(cap // 2)
+        await b.wait_done()
+        assert await b.rd(STATUS) & ST_AXIERR
+        b.slave.err_bursts = set()
+        await b.wr(CTRL, CMD_ARM)
+        for _ in range(12):
+            st = await b.rd(STATUS)
+            assert not (st & ST_BUSY and st & ST_AXIERR), f"stale axi_err on a new run: {st:#x}"
+        await b.wait_cmd()
+        await b.wr(CTRL, CMD_ABORT)
+        await b.wait_done()
