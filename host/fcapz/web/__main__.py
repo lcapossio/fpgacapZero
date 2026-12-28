@@ -70,7 +70,7 @@ def _find_openocd(explicit) -> Optional[str]:
             continue
         for pat in patterns:
             for hit in sorted(root.glob(pat)):
-                if hit.is_file():
+                if hit.is_file() and os.access(hit, os.X_OK):
                     return str(hit)
     return found  # shim as a last resort (better than nothing)
 
