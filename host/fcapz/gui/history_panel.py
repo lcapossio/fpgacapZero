@@ -71,7 +71,7 @@ class HistoryPanel(QWidget):
         self._analyzer_ref: Analyzer | None = None
         self._viewer_processes: list[QProcess] = []
         self._last_viewer_program: str | None = None
-        self._last_surfer_marker_pretrigger: int | None = None
+        self._last_surfer_marker: tuple[int | None, int | None] | None = None
         self._live_wave_root = live_wave_dir(default_gui_config_path())
         self._surfer_wcp = SurferWcpBridge(self)
         self._surfer_wcp.status_message.connect(self.status_message.emit)
@@ -213,7 +213,7 @@ class HistoryPanel(QWidget):
             proc.deleteLater()
         self._viewer_processes.clear()
         self._last_viewer_program = None
-        self._last_surfer_marker_pretrigger = None
+        self._last_surfer_marker = None
         self._surfer_wcp.shutdown()
 
     def add_capture(self, analyzer: Analyzer, result: CaptureResult) -> None:
@@ -522,16 +522,15 @@ class HistoryPanel(QWidget):
             and self._running_viewer_process() is not None
             and self._last_viewer_program == prog_resolved
         )
-        surfer_marker_changed = (
-            surfer_wcp
-            and surfer_marker_pretrigger is not None
-            and surfer_marker_pretrigger != self._last_surfer_marker_pretrigger
-        )
+        # Equal sample indices can have different VCD times with timestamps
+        # or run-length capture. Reload alone also cannot remove an old marker.
+        marker = (surfer_marker_pretrigger, surfer_marker_time)
+        surfer_marker_changed = surfer_wcp and marker != self._last_surfer_marker
         if same_running:
             running = self._running_viewer_process()
             if surfer_marker_changed:
                 self.status_message.emit(
-                    f"{viewer_label}: pre-trigger changed; reopening to apply marker.",
+                    f"{viewer_label}: trigger marker changed; reopening live wave.",
                 )
             else:
                 if surfer_wcp and wcp_ready:
@@ -577,7 +576,7 @@ class HistoryPanel(QWidget):
             self._viewer_processes.append(proc)
             self._last_viewer_program = prog_resolved
             if surfer_wcp:
-                self._last_surfer_marker_pretrigger = surfer_marker_pretrigger
+                self._last_surfer_marker = marker
             self.status_message.emit(f"Started {viewer_label} (separate window)")
             schedule_vertical_split_with_viewer(self, proc)
 
