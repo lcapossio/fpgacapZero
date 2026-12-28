@@ -726,10 +726,25 @@ reuses an Efinix Trion's CCK/CDI pins and needs no extra wiring at all.
 [`fcapz_spi_reg_iface`](../rtl/fcapz_spi_reg_iface.v) uses chip-select-framed
 transactions to reach the decoded register bus directly. This link uses the
 [SPI register frame format](04_rtl_integration.md#using-an-spi-register-bus).
-The built-in CLI and GUI have no backend for these frames. For Python use,
-provide a [custom `Transport`](#adding-a-new-transport) with `connect()`,
-`close()`, `read_reg()`, `write_reg()`, and `read_block()`. Implement
-`read_block()` as consecutive register reads, each in its own CS frame.
+The built-in CLI and GUI have no backend for these frames. In Python,
+`SpiRegisterTransport` builds the frames and calls your SPI port, a function
+that sends bytes in one CS assertion and returns the bytes received. Set the
+port to mode 0, MSB first:
+
+```python
+from fcapz import Analyzer, SpiRegisterTransport
+
+# port: a pyftdi SpiPort. With spidev: lambda data: bytes(dev.xfer2(list(data)))
+transport = SpiRegisterTransport(lambda data: port.exchange(data, duplex=True))
+analyzer = Analyzer(transport)
+analyzer.connect()
+```
+
+Pass `cmd_read` and `cmd_write` if the adapter's opcodes are not the defaults,
+and `open` and `close` functions if the transport should manage the port. The
+frames carry no check, so call `analyzer.probe()` to confirm that a core
+answers. The [Arty A7 SPI test](../examples/arty_a7/spi/README.md) runs this
+transport against the adapter.
 For EIO, use `EioController(transport, chain=1)` on a direct bus, or
 `EioController(transport, instance=slot)` behind a core manager. If an
 address mux places a direct EIO at an offset, pass that offset as `base_addr`.

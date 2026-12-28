@@ -2376,7 +2376,7 @@ class TapBridgeTransport(Transport):
     :class:`SerialTapTransport` for a UART channel.  An SPI, USB-FIFO or TCP
     channel subclasses this the same way and pairs with the matching RTL PHY.
     The direct SPI frames in ``rtl/fcapz_spi_reg_iface.v`` use a separate
-    protocol and require their own ``Transport`` implementation.
+    protocol: see :class:`~fcapz.spi_transport.SpiRegisterTransport`.
 
     Use it for any board whose fabric has no usable JTAG -- nothing here is
     board- or vendor-specific.
