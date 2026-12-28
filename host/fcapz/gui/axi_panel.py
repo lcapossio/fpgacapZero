@@ -166,7 +166,7 @@ class AxiPanel(QGroupBox):
             addr = self._parse_hex(self._dump_addr, "Dump address")
             n = int(self._dump_count.value())
             if self._dump_burst.isChecked():
-                words = self._axi.burst_read(addr, n)
+                words = self._axi.burst_read_range(addr, n)
             else:
                 words = self._axi.read_block(addr, n)
             for i, w in enumerate(words):
@@ -190,7 +190,7 @@ class AxiPanel(QGroupBox):
                 for i in range(0, len(raw), 4)
             ]
             if self._load_burst.isChecked():
-                self._axi.burst_write(addr, words)
+                self._axi.burst_write_range(addr, words)
             else:
                 self._axi.write_block(addr, words)
             self._append(f"Loaded {len(words)} words from {path} @ 0x{addr:08X}")
