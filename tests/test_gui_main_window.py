@@ -552,7 +552,9 @@ def test_managed_eio_switch_keeps_outputs_on_displayed_slot(
         panel.bind_eio(analyzer.transport, cores[2])
         # A general discovery sweep returns the first responsive slot.
         ex.enter_context(patch.object(w, "_discover_eio", return_value=cores[2]))
-        factory = ex.enter_context(patch("fcapz.gui.app_window.EioController", return_value=cores[3]))
+        factory = ex.enter_context(
+            patch("fcapz.gui.app_window.EioController", return_value=cores[3])
+        )
         ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.warning"))
         ex.enter_context(patch("fcapz.gui.app_window.QMessageBox.information"))
         if outcome == "unavailable":

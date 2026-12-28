@@ -144,7 +144,9 @@ def test_surfer_reopens_when_marker_time_changes(
     wcp = _FakeWcp(ready=True)
     panel._surfer_wcp = wcp
     monkeypatch.setattr(panel, "stop_viewer_processes", lambda: None)
-    monkeypatch.setattr("fcapz.gui.history_panel.schedule_vertical_split_with_viewer", lambda *a: None)
+    monkeypatch.setattr(
+        "fcapz.gui.history_panel.schedule_vertical_split_with_viewer", lambda *a: None
+    )
     starts = []
 
     def start(proc):
