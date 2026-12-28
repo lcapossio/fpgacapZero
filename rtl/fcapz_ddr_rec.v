@@ -284,8 +284,10 @@ module fcapz_ddr_rec #(
     always @(posedge axi_clk) a_rst_sync <= {a_rst_sync[0], a_rst};
     wire a_rst_q = a_rst_sync[1];   // plain synchronous level
 
-    wire srst_caught;               // sample_rst, caught on axi_clk
-    reset_sync u_rst_req (.clk(axi_clk), .arst(sample_rst), .srst(srst_caught));
+    // Either reset input is caught here, so a pulse of either that spans no
+    // axi_clk edge still holds the capture side through rst_busy_q.
+    wire srst_caught;               // sample_rst or axi_rst, caught on axi_clk
+    reset_sync u_rst_req (.clk(axi_clk), .arst(sample_rst | axi_rst), .srst(srst_caught));
     (* ASYNC_REG = "TRUE" *) reg [1:0] srst_sync;
     initial srst_sync = 2'b11;
     always @(posedge axi_clk) srst_sync <= {srst_sync[0], srst_caught};

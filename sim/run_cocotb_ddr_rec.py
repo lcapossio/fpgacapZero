@@ -82,6 +82,7 @@ TESTCASES = (
     "arm_across_a_reset_edge",
     "axi_error_gone_on_an_immediate_rearm",
     "fifo_reset_waits_for_capture_stop",
+    "axi_reset_between_axi_edges",
 )
 
 

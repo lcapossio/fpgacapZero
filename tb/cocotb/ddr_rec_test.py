@@ -1324,3 +1324,43 @@ async def fifo_reset_waits_for_capture_stop(dut):
     assert not armed, f"armed_out still high after a reset started: {armed[:4]}"
     b.slave.mem[:] = bytearray([FILL]) * b.slave.size
     await triggered_run(b, pre_cycles=40, post=10)
+
+
+@cocotb.test()
+async def axi_reset_between_axi_edges(dut):
+    """An axi_rst pulse that spans no axi_clk edge still holds capture through it.
+
+    Fast sample and JTAG clocks finish the reset handshake quickly; the
+    capture side must stay in reset until the core reset is over, so a run
+    armed as soon as STATUS shows ready completes.
+    """
+    ap = 240.0
+    b = await new_bench(dut, periods=(4.0 * SLOW, ap, 6.0))
+    bad = []
+
+    async def watch() -> None:
+        while True:
+            await RisingEdge(dut.s_core_rst)
+            if not int(dut.s_rst_q.value):
+                bad.append(get_sim_time("ns"))
+
+    watcher = cocotb.start_soon(watch())
+    for k in range(6):
+        await RisingEdge(dut.axi_clk)
+        await Timer(round(ap * 1000 * (0.1 + 0.12 * k)), unit="ps")
+        dut.axi_rst.value = 1
+        await Timer(30, unit="ns")
+        dut.axi_rst.value = 0
+        await b.wait_ready(limit=4000)
+        # The slow AXI clock may not keep up (overflow is then the right
+        # ending); what matters is that the run armed at once lives to DONE.
+        await b.configure(post=10)
+        st = await b.arm()
+        assert st & ST_BUSY and st & ST_ARMED, f"k={k}: not armed: {st:#x}"
+        await b.trigger_after(40)
+        st = await b.wait_done()
+        r = await b.results()
+        assert r["end_idx"] > 0 and (st & ST_OVF or r["end_idx"] == r["trig_idx"] + 11), \
+            f"k={k}: STATUS {st:#x}, {r}"
+    watcher.cancel()
+    assert not bad, f"FIFO write side reset while capturing at {bad[:4]} ns"
