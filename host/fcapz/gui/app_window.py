@@ -1523,16 +1523,17 @@ class MainWindow(QMainWindow):
         if self._analyzer is None or self._attach_blocked_by_capture("EIO"):
             return
         t = self._analyzer.transport
-        # Auto-discover first so the user needn't pick a USER chain / offset.
-        eio = self._discover_eio(t, self._eio_panel.managed_slots())
+        # Discovery returns the first responsive core, which may not be the
+        # one selected in the managed-slot combo.
+        managed = self._eio_panel.managed_slots()
+        eio = None if managed else self._discover_eio(t, None)
         if eio is None:
-            # Fall back to the panel's manual location (advanced override).
             try:
                 eio = EioController(
                     t,
                     chain=self._eio_panel.chain(),
                     instance=self._eio_panel.instance(),
-                    base_addr=self._eio_panel.base_addr(),
+                    base_addr=0 if managed else self._eio_panel.base_addr(),
                 )
                 eio.attach()
             except (OSError, RuntimeError, ValueError) as exc:
