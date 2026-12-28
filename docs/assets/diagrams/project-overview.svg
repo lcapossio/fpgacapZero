@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="882" viewBox="0 0 1240 882"
      role="img" aria-labelledby="project-overview-title" aria-describedby="project-overview-description" font-family="Segoe UI, Arial, sans-serif">
   <title id="project-overview-title">fpgacapZero system overview</title>
-  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, with a host driver that you supply. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.</desc>
+  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.</desc>
   <defs>
     <linearGradient id="project-overview-background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -132,7 +132,7 @@
   <path d="M808 280 L808 198 L842 198" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
   <rect x="407" y="251" width="203" height="58" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
   <text x="421" y="274" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">SPI register link</text>
-  <text x="421" y="295" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Needs your host driver</text>
+  <text x="421" y="295" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Python, your SPI port</text>
   <rect x="667" y="251" width="132" height="58" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="681" y="274" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">SPI adapter</text>
   <text x="681" y="295" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">ELA/EIO registers</text>
