@@ -987,7 +987,7 @@ for seg in range(4):
 
 The host stack uses the `SEG_SEL` register to select which segment
 to read back; `seg_start_ptr[seg_sel]` is the buffer offset for that
-segment.
+segment.  Plain `capture()` reads segment 0.
 
 Constraints:
 

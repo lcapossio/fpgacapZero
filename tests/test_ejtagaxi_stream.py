@@ -221,6 +221,19 @@ class StreamReadTests(unittest.TestCase):
         self.assertEqual(ctrl.axi_read(0x4), 0x1234)
         self.assertFalse(t.stream_mode)
 
+    def test_an_interrupt_is_not_replaced_by_the_unlock(self):
+        """The interrupt may have ended the session, and the unlock with it.
+        It can also come from lock(), with the lock granted already."""
+        for where in ("raw_dr_capture", "jtag_lock"):
+            with self.subTest(where=where):
+                ctrl, t = self._make()
+                t.jtag_lock = mock.Mock()
+                t.jtag_unlock = mock.Mock(side_effect=RuntimeError("torn down"))
+                with mock.patch.object(t, where, side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        ctrl.stream_read(0x1000, 100)
+                t.jtag_unlock.assert_called_once()
+
     def test_failed_attempt_is_aborted_before_the_next_lock(self):
         # A retry whose lock() fails must not leave the stream running.
         ctrl, t = self._make()

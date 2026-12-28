@@ -174,8 +174,13 @@ mapping. Use `fcapz_ela_read_samples(base, gen, ...)` for the combined Arty
 aperture. `gen` is the value `fcapz_ela_arm(base, &gen)` stored, which identifies
 the capture. On a core with `CAPTURE_GEN`, both return -1 if no finished capture
 is held, or if another master armed or reset the core since that arm. Discard
-the destination buffer then. They also return -1 for more samples than
-`CAPTURE_LEN`. `fcapz_ela_arm()` itself returns -1 if another master armed or
+the destination buffer then. Without `CAPTURE_GEN` they require `DONE`, and the
+same `CAPTURE_LEN` and `SEG_START` before and after the read. They also return
+-1 for more samples than `CAPTURE_LEN` (taken as the depth when it reads 0 or
+more on a core without `CAPTURE_GEN`, and refused on one with it), and if
+another master moved `DATA_OFFSET` or `SEG_SEL` during the read; one that also
+put it back by the end goes unseen, so share a core through the lock. On a
+segmented core they read segment 0. `fcapz_ela_arm()` itself returns -1 if another master armed or
 reset the core at the same time, and, without arming, while the previous ARM or
 RESET has not reached the sample clock.
 

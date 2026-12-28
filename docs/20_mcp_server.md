@@ -512,7 +512,8 @@ Probe, status, and EIO input reads work without enabling writes. Capture
 writes require the capture capability and AXI write permission. EIO output
 writes require both `--allow-eio-write` and AXI write permission.
 `--axi-write-range` applies to the actual bus addresses, including control
-registers touched by capture paging. Raw AXI tools can use the same open
+registers touched by capture paging, and on a segmented ELA `SEG_SEL`
+(offset `0xC0`). Raw AXI tools can use the same open
 bridge. Close the EIO binding with `fcapz_close(core="eio")` or close the
 whole board session with `fcapz_close(core="all")`.
 

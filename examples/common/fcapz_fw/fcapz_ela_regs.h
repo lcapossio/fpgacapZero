@@ -55,6 +55,7 @@
 #define FCAPZ_ADDR_DECIM        0x00B0u
 #define FCAPZ_ADDR_TRIG_EXT     0x00B4u
 #define FCAPZ_ADDR_SEG_SEL      0x00C0u
+#define FCAPZ_ADDR_SEG_START    0x00C8u  // read-only: where the selected segment starts
 #define FCAPZ_ADDR_PROBE_MUX_W  0x00D0u
 #define FCAPZ_ADDR_TRIG_DELAY   0x00D4u
 #define FCAPZ_ADDR_STARTUP_ARM  0x00D8u
@@ -75,6 +76,11 @@
 #define FCAPZ_ADDR_SQ_MODE      0x0030u
 #define FCAPZ_ADDR_SQ_VALUE     0x0034u
 #define FCAPZ_ADDR_SQ_MASK      0x0038u
+
+// ---- Run-length capture (present when RLE_W reads non-zero) ----
+#define FCAPZ_ADDR_RLE_POST_CLKS 0x0090u
+#define FCAPZ_ADDR_RLE_CTRL     0x00A8u  // [0] enable, taken on arm; [1] run counts in the window
+#define FCAPZ_ADDR_RLE_W        0x00CCu  // read-only: run-count width, 0 without run-length
 
 // ---- Continuous capture (present when COMPARE_CAPS bit 23 is set) ----
 #define FCAPZ_COMPARE_CAPS_STREAM (1u << 23)

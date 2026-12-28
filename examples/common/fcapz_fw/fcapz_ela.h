@@ -43,7 +43,10 @@ int      fcapz_ela_present(uintptr_t base); // 1 if VERSION core-id == ELA_CORE_
 uint32_t fcapz_ela_status(uintptr_t base);
 
 // Program a capture. Writes the configuration registers in analyzer.py order,
-// and clears STARTUP_ARM so the following force_idle settles.
+// and clears STARTUP_ARM so the following force_idle settles. Clears what
+// another client may have left set: DATA_OFFSET, SEG_SEL, continuous capture,
+// storage qualification and run-length capture (RLE_CTRL, RLE_POST_CLKS), which
+// fcapz_ela_read_samples() cannot read.
 void fcapz_ela_configure(uintptr_t base, const fcapz_ela_config *cfg);
 
 // Soft-reset until idle (STATUS_BUSY and STATUS_CMD_BUSY clear). A RESET is
@@ -73,14 +76,17 @@ int fcapz_ela_arm(uintptr_t base, uint32_t *gen);
 // Poll STATUS until DONE. Returns 0 on done, -1 on spin exhaustion.
 int fcapz_ela_wait_done(uintptr_t base, uint32_t spins);
 
-// Number of captured samples. Reads CAPTURE_LEN; if it is 0 or > depth, returns
+// Number of captured samples: on a core with several segments, of segment 0,
+// which this selects (SEG_SEL), so the caller must hold the advisory lock when
+// the core implements it. Reads CAPTURE_LEN; if it is 0 or > depth, returns
 // `fallback` (typically pretrigger + posttrigger + 1), matching analyzer.py.
 // The fallback keeps a readout bounded when the register is implausible, but it
 // also hides the register's real value -- callers that are *testing* the core
 // must read fcapz_ela_raw_capture_len() and judge it themselves.
 uint32_t fcapz_ela_capture_len(uintptr_t base, uint32_t depth, uint32_t fallback);
 
-// CAPTURE_LEN exactly as the hardware reports it, with no plausibility fallback.
+// CAPTURE_LEN exactly as the hardware reports it, with no plausibility fallback;
+// like fcapz_ela_capture_len() it selects segment 0.
 uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 
 // Read `n` samples from the data window into dst, masking each to sample_mask
@@ -88,12 +94,23 @@ uint32_t fcapz_ela_raw_capture_len(uintptr_t base);
 // would need little-endian chunk reassembly (as Analyzer.capture() does).
 // `gen` is what fcapz_ela_arm() stored, or fcapz_ela_capture_gen() for a capture
 // this client did not arm.
-// Returns 0 on success or -1 if the window cannot serve the requested capture
-// (`n` above the depth, or above CAPTURE_LEN unless that is implausible, as in
-// fcapz_ela_capture_len()),
-// or, on a core with CAPTURE_GEN, if no finished capture is held or the core was
-// armed or reset since `gen`: dst may then hold another capture, discard it, and
-// also what was read of this capture before, such as CAPTURE_LEN.
+// Returns 0 on success or -1 if no finished capture is held (STATUS DONE), or
+// the window cannot serve the requested capture: `n` above the depth or above
+// CAPTURE_LEN. On a core without CAPTURE_GEN a CAPTURE_LEN of 0 or past the
+// depth is taken as the depth, as in fcapz_ela_capture_len(); with it, that is
+// -1, since a finished capture has a length.
+// On a core with CAPTURE_GEN it is also -1 if the core was armed or reset since
+// `gen`, or DONE or CAPTURE_LEN changed during the read (a reset of the sample
+// side alone); without it, if DONE, CAPTURE_LEN or SEG_START changed (a re-arm
+// that finished again with the same values goes unseen). dst may then hold
+// another capture: discard it, and also what was read of this capture before,
+// such as CAPTURE_LEN.
+// It also returns -1 if another client moved DATA_OFFSET or SEG_SEL during the
+// read, as a configure or a readout does: discard dst then too. A client that has
+// also put the value back by the time it is checked goes unseen.
+// On a core with several segments this reads segment 0, and leaves SEG_SEL there.
+// On success DATA_OFFSET is left at 0, also when another client had left it
+// moved; on -1 it may be left at a page, or at what another client wrote.
 // n = 0 returns 0 without checking anything.
 // The caller must hold the advisory lock when the core implements it.
 int fcapz_ela_read_samples(uintptr_t base, uint32_t gen, uint32_t *dst,

@@ -265,6 +265,12 @@ wait for the previous ARM or RESET to reach the sample clock domain. After
 0.5 s they raise `CommandPendingError` (a `RuntimeError`) without writing,
 usually because the sample clock is stopped or held in reset.
 
+On a run-length core, `arm()` reads `RLE_CTRL[0]` back after the ARM and raises
+`CaptureChangedError` if it is not what `configure()` set: another client's
+run-count read wrote the bit it had read before this `configure()`.  The
+analyzer is then unconfigured, so `capture()` cannot misread that capture:
+call `configure()` and `arm()` again.
+
 ### `wait_done(timeout=10.0, poll_interval=0.05) -> bool`
 
 Polls the STATUS register until DONE is asserted, or returns False
@@ -279,7 +285,22 @@ The full pipeline: `wait_done()`, read back the captured samples
 importable from `fcapz.analyzer`) if the trigger never fires within
 `timeout` seconds — the core is left armed and the call is safe to repeat.
 A plain `TimeoutError` from the transport means something else stopped
-answering, and is not.
+answering, and is not.  On a segmented core it reads segment 0;
+`capture_segment()` reads the others.
+
+Raises `CaptureChangedError` if another client armed or reset the core or
+selected another segment during the readout, or moved `DATA_OFFSET` or
+`RLE_CTRL[1]` while the DATA window was read (a burst readout does not depend on
+them).  It also raises it when `CAPTURE_LEN` reads 0 for a finished capture, or
+the capture is no longer finished at the end: a reset of the sample side alone
+does not move `CAPTURE_GEN`.  The host checks before and after each window read
+and burst, so a change that is made and undone within one goes unseen: share a core through the lock or the
+[broker](21_broker.md).  A `DATA_OFFSET` page that another client left
+selected is put back first.  A run-count selection (`RLE_CTRL[1]`) it left
+raises instead, because that register also holds run-length enable:
+`configure()` clears it.  On a segmented core, or to put something back, `capture()` and
+`capture_segment()` raise `LockLostError` instead of writing if a lock this
+analyzer claimed is gone.
 
 When `TIMESTAMP_W > 0`, timestamps are read by burst (`BURST_PTR[31]=1`
 switches burst readout to the timestamp BRAM) only when the slot has a

@@ -356,7 +356,8 @@ def test_read_data_words_wide_core_uses_read_block():
     a._read_data_words(8)
 
     t.read_block.assert_called_once_with(0x0100, 8)
-    t.read_reg_stable.assert_not_called()  # no per-word fallback
+    # No per-word fallback: only registers are read one by one.
+    assert all(c.args[0] < 0x0100 for c in t.read_reg_stable.call_args_list)
 
 
 def test_read_data_words_narrow_core_keeps_per_word_on_nonburst_slot():
@@ -382,7 +383,8 @@ def test_read_data_words_narrow_core_keeps_per_word_on_nonburst_slot():
     a._read_data_words(4)
 
     t.read_block.assert_not_called()
-    assert t.read_reg_stable.call_count == 4  # per-word
+    window = [c.args[0] for c in t.read_reg_stable.call_args_list if c.args[0] >= 0x0100]
+    assert window == [0x0100, 0x0104, 0x0108, 0x010C]  # per-word
 
 
 # ── single-source layout (fcapz.axi_layout) ──────────────────────────────
