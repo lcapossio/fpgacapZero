@@ -9,6 +9,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
+  Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
+  one segment.  The default of 1 builds the same core as before.  Contributed
+  by linkin-parks-bassist.
 - **MCP: `fcapz_connect` takes `base_addr` for an EIO.** The MCP server can
   now attach an EIO that shares another core's chain behind a register mux
   (`core="eio", chain=1, base_addr="0x8000"` for an ELA wrapper built with
