@@ -15,10 +15,16 @@ import type { AxiMonInfo } from "../axiMon";
 import { defaultElaForDepth, useSession } from "../session";
 import type { ElaConfig } from "../session";
 
-const BACKENDS = ["openocd", "hw_server", "usb_blaster", "ftdi", "serial"];
+const BACKENDS = ["openocd", "hw_server", "usb_blaster", "ftdi", "serial", "udp"];
 // Backends with a locally attached cable and no host/port.
 const LOCAL_BACKENDS = ["usb_blaster", "ftdi"];
-const DEFAULT_PORT: Record<string, string> = { openocd: "6666", hw_server: "3121" };
+const DEFAULT_PORT: Record<string, string> = {
+  openocd: "6666",
+  hw_server: "3121",
+  udp: "64672", // 0xFCA0, rtl/fcapz_udp_reg_iface.v
+};
+// Backends with no JTAG tap to name: the tap box is hidden for them.
+const TAPLESS_BACKENDS = ["serial", "udp"];
 const CONNECT_TIMEOUT = 6000;
 // Discovery probes every tap on a small sweep of TCL ports, so give it more
 // room than a single connect. Each physical board is one OpenOCD instance on
@@ -81,6 +87,8 @@ export function ConnectionPanel({
   // baud rate in place of host/port/tap.
   const [serialPort, setSerialPort] = useState("");
   const [baud, setBaud] = useState("1000000");
+  // udp only: the board serves one session; take it from another client.
+  const [takeover, setTakeover] = useState(false);
   // Ports the server can see. Enumeration only — nothing is opened, so this
   // never resets a board or disturbs an unrelated probe.
   const [serialPorts, setSerialPorts] = useState<SerialPort[]>([]);
@@ -257,6 +265,7 @@ export function ConnectionPanel({
       reqParams.serial_port = serialPort.trim();
       reqParams.baudrate = Number(baud);
     }
+    if (backend === "udp" && takeover) reqParams.takeover = true;
     // hw_server (XSDB) can take tens of seconds to attach; OpenOCD is instant.
     const t = backend === "hw_server" ? HW_CONNECT_TIMEOUT : CONNECT_TIMEOUT;
     const c = await rpc("connect", reqParams, t, sig(), SERVER_CANCEL);
@@ -376,7 +385,7 @@ export function ConnectionPanel({
     try {
       // The tap box is hidden on serial, so a value left over from another
       // backend must not hijack the connect.
-      if (manualTap.trim() && backend !== "serial") {
+      if (manualTap.trim() && !TAPLESS_BACKENDS.includes(backend)) {
         await connectTo(manualTap.trim());
         return;
       }
@@ -426,6 +435,16 @@ export function ConnectionPanel({
           return;
         }
         await connectTo(serialPort.trim());
+        return;
+      }
+      if (backend === "udp") {
+        // The board itself answers on host:port (no probe daemon, no chain to
+        // scan); connect() checks the link and the ELA identity.
+        if (!host.trim()) {
+          setError("enter the board's IP address or host name.");
+          return;
+        }
+        await connectTo("");
         return;
       }
       if (LOCAL_BACKENDS.includes(backend)) {
@@ -636,6 +655,12 @@ export function ConnectionPanel({
                   </>
                 )}
               </>
+            ) : connTarget.backend === "udp" ? (
+              <>
+                UDP <b>{connTarget.host}:{connTarget.port}</b>
+                {connTarget.link?.protocol_version !== undefined &&
+                  ` · link v${connTarget.link.protocol_version}`}
+              </>
             ) : (
               <>
                 {connTarget.device && (
@@ -800,6 +825,18 @@ export function ConnectionPanel({
             </label>
           </>
         )}
+        {backend === "udp" && (
+          <div className="field">
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={takeover}
+                onChange={(e) => setTakeover(e.target.checked)}
+              />{" "}
+              Take over
+            </label>
+          </div>
+        )}
         {backend === "usb_blaster" && (
           <label>
             Quartus cable (optional)
@@ -820,7 +857,7 @@ export function ConnectionPanel({
             />
           </label>
         )}
-        {backend !== "ftdi" && backend !== "serial" && (
+        {backend !== "ftdi" && !TAPLESS_BACKENDS.includes(backend) && (
           <label>
             {backend === "usb_blaster" ? "Device (optional)" : "Tap (optional)"}
             <input

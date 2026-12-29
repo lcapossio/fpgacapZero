@@ -53,6 +53,10 @@ function ElaDock(_: IDockviewPanelProps) {
 // second one cannot be opened at all. Say so here rather than letting the panel
 // try and report a port-in-use error.
 const SIDE_UNSUPPORTED = "Not available over the serial backend: the analyzer holds the port.";
+// The UDP link is a register bus: the EIO shares the analyzer's session, but
+// the EJTAG-AXI bridge needs raw JTAG DR scans, which it cannot carry.
+const AXI_UDP_UNSUPPORTED =
+  "Not available over UDP: the EJTAG-AXI bridge needs JTAG DR scans, which the register link does not carry.";
 
 function EioDock(_: IDockviewPanelProps) {
   const s = useSession();
@@ -64,6 +68,7 @@ function AxiDock(_: IDockviewPanelProps) {
   const s = useSession();
   if (!s.conn) return <Empty text="Connect to a target first." />;
   if (s.conn.backend === "serial") return <Empty text={SIDE_UNSUPPORTED} />;
+  if (s.conn.backend === "udp") return <Empty text={AXI_UDP_UNSUPPORTED} />;
   return <AxiPanel conn={s.conn} />;
 }
 function AxiMonDock(_: IDockviewPanelProps) {

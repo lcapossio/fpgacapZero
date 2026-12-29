@@ -92,7 +92,7 @@ class RpcGateway:
         ``serial_allowed=False`` refuses anything that reaches a serial port:
         a request that names one, and -- checked under the lock, against the
         session it would act on -- every session command while the open
-        session is a byte-stream link.  A ``capture`` or ``close`` carries no
+        session drives a serial port.  A ``capture`` or ``close`` carries no
         backend field, so the request alone cannot say.
         """
         cmd = req.get("cmd")
@@ -102,7 +102,7 @@ class RpcGateway:
             # Never behind the lock: the call it interrupts holds it.  Checked
             # like a session command, since it ends the open session -- or
             # the one a running connect is still opening.
-            if not serial_allowed and self._server.session_touches_bytestream():
+            if not serial_allowed and self._server.session_uses_serial_port():
                 return self._denied(req)
             return self._dispatch(req)
         if cmd in self._LOCK_FREE_CMDS:
@@ -119,8 +119,7 @@ class RpcGateway:
             self._lock.acquire()
         try:
             if not serial_allowed and (
-                _names_serial(req)
-                or self._server.session_transport_kind() == "bytestream"
+                _names_serial(req) or self._server.session_uses_serial_port()
             ):
                 return self._denied(req)
             return self._dispatch(req)
@@ -150,7 +149,7 @@ class RpcGateway:
         # is not the session being closed.
         if not self._server.would_run(req):
             return
-        if serial_allowed or not self._server.session_touches_bytestream():
+        if serial_allowed or not self._server.session_uses_serial_port():
             self._server.cancel({"cmd": "cancel"}, session_only=True)
 
     def _denied(self, req: Dict[str, Any]) -> Dict[str, Any]:
