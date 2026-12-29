@@ -8,16 +8,19 @@
 // SCK runs only during a transfer, as from a real host.
 //
 //   0x0000  ID      "SPIM"
-//   0x0004  START   [6:0] SCK cycles (1..127), [8] keep CS high.  A write starts.
+//   0x0004  START   [6:0] SCK cycles (1..127), [8] keep CS high.  A write starts,
+//                   unless busy.
 //   0x0008  STATUS  [0] busy
 //   0x000C  HALF    clk cycles per SCK half period, 2 or more
 //   0x0010  TX_HI, 0x0014 TX_LO    first bit sent is TX_HI[31]; zeros follow bit 64
 //   0x0018  RX_HI, 0x001C RX_LO    first bit received is RX_HI[31]; 64 bits kept
 //   0x0020  OE_HI, 0x0024 OE_LO    the target's MISO enable at each of those bits
 //   0x0028  PINS    the target's EIO outputs, read without going through SPI
+//   0x002C  OE_LATE MISO enable [0] at a bit after the 64th, [1] before CS fell
 //
 // The registers are written on tck and used on clk.  Only START crosses as an
-// event: write the others before it, and read results once busy is low.
+// event, and the transfer copies what it needs then: write the others before
+// it, and read results once busy is low.
 
 module spi_test_master (
     input  wire        tck,
@@ -44,12 +47,14 @@ module spi_test_master (
     reg        done_clk = 1'b0;
     reg [63:0] rx = 64'd0;
     reg [63:0] oe = 64'd0;
+    reg [1:0]  oe_late = 2'b00;
+    wire       busy = start_tck != done_sync[1];
 
     always @(posedge tck) begin
         done_sync <= {done_sync[0], done_clk};
         if (reg_wr_en) begin
             case (reg_addr)
-                16'h0004: begin
+                16'h0004: if (!busy) begin
                     cycles <= reg_wdata[6:0];
                     keep_cs_high <= reg_wdata[8];
                     start_tck <= ~start_tck;
@@ -65,13 +70,14 @@ module spi_test_master (
     always @* begin
         case (reg_addr)
             16'h0000: reg_rdata = 32'h5350_494D;
-            16'h0008: reg_rdata = {31'd0, start_tck != done_sync[1]};
+            16'h0008: reg_rdata = {31'd0, busy};
             16'h000C: reg_rdata = {16'd0, half};
             16'h0018: reg_rdata = rx[63:32];
             16'h001C: reg_rdata = rx[31:0];
             16'h0020: reg_rdata = oe[63:32];
             16'h0024: reg_rdata = oe[31:0];
             16'h0028: reg_rdata = pins;
+            16'h002C: reg_rdata = {30'd0, oe_late};
             default:  reg_rdata = 32'd0;
         endcase
     end
@@ -83,15 +89,18 @@ module spi_test_master (
     reg [2:0]  state = IDLE;
     reg [15:0] wait_cnt = 16'd0;
     reg [6:0]  index = 7'd0;
+    reg [6:0]  last = 7'd0;
+    reg [15:0] half_last = 16'd1;
     reg [63:0] shift = 64'd0;
     // MISO goes straight into a register at its pad, as SCK, CS and MOSI come
     // straight from one, and is filed one clk later.
     (* IOB = "TRUE" *) reg miso_q = 1'b0;
     reg        oe_q = 1'b0;
     reg        take = 1'b0;
+    reg        kept = 1'b0;
     reg [5:0]  slot = 6'd0;
     // The timing constraints rely on this minimum.
-    wire [15:0] half_last = (half < 16'd2) ? 16'd1 : half - 16'd1;
+    wire [15:0] half_next = (half < 16'd2) ? 16'd1 : half - 16'd1;
 
     initial begin
         spi_sck = 1'b0;
@@ -105,9 +114,11 @@ module spi_test_master (
         miso_q <= spi_miso;
         oe_q <= spi_miso_oe;
         take <= 1'b0;
-        if (take) begin
+        if (take && kept) begin
             rx[slot] <= miso_q;
             oe[slot] <= oe_q;
+        end else if (take && oe_q) begin
+            oe_late[0] <= 1'b1;
         end
         case (state)
             IDLE: if (start_sync[2] != done_clk) begin
@@ -117,13 +128,17 @@ module spi_test_master (
                 index <= 7'd0;
                 rx <= 64'd0;
                 oe <= 64'd0;
-                wait_cnt <= half_last;
+                oe_late <= {oe_q, 1'b0};
+                last <= cycles;
+                half_last <= half_next;
+                wait_cnt <= half_next;
                 state <= LOW;
             end
             // MISO and its enable are taken on the clk edge that raises SCK.
             LOW: if (wait_cnt == 0) begin
                 spi_sck <= 1'b1;
-                take <= !index[6];
+                take <= 1'b1;
+                kept <= !index[6];
                 slot <= 6'd63 - index[5:0];
                 index <= index + 1'b1;
                 wait_cnt <= half_last;
@@ -132,7 +147,7 @@ module spi_test_master (
             HIGH: if (wait_cnt == 0) begin
                 spi_sck <= 1'b0;
                 wait_cnt <= half_last;
-                if (index == cycles) begin
+                if (index == last) begin
                     state <= GAP;
                 end else begin
                     spi_mosi <= shift[63];

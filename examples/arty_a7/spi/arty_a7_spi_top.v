@@ -13,7 +13,7 @@
 //   sw[0] MOSI   sw[1] SCK (clock-capable)   sw[2] CS#   sw[3] MISO
 //   led[3:0]     EIO outputs [3:0]
 //
-// ELA (slot 0): an 8-bit counter on a 125 MHz clock unrelated to SCK.
+// ELA (slot 0): a 16-bit counter on a 125 MHz clock unrelated to SCK.
 // EIO (slot 1): inputs are the outputs XOR 0xA5A5_5A5A.
 
 module arty_a7_spi_top (
@@ -85,8 +85,9 @@ module arty_a7_spi_top (
         .clk(sample_clk), .arst(~pll_locked), .srst(sample_rst)
     );
 
-    reg [7:0] counter = 8'd0;
-    always @(posedge sample_clk) counter <= counter + 8'd1;
+    // Wider than the ELA is deep, so every sample of a capture is different.
+    reg [15:0] counter = 16'd0;
+    always @(posedge sample_clk) counter <= counter + 16'd1;
 
     fcapz_hub_reset #(.TLR_RESET_EN(0)) u_hub_reset (
         .tck(sck), .any_sample_rst(sample_rst), .hub_por(1'b0), .tlr(1'b0),
@@ -94,7 +95,7 @@ module arty_a7_spi_top (
     );
 
     fcapz_debug_multi_core #(
-        .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(8), .DEPTH(1024),
+        .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(16), .DEPTH(1024),
         .BURST_EN(0), .USER1_DATA_EN(1), .HEADER_EN(0), .TLR_RESET_EN(0),
         .EIO_IN_W(32), .EIO_OUT_W(32)
     ) u_debug (

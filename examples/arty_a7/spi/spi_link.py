@@ -32,8 +32,13 @@ class JtagSpiPort:
     def __init__(self, jtag, *, chain: int = 1) -> None:
         self._jtag = jtag
         self._chain = chain
-        #: Transfers whose MISO enable was not exactly the reply bits.
-        self.enable_errors: list[tuple[bytes, int]] = []
+        self._half_period = 50  # the test master's power-up value
+        #: One line for each transfer in which the adapter drove MISO at any
+        #: other time than its reply bits.
+        self.enable_errors: list[str] = []
+        #: Level of MISO while nothing drives it, if known.  The simulation has
+        #: a pull-up; on the board the slide switch decides.
+        self.released_level: int | None = None
 
     def _scan(self, *frames: int) -> list[int]:
         out = self._jtag.raw_dr_scan_batch(
@@ -56,6 +61,7 @@ class JtagSpiPort:
         self._scan(_WRITE | _read(0x000C) | clocks)
         if self._registers(0x000C)[0] != clocks:
             raise RuntimeError("the SPI test master did not take the half period")
+        self._half_period = clocks
         return CLK_HZ / (2 * clocks)
 
     def eio_pins(self) -> int:
@@ -67,24 +73,51 @@ class JtagSpiPort:
         if len(data) > 8 or not 1 <= cycles <= 127:
             raise ValueError("a transfer has 1..127 cycles and up to 8 data bytes")
         word = int.from_bytes(data.ljust(8, b"\x00"), "big")
-        results = (0x0008, 0x0018, 0x001C, 0x0020, 0x0024)
+        results = (0x0008, 0x0018, 0x001C, 0x0020, 0x0024, 0x002C)
+        # The first scan asks for the status before the start.
         got = self._scan(
+            _read(0x0008),
             _WRITE | _read(0x0010) | word >> 32,
             _WRITE | _read(0x0014) | word & 0xFFFF_FFFF,
             _WRITE | _read(0x0004) | cycles | keep_cs_high << 8,
             *map(_read, results), _read(0),
-        )[-len(results):]
-        for _ in range(1000):
+        )
+        if got[1] & 1:
+            # It refused this start, so its results are not this transfer's.
+            raise RuntimeError("the SPI test master is still busy with another transfer")
+        got = got[-len(results):]
+        # One poll takes more than 2 us, on a cable and in the simulation.
+        duration_us = (2 * cycles + 3) * self._half_period * 1e6 / CLK_HZ
+        for _ in range(1000 + int(duration_us / 2)):
             if not got[0] & 1:
                 break
             got = self._registers(*results)
         else:
             raise TimeoutError("the SPI test master stayed busy")
-        return Transfer(got[1] << 32 | got[2], got[3] << 32 | got[4])
+        done = Transfer(got[1] << 32 | got[2], got[3] << 32 | got[4])
+        self._check_enable(data, cycles, keep_cs_high, done, got[5])
+        return done
+
+    def _check_enable(self, data, cycles, keep_cs_high, done, late) -> None:
+        # Only a read (opcode 0x00) is answered, from its 33rd to its 64th bit.
+        reply = 0
+        if not any(data[:1]) and not keep_cs_high:
+            reply = sum(1 << 63 - bit for bit in range(32, min(cycles, 64)))
+        faults = []
+        if done.oe != reply:
+            faults.append(f"enable {done.oe:#018x}, expected {reply:#018x}")
+        if late & 1:
+            faults.append("enabled after the 64th bit")
+        if late & 2:
+            faults.append("enabled before CS fell")
+        if self.released_level is not None:
+            idle = (1 << 64) - (1 << 64 - min(cycles, 64)) & ~reply
+            if done.rx & idle != (idle if self.released_level else 0):
+                faults.append(f"pad not released, received {done.rx:#018x}")
+        if faults:
+            self.enable_errors.append(
+                f"request {data.hex()}, {cycles} cycles: {'; '.join(faults)}")
 
     def exchange(self, data: bytes) -> bytes:
         got = self.transfer(data, 8 * len(data))
-        # Only a read (opcode 0x00) is answered, in its last four bytes.
-        if got.oe != (0xFFFF_FFFF if data[0] == 0x00 else 0):
-            self.enable_errors.append((data, got.oe))
         return got.rx.to_bytes(8, "big")[:len(data)]

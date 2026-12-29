@@ -46,25 +46,35 @@ python examples/arty_a7/spi/build_spi.py
 python -m pytest examples/arty_a7/spi/test_hw_spi.py -v
 ```
 
+`--vivado` only affects the build: the test also needs `xsdb`, from the same
+folder as `vivado`, on `PATH`.
+
 For the VHDL adapter, build with `--hdl vhdl` and set `FPGACAP_SPI_HDL=vhdl`
 for the test. The bitstream is loaded into SRAM only.
 
-The build times every SPI signal to and from its pad at 25 MHz, and stops if a
-path fails or if an SPI path was not timed. The test takes about
-5 minutes and runs at 1, 5, 12.5 and 25 MHz:
+The build times every SPI signal to and from its pad at 25 MHz, and limits the
+delay of the crossings between unrelated clocks. It stops if setup, hold or
+pulse width fails, or if one of these paths was not timed. The test takes a few
+minutes and runs at 1, 5, 12.5 and 25 MHz:
 
-- the first frame after configuration, which also releases the hub's reset
+- the first frame after configuration, which must show one release of the hub's
+  reset
 - core discovery
 - writes and reads cut off at chosen clocks, an unknown opcode, extra clocks,
   and clocks with CS high
 - random EIO words, read back over SPI and also over JTAG
 - ELA captures by value and edge, a full-depth capture, and an ELA reset
-- in every transfer, MISO driven during read replies and at no other time
+- in every transfer, the adapter's MISO enable on during the read reply and at
+  no other bit, and off again before the next transfer
+
+The board test sees the enable signal, not the pad: a released MISO takes the
+level of its slide switch. The simulation has a pull-up and checks the pad too.
 
 Discovery, the full-depth capture and the reset run at 25 MHz only.
 
 ## Without a board
 
 `python -m pytest tests/test_arty_spi_rtl.py` runs the same checks on the
-design in Icarus Verilog, with smaller counts and without the full-depth
-capture.
+design in Icarus Verilog, with the Verilog adapter at 25 and 10 MHz, smaller
+counts and no full-depth capture. It also breaks the design in several ways and
+requires the checks to notice.

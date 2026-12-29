@@ -16,10 +16,12 @@ from fcapz import Analyzer, CaptureConfig, EioController, SpiRegisterTransport, 
 from fcapz.discovery import discover_cores
 
 DEPTH = 1024
+SAMPLE_W = 16
 EIO_XOR = 0xA5A5_5A5A
 
 MGR_COUNT = 0xF004
 MGR_ACTIVE = 0xF008
+MGR_EPOCH = 0xF020
 MGR_OWNER = 0xF024
 EIO_SLOT = 1
 EIO_OUTPUT = 0x0100
@@ -38,10 +40,9 @@ def expect(actual, wanted, what):
 def check_enable(port):
     """The adapter must have driven MISO during read replies only."""
     if port.enable_errors:
-        data, enable = port.enable_errors[0]
         raise AssertionError(
             f"{len(port.enable_errors)} transfers with a wrong MISO enable; "
-            f"first: request {data.hex()}, enable {enable:#018x}")
+            f"first: {port.enable_errors[0]}")
 
 
 def over_spi(check):
@@ -63,7 +64,10 @@ def over_spi(check):
 @over_spi
 def check_first_frame(port, transport):
     """The first frame after configuration also releases the hub's reset."""
-    expect(transport.read_reg(MGR_COUNT), 2, "MGR_COUNT in the first SPI frame")
+    # Bit 0 is the reset itself and the rest counts its releases, so 2 means
+    # that the reset was on when SCK started and has been released once.
+    expect(transport.read_reg(MGR_EPOCH), 2, "MGR_EPOCH in the first SPI frame")
+    expect(transport.read_reg(MGR_COUNT), 2, "MGR_COUNT")
 
 
 @over_spi
@@ -128,11 +132,12 @@ def check_frames(port, transport):
 def capture(analyzer, pre, post, trigger):
     analyzer.configure(CaptureConfig(
         pretrigger=pre, posttrigger=post, trigger=trigger,
-        sample_width=8, depth=DEPTH))
+        sample_width=SAMPLE_W, depth=DEPTH))
     analyzer.arm()
     samples = analyzer.capture(timeout=30.0).samples
     expect(len(samples), pre + post + 1, "captured samples")
-    wanted = [(samples[pre] - pre + index) & 0xFF for index in range(len(samples))]
+    # The counter does not repeat within the ELA's depth.
+    wanted = [(samples[pre] - pre + index) % (1 << SAMPLE_W) for index in range(len(samples))]
     expect(samples, wanted, "captured counter")
     return samples
 
@@ -141,7 +146,7 @@ def attach_analyzer(transport) -> Analyzer:
     analyzer = Analyzer(transport, chain=1, instance=0)
     analyzer.attach()
     info = analyzer.probe()
-    expect((info["sample_width"], info["depth"]), (8, DEPTH), "ELA geometry")
+    expect((info["sample_width"], info["depth"]), (SAMPLE_W, DEPTH), "ELA geometry")
     return analyzer
 
 
@@ -152,9 +157,9 @@ def check_captures(port, transport, count):
     for index in range(count):
         value = (0x40 + 37 * index) & 0xFF
         samples = capture(analyzer, 5, 10, TriggerConfig("value_match", value, 0xFF))
-        expect(samples[5], value, "sample at the trigger")
+        expect(samples[5] & 0xFF, value, "sample at the trigger")
     samples = capture(analyzer, 4, 8, TriggerConfig("edge_detect", 0, 0x80))
-    if samples[4] not in (0x00, 0x80):
+    if samples[4] & 0x7F:
         raise AssertionError(f"edge trigger at {samples[4]:#x}")
 
 
@@ -163,9 +168,13 @@ def check_reset(port, transport):
     """Reset the ELA over SPI, then capture.  SCK stops between frames."""
     analyzer = attach_analyzer(transport)
     capture(analyzer, 2, 2, TriggerConfig("value_match", 0x77, 0xFF))
-    expect(analyzer.status()["done"], True, "ELA done before the reset")
+    # DONE clears as the command is written; TRIGGERED only once the reset has
+    # reached the sample clock.
+    held = {"armed": False, "triggered": True, "done": True, "overflow": False}
+    expect(analyzer.status(), held, "ELA status before the reset")
     analyzer.reset()
-    expect(analyzer.status()["done"], False, "ELA done after the reset")
+    analyzer.status()  # Its SCK edges bring the status back.
+    expect(analyzer.status(), dict.fromkeys(held, False), "ELA status after the reset")
     capture(analyzer, 2, 2, TriggerConfig("value_match", 0x12, 0xFF))
 
 
@@ -173,4 +182,4 @@ def check_reset(port, transport):
 def check_full_depth(port, transport):
     analyzer = attach_analyzer(transport)
     samples = capture(analyzer, 1000, 23, TriggerConfig("value_match", 0x99, 0xFF))
-    expect(samples[1000], 0x99, "sample at the trigger")
+    expect(samples[1000] & 0xFF, 0x99, "sample at the trigger")
