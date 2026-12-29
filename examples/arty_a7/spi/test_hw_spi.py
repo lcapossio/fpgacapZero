@@ -48,6 +48,8 @@ def setUpModule():
     global _jtag, _port
     if os.environ.get("FPGACAP_SKIP_HW"):
         raise unittest.SkipTest("FPGACAP_SKIP_HW set")
+    if _HDL not in ("verilog", "vhdl"):
+        raise ValueError(f"FPGACAP_SPI_HDL must be verilog or vhdl, not {_HDL!r}")
     if not BITFILE.exists():
         raise unittest.SkipTest(f"bitfile not found: {BITFILE} (run build_spi.py)")
     # Bound to the Arty's FPGA by name: other boards may share the hw_server.

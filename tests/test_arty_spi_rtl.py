@@ -116,6 +116,19 @@ def test_reset(port, modules):
     modules[0].check_reset(port)
 
 
+def test_hardware_test_refuses_an_unknown_adapter(modules, monkeypatch):
+    # It used to load the Verilog image for any value but "vhdl".
+    import test_hw_spi
+
+    monkeypatch.delenv("FPGACAP_SKIP_HW", raising=False)
+    monkeypatch.setattr(test_hw_spi, "_HDL", "vhd")
+    monkeypatch.setattr(
+        test_hw_spi, "XilinxHwServerTransport",
+        lambda **kwargs: pytest.fail("connected to the board"))
+    with pytest.raises(ValueError, match="verilog or vhdl, not 'vhd'"):
+        test_hw_spi.setUpModule()
+
+
 def test_checks_notice_a_wrong_enable(port, modules):
     # A transfer that is answered although it was not a read.
     port.enable_errors.append((b"\x80", 1))
