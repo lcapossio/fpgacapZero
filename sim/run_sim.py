@@ -119,6 +119,16 @@ TESTBENCHES = {
         [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
         {"RD_WAIT": 3},
     ),
+    "fcapz_udp_reg_iface_w1": (
+        TB / "fcapz_udp_reg_iface_tb.sv",
+        [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
+        {"WINDOW": 1},
+    ),
+    "fcapz_udp_reg_iface_w8": (
+        TB / "fcapz_udp_reg_iface_tb.sv",
+        [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
+        {"WINDOW": 8},
+    ),
     "fcapz_udp_eth": (
         TB / "fcapz_udp_eth_tb.sv",
         [EMACZERO / "rtl" / "net" / "net_rx.v",
@@ -355,6 +365,8 @@ DEFAULT_TESTBENCHES = [
     "fcapz_spi_reg_iface",
     "fcapz_udp_reg_iface",
     "fcapz_udp_reg_iface_rdwait3",
+    "fcapz_udp_reg_iface_w1",
+    "fcapz_udp_reg_iface_w8",
     "fcapz_udp_eth",
     "fcapz_ela_wrapper_ports",
     "fcapz_core_manager",
@@ -451,11 +463,14 @@ def run_cmd(cmd: list[str], label: str) -> bool:
 
 
 # Testbenches that read vectors written by a generator script: the script,
-# run as ``python SCRIPT OUT`` before the simulation, and passed as +vectors=OUT.
+# run as ``python SCRIPT OUT [ARGS]`` before the simulation, and passed as
+# +vectors=OUT.
 TB_VECTORS = {
-    "fcapz_udp_reg_iface": TB / "gen_udp_reg_vectors.py",
-    "fcapz_udp_reg_iface_rdwait3": TB / "gen_udp_reg_vectors.py",
-    "fcapz_udp_eth": TB / "gen_udp_eth_vectors.py",
+    "fcapz_udp_reg_iface": (TB / "gen_udp_reg_vectors.py",),
+    "fcapz_udp_reg_iface_rdwait3": (TB / "gen_udp_reg_vectors.py",),
+    "fcapz_udp_reg_iface_w1": (TB / "gen_udp_reg_vectors.py", "--window", "1"),
+    "fcapz_udp_reg_iface_w8": (TB / "gen_udp_reg_vectors.py", "--window", "8"),
+    "fcapz_udp_eth": (TB / "gen_udp_eth_vectors.py",),
 }
 
 
@@ -471,7 +486,8 @@ def run_tb(name: str) -> bool:
     plusargs = []
     if name in TB_VECTORS:
         vectors = SIM / f"{name}_vectors.hex"
-        if not run_cmd([sys.executable, str(TB_VECTORS[name]), str(vectors)],
+        script, *gen_args = TB_VECTORS[name]
+        if not run_cmd([sys.executable, str(script), str(vectors), *gen_args],
                        f"vectors {name}"):
             return False
         plusargs.append(f"+vectors={vectors.as_posix()}")

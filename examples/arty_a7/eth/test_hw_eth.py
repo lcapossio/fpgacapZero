@@ -41,6 +41,8 @@ MGR_ACTIVE = 0xF008
 MGR_SELECT_COUNT = 0xF034   # counts writes to MGR_ACTIVE
 EIO_SLOT = 1
 EIO_OUTPUT = 0x0100
+# A block of eight full READ_RANGE requests, kept in flight a window at a time.
+BLOCK_WORDS = 8 * 360
 
 
 def expect(actual, wanted, what):
@@ -109,12 +111,20 @@ class ArtyEthTests(unittest.TestCase):
         words = self.t.read_block(0x0000, 0x0110 // 4)
         expect(words[0x0100 // 4], 0x1234_5678, "EIO output word in a READ_RANGE")
         expect(words[0x0010 // 4], 0x1234_5678 ^ EIO_XOR, "EIO input word in a READ_RANGE")
-        # A long run of 360-word reads.
+        expect(self.t.window, 4, "window from the OPEN reply")
+        # One request at a time, then the window kept full.
         start = time.perf_counter()
         for _ in range(20):
             self.t.read_block(0x0000, 360)
-        rate = 20 * 360 * 4 / (time.perf_counter() - start)
-        print(f"\nREAD_RANGE: {rate / 1e6:.2f} MB/s, stats {self.t.stats}")
+        single = 20 * 360 * 4 / (time.perf_counter() - start)
+        reference = self.t.read_block(0x0000, BLOCK_WORDS)
+        start = time.perf_counter()
+        for _ in range(20):
+            expect(self.t.read_block(0x0000, BLOCK_WORDS) == reference, True,
+                   "pipelined block matches")
+        piped = 20 * BLOCK_WORDS * 4 / (time.perf_counter() - start)
+        print(f"\nREAD_RANGE: {single / 1e6:.2f} MB/s one at a time, "
+              f"{piped / 1e6:.2f} MB/s {self.t.window} in flight, stats {self.t.stats}")
 
     def test_writes_exactly_once(self):
         """Many writes and read-backs; retries must not repeat any."""
@@ -186,6 +196,17 @@ class ArtyEthLossTests(unittest.TestCase):
             eio.write_outputs(word)
             expect(eio.read_inputs(), word ^ EIO_XOR, "EIO inputs")
 
+    def test_pipelined_reads_under_loss(self):
+        self.t.write_reg(MGR_ACTIVE, EIO_SLOT)
+        self.t.write_reg(EIO_OUTPUT, 0x5A5A_0F0F)
+        self.lossy._rate = 0.0
+        reference = self.t.read_block(0x0000, BLOCK_WORDS)
+        self.lossy._rate = self.RATE
+        for _ in range(50):
+            expect(self.t.read_block(0x0000, BLOCK_WORDS) == reference, True,
+                   "pipelined block under loss matches")
+        self.assertGreater(self.t.stats["retries"], 0)
+
     def test_captures_under_loss(self):
         analyzer = Analyzer(self.t, chain=1, instance=0)
         analyzer.attach()
@@ -205,13 +226,14 @@ class ArtyEthLossTests(unittest.TestCase):
 
 class ArtyEthSustainedTests(unittest.TestCase):
     def test_sustained_reads(self):
-        """Full READ_RANGE blocks for a while, every word checked."""
+        """Blocks of full READ_RANGE requests, a window in flight, for a while,
+        every word checked."""
         t = UdpRegisterTransport(HOST, takeover=True)
         t.connect()
         try:
             t.write_reg(MGR_ACTIVE, EIO_SLOT)
             t.write_reg(EIO_OUTPUT, 0x0F1E_2D3C)
-            reference = t.read_block(0x0000, 360)
+            reference = t.read_block(0x0000, BLOCK_WORDS)
             expect(reference[0x0100 // 4], 0x0F1E_2D3C, "EIO output in the block")
             expect(reference[0x0010 // 4], 0x0F1E_2D3C ^ EIO_XOR, "EIO input in the block")
             seconds = float(os.environ.get("FPGACAP_ETH_SUSTAIN_S", "20"))
@@ -219,7 +241,7 @@ class ArtyEthSustainedTests(unittest.TestCase):
             start = time.perf_counter()
             while time.perf_counter() - start < seconds:
                 t0 = time.perf_counter()
-                block = t.read_block(0x0000, 360)
+                block = t.read_block(0x0000, BLOCK_WORDS)
                 latencies.append(time.perf_counter() - t0)
                 if block != reference:
                     bad = next(i for i, (a, b) in enumerate(zip(block, reference)) if a != b)
@@ -227,7 +249,8 @@ class ArtyEthSustainedTests(unittest.TestCase):
             elapsed = time.perf_counter() - start
             latencies.sort()
             n = len(latencies)
-            print(f"\nsustained: {n} blocks, {n * 1440 / elapsed / 1e6:.2f} MB/s, "
+            print(f"\nsustained: {n} blocks of {BLOCK_WORDS} words, "
+                  f"{n * BLOCK_WORDS * 4 / elapsed / 1e6:.2f} MB/s, "
                   f"latency median {latencies[n // 2] * 1e6:.0f} us, "
                   f"p99 {latencies[int(n * 0.99)] * 1e6:.0f} us, "
                   f"max {latencies[-1] * 1e6:.0f} us, stats {t.stats}")

@@ -8,21 +8,27 @@ The expected replies come from the software responder (host/fcapz/udp_responder.
 which is the reference model of the protocol, so the testbench shares no CRC or
 checksum code with the RTL.
 
-    python tb/gen_udp_reg_vectors.py OUT.hex
+    python tb/gen_udp_reg_vectors.py OUT.hex [--window N]
+
+*--window* must match the testbench's WINDOW parameter (default 4).
 
 Record format, one byte per line in hex (see the testbench):
   01 REQ     ep opts dst_port[2] udp_len[2] len[2] data...
-             opts: bit0 rx_err, bit1 broadcast, bit2 sent while busy (dropped)
-  02 REPLY   len[2] sum[2] data...   next reply, to the last REQ's endpoint
+             opts: bit0 rx_err, bit1 broadcast, bit2 sent without waiting for
+             the adapter to go idle
+  02 REPLY   len[2] sum[2] data...   next reply in order, to the last REQ's
+                                      endpoint
   03 NOREPLY                          no reply within a while
   04 BUS     wr[2] rd[2]              register pulses since the last BUS
   05 WAIT    cycles[4]
   06 RESET
+  07 STALL   on                       on=1: hold tx_ready low; 0: release
   FF END
 """
 
 from __future__ import annotations
 
+import argparse
 import random
 import sys
 from pathlib import Path
@@ -74,7 +80,8 @@ def fold_sum(data: bytes) -> int:
 
 
 class Gen:
-    def __init__(self) -> None:
+    def __init__(self, window: int = 4) -> None:
+        self.window = window
         self.out: list[int] = []
         self.clock = 0
         self.regs = TbRegisters()
@@ -88,27 +95,29 @@ class Gen:
         return UdpRegisterResponder(
             self.regs, max_range_words=MAX_RANGE_WORDS, range_limit=RANGE_LIMIT,
             session_timeout=SESSION_TIMEOUT, clock=lambda: self.clock,
-            session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce)
+            session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce, window=self.window)
 
     def u16(self, v: int) -> None:
         self.out += [(v >> 8) & 0xFF, v & 0xFF]
 
     def send(self, ep: int, data: bytes, *, err: bool = False, bcast: bool = False,
-             busy: bool = False, dst_port: int = DEFAULT_PORT,
+             nowait: bool = False, dropped: bool = False, dst_port: int = DEFAULT_PORT,
              udp_len: int | None = None, defer: bool = False) -> bytes | None:
-        """Send one datagram; record the expected reply (or silence)."""
+        """Send one datagram; record the expected reply (or silence).
+
+        *nowait* sends it without waiting for earlier requests to finish;
+        *dropped* says it arrives to a full request queue.  With *defer* the
+        caller records the reply later, in order."""
         udp_len = len(data) + 8 if udp_len is None else udp_len
-        self.out += [0x01, ep, (err << 0) | (bcast << 1) | (busy << 2)]
+        self.out += [0x01, ep, (err << 0) | (bcast << 1) | (nowait << 2)]
         self.u16(dst_port)
         self.u16(udp_len)
         self.u16(len(data))
         self.out += list(data)
-        if err or busy or udp_len != len(data) + 8:
+        if err or dropped or udp_len != len(data) + 8:
             reply = None
         else:
             reply = self.resp.handle(data, ENDPOINTS[ep], dst_port=dst_port, broadcast=bcast)
-        if busy:
-            return None   # the REPLY or NOREPLY of the request in flight follows
         if not defer:
             self.expect(reply)
         return reply
@@ -134,6 +143,9 @@ class Gen:
         self.out.append(0x05)
         self.out += list(cycles.to_bytes(4, "big"))
         self.clock += cycles
+
+    def stall(self, on: bool) -> None:
+        self.out += [0x07, int(on)]
 
     def reset(self) -> None:
         self.out.append(0x06)
@@ -166,8 +178,8 @@ class Gen:
         return self.out + [0xFF]
 
 
-def build() -> list[int]:
-    g = Gen()
+def build(window: int = 4) -> list[int]:
+    g = Gen(window)
     rnd = random.Random(2026)
     A, B, C = 0, 1, 2
 
@@ -248,14 +260,57 @@ def build() -> list[int]:
     g.run(A, rr)
     g.send(A, rr)
 
-    # A datagram that starts while the adapter is busy is dropped whole, and a
-    # later request still works.
+    # A request that arrives while the adapter is busy waits its turn.  (The
+    # wait lets the engine take the first one, so it also holds at WINDOW=1.)
     big = g.req(A, OP_READ_RANGE, 0x0400, 360)
     reply_big = g.send(A, big, defer=True)
     g.seq[A] += 1
-    g.send(A, g.req(A, OP_WRITE, 0x0110, 1, bytes(4)), busy=True)
+    g.wait(64)
+    wr = g.send(A, g.req(A, OP_WRITE, 0x0110, 1, bytes(4)), nowait=True, defer=True)
+    g.seq[A] += 1
     g.expect(reply_big)
+    g.expect(wr)
     g.run(A, g.req(A, OP_READ, 0x0110, 1))
+
+    # A full window sent back to back is answered in order.
+    first = g.seq[A] + 1
+    window_pkts = [g.req(A, OP_READ_RANGE, 0x0300 + 64 * k, 1 + 37 * k, seq=first + k)
+                   for k in range(g.window)]
+    replies = [g.send(A, p, nowait=k > 0, defer=True) for k, p in enumerate(window_pkts)]
+    g.seq[A] += g.window
+    for r in replies:
+        g.expect(r)
+    # Every reply in the window replays; the one before it is stale.
+    for p in reversed(window_pkts):
+        g.send(A, p)
+    g.send(A, g.req(A, OP_READ, 0x0100, 1, seq=first - 1))      # STALE_SEQ
+    g.send(A, g.req(A, OP_READ, 0x0104, 1, seq=first))          # SEQ_CONFLICT
+    # A request lost in flight: the one after it is refused (FUTURE_SEQ), and
+    # both run when resent in order.
+    lost = g.req(A, OP_WRITE, 0x0118, 1, (0x5A5A0001).to_bytes(4, "big"))
+    after = g.req(A, OP_READ, 0x0118, 1, seq=g.seq[A] + 2)
+    g.send(A, after)
+    g.run(A, lost)
+    g.run(A, after)
+
+    # With transmit stalled, requests queue until the request queue is full;
+    # the rest are dropped whole.  Held: min(WINDOW, 5) replies in transmit
+    # (a request for a slot still waiting to be sent, or a full transmit
+    # queue, stops the engine), the request in the engine, WINDOW queued.
+    held = min(g.window, 5) + 1 + g.window
+    g.stall(True)
+    burst = [g.req(A, OP_READ, 0x0100 + 4 * (k % 8), 1, seq=g.seq[A] + 1 + k)
+             for k in range(held + 2)]
+    replies = []
+    for k, p in enumerate(burst):
+        replies.append(g.send(A, p, nowait=k > 0, dropped=k >= held, defer=True))
+        g.wait(64)    # time for the engine to take it, if it can
+    g.stall(False)
+    for r in replies[:held]:
+        g.expect(r)
+    g.expect(None)
+    g.seq[A] += held
+    g.run(A, g.req(A, OP_READ, 0x0100, 1))
 
     # TAKEOVER, and the old owner's view.
     g.open(B, 0x9999_AAAA_BBBB_CCCC, takeover=True)
@@ -283,8 +338,12 @@ def build() -> list[int]:
 
 
 def main() -> int:
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "sim" / "udp_reg_vectors.hex"
-    data = build()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out", nargs="?", default=str(ROOT / "sim" / "udp_reg_vectors.hex"))
+    ap.add_argument("--window", type=int, default=4, choices=(1, 2, 4, 8))
+    args = ap.parse_args()
+    out = Path(args.out)
+    data = build(args.window)
     out.write_text("".join(f"{b:02x}\n" for b in data))
     print(f"[gen_udp_reg_vectors] {len(data)} bytes -> {out}")
     return 0

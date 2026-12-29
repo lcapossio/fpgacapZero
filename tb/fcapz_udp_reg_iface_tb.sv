@@ -9,10 +9,12 @@
 // The register model presents a read's data only in the clock RD_WAIT after
 // reg_rd_en, so a wrong read latency fails.  Receive bytes come with random
 // gaps; the reply sees random back-pressure, and must hold its byte, its last
-// flag and its length, sum and destination while it waits.
+// flag and its length, sum and destination while it waits.  Requests sent
+// without waiting are answered in order; the monitor queues their replies.
 
 module fcapz_udp_reg_iface_tb;
     parameter RD_WAIT = 2;
+    parameter WINDOW = 4;
     localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam integer SESSION_TIMEOUT = 50000;
 
@@ -38,7 +40,7 @@ module fcapz_udp_reg_iface_tb;
     wire        session_active, rx_good;
 
     fcapz_udp_reg_iface #(
-        .RD_WAIT(RD_WAIT), .SESSION_TIMEOUT(SESSION_TIMEOUT)
+        .RD_WAIT(RD_WAIT), .SESSION_TIMEOUT(SESSION_TIMEOUT), .WINDOW(WINDOW)
     ) dut (
         .clk(clk), .rst(rst),
         .rx_data(rx_data), .rx_valid(rx_valid), .rx_last(rx_last), .rx_err(rx_err),
@@ -96,44 +98,53 @@ module fcapz_udp_reg_iface_tb;
     // Data only in the clock RD_WAIT after reg_rd_en; garbage otherwise.
     always @(*) reg_rdata = rd_pipe[RD_WAIT-1] ? rd_value : (lfsr ^ 32'hBAD0_0BAD);
 
-    // ---- reply monitor ----
-    localparam integer MAXB = 2048;
-    reg [7:0]  rep [0:MAXB-1];
-    integer    rep_n = 0;
-    reg        rep_ready = 1'b0;
+    // ---- reply monitor: a queue of whole replies ----
+    localparam integer MAXB = 2048, MAXQ = 16;
+    reg [7:0]  repq [0:MAXQ*MAXB-1];
+    integer    rq_n [0:MAXQ-1];
+    reg [15:0] rq_len [0:MAXQ-1], rq_sum [0:MAXQ-1], rq_dport [0:MAXQ-1];
+    reg [31:0] rq_dip [0:MAXQ-1];
+    reg [47:0] rq_dmac [0:MAXQ-1];
+    integer    rep_done = 0, rep_taken = 0, rep_n = 0;
     reg        in_rep = 1'b0;
-    reg [15:0] rep_len, rep_sum, rep_dport;
-    reg [31:0] rep_dip;
-    reg [47:0] rep_dmac;
+    reg [15:0] cur_len, cur_sum, cur_dport;
+    reg [31:0] cur_dip;
+    reg [47:0] cur_dmac;
     reg        tx_backpressure = 1'b1;
+    reg        tx_hold = 1'b0;          // STALL record: no tx_ready at all
     reg        held = 1'b0;
     reg [7:0]  held_data;
     reg        held_last;
+    integer    qs;
 
     always @(posedge clk) begin
-        tx_ready <= tx_backpressure ? (lfsr[3:2] != 2'b00) : 1'b1;
+        tx_ready <= tx_hold ? 1'b0 : tx_backpressure ? (lfsr[3:2] != 2'b00) : 1'b1;
         if (held && (!tx_valid || tx_data !== held_data || tx_last !== held_last))
             fail("reply byte changed while waiting for tx_ready");
         held      <= tx_valid && !tx_ready;
         held_data <= tx_data;
         held_last <= tx_last;
         if (tx_valid && in_rep &&
-            (tx_len !== rep_len || tx_sum !== rep_sum || tx_dst_ip !== rep_dip ||
-             tx_dst_port !== rep_dport || tx_dst_mac !== rep_dmac))
+            (tx_len !== cur_len || tx_sum !== cur_sum || tx_dst_ip !== cur_dip ||
+             tx_dst_port !== cur_dport || tx_dst_mac !== cur_dmac))
             fail("tx_len, tx_sum or tx_dst changed during a reply");
         if (tx_valid && tx_ready) begin
+            qs = rep_done % MAXQ;
             if (!in_rep) begin
-                if (rep_ready) fail("a second reply before the first was checked");
+                if (rep_done - rep_taken >= MAXQ) fail("reply queue overflow");
                 in_rep <= 1'b1;
                 rep_n = 0;
-                rep_len <= tx_len; rep_sum <= tx_sum; rep_dip <= tx_dst_ip;
-                rep_dport <= tx_dst_port; rep_dmac <= tx_dst_mac;
+                cur_len <= tx_len; cur_sum <= tx_sum; cur_dip <= tx_dst_ip;
+                cur_dport <= tx_dst_port; cur_dmac <= tx_dst_mac;
+                rq_len[qs] <= tx_len; rq_sum[qs] <= tx_sum; rq_dip[qs] <= tx_dst_ip;
+                rq_dport[qs] <= tx_dst_port; rq_dmac[qs] <= tx_dst_mac;
             end
-            if (rep_n < MAXB) rep[rep_n] = tx_data;
+            if (rep_n < MAXB) repq[qs * MAXB + rep_n] = tx_data;
             rep_n = rep_n + 1;
             if (tx_last) begin
                 in_rep <= 1'b0;
-                rep_ready <= 1'b1;
+                rq_n[qs] = rep_n;
+                rep_done = rep_done + 1;
             end
         end
     end
@@ -160,7 +171,8 @@ module fcapz_udp_reg_iface_tb;
 
     task wait_idle;
         begin
-            while (dut.state != 0 || in_rep) @(posedge clk);
+            while (dut.state != 0 || dut.tstate != 0 || dut.rq_cnt != 0 ||
+                   dut.desc_cnt != 0 || dut.rx_cmt || in_rep) @(posedge clk);
             repeat (3) @(posedge clk);
         end
     endtask
@@ -199,37 +211,39 @@ module fcapz_udp_reg_iface_tb;
     endtask
 
     task check_reply;
-        integer len, sum, k, t;
+        integer len, sum, k, t, q;
         begin
             len = v16(vp+1);
             sum = v16(vp+3);
             t = 0;
-            while (!rep_ready && t < 200000) begin @(posedge clk); t = t + 1; end
-            if (!rep_ready) begin
+            while (rep_done == rep_taken && t < 400000) begin @(posedge clk); t = t + 1; end
+            if (rep_done == rep_taken) begin
                 fail("expected a reply, none came");
             end else begin
-                if (rep_n != len) begin
-                    $display("  got %0d bytes, want %0d", rep_n, len);
+                q = rep_taken % MAXQ;
+                if (rq_n[q] != len) begin
+                    $display("  got %0d bytes, want %0d", rq_n[q], len);
                     fail("reply length");
                 end else begin
                     t = 0;
                     for (k = 0; k < len; k = k + 1)
-                        if (rep[k] !== vec[vp+5+k]) begin
+                        if (repq[q * MAXB + k] !== vec[vp+5+k]) begin
                             if (t < 8)
-                                $display("  byte %0d: got %02x want %02x", k, rep[k], vec[vp+5+k]);
+                                $display("  byte %0d: got %02x want %02x", k,
+                                         repq[q * MAXB + k], vec[vp+5+k]);
                             t = t + 1;
                         end
                     if (t) fail("reply bytes");
                 end
-                if (rep_len != len) fail("tx_len");
-                if (rep_sum != sum) begin
-                    $display("  tx_sum %04x want %04x", rep_sum, sum);
+                if (rq_len[q] != len) fail("tx_len");
+                if (rq_sum[q] != sum) begin
+                    $display("  tx_sum %04x want %04x", rq_sum[q], sum);
                     fail("tx_sum");
                 end
-                if (rep_dip != 32'hC0A8_8901 + cur_ep || rep_dport != 16'd50000 + cur_ep ||
-                    rep_dmac != 48'h02_00_00_00_10_00 + cur_ep)
+                if (rq_dip[q] != 32'hC0A8_8901 + cur_ep || rq_dport[q] != 16'd50000 + cur_ep ||
+                    rq_dmac[q] != 48'h02_00_00_00_10_00 + cur_ep)
                     fail("reply destination");
-                rep_ready = 1'b0;
+                rep_taken = rep_taken + 1;
             end
             vp = vp + 5 + len;
         end
@@ -249,9 +263,9 @@ module fcapz_udp_reg_iface_tb;
                 8'h02: begin check_reply; nrep = nrep + 1; end
                 8'h03: begin
                     repeat (4000) @(posedge clk);
-                    if (rep_ready || in_rep) begin
+                    if (rep_done != rep_taken || in_rep) begin
                         fail("unexpected reply");
-                        rep_ready = 1'b0;
+                        rep_taken = rep_done;
                     end
                     vp = vp + 1;
                 end
@@ -270,6 +284,10 @@ module fcapz_udp_reg_iface_tb;
                     repeat ({vec[vp+1], vec[vp+2], vec[vp+3], vec[vp+4]}) @(posedge clk);
                     vp = vp + 5;
                 end
+                8'h07: begin
+                    tx_hold = vec[vp+1][0];
+                    vp = vp + 2;
+                end
                 8'h06: begin
                     @(posedge clk) #1 rst = 1'b1;
                     repeat (3) @(posedge clk);
@@ -285,8 +303,8 @@ module fcapz_udp_reg_iface_tb;
             last_errors = errors;
         end
         if (errors == 0)
-            $display("PASS: fcapz_udp_reg_iface RD_WAIT=%0d, %0d requests, %0d replies",
-                     RD_WAIT, nreq, nrep);
+            $display("PASS: fcapz_udp_reg_iface RD_WAIT=%0d WINDOW=%0d, %0d requests, %0d replies",
+                     RD_WAIT, WINDOW, nreq, nrep);
         else
             $fatal(1, "FAIL: %0d errors", errors);
         $finish;
