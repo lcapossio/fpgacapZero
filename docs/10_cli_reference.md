@@ -146,6 +146,13 @@ EIO/AXI/UART panels are refused — one CLI run builds exactly one transport, so
 | `uart-send` | Send data to UART TX via JTAG-to-UART bridge |
 | `uart-recv` | Receive data from UART RX via JTAG-to-UART bridge |
 | `uart-monitor` | Continuous UART receive (Ctrl+C to stop) |
+| `ddr-probe` | Read the DDR recorder's identity, geometry and settings |
+| `ddr-status` | Read the DDR recorder's status, and the results of a finished run |
+| `ddr-arm` | Write ring settings and arm the DDR recorder |
+| `ddr-trigger` | Force the DDR recorder's trigger |
+| `ddr-abort` | End the DDR recorder's run now (what it took is kept) |
+| `ddr-read` | Read a finished DDR recorder run from memory through the EJTAG-AXI bridge |
+| `ddr-capture` | Arm the DDR recorder, wait for its run and save it |
 
 <!-- END GENERATED cli:subcommands -->
 
@@ -1011,6 +1018,164 @@ Usage: `fcapz [global options] uart-monitor [--chain N] [--timeout SEC]`
 
 ```bash
 fcapz uart-monitor               # runs forever, Ctrl+C to stop
+```
+
+## DDR recorder subcommands
+
+These drive `fcapz_ddr_rec`, the deep-capture recorder: it streams every
+sample of its probe bus into a ring buffer in external memory through an AXI4
+write master of its own, and an ELA built with `EXT_TRIG_EN=1` triggers it
+through `trigger_out`. Its registers sit on a chain of their own (`--chain`,
+default 2). `ddr-read` and `ddr-capture` read the ring back through the
+EJTAG-AXI bridge (`--axi-chain`, default 4), with its streaming read where the
+bridge has one. `examples/kv260_ddr_rec` is a working design. None of these
+run through the broker.
+
+The ring is `--size` bytes (a power of two, at least one AXI burst) at
+`--base` (aligned to `--size`). A run records until `--posttrigger` samples
+after the trigger sample, so the ring then holds the last `size / (SAMPLE_W/8)`
+samples, the trigger among them unless `--posttrigger` is larger than that.
+
+Arm the recorder before the ELA: a trigger that comes before the arm is not
+seen. With the ELA on USER1 and the recorder on USER2:
+
+```bash
+fcapz ddr-arm --base 0x0 --size 0x40000 --posttrigger 100000
+fcapz capture --trigger-value 0x1234 --out ela.vcd   # arms the ELA; its trigger starts the record
+fcapz ddr-read --out deep.vcd --pre 20000 --post 20000
+```
+
+`ddr-read` saves a window of the run, by default 8192 samples each side of the
+trigger; `--all` saves everything the ring holds, which takes a while on a deep
+ring (about 1 MB/s with the streaming read). `bin` output streams the samples as
+the recorder stored them (little-endian, `SAMPLE_W/8` bytes each), with the
+run's metadata in `FILE.json` beside it. A run with an AXI write error exits 1
+after saving: the ring may hold stale data. FIFO overflow, an abort or the
+sample-count limit only warn.
+
+### `ddr-probe`
+
+<!-- BEGIN GENERATED cli:ddr-probe (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-probe [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:ddr-probe -->
+
+### `ddr-status`
+
+<!-- BEGIN GENERATED cli:ddr-status (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-status [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:ddr-status -->
+
+Prints the STATUS flags and the settings, and when a run is done its results
+(`trig_idx`, `end_idx`, `capacity`, `stored_first`, AXI error counts).
+
+### `ddr-arm`
+
+<!-- BEGIN GENERATED cli:ddr-arm (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-arm --base ADDR --size BYTES --posttrigger N [--chain N] [--align N] [--no-trigger-in] [--abort-running]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--base ADDR` | required | Ring base address (aligned to --size) |
+| `--size BYTES` | required | Ring size in bytes: a power of two of at least one burst |
+| `--posttrigger N` | required | Samples to record after the trigger sample |
+| `--align N` | — | Probe delay matching trigger_in (default: keep the core's, which matches an fcapz_ela on the same probes) |
+| `--no-trigger-in` | off | Ignore trigger_in; only a forced TRIGGER starts the record |
+| `--abort-running` | off | Abort a run in progress first (ARM is refused during one) |
+
+<!-- END GENERATED cli:ddr-arm -->
+
+### `ddr-trigger`
+
+<!-- BEGIN GENERATED cli:ddr-trigger (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-trigger [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:ddr-trigger -->
+
+### `ddr-abort`
+
+<!-- BEGIN GENERATED cli:ddr-abort (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-abort [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:ddr-abort -->
+
+### `ddr-read`
+
+<!-- BEGIN GENERATED cli:ddr-read (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-read --out FILE [options]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--axi-chain N` | `4` | EJTAG-AXI bridge chain that reads the ring (default 4) |
+| `--axi-offset ADDR` | `0` | Added to ring addresses when the bridge sees the memory at another address than the recorder (default 0) |
+| `--out FILE` | required | Output file |
+| `--format {bin,csv,vcd,json}` | — | Output format (default: from the extension, else bin). bin streams the samples as stored, with FILE.json beside it |
+| `--pre N` | — | Samples before the trigger (default 8192) |
+| `--post N` | — | Samples after the trigger (default 8192) |
+| `--first IDX` | — | First run sample to save, instead of a window around the trigger |
+| `--count N` | — | Samples to save from --first |
+| `--all` | off | Save everything the ring holds (a deep ring is slow) |
+| `--timeout SEC` | `0.0` | Wait up to SEC for the run to finish (default: don't) |
+
+<!-- END GENERATED cli:ddr-read -->
+
+### `ddr-capture`
+
+<!-- BEGIN GENERATED cli:ddr-capture (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] ddr-capture --base ADDR --size BYTES --posttrigger N --out FILE [options]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--axi-chain N` | `4` | EJTAG-AXI bridge chain that reads the ring (default 4) |
+| `--axi-offset ADDR` | `0` | Added to ring addresses when the bridge sees the memory at another address than the recorder (default 0) |
+| `--base ADDR` | required | Ring base address (aligned to --size) |
+| `--size BYTES` | required | Ring size in bytes: a power of two of at least one burst |
+| `--posttrigger N` | required | Samples to record after the trigger sample |
+| `--align N` | — | Probe delay matching trigger_in (default: keep the core's, which matches an fcapz_ela on the same probes) |
+| `--no-trigger-in` | off | Ignore trigger_in; only a forced TRIGGER starts the record |
+| `--abort-running` | off | Abort a run in progress first (ARM is refused during one) |
+| `--out FILE` | required | Output file |
+| `--format {bin,csv,vcd,json}` | — | Output format (default: from the extension, else bin). bin streams the samples as stored, with FILE.json beside it |
+| `--pre N` | — | Samples before the trigger (default 8192) |
+| `--post N` | — | Samples after the trigger (default 8192) |
+| `--first IDX` | — | First run sample to save, instead of a window around the trigger |
+| `--count N` | — | Samples to save from --first |
+| `--all` | off | Save everything the ring holds (a deep ring is slow) |
+| `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm |
+| `--timeout SEC` | `10.0` | Seconds to wait for the run to end (default 10) |
+
+<!-- END GENERATED cli:ddr-capture -->
+
+```bash
+fcapz ddr-capture --base 0x0 --size 0x40000 --posttrigger 1000 \
+    --no-trigger-in --force-trigger-after 0.5 --out forced.csv
 ```
 
 ## Broker

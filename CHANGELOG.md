@@ -9,6 +9,14 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Deep capture into external memory: `fcapz_ddr_rec`.** A recorder core
+  streams every sample of its probe bus into a ring buffer in DDR (or any AXI4
+  memory) through its own AXI4 write master, triggered by an ELA built with
+  `EXT_TRIG_EN=1` or by a forced trigger; the ring is read back through the
+  EJTAG-AXI bridge.  Host side: `fcapz.DeepCapture` and the `ddr-probe`,
+  `ddr-status`, `ddr-arm`, `ddr-trigger`, `ddr-abort`, `ddr-read` and
+  `ddr-capture` commands.  `examples/kv260_ddr_rec` runs it on a KV260 with a
+  256 KB block-RAM ring.  Verilog only for now; not yet tried on real DDR.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
   one segment.  The default of 1 builds the same core as before.  Contributed

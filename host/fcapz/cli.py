@@ -30,6 +30,7 @@ from .capture_profile import (
     read_capture_profile_file,
     write_capture_profile_file,
 )
+from .ddr_rec import DeepCapture, DeepCaptureConfig, decode_status
 from .eio import EioController
 from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
@@ -1001,7 +1002,111 @@ def build_parser() -> argparse.ArgumentParser:
         help="Per-poll timeout in seconds",
     )
 
+    _add_ddr_parsers(sub)
     return p
+
+
+def _int0(value: str) -> int:
+    """argparse type: an integer in any base Python reads (0x.., 0b..)."""
+    return int(value, 0)
+
+
+def _add_ddr_parsers(sub) -> None:
+    """``ddr-*``: the fcapz_ddr_rec deep-capture recorder."""
+    def common(sp, *, reads: bool = False) -> None:
+        sp.add_argument(
+            "--chain", type=int, default=2, metavar="N",
+            help="Recorder register chain (BSCAN USER chain, default 2)",
+        )
+        if reads:
+            sp.add_argument(
+                "--axi-chain", type=int, default=4, metavar="N",
+                help="EJTAG-AXI bridge chain that reads the ring (default 4)",
+            )
+            sp.add_argument(
+                "--axi-offset", type=_int0, default=0, metavar="ADDR",
+                help="Added to ring addresses when the bridge sees the memory "
+                "at another address than the recorder (default 0)",
+            )
+
+    def settings(sp) -> None:
+        sp.add_argument("--base", type=_int0, required=True, metavar="ADDR",
+                        help="Ring base address (aligned to --size)")
+        sp.add_argument("--size", type=_int0, required=True, metavar="BYTES",
+                        help="Ring size in bytes: a power of two of at least one burst")
+        sp.add_argument("--posttrigger", type=_int0, required=True, metavar="N",
+                        help="Samples to record after the trigger sample")
+        sp.add_argument("--align", type=_int0, default=None, metavar="N",
+                        help="Probe delay matching trigger_in (default: keep the "
+                        "core's, which matches an fcapz_ela on the same probes)")
+        sp.add_argument("--no-trigger-in", action="store_true",
+                        help="Ignore trigger_in; only a forced TRIGGER starts the record")
+        sp.add_argument("--abort-running", action="store_true",
+                        help="Abort a run in progress first (ARM is refused during one)")
+
+    def window(sp) -> None:
+        sp.add_argument("--out", required=True, metavar="FILE",
+                        help="Output file")
+        sp.add_argument(
+            "--format", choices=("bin", "csv", "vcd", "json"), default=None,
+            help="Output format (default: from the extension, else bin). bin "
+            "streams the samples as stored, with FILE.json beside it",
+        )
+        sp.add_argument("--pre", type=_non_negative_int, default=None, metavar="N",
+                        help="Samples before the trigger (default 8192)")
+        sp.add_argument("--post", type=_non_negative_int, default=None, metavar="N",
+                        help="Samples after the trigger (default 8192)")
+        sp.add_argument("--first", type=_non_negative_int, default=None, metavar="IDX",
+                        help="First run sample to save, instead of a window "
+                        "around the trigger")
+        sp.add_argument("--count", type=_positive_int, default=None, metavar="N",
+                        help="Samples to save from --first")
+        sp.add_argument("--all", action="store_true",
+                        help="Save everything the ring holds (a deep ring is slow)")
+
+    ddr_probe = sub.add_parser(
+        "ddr-probe", help="Read the DDR recorder's identity, geometry and settings")
+    common(ddr_probe)
+    ddr_status = sub.add_parser(
+        "ddr-status", help="Read the DDR recorder's status, and the results of a finished run")
+    common(ddr_status)
+    ddr_arm = sub.add_parser(
+        "ddr-arm",
+        help="Write ring settings and arm the DDR recorder",
+        description="Write the ring settings and start a run.  Arm the recorder "
+        "before the ELA whose trigger_out drives it: a trigger that comes "
+        "before the arm is not seen.",
+    )
+    common(ddr_arm)
+    settings(ddr_arm)
+    ddr_trigger = sub.add_parser("ddr-trigger", help="Force the DDR recorder's trigger")
+    common(ddr_trigger)
+    ddr_abort = sub.add_parser(
+        "ddr-abort", help="End the DDR recorder's run now (what it took is kept)")
+    common(ddr_abort)
+    ddr_read = sub.add_parser(
+        "ddr-read",
+        help="Read a finished DDR recorder run from memory through the EJTAG-AXI bridge",
+    )
+    common(ddr_read, reads=True)
+    window(ddr_read)
+    ddr_read.add_argument("--timeout", type=float, default=0.0, metavar="SEC",
+                          help="Wait up to SEC for the run to finish (default: don't)")
+    ddr_capture = sub.add_parser(
+        "ddr-capture",
+        help="Arm the DDR recorder, wait for its run and save it",
+        description="Arm, wait for the run to end, then read it back: for a "
+        "run that the recorder's own forced trigger starts "
+        "(--force-trigger-after) or that ends without help.  With an ELA "
+        "trigger, run ddr-arm, then the ELA capture, then ddr-read.",
+    )
+    common(ddr_capture, reads=True)
+    settings(ddr_capture)
+    window(ddr_capture)
+    ddr_capture.add_argument("--force-trigger-after", type=float, default=None,
+                             metavar="SEC", help="Force the trigger SEC seconds after the arm")
+    ddr_capture.add_argument("--timeout", type=_positive_float, default=10.0, metavar="SEC",
+                             help="Seconds to wait for the run to end (default 10)")
 
 
 def _axi_probes_for_capture(data: dict, probe_file: str | None):
@@ -1253,6 +1358,124 @@ def _print_axi_transactions(decoded: dict, *, only_anomalies: bool, kind, limit:
         )
     if len(shown) < len(rows):
         print(f"... {len(rows) - len(shown)} more (raise --limit)")
+
+
+_DDR_EXT = {".csv": "csv", ".vcd": "vcd", ".json": "json"}
+
+
+def _ddr_status_dict(rec: DeepCapture) -> dict:
+    st = rec.status()
+    out: dict = {
+        "status": st,
+        "flags": [k for k, v in decode_status(st).items() if v],
+        "settings": rec.settings(),
+    }
+    if st & 0x8:  # done: the result registers are valid
+        res = rec.results().metadata()
+        for k in ("first", "count", "flags", "status"):
+            res.pop(k)
+        out["result"] = res
+    return out
+
+
+def _ddr_progress(done: int, total: int) -> None:
+    if total >= (1 << 20):
+        print(f"\rread {done >> 10} / {total >> 10} KB", end="" if done < total else "\n",
+              file=sys.stderr, flush=True)
+
+
+def _ddr_save(rec: DeepCapture, args: argparse.Namespace) -> int:
+    """Save a window of the finished run as ``ddr-read`` was asked to."""
+    res = rec.results()
+    if args.all:
+        first, count = rec.window(res)
+    elif args.first is not None or args.count is not None:
+        first, count = rec.window(res, first=args.first, count=args.count)
+    else:
+        pre = 8192 if args.pre is None else args.pre
+        post = 8192 if args.post is None else args.post
+        first, count = rec.window(res, pre=pre, post=post)
+    if count == 0:
+        held = (f"the ring holds samples {res.stored_first}..{res.end_idx - 1}"
+                if res.end_idx > res.stored_first else "the run recorded no samples")
+        trig = "" if res.trig_idx is None else f"the trigger (sample {res.trig_idx}) and "
+        print(f"error: nothing to save: {held}, and {trig}the window asked for are "
+              "outside it (--all saves what it holds)", file=sys.stderr)
+        return 1
+    fmt = args.format or _DDR_EXT.get(Path(args.out).suffix.lower(), "bin")
+    t0 = time.monotonic()
+    res.first = first
+    if fmt == "bin":
+        rec.save_raw(args.out, first, count, progress=_ddr_progress)
+        res.write_sidecar(args.out, count=count)
+    else:
+        res.samples = rec.read_samples(first, count, progress=_ddr_progress)
+        getattr(res, f"write_{fmt}")(args.out)
+    dt = time.monotonic() - t0
+    trig = "no trigger" if res.trig_idx is None else f"trigger at sample {res.trig_idx}"
+    print(f"saved samples {first}..{first + count - 1} ({count}, {trig}) -> "
+          f"{args.out} in {dt:.2f} s")
+    if res.trig_idx is not None and res.trig_idx < res.stored_first:
+        print(f"warning: the trigger (sample {res.trig_idx}) is no longer in the "
+              f"ring, which holds {res.stored_first}..{res.end_idx - 1}: "
+              "--posttrigger is larger than the ring", file=sys.stderr)
+    for problem in res.problems:
+        print(f"warning: {problem}", file=sys.stderr)
+    return 1 if res.axi_err else 0
+
+
+def _run_ddr(transport, args: argparse.Namespace) -> int:
+    """``ddr-*``: drive an fcapz_ddr_rec recorder."""
+    reads = args.cmd in ("ddr-read", "ddr-capture")
+    axi = EjtagAxiController(transport, chain=args.axi_chain) if reads else None
+    rec = DeepCapture(transport, chain=args.chain, axi=axi,
+                      axi_offset=getattr(args, "axi_offset", 0))
+    try:
+        rec.connect()
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        if args.cmd == "ddr-probe":
+            print(json.dumps(dict(rec.probe(), **{"settings": rec.settings()}), indent=2))
+            return 0
+        if args.cmd == "ddr-status":
+            print(json.dumps(_ddr_status_dict(rec), indent=2))
+            return 0
+        if args.cmd == "ddr-trigger":
+            rec.trigger()
+            print("triggered")
+            return 0
+        if args.cmd == "ddr-abort":
+            rec.abort()
+            print("aborted")
+            return 0
+        if args.cmd in ("ddr-arm", "ddr-capture"):
+            rec.configure(DeepCaptureConfig(
+                base=args.base, size=args.size, posttrigger=args.posttrigger,
+                align=args.align, trigger_in=not args.no_trigger_in))
+            rec.arm(abort_running=args.abort_running)
+            print(f"armed: ring 0x{args.base:X} + 0x{args.size:X}, "
+                  f"{args.posttrigger} samples after the trigger", flush=True)
+            if args.cmd == "ddr-arm":
+                return 0
+            if args.force_trigger_after is not None:
+                time.sleep(args.force_trigger_after)
+                rec.trigger()
+        if args.timeout > 0 and not rec.wait_done(timeout=args.timeout):
+            print(f"error: the run did not end in {args.timeout} s "
+                  f"(STATUS 0x{rec.status():X}); it is still going: "
+                  "fcapz ddr-abort ends it", file=sys.stderr)
+            return 1
+        return _ddr_save(rec, args)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            rec.close()
+        except Exception:
+            pass  # don't mask the original error
 
 
 def _run_axi_decode(args: argparse.Namespace) -> int:
@@ -1800,6 +2023,9 @@ def main(argv: list[str] | None = None) -> int:
                     axi.close()  # sends RESET + closes transport
                 except Exception:
                     pass  # don't mask the original error
+
+    if args.cmd.startswith("ddr-"):
+        return _run_ddr(transport, args)
 
     # -- UART commands -----------------------------------------------------
     if args.cmd in ("uart-send", "uart-recv", "uart-monitor"):

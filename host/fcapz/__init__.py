@@ -30,6 +30,7 @@ from .events import (
     summarize,
 )
 from .ftdi_transport import FtdiMpsseTransport
+from .ddr_rec import DeepCapture, DeepCaptureConfig, DeepCaptureError, DeepCaptureResult
 from .capture_profile import (
     CAPTURE_PROFILE_FORMAT,
     load_capture_profile,
@@ -89,6 +90,10 @@ __all__ = [
     "AxiAnalyzerTransport",
     "AXIError",
     "EjtagUartController",
+    "DeepCapture",
+    "DeepCaptureConfig",
+    "DeepCaptureError",
+    "DeepCaptureResult",
     "CAPTURE_PROFILE_FORMAT",
     "load_capture_profile",
     "save_capture_profile",

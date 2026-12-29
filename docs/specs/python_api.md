@@ -3611,6 +3611,418 @@ Non-destructive status poll. Does not consume RX data.
 rx_ready: True if RX FIFO has data waiting (use this for polling).
 tx_free:  conservative lower bound of TX FIFO free space.
 
+## `fcapz.ddr_rec`
+
+### `DeepCapture`
+
+```python
+DeepCapture(
+    transport: Transport,
+    chain: int = 2,
+    *,
+    axi: Any = None,
+    axi_offset: int = 0,
+) -> None
+```
+
+Drive an fcapz_ddr_rec recorder and read its ring back.
+
+*transport* reaches the recorder's register chain (*chain*); *axi* is an
+attached `fcapz.ejtagaxi.EjtagAxiController` (or anything with
+`stream_read` / `burst_read_range`) that reads the memory the ring
+lives in.  It is needed only by `read_samples` and
+`read_result`.  The bridge must see the ring at the addresses the
+recorder writes; *axi_offset* is added to every ring address when the
+two masters see the memory at different addresses.
+
+#### `DeepCapture.chain`
+
+```python
+@property
+chain -> int
+```
+
+#### `DeepCapture.connect`
+
+```python
+connect() -> dict[str, int]
+```
+
+Open the transport, attach the AXI reader if there is one, then
+`attach`.  `close` undoes it.
+
+#### `DeepCapture.close`
+
+```python
+close() -> None
+```
+
+Close the transport, through the AXI reader when there is one
+(its close returns the bridge to idle first).
+
+#### `DeepCapture.attach`
+
+```python
+attach() -> dict[str, int]
+```
+
+Check the recorder's identity on an open transport and read its
+geometry.  Raises `RuntimeError` if the chain holds no
+recorder.
+
+#### `DeepCapture.probe`
+
+```python
+probe() -> dict[str, int]
+```
+
+Identity and geometry read by `attach`.
+
+#### `DeepCapture.burst_bytes`
+
+```python
+@property
+burst_bytes -> int
+```
+
+#### `DeepCapture.status`
+
+```python
+status() -> int
+```
+
+#### `DeepCapture.settings`
+
+```python
+settings() -> dict[str, int]
+```
+
+Settings currently in the register file.
+
+#### `DeepCapture.check_config`
+
+```python
+check_config(cfg: DeepCaptureConfig) -> None
+```
+
+Raise `ValueError` for settings the core would refuse
+(STATUS.cfg_err) or that are out of register range.
+
+#### `DeepCapture.configure`
+
+```python
+configure(cfg: DeepCaptureConfig) -> None
+```
+
+Write *cfg*; it takes effect at the next `arm`.
+
+#### `DeepCapture.arm`
+
+```python
+arm(*, abort_running: bool = False, timeout: float = 1.0) -> int
+```
+
+Start a run with the configured settings; returns STATUS.
+
+A run still in progress makes the core refuse ARM; with
+*abort_running* it is aborted (and waited for) first.
+
+#### `DeepCapture.run_ring`
+
+```python
+run_ring() -> tuple[int, int]
+```
+
+`(base, size)` of the last run armed here, else the register
+file's (a run armed by another tool used the settings it wrote).
+
+#### `DeepCapture.trigger`
+
+```python
+trigger(*, timeout: float = 1.0) -> int
+```
+
+Force the trigger on the next sample (refused unless armed).
+
+#### `DeepCapture.abort`
+
+```python
+abort(*, timeout: float = 1.0) -> int
+```
+
+End the run now; what it recorded is flushed to memory.
+
+#### `DeepCapture.wait_done`
+
+```python
+wait_done(timeout: float = 10.0, poll_interval: float = 0.01) -> bool
+```
+
+Wait for STATUS.done; `False` on timeout.
+
+#### `DeepCapture.results`
+
+```python
+results() -> DeepCaptureResult
+```
+
+Result registers of the last completed run (no samples).
+
+Raises `DeepCaptureError` if no completed run is reported.
+
+#### `DeepCapture.iter_raw`
+
+```python
+iter_raw(
+    first: int,
+    count: int,
+    *,
+    base: int | None = None,
+    size: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Iterator[bytes]
+```
+
+Run samples `first .. first + count - 1` as stored (little-endian,
+SAMPLE_W/8 bytes each), in pieces, so a deep ring need not be held
+in memory.
+
+*base* and *size* default to the ring of the last run
+(`run_ring`).  The caller keeps the range inside what the ring
+holds (`DeepCaptureResult.stored_first` .. `end_idx - 1`).
+*progress* gets `(bytes_done, bytes_total)` after each piece.
+
+#### `DeepCapture.read_samples`
+
+```python
+read_samples(first: int, count: int, **kw: Any) -> list[int]
+```
+
+Run samples `first .. first + count - 1` as integers
+(`iter_raw` takes the same keywords).
+
+#### `DeepCapture.save_raw`
+
+```python
+save_raw(path: str | Path, first: int, count: int, **kw: Any) -> int
+```
+
+Write samples `first .. first + count - 1` to *path* as stored,
+streaming; returns the bytes written.
+
+#### `DeepCapture.window`
+
+```python
+window(
+    res: DeepCaptureResult,
+    *,
+    pre: int | None = None,
+    post: int | None = None,
+    first: int | None = None,
+    count: int | None = None,
+) -> tuple[int, int]
+```
+
+`(first, count)` of a window of run *res*, clipped to what the
+ring holds.
+
+With no arguments, everything the ring holds.  *pre* / *post* pick
+samples around the trigger (`pre` before TRIG_IDX, `post` after
+it); without a trigger, *pre* counts back from the last sample and
+*post* is ignored.  *first* / *count* pick an absolute range instead.
+
+#### `DeepCapture.read_result`
+
+```python
+read_result(
+    *,
+    pre: int | None = None,
+    post: int | None = None,
+    first: int | None = None,
+    count: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> DeepCaptureResult
+```
+
+Results of the last run, with the samples of a `window`
+(by default all the ring holds: mind its size).
+
+#### `DeepCapture.capture`
+
+```python
+capture(
+    cfg: DeepCaptureConfig,
+    *,
+    timeout: float = 10.0,
+    force_trigger_after: float | None = None,
+    abort_running: bool = False,
+    **window: int,
+) -> DeepCaptureResult
+```
+
+Configure, arm, wait for the run to end and read it back.
+
+The trigger comes from `trigger_in` (arm the ELA separately, after
+this has armed: see `arm`), or from a forced TRIGGER
+*force_trigger_after* seconds after the arm.  *window* goes to
+`read_result`.  Raises `TimeoutError` if the run does
+not end in *timeout* seconds; the run is left going.
+
+### `DeepCaptureConfig`
+
+```python
+@dataclass
+class DeepCaptureConfig
+```
+
+Settings that `DeepCapture.arm` copies into a run.
+
+`base` and `size` are byte addresses of the ring in the recorder's
+AXI address space: `size` a power of two of at least one burst, and
+`base` aligned to `size`.  `align` is the probe delay that lines
+the samples up with `trigger_in` (`None` keeps the core's value,
+whose reset value matches an fcapz_ela on the same probes).
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `base` | `int` | required |  |
+| `size` | `int` | required |  |
+| `posttrigger` | `int` | required |  |
+| `align` | <code>int &#124; None</code> | `None` |  |
+| `trigger_in` | `bool` | `True` |  |
+
+### `DeepCaptureError`
+
+```python
+DeepCaptureError
+```
+
+Subclass of `RuntimeError`.
+
+The recorder refused a command, or a run did not end as asked.
+
+### `DeepCaptureResult`
+
+```python
+@dataclass
+class DeepCaptureResult
+```
+
+Results of a completed run, and the samples read back.
+
+`samples[i]` is run sample `first + i`.  `trig_idx` is `None`
+when the run did not trigger (aborted, overflowed or hit the limit
+before the trigger).
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `status` | `int` | required |  |
+| `sample_width` | `int` | required |  |
+| `end_idx` | `int` | required |  |
+| `trig_idx` | <code>int &#124; None</code> | required |  |
+| `capacity` | `int` | required |  |
+| `first` | `int` | `0` |  |
+| `samples` | `list[int]` | `list()` |  |
+| `berr_count` | `int` | `0` |  |
+| `berr_first` | `str` | `'OKAY'` |  |
+| `run_count` | `int` | `0` |  |
+
+#### `DeepCaptureResult.flags`
+
+```python
+@property
+flags -> dict[str, bool]
+```
+
+#### `DeepCaptureResult.stored_first`
+
+```python
+@property
+stored_first -> int
+```
+
+Oldest sample index the ring still holds.
+
+#### `DeepCaptureResult.overflow`
+
+```python
+@property
+overflow -> bool
+```
+
+#### `DeepCaptureResult.axi_err`
+
+```python
+@property
+axi_err -> bool
+```
+
+#### `DeepCaptureResult.aborted`
+
+```python
+@property
+aborted -> bool
+```
+
+#### `DeepCaptureResult.problems`
+
+```python
+@property
+problems -> list[str]
+```
+
+What makes this run's data incomplete or doubtful, in words.
+
+#### `DeepCaptureResult.metadata`
+
+```python
+metadata(count: int | None = None) -> dict[str, Any]
+```
+
+Everything but the samples, as JSON-ready values (*count*
+overrides the sample count, for samples saved apart).
+
+#### `DeepCaptureResult.write_bin`
+
+```python
+write_bin(path: str | Path) -> Path
+```
+
+Samples as stored in memory (little-endian, SAMPLE_W/8 bytes
+each), plus `<path>.json` with the metadata.  Returns the sidecar
+path.
+
+#### `DeepCaptureResult.write_sidecar`
+
+```python
+write_sidecar(path: str | Path, count: int | None = None) -> Path
+```
+
+`<path>.json`: the metadata of samples saved to *path*.
+
+#### `DeepCaptureResult.write_csv`
+
+```python
+write_csv(path: str | Path) -> None
+```
+
+`index,sample[,trigger]` rows, index counted from the run start.
+
+#### `DeepCaptureResult.write_json`
+
+```python
+write_json(path: str | Path) -> None
+```
+
+#### `DeepCaptureResult.write_vcd`
+
+```python
+write_vcd(path: str | Path, *, timescale: str = '1 ns') -> None
+```
+
+One time unit per sample, from the run's sample `first`;
+`sample` holds the probe bus and `trigger` marks TRIG_IDX.
+
 ## `fcapz`
 
 ### `CAPTURE_PROFILE_FORMAT`

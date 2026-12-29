@@ -1,0 +1,641 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""Host-side controller for fcapz_ddr_rec, the deep-capture recorder.
+
+The recorder streams every sample of its probe bus into a ring buffer in
+external memory through its own AXI4 write master; an ELA built with
+``EXT_TRIG_EN=1`` triggers it through ``trigger_in``.  Its registers sit
+on a register chain of their own (USER2 in the KV260 bring-up design), and
+the ring is read straight from memory with the EJTAG-AXI bridge.
+
+Register map (byte addresses, see rtl/fcapz_ddr_rec.v for the contract):
+  0x00 VERSION {major, minor, "DR"}   0x04 CTRL [0] ARM [1] ABORT [2] TRIGGER
+  0x08 STATUS                         0x0C SAMPLE_W
+  0x10 GEOMETRY [15:0] AXI_DATA_W [24:16] BURST_LEN [31:28] MAX_OUTSTANDING
+  0x14 FIFO_DEPTH  0x18/0x1C BUF_BASE  0x20/0x24 BUF_SIZE  0x28 POSTTRIG
+  0x2C ALIGN [7:0] delay, [23:16] ALIGN_MAX   0x30 TRIG_CFG [0] trigger_in
+  0x34 AXI_ADDR_W
+  0x40/0x44 TRIG_IDX  0x48/0x4C END_IDX  0x50 BERR_COUNT  0x54 BERR_FIRST
+  0x58 RUN_COUNT
+
+Sample ``k`` of a run is stored at byte offset ``(k * SAMPLE_W/8) mod
+BUF_SIZE`` from ``BUF_BASE``, little-endian; when a run is done the ring
+holds samples ``max(0, END_IDX - capacity) .. END_IDX - 1``.
+
+Typical use, with the ELA picking the trigger::
+
+    rec = DeepCapture(transport, axi=EjtagAxiController(transport))
+    rec.attach()
+    rec.configure(DeepCaptureConfig(base=0x8000_0000, size=64 << 20,
+                                    posttrigger=1_000_000))
+    rec.arm()
+    ...configure and arm the ELA (Analyzer)...
+    rec.wait_done(timeout=10)
+    result = rec.read_result(pre=4096, post=4096)
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import time
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .transport import Transport
+
+DDR_REC_CORE_ID = 0x4452  # "DR"
+
+_ADDR_VERSION = 0x00
+_ADDR_CTRL = 0x04
+_ADDR_STATUS = 0x08
+_ADDR_SAMPLE_W = 0x0C
+_ADDR_GEOMETRY = 0x10
+_ADDR_FIFO_DEPTH = 0x14
+_ADDR_BASE_LO = 0x18
+_ADDR_BASE_HI = 0x1C
+_ADDR_SIZE_LO = 0x20
+_ADDR_SIZE_HI = 0x24
+_ADDR_POSTTRIG = 0x28
+_ADDR_ALIGN = 0x2C
+_ADDR_TRIG_CFG = 0x30
+_ADDR_AXI_ADDR_W = 0x34
+_ADDR_TRIG_IDX_LO = 0x40
+_ADDR_END_IDX_LO = 0x48
+_ADDR_BERR_COUNT = 0x50
+_ADDR_BERR_FIRST = 0x54
+_ADDR_RUN_COUNT = 0x58
+
+CMD_ARM = 1 << 0
+CMD_ABORT = 1 << 1
+CMD_TRIGGER = 1 << 2
+
+# STATUS bits, by name, in bit order.
+STATUS_BITS = (
+    "busy", "armed", "triggered", "done", "cmd_pending", "ring_full",
+    "overflow", "axi_err", "aborted", "cfg_err", "cmd_rejected",
+    "resetting", "limit",
+)
+_ST = {name: 1 << i for i, name in enumerate(STATUS_BITS)}
+
+_BRESP = {0: "OKAY", 1: "EXOKAY", 2: "SLVERR", 3: "DECERR"}
+
+
+class DeepCaptureError(RuntimeError):
+    """The recorder refused a command, or a run did not end as asked."""
+
+
+def decode_status(value: int) -> dict[str, bool]:
+    """STATUS register as ``{flag: bool}``."""
+    return {name: bool(value & bit) for name, bit in _ST.items()}
+
+
+@dataclass
+class DeepCaptureConfig:
+    """Settings that :meth:`DeepCapture.arm` copies into a run.
+
+    ``base`` and ``size`` are byte addresses of the ring in the recorder's
+    AXI address space: ``size`` a power of two of at least one burst, and
+    ``base`` aligned to ``size``.  ``align`` is the probe delay that lines
+    the samples up with ``trigger_in`` (``None`` keeps the core's value,
+    whose reset value matches an fcapz_ela on the same probes).
+    """
+    base: int
+    size: int
+    posttrigger: int
+    align: int | None = None
+    trigger_in: bool = True
+
+
+@dataclass
+class DeepCaptureResult:
+    """Results of a completed run, and the samples read back.
+
+    ``samples[i]`` is run sample ``first + i``.  ``trig_idx`` is ``None``
+    when the run did not trigger (aborted, overflowed or hit the limit
+    before the trigger).
+    """
+    status: int
+    sample_width: int
+    end_idx: int
+    trig_idx: int | None
+    capacity: int
+    first: int = 0
+    samples: list[int] = field(default_factory=list)
+    berr_count: int = 0
+    berr_first: str = "OKAY"
+    run_count: int = 0
+
+    @property
+    def flags(self) -> dict[str, bool]:
+        return decode_status(self.status)
+
+    @property
+    def stored_first(self) -> int:
+        """Oldest sample index the ring still holds."""
+        return max(0, self.end_idx - self.capacity)
+
+    @property
+    def overflow(self) -> bool:
+        return bool(self.status & _ST["overflow"])
+
+    @property
+    def axi_err(self) -> bool:
+        return bool(self.status & _ST["axi_err"])
+
+    @property
+    def aborted(self) -> bool:
+        return bool(self.status & _ST["aborted"])
+
+    @property
+    def problems(self) -> list[str]:
+        """What makes this run's data incomplete or doubtful, in words."""
+        out = []
+        if self.axi_err:
+            out.append(f"AXI write error: {self.berr_count} non-OKAY responses, "
+                       f"first {self.berr_first}; the ring may hold stale data")
+        if self.overflow:
+            out.append("FIFO overflow: the run stopped where the memory fell behind")
+        if self.status & _ST["limit"]:
+            out.append("run ended at the sample-count limit")
+        if self.aborted:
+            out.append("run was aborted")
+        return out
+
+    def metadata(self, count: int | None = None) -> dict[str, Any]:
+        """Everything but the samples, as JSON-ready values (*count*
+        overrides the sample count, for samples saved apart)."""
+        return {
+            "sample_width": self.sample_width,
+            "status": self.status,
+            "flags": [k for k, v in self.flags.items() if v],
+            "trig_idx": self.trig_idx,
+            "end_idx": self.end_idx,
+            "capacity": self.capacity,
+            "stored_first": self.stored_first,
+            "first": self.first,
+            "count": len(self.samples) if count is None else count,
+            "berr_count": self.berr_count,
+            "berr_first": self.berr_first,
+            "run_count": self.run_count,
+        }
+
+    # ---- Export ------------------------------------------------------
+    def write_bin(self, path: str | Path) -> Path:
+        """Samples as stored in memory (little-endian, SAMPLE_W/8 bytes
+        each), plus ``<path>.json`` with the metadata.  Returns the sidecar
+        path."""
+        sb = self.sample_width // 8
+        path = Path(path)
+        with path.open("wb") as f:
+            for i in range(0, len(self.samples), 65536):
+                f.write(b"".join(s.to_bytes(sb, "little")
+                                 for s in self.samples[i:i + 65536]))
+        return self.write_sidecar(path)
+
+    def write_sidecar(self, path: str | Path, count: int | None = None) -> Path:
+        """``<path>.json``: the metadata of samples saved to *path*."""
+        path = Path(path)
+        side = path.with_name(path.name + ".json")
+        side.write_text(json.dumps(self.metadata(count), indent=2) + "\n",
+                        encoding="utf-8")
+        return side
+
+    def write_csv(self, path: str | Path) -> None:
+        """``index,sample[,trigger]`` rows, index counted from the run start."""
+        with Path(path).open("w", encoding="ascii", newline="\n") as f:
+            f.write("index,sample,trigger\n")
+            for i, s in enumerate(self.samples):
+                k = self.first + i
+                f.write(f"{k},{s},{int(k == self.trig_idx)}\n")
+
+    def write_json(self, path: str | Path) -> None:
+        doc = dict(self.metadata(), samples=self.samples)
+        Path(path).write_text(json.dumps(doc) + "\n", encoding="utf-8")
+
+    def write_vcd(self, path: str | Path, *, timescale: str = "1 ns") -> None:
+        """One time unit per sample, from the run's sample ``first``;
+        ``sample`` holds the probe bus and ``trigger`` marks TRIG_IDX."""
+        w = self.sample_width
+        lines = [
+            "$date", "  generated by fcapz", "$end",
+            "$version", "  fcapz ddr-rec", "$end",
+            "$timescale", f"  {timescale}", "$end",
+            "$scope module ddr_rec $end",
+            f"$var wire {w} s sample $end",
+            "$var wire 1 t trigger $end",
+            "$upscope $end", "$enddefinitions $end",
+        ]
+        with Path(path).open("w", encoding="ascii", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+            prev = None
+            for i, s in enumerate(self.samples):
+                k = self.first + i
+                out = []
+                if s != prev:
+                    out.append(f"b{s:b} s")
+                    prev = s
+                if i == 0:
+                    out.append(f"{int(k == self.trig_idx)}t")
+                elif k == self.trig_idx:
+                    out.append("1t")
+                elif k - 1 == self.trig_idx:
+                    out.append("0t")
+                if out:
+                    f.write(f"#{k}\n" + "\n".join(out) + "\n")
+            f.write(f"#{self.first + len(self.samples)}\n")
+
+
+# Words per bridge read: a stream that fails is read again whole, so a deep
+# ring is read in pieces of this size.
+READ_CHUNK_WORDS = 1 << 16
+
+
+def _read_mem(axi: Any, addr: int, words: int) -> list[int]:
+    """Read *words* 32-bit words, streaming where the bridge can."""
+    if getattr(axi, "has_stream", False) is True:
+        return axi.stream_read(addr, words)
+    return axi.burst_read_range(addr, words)
+
+
+_FMT = {1: "B", 2: "H", 4: "I", 8: "Q"}
+
+
+def _unpack(data: bytes, sample_width: int) -> list[int]:
+    """Little-endian samples of *sample_width* bits from *data*."""
+    sb = sample_width // 8
+    n = len(data) // sb
+    if sb in _FMT:
+        return list(struct.unpack(f"<{n}{_FMT[sb]}", data[:n * sb]))
+    return [int.from_bytes(data[i:i + sb], "little") for i in range(0, n * sb, sb)]
+
+
+class DeepCapture:
+    """Drive an fcapz_ddr_rec recorder and read its ring back.
+
+    *transport* reaches the recorder's register chain (*chain*); *axi* is an
+    attached :class:`~fcapz.ejtagaxi.EjtagAxiController` (or anything with
+    ``stream_read`` / ``burst_read_range``) that reads the memory the ring
+    lives in.  It is needed only by :meth:`read_samples` and
+    :meth:`read_result`.  The bridge must see the ring at the addresses the
+    recorder writes; *axi_offset* is added to every ring address when the
+    two masters see the memory at different addresses.
+    """
+
+    def __init__(self, transport: Transport, chain: int = 2, *,
+                 axi: Any = None, axi_offset: int = 0) -> None:
+        self._t = transport
+        self._chain = int(chain)
+        self.axi = axi
+        self.axi_offset = int(axi_offset)
+        self.version_major = 0
+        self.version_minor = 0
+        self.sample_width = 0
+        self.axi_data_w = 0
+        self.burst_len = 0
+        self.max_outstanding = 0
+        self.fifo_depth = 0
+        self.axi_addr_w = 0
+        self.align_max = 0
+        # Ring of the last accepted ARM: the register file may change after it.
+        self._run_ring: tuple[int, int] | None = None
+
+    # ---- Register access -----------------------------------------------
+    @property
+    def chain(self) -> int:
+        return self._chain
+
+    def _rd(self, addr: int) -> int:
+        with self._t.slot_scope(None, chain=self._chain):
+            return int(self._t.read_reg(addr)) & 0xFFFF_FFFF
+
+    def _wr(self, addr: int, value: int) -> None:
+        with self._t.slot_scope(None, chain=self._chain):
+            self._t.write_reg(addr, int(value) & 0xFFFF_FFFF)
+
+    def _rd64(self, lo: int) -> int:
+        return self._rd(lo) | (self._rd(lo + 4) << 32)
+
+    # ---- Connection ------------------------------------------------------
+    def connect(self) -> dict[str, int]:
+        """Open the transport, attach the AXI reader if there is one, then
+        :meth:`attach`.  :meth:`close` undoes it."""
+        self._t.connect()
+        try:
+            if self.axi is not None:
+                self.axi.attach()
+            return self.attach()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the transport, through the AXI reader when there is one
+        (its close returns the bridge to idle first)."""
+        if self.axi is not None and hasattr(self.axi, "close"):
+            self.axi.close()
+        else:
+            self._t.close()
+
+    def attach(self) -> dict[str, int]:
+        """Check the recorder's identity on an open transport and read its
+        geometry.  Raises :class:`RuntimeError` if the chain holds no
+        recorder."""
+        ver = self._rd(_ADDR_VERSION)
+        if ver & 0xFFFF != DDR_REC_CORE_ID:
+            raise RuntimeError(
+                f"no fcapz_ddr_rec on chain {self._chain}: VERSION reads "
+                f"0x{ver:08X} (expected core id 0x{DDR_REC_CORE_ID:04X} 'DR')")
+        self.version_major = (ver >> 24) & 0xFF
+        self.version_minor = (ver >> 16) & 0xFF
+        self.sample_width = self._rd(_ADDR_SAMPLE_W)
+        geo = self._rd(_ADDR_GEOMETRY)
+        self.axi_data_w = geo & 0xFFFF
+        self.burst_len = (geo >> 16) & 0x1FF
+        self.max_outstanding = (geo >> 28) & 0xF
+        self.fifo_depth = self._rd(_ADDR_FIFO_DEPTH)
+        self.axi_addr_w = self._rd(_ADDR_AXI_ADDR_W)
+        self.align_max = (self._rd(_ADDR_ALIGN) >> 16) & 0xFF
+        if (self.sample_width < 8 or self.sample_width & (self.sample_width - 1)
+                or not self.axi_data_w or not self.burst_len):
+            raise RuntimeError(f"recorder reports an unusable geometry: {self.probe()}")
+        return self.probe()
+
+    def probe(self) -> dict[str, int]:
+        """Identity and geometry read by :meth:`attach`."""
+        return {
+            "version_major": self.version_major,
+            "version_minor": self.version_minor,
+            "sample_width": self.sample_width,
+            "axi_data_w": self.axi_data_w,
+            "axi_addr_w": self.axi_addr_w,
+            "burst_len": self.burst_len,
+            "burst_bytes": self.burst_bytes,
+            "max_outstanding": self.max_outstanding,
+            "fifo_depth": self.fifo_depth,
+            "align_max": self.align_max,
+            "chain": self._chain,
+        }
+
+    @property
+    def burst_bytes(self) -> int:
+        return self.burst_len * self.axi_data_w // 8
+
+    # ---- Status ----------------------------------------------------------
+    def status(self) -> int:
+        return self._rd(_ADDR_STATUS)
+
+    def settings(self) -> dict[str, int]:
+        """Settings currently in the register file."""
+        return {
+            "base": self._rd64(_ADDR_BASE_LO),
+            "size": self._rd64(_ADDR_SIZE_LO),
+            "posttrigger": self._rd(_ADDR_POSTTRIG),
+            "align": self._rd(_ADDR_ALIGN) & 0xFF,
+            "trigger_in": self._rd(_ADDR_TRIG_CFG) & 1,
+        }
+
+    # ---- Run control -----------------------------------------------------
+    def check_config(self, cfg: DeepCaptureConfig) -> None:
+        """Raise :class:`ValueError` for settings the core would refuse
+        (STATUS.cfg_err) or that are out of register range."""
+        size, base = int(cfg.size), int(cfg.base)
+        span = 1 << self.axi_addr_w if self.axi_addr_w else 1 << 64
+        if size <= 0 or size & (size - 1):
+            raise ValueError(f"size 0x{size:X} is not a power of two")
+        if size < self.burst_bytes:
+            raise ValueError(f"size 0x{size:X} is smaller than one burst "
+                             f"({self.burst_bytes} bytes)")
+        if size > span or not 0 <= base < span:
+            raise ValueError(f"ring 0x{base:X}+0x{size:X} is outside the "
+                             f"{self.axi_addr_w}-bit AXI address space")
+        if base & (size - 1):
+            raise ValueError(f"base 0x{base:X} is not aligned to size 0x{size:X}")
+        if not 0 <= int(cfg.posttrigger) <= 0xFFFF_FFFF:
+            raise ValueError(f"posttrigger {cfg.posttrigger} is not a 32-bit count")
+        if cfg.align is not None and not 0 <= int(cfg.align) <= self.align_max:
+            raise ValueError(f"align {cfg.align} is outside 0..{self.align_max}")
+
+    def configure(self, cfg: DeepCaptureConfig) -> None:
+        """Write *cfg*; it takes effect at the next :meth:`arm`."""
+        self.check_config(cfg)
+        self._wr(_ADDR_BASE_LO, cfg.base)
+        self._wr(_ADDR_BASE_HI, cfg.base >> 32)
+        self._wr(_ADDR_SIZE_LO, cfg.size)
+        self._wr(_ADDR_SIZE_HI, cfg.size >> 32)
+        self._wr(_ADDR_POSTTRIG, cfg.posttrigger)
+        if cfg.align is not None:
+            self._wr(_ADDR_ALIGN, cfg.align)
+        self._wr(_ADDR_TRIG_CFG, 1 if cfg.trigger_in else 0)
+
+    def _command(self, bits: int, name: str, timeout: float) -> int:
+        self._wr(_ADDR_CTRL, bits)
+        deadline = time.monotonic() + timeout
+        while True:
+            st = self.status()
+            if not st & _ST["cmd_pending"]:
+                break
+            if time.monotonic() > deadline:
+                raise DeepCaptureError(f"{name}: the capture side never answered "
+                                       f"(STATUS 0x{st:X}); is sample_clk running?")
+        if st & _ST["cmd_rejected"]:
+            why = []
+            if st & _ST["cfg_err"]:
+                why.append("bad settings")
+            if st & _ST["resetting"]:
+                why.append("the capture side is in reset")
+            if name == "ARM" and st & _ST["busy"]:
+                why.append("a run is in progress (abort it first)")
+            reason = "; ".join(why) or "wrong state for this command"
+            raise DeepCaptureError(f"{name} refused: {reason} (STATUS 0x{st:X})")
+        return st
+
+    def arm(self, *, abort_running: bool = False, timeout: float = 1.0) -> int:
+        """Start a run with the configured settings; returns STATUS.
+
+        A run still in progress makes the core refuse ARM; with
+        *abort_running* it is aborted (and waited for) first.
+        """
+        if abort_running and self.status() & _ST["busy"]:
+            self.abort(timeout=timeout)
+            self.wait_done(timeout=max(timeout, 5.0))
+        s = self.settings()  # what ARM copies
+        st = self._command(CMD_ARM, "ARM", timeout)
+        self._run_ring = (s["base"], s["size"])
+        return st
+
+    def run_ring(self) -> tuple[int, int]:
+        """``(base, size)`` of the last run armed here, else the register
+        file's (a run armed by another tool used the settings it wrote)."""
+        if self._run_ring is not None:
+            return self._run_ring
+        s = self.settings()
+        return s["base"], s["size"]
+
+    def trigger(self, *, timeout: float = 1.0) -> int:
+        """Force the trigger on the next sample (refused unless armed)."""
+        return self._command(CMD_TRIGGER, "TRIGGER", timeout)
+
+    def abort(self, *, timeout: float = 1.0) -> int:
+        """End the run now; what it recorded is flushed to memory."""
+        return self._command(CMD_ABORT, "ABORT", timeout)
+
+    def wait_done(self, timeout: float = 10.0, poll_interval: float = 0.01) -> bool:
+        """Wait for STATUS.done; ``False`` on timeout."""
+        deadline = time.monotonic() + timeout
+        while True:
+            st = self.status()
+            if st & _ST["done"]:
+                return True
+            if st & _ST["resetting"]:
+                raise DeepCaptureError("the recorder was reset during the run")
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_interval)
+
+    def results(self) -> DeepCaptureResult:
+        """Result registers of the last completed run (no samples).
+
+        Raises :class:`DeepCaptureError` if no completed run is reported.
+        """
+        st = self.status()
+        if not st & _ST["done"]:
+            raise DeepCaptureError(f"no completed run (STATUS 0x{st:X})")
+        _, size = self.run_ring()
+        res = DeepCaptureResult(
+            status=st,
+            sample_width=self.sample_width,
+            end_idx=self._rd64(_ADDR_END_IDX_LO),
+            trig_idx=self._rd64(_ADDR_TRIG_IDX_LO) if st & _ST["triggered"] else None,
+            capacity=size // (self.sample_width // 8),
+            berr_count=self._rd(_ADDR_BERR_COUNT),
+            berr_first=_BRESP[self._rd(_ADDR_BERR_FIRST) & 3],
+            run_count=self._rd(_ADDR_RUN_COUNT) & 0xFFFF,
+        )
+        res.first = res.end_idx
+        return res
+
+    # ---- Readback --------------------------------------------------------
+    def iter_raw(self, first: int, count: int, *,
+                 base: int | None = None, size: int | None = None,
+                 progress: Callable[[int, int], None] | None = None
+                 ) -> Iterator[bytes]:
+        """Run samples ``first .. first + count - 1`` as stored (little-endian,
+        SAMPLE_W/8 bytes each), in pieces, so a deep ring need not be held
+        in memory.
+
+        *base* and *size* default to the ring of the last run
+        (:meth:`run_ring`).  The caller keeps the range inside what the ring
+        holds (:attr:`DeepCaptureResult.stored_first` .. ``end_idx - 1``).
+        *progress* gets ``(bytes_done, bytes_total)`` after each piece.
+        """
+        if self.axi is None:
+            raise RuntimeError("no AXI reader: pass axi= to DeepCapture")
+        if count <= 0:
+            return
+        if base is None or size is None:
+            rb, rs = self.run_ring()
+            base = rb if base is None else base
+            size = rs if size is None else size
+        sb = self.sample_width // 8
+        total = count * sb
+        if total > size:
+            raise ValueError(f"{count} samples do not fit in a 0x{size:X}-byte ring")
+        start = (first * sb) % size     # ring offset of the next byte
+        done = 0
+        chunk = 4 * READ_CHUNK_WORDS
+        while done < total:
+            # Never past the ring's end, and word-aligned at the ring offset.
+            lo = start & ~3
+            n = min(total - done, size - start, chunk - (start - lo))
+            hi = (start + n + 3) & ~3
+            words = _read_mem(self.axi, base + self.axi_offset + lo, (hi - lo) // 4)
+            raw = struct.pack(f"<{len(words)}I", *words)
+            yield raw[start - lo:start - lo + n]
+            done += n
+            start = (start + n) % size
+            if progress is not None:
+                progress(done, total)
+
+    def read_samples(self, first: int, count: int, **kw: Any) -> list[int]:
+        """Run samples ``first .. first + count - 1`` as integers
+        (:meth:`iter_raw` takes the same keywords)."""
+        return _unpack(b"".join(self.iter_raw(first, count, **kw)), self.sample_width)
+
+    def save_raw(self, path: str | Path, first: int, count: int, **kw: Any) -> int:
+        """Write samples ``first .. first + count - 1`` to *path* as stored,
+        streaming; returns the bytes written."""
+        n = 0
+        with Path(path).open("wb") as f:
+            for piece in self.iter_raw(first, count, **kw):
+                f.write(piece)
+                n += len(piece)
+        return n
+
+    def window(self, res: DeepCaptureResult, *, pre: int | None = None,
+               post: int | None = None, first: int | None = None,
+               count: int | None = None) -> tuple[int, int]:
+        """``(first, count)`` of a window of run *res*, clipped to what the
+        ring holds.
+
+        With no arguments, everything the ring holds.  *pre* / *post* pick
+        samples around the trigger (``pre`` before TRIG_IDX, ``post`` after
+        it); without a trigger, *pre* counts back from the last sample and
+        *post* is ignored.  *first* / *count* pick an absolute range instead.
+        """
+        lo, hi = res.stored_first, res.end_idx          # held: lo .. hi-1
+        if first is not None or count is not None:
+            a = lo if first is None else int(first)
+            b = hi if count is None else a + int(count)
+        else:
+            anchor = res.trig_idx if res.trig_idx is not None else hi - 1
+            a = lo if pre is None else anchor - int(pre)
+            b = hi if post is None or res.trig_idx is None else anchor + int(post) + 1
+        a, b = max(a, lo), min(b, hi)
+        return a, max(0, b - a)
+
+    def read_result(self, *, pre: int | None = None, post: int | None = None,
+                    first: int | None = None, count: int | None = None,
+                    progress: Callable[[int, int], None] | None = None
+                    ) -> DeepCaptureResult:
+        """Results of the last run, with the samples of a :meth:`window`
+        (by default all the ring holds: mind its size)."""
+        res = self.results()
+        a, n = self.window(res, pre=pre, post=post, first=first, count=count)
+        res.first = a
+        res.samples = self.read_samples(a, n, progress=progress)
+        return res
+
+    def capture(self, cfg: DeepCaptureConfig, *, timeout: float = 10.0,
+                force_trigger_after: float | None = None,
+                abort_running: bool = False, **window: int) -> DeepCaptureResult:
+        """Configure, arm, wait for the run to end and read it back.
+
+        The trigger comes from ``trigger_in`` (arm the ELA separately, after
+        this has armed: see :meth:`arm`), or from a forced TRIGGER
+        *force_trigger_after* seconds after the arm.  *window* goes to
+        :meth:`read_result`.  Raises :class:`TimeoutError` if the run does
+        not end in *timeout* seconds; the run is left going.
+        """
+        self.configure(cfg)
+        self.arm(abort_running=abort_running)
+        if force_trigger_after is not None:
+            time.sleep(force_trigger_after)
+            self.trigger()
+        if not self.wait_done(timeout=timeout):
+            raise TimeoutError(f"run did not end in {timeout} s "
+                               f"(STATUS 0x{self.status():X})")
+        return self.read_result(**window)
+
+
+def check_counter(samples: Sequence[int], width: int) -> int | None:
+    """Index of the first sample that does not follow the one before it as
+    a free-running counter would, or ``None``.  A test helper."""
+    mask = (1 << width) - 1
+    for i in range(1, len(samples)):
+        if samples[i] != (samples[i - 1] + 1) & mask:
+            return i
+    return None
