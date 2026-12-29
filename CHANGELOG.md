@@ -17,14 +17,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `dcb-status`, `dcb-arm`, `dcb-trigger`, `dcb-abort`, `dcb-read` and
   `dcb-capture` commands; `capture_with_ela()` and the `--ela-*` options of
   `dcb-capture` and `dcb-arm` arm the ELA too, after the recorder.  A
-  32-bit `SEQ` register counts every change the recorder goes through, and
-  `ARM_IF` launches a run only at the `SEQ` value its controller read the
-  settings back at, so a run always has the settings its controller checked,
-  and only one of two controllers arming at once gets it.  The run's
-  `RUN_GEN` (that `SEQ` + 1) and its controller's random `OWNER` stay with
+  32-bit `SEQ` register counts the recorder's events, and `ARM_IF`
+  launches a run only at the `SEQ` value its controller read the settings
+  back at, so a run always has the settings its controller checked, and
+  only one of two controllers arming at once gets it.  The run's `RUN_GEN`
+  (that `SEQ` + 1, never 0) and its controller's random `OWNER` stay with
   the ring it launched; `ABORT_IF` and `TRIGGER_IF` act only on the run they
   name, so a session aborts, triggers and reads back only its own run.  The
-  plain `dcb-trigger` and `dcb-abort`, and the ELA, are not guarded this way.
+  plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and the ELA, are
+  not guarded this way.
   `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
   reached through `S_AXI_HP0_FPD` (128-bit, 200 MB/s of samples at

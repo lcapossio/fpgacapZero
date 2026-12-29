@@ -1063,27 +1063,36 @@ trigger that never comes; it must be shorter than `--timeout`. The ring fill,
 the force and `--timeout` all count from the moment the recorder's ARM is
 written, and no TRIGGER is written once `--timeout` has passed.
 
-The recorder counts every change it goes through in a 32-bit `SEQ` register
-(each settings write, command, answer, result and reset edge). To arm,
-`dcb-arm` and `dcb-capture` write the settings and a random `OWNER` value,
-read them all back at one `SEQ` value, and write that value to `ARM_IF`: the
+The recorder counts its events in a 32-bit `SEQ` register (each settings
+write, command, answer, result and reset edge; not a run's live flags, such
+as triggered or ring full). To arm, `dcb-arm` and `dcb-capture` write the
+settings and a random `OWNER` value, read them all back at the `SEQ` value
+that `OWNER` write made, and write that value to `ARM_IF`: the
 recorder launches the run only if `SEQ` has not moved since, so the run has
 exactly the settings read back, and two controllers arming at once cannot
 both succeed (the loser is refused with nothing armed). The run's number,
-`RUN_GEN`, is that `SEQ` value plus one, unique for the life of the
-bitstream, and the recorder keeps it with the ring, settings and `OWNER` the
-ARM launched (`dcb-status` shows them under `run`). The session's abort and
-forced trigger name `RUN_GEN` (`ABORT_IF`, `TRIGGER_IF`), so they never end
-or trigger a run another controller started meanwhile, and a read takes its
-results at one `SEQ` value and checks they are the run it armed. `dcb-read`
-reads the ring the run was launched with, even if the settings registers were
-rewritten since. Where the transport can lock the scan chain (`hw_server`),
-it is locked from the settings writes to the ARM, never during the wait.
+`RUN_GEN`, is that `SEQ` value plus one, unique until `SEQ` wraps after 2^32
+events and never 0 (an ARM at `SEQ` 0xFFFFFFFF is refused), and the recorder
+keeps it with the ring, settings and `OWNER` the ARM launched (`dcb-status`
+shows them under `run`, read at one `SEQ` value with the status and
+results). A run counts as armed only once the capture side has taken it
+(busy, or ended). The session's abort and forced trigger name `RUN_GEN`
+(`ABORT_IF`, `TRIGGER_IF`), so they never end or trigger a run another
+controller started meanwhile, and a read takes its results at one `SEQ`
+value and checks their `RUN_GEN` and `RUN_OWNER` are the run it armed; a
+run handle from before a reconnect (the bitstream may have been reloaded)
+is refused. `dcb-read` reads the ring the run was launched with, even if the
+settings registers were rewritten since. Where the transport can lock the
+scan chain (`hw_server`), it is locked from the settings writes to the
+ARM's confirmation, never during the wait; an abort that a failed ARM calls
+for comes after the unlock. If `dcb-capture` fails between the ARM and the
+run's end (Ctrl-C too), it aborts its run, since nothing would read it.
 
 This protects the recorder's runs and memory only from controllers that use
-it the same way. `dcb-trigger` and `dcb-abort` (plain commands) act on
-whatever run is going; and the ELA that triggers the recorder has no such
-guard, so another controller can still reconfigure it.
+it the same way. `dcb-trigger` and `dcb-abort` (plain commands) and
+`--abort-running` act on whatever run is going; and the ELA that triggers
+the recorder has no such guard, so another controller can still reconfigure
+it.
 
 A run already in progress is refused before the recorder's settings are
 written, unless `--abort-running`, which aborts it once the ELA has accepted

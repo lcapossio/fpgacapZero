@@ -1147,7 +1147,7 @@ def _add_dcb_parsers(sub) -> None:
     )
     common(dcb_read, reads=True)
     window(dcb_read)
-    dcb_read.add_argument("--timeout", type=float, default=0.0, metavar="SEC",
+    dcb_read.add_argument("--timeout", type=_delay, default=0.0, metavar="SEC",
                           help="Wait up to SEC for the run to finish (default: don't)")
     dcb_capture = sub.add_parser(
         "dcb-capture",
@@ -1432,15 +1432,17 @@ _DCB_ST_TRIGGERED = 1 << _DCB_STATUS_BITS.index("triggered")
 
 
 def _dcb_status_dict(rec: DeepCapture) -> dict:
-    st = rec.status()
+    # One SEQ snapshot: the flags, the run and its results are one run's.
+    rep = rec.status_report()
+    st = rep["status"]
     out: dict = {
         "status": st,
         "flags": [k for k, v in decode_status(st).items() if v],
-        "settings": rec.settings(),
-        "run": rec.run_settings(),
+        "settings": rep["settings"],
+        "run": rep["run"],
     }
-    if st & 0x8:  # done: the result registers are valid
-        res = rec.results().metadata()
+    if rep["result"] is not None:  # done: the result registers are valid
+        res = rep["result"].metadata()
         for k in ("first", "count", "flags", "status", "run"):
             res.pop(k)
         out["result"] = res
@@ -1689,24 +1691,40 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                     return 1
             else:
                 run = rec.start(cfg, abort_running=args.abort_running)
-            # The waits count from the ARM, not from these lines.
-            align = cfg.align if cfg.align is not None else rec.run_settings()["align"]
-            print(f"armed: ring 0x{args.base:X} + 0x{args.size:X}, "
-                  f"{args.posttrigger} samples after the trigger, "
-                  f"ALIGN {align}, run 0x{run.gen:08X}", flush=True)
-            if paired:
-                t = ela_cfg.trigger
-                trig = (f"{len(ela_cfg.sequence)}-stage sequence" if ela_cfg.sequence
-                        else f"{t.mode} 0x{t.value:X}/0x{t.mask:X}")
-                print(f"ELA on chain {args.ela_chain} armed after it: {trig}", flush=True)
-            if args.cmd == "dcb-arm":
-                return 0
-            ended, forced = rec.wait_run(args.timeout, run=run,
-                                         force_trigger_after=args.force_trigger_after)
+            try:
+                # The waits count from the ARM, not from these lines; the ALIGN
+                # is the one read back before the ARM (no register read here).
+                align = run.settings.get("align", cfg.align)
+                print(f"armed: ring 0x{args.base:X} + 0x{args.size:X}, "
+                      f"{args.posttrigger} samples after the trigger, "
+                      f"ALIGN {align}, run 0x{run.gen:08X}", flush=True)
+                if paired:
+                    t = ela_cfg.trigger
+                    trig = (f"{len(ela_cfg.sequence)}-stage sequence" if ela_cfg.sequence
+                            else f"{t.mode} 0x{t.value:X}/0x{t.mask:X}")
+                    print(f"ELA on chain {args.ela_chain} armed after it: {trig}",
+                          flush=True)
+                if args.cmd == "dcb-arm":
+                    return 0   # the run stays armed: that is the command
+                ended, forced = rec.wait_run(args.timeout, run=run,
+                                             force_trigger_after=args.force_trigger_after)
+            except Exception as exc:
+                if args.cmd == "dcb-arm":
+                    raise
+                # Nothing would trigger or read the run now: end it.
+                print(f"error: {exc}; {rec.abandon(run)}", file=sys.stderr)
+                return 1
+            except BaseException:
+                if args.cmd != "dcb-arm":
+                    print(f"interrupted: {rec.abandon(run)}", file=sys.stderr)
+                raise
             if forced is False:
-                st = rec.status()
-                why = ("the run had already triggered" if st & _DCB_ST_TRIGGERED
-                       else f"the run had already ended (STATUS 0x{st:X})")
+                try:
+                    st = rec.status()
+                    why = ("the run had already triggered" if st & _DCB_ST_TRIGGERED
+                           else f"the run had already ended (STATUS 0x{st:X})")
+                except Exception:
+                    why = "the run had already triggered or ended"
                 print(f"{why}: not forced", flush=True)
         elif args.timeout > 0:
             ended = rec.wait_done(timeout=args.timeout)

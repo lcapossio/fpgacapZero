@@ -3640,7 +3640,10 @@ recorder: this class arms only with settings it has read back at the
 SEQ value its ARM_IF names, so a setting written by anyone else
 before the ARM refuses the ARM; it acts with ABORT_IF / TRIGGER_IF
 on its own run only, and takes results as a run's only while RUN_GEN
-names it.  Threads may share one instance: each passes the
+and RUN_OWNER name it.  That holds between controllers that use the
+recorder this way: a plain ABORT or TRIGGER (`abort` /
+`trigger` with *any_run*), and *abort_running*, act on whatever
+run is going.  Threads may share one instance: each passes the
 `DeepCaptureRun` it armed.
 
 #### `DeepCapture.run`
@@ -3687,7 +3690,9 @@ Check the recorder's identity on an open transport and read its
 geometry.  Raises `RuntimeError` if the chain holds no
 recorder, or one built before SEQ and the conditional commands.
 Forgets the run armed before (a new session may follow another
-tool's).
+tool's), and refuses every `DeepCaptureRun` armed through it
+from then on (the bitstream may have been reloaded, and RUN_GEN
+started over).
 
 #### `DeepCapture.probe`
 
@@ -3758,7 +3763,9 @@ wrote them); returns the run (`DeepCaptureRun`).
 
 A run still in progress makes the core refuse ARM; with
 *abort_running* it is aborted (and waited for) first.  Raises
-`DeepCaptureError` if the core refuses ARM.
+`DeepCaptureError` if the core refuses ARM, and
+`ValueError` for a *timeout* that is not a finite number of
+seconds.
 
 #### `DeepCapture.start`
 
@@ -3844,6 +3851,8 @@ wait_done(timeout: float = 10.0, poll_interval: float = 0.01) -> bool
 ```
 
 Wait for STATUS.done (of whatever run); `False` on timeout.
+Raises `ValueError` for a delay that is not a finite number
+of seconds.
 
 #### `DeepCapture.results`
 
@@ -3856,7 +3865,19 @@ read at one SEQ value.
 
 Raises `DeepCaptureError` if no completed run is reported, or
 if *run* is given and the completed run is not that one (another
-controller re-armed the recorder since).
+controller re-armed the recorder since, or *run* was armed through
+an earlier connection).
+
+#### `DeepCapture.status_report`
+
+```python
+status_report() -> dict[str, Any]
+```
+
+STATUS, the settings, the launched run's settings and (while
+STATUS.done) its results, all read at one SEQ value: `status`,
+`settings`, `run` and `result` (a `DeepCaptureResult`
+without samples, or `None`).
 
 #### `DeepCapture.check_unchanged`
 
@@ -3904,6 +3925,16 @@ force) not shorter than *timeout*, and `DeepCaptureError` if
 the recorder holds another run than *run* (another controller
 aborted and re-armed it).
 
+#### `DeepCapture.abandon`
+
+```python
+abandon(run: DeepCaptureRun) -> str
+```
+
+End *run* after a failure that leaves nothing to trigger or read
+it (ABORT_IF: never another controller's run), unless it has
+ended; returns what became of it, for a message.  Never raises.
+
 #### `DeepCapture.arm_with_ela`
 
 ```python
@@ -3935,9 +3966,12 @@ trigger); then the ELA is armed, if the run is still waiting for
 its trigger.  The transport's transaction lock is held throughout,
 so another thread on this transport cannot change either core
 between the steps; the scan chain is locked against other JTAG
-clients from the recorder's settings to its ARM (not through the
-ring fill), and the run's RUN_GEN keeps every other controller's
-commands off it.  Nothing keeps another controller off the ELA.
+clients from the recorder's settings to its ARM's confirmation (not
+through the ring fill), and the run's RUN_GEN keeps other
+controllers' guarded commands (ABORT_IF, TRIGGER_IF) off it; a
+plain ABORT or TRIGGER, or another controller's *abort_running*,
+still ends or triggers whatever run is going.  Nothing keeps
+another controller off the ELA.
 
 Checks everything it can before touching either core: raises
 `DeepCaptureError` if the ELA has no `trigger_out` (built
@@ -4281,10 +4315,15 @@ class DeepCaptureRun
 
 A run this session armed, as the recorder names it.
 
-`gen` is its RUN_GEN (unique to that ARM, never reused) and `owner`
-the nonce this session wrote to OWNER for it (RUN_OWNER); `arm_time`
-is when its ARM was written (`time.monotonic`), where the waits
-count from; `status` is STATUS once it was established.  Returned by
+`gen` is its RUN_GEN (unique to that ARM until SEQ wraps, never 0)
+and `owner` the nonce this session wrote to OWNER for it
+(RUN_OWNER); `arm_time` is when its ARM was written
+(`time.monotonic`), where the waits count from; `status` is
+STATUS once it was established; `settings` the settings it was
+launched with, as read back before its ARM.  A run belongs to the
+connection that armed it: after `DeepCapture.attach` (a
+reconnect, maybe to a reloaded bitstream whose RUN_GEN starts over) it
+is refused.  Returned by
 `DeepCapture.arm`, `DeepCapture.start` and
 `DeepCapture.arm_with_ela`; `DeepCapture.wait_run`,
 `DeepCapture.force_trigger`, `DeepCapture.abort`,
@@ -4298,6 +4337,8 @@ it and then act on that run only.
 | `arm_time` | `float` | required |  |
 | `status` | `int` | `0` |  |
 | `armed_with` | `dict[str, Any]` | `dict()` |  |
+| `settings` | `dict[str, int]` | `dict()` |  |
+| `session` | `int` | `0` |  |
 
 ### `ElaCaptureError`
 

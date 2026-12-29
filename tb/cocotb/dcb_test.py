@@ -1616,3 +1616,70 @@ async def arm_if_never_shares_a_clock_with_another_seq_event(dut):
     dut._log.info(f"same-clock ARM_IF refused {stats['same_clock']} times in "
                   f"{trial} trials")
     b.check_slave()
+
+
+@cocotb.test()
+async def no_run_gets_gen_zero(dut):
+    """RUN_GEN 0 means "no run": at SEQ 0xFFFFFFFF, where an ARM would get
+    it, ARM_IF and a plain ARM are refused (not as bad settings); the next
+    SEQ event moves past it, and an ARM there gets RUN_GEN 1."""
+    b = await new_bench(dut)
+    await b.configure(post=64, align=0, trig_en=0)
+    await b.wait_ready()
+    gen0 = await b.rd(RUN_GEN)
+    await FallingEdge(dut.jtag_clk)
+    dut.seq.value = 0xFFFF_FFFE                  # SEQ steps on events only
+    await b.wr(POSTTRIG, 64)                     # a settings write: the last SEQ
+    assert await b.rd(SEQ) == 0xFFFF_FFFF
+    st = await command_if(b, ARM_IF, 0xFFFF_FFFF)
+    assert st & ST_REJECT and not st & (ST_BUSY | ST_CFGERR), hex(st)
+    await b.wr(CTRL, CMD_ARM)
+    st = await b.wait_cmd()
+    assert st & ST_REJECT and not st & (ST_BUSY | ST_CFGERR), hex(st)
+    assert await b.rd(RUN_GEN) == gen0
+    assert await b.rd(SEQ) == 0xFFFF_FFFF        # refusals are no SEQ events
+    await b.wr(POSTTRIG, 64)                     # SEQ wraps to 0
+    assert await b.rd(SEQ) == 0
+    st = await command_if(b, ARM_IF, 0)
+    assert st & ST_BUSY and not st & ST_REJECT, hex(st)
+    assert await b.rd(RUN_GEN) == 1
+    await command_if(b, ABORT_IF, 1)
+    await b.wait_done(limit=8000)
+    b.check_slave()
+
+
+@cocotb.test()
+async def a_refused_arm_never_shows_busy_or_done(dut):
+    """An ARM_IF the capture side refuses (too few samples since a reset for
+    the ALIGN delay) is still named by RUN_GEN, but STATUS never shows it
+    busy or done, also after a run that ended: the host takes busy or done
+    as the capture side's yes."""
+    b = await new_bench(dut, periods=(1000.0, 10.0, 6.0))  # slow samples
+    align_max = (await b.rd(ALIGN)) >> 16 & 0xFF
+    if align_max < 8:
+        # The reset handshake alone takes more samples than this history:
+        # no ARM can arrive before it refills.
+        dut._log.info(f"ALIGN_MAX {align_max}: no refusal to provoke here")
+        return
+    await b.configure(post=4, align=0, trig_en=0)
+    await arm_until_accepted(b)
+    await b.wr(CTRL, CMD_TRIG)
+    await b.wait_done(limit=40000)
+    await b.configure(post=4, align=align_max, trig_en=0)
+    await FallingEdge(dut.sample_clk)
+    dut.sample_rst.value = 1
+    await FallingEdge(dut.sample_clk)
+    dut.sample_rst.value = 0
+    await b.wait_ready(limit=4000)
+    s = await b.rd(SEQ)
+    st = await command_if(b, ARM_IF, s)
+    assert await b.rd(RUN_GEN) == (s + 1) & 0xFFFF_FFFF, "the ARM did not launch"
+    assert st & ST_REJECT and not st & (ST_CFGERR | ST_BUSY | ST_DONE), hex(st)
+    for _ in range(60):
+        st = await b.rd(STATUS)
+        assert not st & (ST_BUSY | ST_DONE), f"a refused ARM shows {st:#x}"
+    st = await arm_until_accepted(b, tries=40)
+    assert st & ST_BUSY, hex(st)
+    await b.wr(CTRL, CMD_ABORT)
+    await b.wait_done(limit=40000)
+    b.check_slave()

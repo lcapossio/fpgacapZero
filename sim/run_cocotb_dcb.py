@@ -88,6 +88,8 @@ TESTCASES = (
     "conditional_commands_reach_only_their_run",
     "reset_near_publish_never_shows_old_results_under_a_new_gen",
     "arm_if_never_shares_a_clock_with_another_seq_event",
+    "no_run_gets_gen_zero",
+    "a_refused_arm_never_shows_busy_or_done",
 )
 
 

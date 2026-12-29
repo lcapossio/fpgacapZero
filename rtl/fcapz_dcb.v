@@ -149,6 +149,8 @@
 //   refuses also sets these, and leaves done clear).  All read 0 before the
 //   first ARM:
 //   0x60 RUN_GEN     RO the SEQ value its launch made: unique to that ARM
+//                       until SEQ wraps; never 0 (an ARM at SEQ
+//                       0xFFFFFFFF is refused)
 //   0x64 RUN_BASE_LO RO   0x68 RUN_BASE_HI RO
 //   0x6C RUN_SIZE_LO RO   0x70 RUN_SIZE_HI RO   (bytes)
 //   0x74 RUN_POST    RO
@@ -564,9 +566,13 @@ module fcapz_dcb #(
     // of reset, its condition met, and for ARM good settings and no earlier
     // run whose results the seam has not yet received.
     wire can_launch = !cmd_pending && ready_j && !rst_new_j && cond_ok;
-    wire arm_launch = cmd_wr && can_launch && ctrl_cmd == CMD_ARM && cfg_ok && !run_out;
+    // RUN_GEN 0 means "no run": an ARM at SEQ 0xFFFFFFFF is refused (any
+    // other SEQ event moves SEQ past it).
+    wire gen_ok     = ~&seq;
+    wire arm_launch = cmd_wr && can_launch && ctrl_cmd == CMD_ARM && cfg_ok && !run_out &&
+                      gen_ok;
     wire cmd_launch_now = cmd_wr && can_launch && ctrl_cmd != CMD_NOP &&
-                          (ctrl_cmd != CMD_ARM || (cfg_ok && !run_out));
+                          (ctrl_cmd != CMD_ARM || (cfg_ok && !run_out && gen_ok));
 
     // Settings and the handshake
     always @(posedge jtag_clk) begin
