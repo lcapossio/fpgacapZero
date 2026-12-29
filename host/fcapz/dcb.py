@@ -23,16 +23,18 @@ Sample ``k`` of a run is stored at byte offset ``(k * SAMPLE_W/8) mod
 BUF_SIZE`` from ``BUF_BASE``, little-endian; when a run is done the ring
 holds samples ``max(0, END_IDX - capacity) .. END_IDX - 1``.
 
-Typical use, with the ELA picking the trigger::
+Typical use, with an ELA (built with ``EXT_TRIG_EN=1``) picking the
+trigger::
 
     rec = DeepCapture(transport, axi=EjtagAxiController(transport))
-    rec.attach()
-    rec.configure(DeepCaptureConfig(base=0x8000_0000, size=64 << 20,
-                                    posttrigger=1_000_000))
-    rec.arm()
-    ...configure and arm the ELA (Analyzer)...
-    rec.wait_done(timeout=10)
-    result = rec.read_result(pre=4096, post=4096)
+    rec.connect()
+    ela = Analyzer(transport, chain=1)
+    ela.attach()                       # shares the transport
+    result, _ = rec.capture_with_ela(
+        DeepCaptureConfig(base=0x8000_0000, size=64 << 20, posttrigger=1_000_000),
+        ela, CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=1024,
+                           trigger=TriggerConfig("value_match", 0x1234, 0xFFFF)),
+        pre=4096, post=4096)
 """
 
 from __future__ import annotations
@@ -128,6 +130,10 @@ class DeepCaptureResult:
     berr_count: int = 0
     berr_first: str = "OKAY"
     run_count: int = 0
+    armed_with: dict[str, Any] = field(default_factory=dict)
+    """Settings of the run when this session armed it (``align``,
+    ``trigger_in``, and ``ela`` for :meth:`DeepCapture.arm_with_ela`);
+    empty for a run armed elsewhere."""
 
     @property
     def flags(self) -> dict[str, bool]:
@@ -181,6 +187,7 @@ class DeepCaptureResult:
             "berr_count": self.berr_count,
             "berr_first": self.berr_first,
             "run_count": self.run_count,
+            **({"armed_with": self.armed_with} if self.armed_with else {}),
         }
 
     # ---- Export ------------------------------------------------------
@@ -302,6 +309,7 @@ class DeepCapture:
         self.align_max = 0
         # Ring of the last accepted ARM: the register file may change after it.
         self._run_ring: tuple[int, int] | None = None
+        self._armed_with: dict[str, Any] = {}
 
     # ---- Register access -----------------------------------------------
     @property
@@ -348,7 +356,7 @@ class DeepCapture:
         if ver & 0xFFFF != DCB_CORE_ID:
             raise RuntimeError(
                 f"no fcapz_dcb on chain {self._chain}: VERSION reads "
-                f"0x{ver:08X} (expected core id 0x{DCB_CORE_ID:04X} 'DR')")
+                f"0x{ver:08X} (expected core id 0x{DCB_CORE_ID:04X} 'DC')")
         self.version_major = (ver >> 24) & 0xFF
         self.version_minor = (ver >> 16) & 0xFF
         self.sample_width = self._rd(_ADDR_SAMPLE_W)
@@ -465,6 +473,7 @@ class DeepCapture:
         s = self.settings()  # what ARM copies
         st = self._command(CMD_ARM, "ARM", timeout)
         self._run_ring = (s["base"], s["size"])
+        self._armed_with = {"align": s["align"], "trigger_in": bool(s["trigger_in"])}
         return st
 
     def run_ring(self) -> tuple[int, int]:
@@ -538,7 +547,98 @@ class DeepCapture:
             run_count=self._rd(_ADDR_RUN_COUNT) & 0xFFFF,
         )
         res.first = res.end_idx
+        if self._run_ring is not None:
+            res.armed_with = dict(self._armed_with)
         return res
+
+    # ---- Paired with an ELA -------------------------------------------
+    def arm_with_ela(self, cfg: DeepCaptureConfig, ela: Any, ela_config: Any, *,
+                     wait_full: bool = False, timeout: float = 10.0,
+                     abort_running: bool = False) -> int:
+        """Arm this recorder and the ELA whose ``trigger_out`` drives its
+        ``trigger_in``, in the order that makes the ELA's trigger count.
+
+        *ela* is an attached :class:`~fcapz.analyzer.Analyzer` on the same
+        transport (use its ``attach()``, not ``connect()``), built with
+        ``EXT_TRIG_EN=1``; *ela_config* is the
+        :class:`~fcapz.analyzer.CaptureConfig` that sets its trigger.  The
+        ELA is configured and driven to a verified idle first, so an ELA
+        left armed by an earlier session cannot trigger the run early; then
+        the recorder is armed; then, with *wait_full*, this waits up to
+        *timeout* seconds for the ring to fill (so the run keeps a whole
+        ring of history before the trigger); then the ELA is armed.
+
+        Checks the ELA before arming anything: raises
+        :class:`DeepCaptureError` if it has no ``trigger_out`` (built
+        without ``EXT_TRIG_EN``, or ``fcapz_ela_tiny``), if *cfg* ignores
+        ``trigger_in``, or if *ela_config* asks for ``startup_arm``.
+        Returns the recorder's STATUS after the ELA's arm.  The ELA's own
+        trigger delay does not move the recorder's trigger sample: the
+        recorder marks the sample that caused the trigger.
+        """
+        if not cfg.trigger_in:
+            raise DeepCaptureError("an ELA trigger needs trigger_in enabled")
+        if getattr(ela_config, "startup_arm", False):
+            raise DeepCaptureError("the ELA configuration asks for startup_arm, "
+                                   "which would arm it before the recorder")
+        info = ela.probe()
+        if not info.get("has_ext_trigger"):
+            raise DeepCaptureError(
+                "the ELA has no trigger_out (build it with EXT_TRIG_EN=1; "
+                "fcapz_ela_tiny has none)")
+        self.check_config(cfg)
+        ela.configure(ela_config)
+        ela.force_idle()
+        self.configure(cfg)
+        self.arm(abort_running=abort_running)
+        if wait_full:
+            deadline = time.monotonic() + timeout
+            while not (st := self.status()) & (_ST["ring_full"] | _ST["done"]):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"the ring did not fill in {timeout} s (STATUS 0x{st:X}); "
+                        "the run is still going and the ELA is not armed")
+                time.sleep(0.005)
+        from .capture_profile import capture_profile_from_config
+        self._armed_with["ela"] = {
+            "chain": getattr(ela, "bscan_chain", None),
+            "instance": getattr(ela, "instance", None),
+            "config": capture_profile_from_config(ela_config),
+        }
+        ela.arm()
+        return self.status()
+
+    def capture_with_ela(self, cfg: DeepCaptureConfig, ela: Any, ela_config: Any, *,
+                         timeout: float = 10.0, wait_full: bool = False,
+                         force_trigger_after: float | None = None,
+                         read_ela: bool = False, ela_timeout: float = 2.0,
+                         abort_running: bool = False, **window: int
+                         ) -> tuple[DeepCaptureResult, Any]:
+        """:meth:`arm_with_ela`, wait for the recorder's run to end, and
+        read it back; returns ``(result, ela_result)``.
+
+        The recorder's run decides: it can end without the ELA (overflow,
+        or a forced TRIGGER *force_trigger_after* seconds after the arms,
+        as a fallback for a trigger condition that never comes).  With
+        *read_ela* the ELA's own capture is read too, if it completes
+        within *ela_timeout* seconds after the run; else ``ela_result`` is
+        ``None``.  Raises :class:`TimeoutError` if the run does not end in
+        *timeout* seconds: the run is left going and the ELA armed.
+        *window* goes to :meth:`read_result`.
+        """
+        self.arm_with_ela(cfg, ela, ela_config, wait_full=wait_full,
+                          timeout=timeout, abort_running=abort_running)
+        if force_trigger_after is not None:
+            time.sleep(force_trigger_after)
+            self.force_trigger()
+        if not self.wait_done(timeout=timeout):
+            raise TimeoutError(f"run did not end in {timeout} s "
+                               f"(STATUS 0x{self.status():X}); the ELA is still armed")
+        res = self.read_result(**window)
+        ela_res = None
+        if read_ela and ela.wait_done(timeout=ela_timeout):
+            ela_res = ela.capture(timeout=ela_timeout)
+        return res, ela_res
 
     # ---- Readback --------------------------------------------------------
     def iter_raw(self, first: int, count: int, *,
@@ -636,12 +736,13 @@ class DeepCapture:
                 abort_running: bool = False, **window: int) -> DeepCaptureResult:
         """Configure, arm, wait for the run to end and read it back.
 
-        The trigger comes from ``trigger_in`` (arm the ELA separately, after
-        this has armed: see :meth:`arm`), or from a forced TRIGGER
-        *force_trigger_after* seconds after the arm; if ``trigger_in`` got
-        there first, the force is skipped (:meth:`force_trigger`).  *window* goes to
-        :meth:`read_result`.  Raises :class:`TimeoutError` if the run does
-        not end in *timeout* seconds; the run is left going.
+        The trigger comes from ``trigger_in`` (for an ELA trigger use
+        :meth:`capture_with_ela`, which arms the ELA too), or from a forced
+        TRIGGER *force_trigger_after* seconds after the arm; if
+        ``trigger_in`` got there first, the force is skipped
+        (:meth:`force_trigger`).  *window* goes to :meth:`read_result`.
+        Raises :class:`TimeoutError` if the run does not end in *timeout*
+        seconds; the run is left going.
         """
         self.configure(cfg)
         self.arm(abort_running=abort_running)

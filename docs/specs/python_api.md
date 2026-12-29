@@ -3785,6 +3785,71 @@ Result registers of the last completed run (no samples).
 
 Raises `DeepCaptureError` if no completed run is reported.
 
+#### `DeepCapture.arm_with_ela`
+
+```python
+arm_with_ela(
+    cfg: DeepCaptureConfig,
+    ela: Any,
+    ela_config: Any,
+    *,
+    wait_full: bool = False,
+    timeout: float = 10.0,
+    abort_running: bool = False,
+) -> int
+```
+
+Arm this recorder and the ELA whose `trigger_out` drives its
+`trigger_in`, in the order that makes the ELA's trigger count.
+
+*ela* is an attached `fcapz.analyzer.Analyzer` on the same
+transport (use its `attach()`, not `connect()`), built with
+`EXT_TRIG_EN=1`; *ela_config* is the
+`fcapz.analyzer.CaptureConfig` that sets its trigger.  The
+ELA is configured and driven to a verified idle first, so an ELA
+left armed by an earlier session cannot trigger the run early; then
+the recorder is armed; then, with *wait_full*, this waits up to
+*timeout* seconds for the ring to fill (so the run keeps a whole
+ring of history before the trigger); then the ELA is armed.
+
+Checks the ELA before arming anything: raises
+`DeepCaptureError` if it has no `trigger_out` (built
+without `EXT_TRIG_EN`, or `fcapz_ela_tiny`), if *cfg* ignores
+`trigger_in`, or if *ela_config* asks for `startup_arm`.
+Returns the recorder's STATUS after the ELA's arm.  The ELA's own
+trigger delay does not move the recorder's trigger sample: the
+recorder marks the sample that caused the trigger.
+
+#### `DeepCapture.capture_with_ela`
+
+```python
+capture_with_ela(
+    cfg: DeepCaptureConfig,
+    ela: Any,
+    ela_config: Any,
+    *,
+    timeout: float = 10.0,
+    wait_full: bool = False,
+    force_trigger_after: float | None = None,
+    read_ela: bool = False,
+    ela_timeout: float = 2.0,
+    abort_running: bool = False,
+    **window: int,
+) -> tuple[DeepCaptureResult, Any]
+```
+
+`arm_with_ela`, wait for the recorder's run to end, and
+read it back; returns `(result, ela_result)`.
+
+The recorder's run decides: it can end without the ELA (overflow,
+or a forced TRIGGER *force_trigger_after* seconds after the arms,
+as a fallback for a trigger condition that never comes).  With
+*read_ela* the ELA's own capture is read too, if it completes
+within *ela_timeout* seconds after the run; else `ela_result` is
+`None`.  Raises `TimeoutError` if the run does not end in
+*timeout* seconds: the run is left going and the ELA armed.
+*window* goes to `read_result`.
+
 #### `DeepCapture.iter_raw`
 
 ```python
@@ -3877,12 +3942,13 @@ capture(
 
 Configure, arm, wait for the run to end and read it back.
 
-The trigger comes from `trigger_in` (arm the ELA separately, after
-this has armed: see `arm`), or from a forced TRIGGER
-*force_trigger_after* seconds after the arm; if `trigger_in` got
-there first, the force is skipped (`force_trigger`).  *window* goes to
-`read_result`.  Raises `TimeoutError` if the run does
-not end in *timeout* seconds; the run is left going.
+The trigger comes from `trigger_in` (for an ELA trigger use
+`capture_with_ela`, which arms the ELA too), or from a forced
+TRIGGER *force_trigger_after* seconds after the arm; if
+`trigger_in` got there first, the force is skipped
+(`force_trigger`).  *window* goes to `read_result`.
+Raises `TimeoutError` if the run does not end in *timeout*
+seconds; the run is left going.
 
 ### `DeepCaptureConfig`
 
@@ -3942,6 +4008,7 @@ before the trigger).
 | `berr_count` | `int` | `0` |  |
 | `berr_first` | `str` | `'OKAY'` |  |
 | `run_count` | `int` | `0` |  |
+| `armed_with` | `dict[str, Any]` | `dict()` |  |
 
 #### `DeepCaptureResult.flags`
 

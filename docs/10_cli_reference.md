@@ -152,7 +152,7 @@ EIO/AXI/UART panels are refused — one CLI run builds exactly one transport, so
 | `dcb-trigger` | Force the DCB's trigger |
 | `dcb-abort` | End the DCB's run now (what it took is kept) |
 | `dcb-read` | Read a finished DCB run from memory through the EJTAG-AXI bridge |
-| `dcb-capture` | Arm the DCB, wait for its run and save it |
+| `dcb-capture` | Arm the DCB (and the ELA that triggers it), wait for its run and save it |
 
 <!-- END GENERATED cli:subcommands -->
 
@@ -1036,14 +1036,28 @@ The ring is `--size` bytes (a power of two, at least one AXI burst) at
 after the trigger sample, so the ring then holds the last `size / (SAMPLE_W/8)`
 samples, the trigger among them unless `--posttrigger` is larger than that.
 
-Arm the recorder before the ELA: a trigger that comes before the arm is not
-seen. With the ELA on USER1 and the recorder on USER2:
+A trigger that comes before the recorder is armed is not seen, so the ELA
+must be armed after it. `dcb-capture` and `dcb-arm` do that themselves when
+given `--ela-trigger-value` (a value match on every probe bit, or the bits of
+`--ela-trigger-mask`) or `--ela-profile NAME|FILE` (every ELA setting, from a
+[capture profile](#capture-profile)): they configure the ELA (`--ela-chain`,
+default 1), drive it to a verified idle so a run armed earlier cannot fire
+early, arm the recorder, and then arm the ELA. With the ELA on USER1 and the
+recorder on USER2:
 
 ```bash
-fcapz dcb-arm --base 0x0 --size 0x40000 --posttrigger 100000
-fcapz capture --trigger-value 0x1234 --out ela.vcd   # arms the ELA; its trigger starts the record
-fcapz dcb-read --out deep.vcd --pre 20000 --post 20000
+fcapz dcb-capture --base 0x0 --size 0x40000 --posttrigger 100000 \
+    --ela-trigger-value 0x1234 --out deep.vcd --pre 20000 --post 20000
 ```
+
+`--wait-full` arms the ELA only once the ring has filled, so a whole ring of
+history comes before the trigger. `--ela-out FILE` also saves the ELA's own
+capture (its window is the profile's pre/post-trigger, one sample without a
+profile). `--force-trigger-after` still works as a fallback for an ELA trigger
+that never comes. The recorder marks the sample that caused the trigger, so an
+ELA `trigger_delay` does not move it; `--align` must match the ELA's trigger
+latency, `max(INPUT_PIPE, 1) + 2` sample clocks (3, the core's reset value, for
+`INPUT_PIPE` up to 1). `fcapz_ela_tiny` has no `trigger_out`.
 
 `dcb-read` saves a window of the run, by default 8192 samples each side of the
 trigger; `--all` saves everything the ring holds, which takes a while on a deep
@@ -1084,7 +1098,7 @@ Prints the STATUS flags and the settings, and when a run is done its results
 
 <!-- BEGIN GENERATED cli:dcb-arm (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N [--chain N] [--align N] [--no-trigger-in] [--abort-running]`
+Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N [options]`
 
 | Option | Default | Description |
 |---|---|---|
@@ -1095,6 +1109,12 @@ Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N 
 | `--align N` | — | Probe delay matching trigger_in (default: keep the core's, which matches an fcapz_ela on the same probes) |
 | `--no-trigger-in` | off | Ignore trigger_in; only a forced TRIGGER starts the record |
 | `--abort-running` | off | Abort a run in progress first (ARM is refused during one) |
+| <code>--ela-profile NAME&#124;FILE</code> | — | ELA settings from a capture profile (gui.toml [capture_profiles.NAME] or a .json file): trigger, sequencer, pre/post-trigger of the ELA's own capture |
+| `--ela-trigger-value V` | — | ELA trigger compare value (overrides the profile's) |
+| `--ela-trigger-mask M` | — | ELA trigger mask (default: the profile's, else every probe bit) |
+| `--ela-trigger-mode {value_match,edge_detect,both}` | — | ELA trigger mode (default: the profile's, else value_match) |
+| `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
+| `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
 
 <!-- END GENERATED cli:dcb-arm -->
 
@@ -1168,6 +1188,13 @@ Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigge
 | `--first IDX` | — | First run sample to save, instead of a window around the trigger |
 | `--count N` | — | Samples to save from --first |
 | `--all` | off | Save everything the ring holds (a deep ring is slow) |
+| <code>--ela-profile NAME&#124;FILE</code> | — | ELA settings from a capture profile (gui.toml [capture_profiles.NAME] or a .json file): trigger, sequencer, pre/post-trigger of the ELA's own capture |
+| `--ela-trigger-value V` | — | ELA trigger compare value (overrides the profile's) |
+| `--ela-trigger-mask M` | — | ELA trigger mask (default: the profile's, else every probe bit) |
+| `--ela-trigger-mode {value_match,edge_detect,both}` | — | ELA trigger mode (default: the profile's, else value_match) |
+| `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
+| `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
+| `--ela-out FILE` | — | Also save the ELA's own capture (json, csv or vcd, from the extension; default json) |
 | `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm, unless trigger_in has fired by then |
 | `--timeout SEC` | `10.0` | Seconds to wait for the run to end (default 10) |
 

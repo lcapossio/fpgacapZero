@@ -15,6 +15,8 @@ from unittest import mock
 
 from fcapz import cli
 from fcapz import dcb
+from fcapz.analyzer import CaptureConfig, TriggerConfig
+from fcapz.capture_profile import write_capture_profile_file
 from fcapz.dcb import (
     DeepCapture,
     DeepCaptureConfig,
@@ -175,6 +177,65 @@ class FakeMemory:
         for k in range(max(0, end_idx - size // sb), end_idx):
             off = (k * sb) % size
             self.mem[base + off:base + off + sb] = (k & mask).to_bytes(sb, "little")
+
+
+class FakeEla:
+    """The Analyzer surface DeepCapture.arm_with_ela uses, logging every
+    call into *log*, the list the recorder's CTRL writes go to as well."""
+
+    def __init__(self, log, *, ext=True, width=16, depth=1024, on_arm=None):
+        self.log = log
+        self.ext = ext
+        self.width = width
+        self.depth = depth
+        self.on_arm = on_arm
+        self.config = None
+        self.done = False
+        self.bscan_chain = 1
+        self.instance = None
+
+    def attach(self):
+        self.log.append("ela attach")
+
+    def probe(self):
+        return {"sample_width": self.width, "depth": self.depth,
+                "has_ext_trigger": self.ext}
+
+    def configure(self, cfg):
+        self.log.append("ela configure")
+        self.config = cfg
+
+    def force_idle(self):
+        self.log.append("ela force_idle")
+
+    def arm(self):
+        self.log.append("ela arm")
+        if self.on_arm is not None:
+            self.on_arm()
+
+    def wait_done(self, timeout=10.0):
+        return self.done
+
+    def capture(self, timeout=10.0):
+        return mock.Mock(samples=[0x1234] * 3)
+
+    def write_json(self, result, out):
+        Path(out).write_text(json.dumps({"samples": result.samples}))
+
+    def close(self, **kw):
+        self.log.append("ela close")
+
+
+def log_ctrl(t, log):
+    """Log the recorder's CTRL commands into *log*."""
+    orig = t.write_reg
+    names = {1: "dcb ARM", 2: "dcb ABORT", 4: "dcb TRIGGER"}
+
+    def write(addr, value):
+        if addr == 0x04:
+            log.append(names.get(value, f"dcb CTRL {value}"))
+        orig(addr, value)
+    t.write_reg = write
 
 
 def make(sample_w=16, *, mem_size=1 << 20, stream=True, **kw):
@@ -476,6 +537,107 @@ class ResultTests(unittest.TestCase):
                              list(range(50)))
 
 
+class PairedTests(unittest.TestCase):
+    """DeepCapture.arm_with_ela / capture_with_ela on the register model."""
+
+    def setUp(self):
+        self.rec, self.t, self.m = make()
+        self.log: list[str] = []
+        log_ctrl(self.t, self.log)
+        self.cfg = DeepCaptureConfig(base=0, size=0x1000, posttrigger=10)
+        self.ecfg = CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=1024,
+                                  trigger=TriggerConfig("value_match", 0x1234, 0xFFFF))
+
+    def ela_triggers(self, end=3000, trig=2989):
+        def fire():
+            self.m.fill_ring(0, 0x1000, 2, end, 0xFFFF)
+            self.t.finish(end, trig_idx=trig)
+        return fire
+
+    def test_the_ela_is_idled_before_and_armed_after_the_recorder(self):
+        ela = FakeEla(self.log)
+        self.rec.arm_with_ela(self.cfg, ela, self.ecfg)
+        self.assertEqual(self.log, ["ela configure", "ela force_idle", "dcb ARM", "ela arm"])
+        self.assertIs(ela.config, self.ecfg)
+        self.t.finish(100, trig_idx=89)
+        armed = self.rec.results().armed_with
+        self.assertEqual(armed["align"], 3)
+        self.assertTrue(armed["trigger_in"])
+        self.assertEqual(armed["ela"]["config"]["trigger_value"], 0x1234)
+        self.assertEqual(armed["ela"]["chain"], 1)
+
+    def test_refusals_arm_nothing(self):
+        cases = [
+            (FakeEla(self.log, ext=False), self.cfg, self.ecfg, "no trigger_out"),
+            (FakeEla(self.log), DeepCaptureConfig(base=0, size=0x1000, posttrigger=10,
+                                                  trigger_in=False),
+             self.ecfg, "trigger_in"),
+            (FakeEla(self.log), self.cfg,
+             CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=1024,
+                           trigger=TriggerConfig("value_match", 1, 1), startup_arm=True),
+             "startup_arm"),
+        ]
+        for ela, cfg, ecfg, why in cases:
+            with self.subTest(why), self.assertRaisesRegex(DeepCaptureError, why):
+                self.rec.arm_with_ela(cfg, ela, ecfg)
+        self.assertEqual(self.log, [])
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            self.rec.arm_with_ela(DeepCaptureConfig(base=0x800, size=0x1000, posttrigger=1),
+                                  FakeEla(self.log), self.ecfg)
+        self.assertEqual(self.log, [])
+
+    def test_wait_full_arms_the_ela_once_the_ring_has_filled(self):
+        reads = {"n": 0}
+        orig = self.t.read_reg
+
+        def read(addr):
+            if addr == 0x08 and self.t.status & ST_BUSY and not self.t.status & ST_FULL:
+                reads["n"] += 1
+                if reads["n"] == 3:
+                    self.t.status |= ST_FULL
+                    self.log.append("ring full")
+            return orig(addr)
+        self.t.read_reg = read
+        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg, wait_full=True)
+        self.assertEqual(self.log, ["ela configure", "ela force_idle", "dcb ARM",
+                                    "ring full", "ela arm"])
+
+    def test_wait_full_that_never_fills_leaves_the_ela_unarmed(self):
+        with self.assertRaisesRegex(TimeoutError, "ELA is not armed"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg,
+                                  wait_full=True, timeout=0.05)
+        self.assertNotIn("ela arm", self.log)
+
+    def test_capture_with_ela(self):
+        ela = FakeEla(self.log, on_arm=self.ela_triggers())
+        ela.done = True
+        res, eres = self.rec.capture_with_ela(self.cfg, ela, self.ecfg, read_ela=True,
+                                              pre=5, post=3)
+        self.assertEqual(res.trig_idx, 2989)
+        self.assertEqual(res.samples, list(range(2984, 2993)))
+        self.assertEqual(eres.samples, [0x1234] * 3)
+        self.assertEqual(res.armed_with["ela"]["config"]["trigger_mask"], 0xFFFF)
+        self.assertNotIn("ela close", self.log)
+
+    def test_capture_with_ela_that_never_triggers(self):
+        with self.assertRaisesRegex(TimeoutError, "ELA is still armed"):
+            self.rec.capture_with_ela(self.cfg, FakeEla(self.log), self.ecfg, timeout=0.05)
+        # The forced trigger is the fallback; the ELA's capture is then not read.
+        orig = self.t.write_reg
+
+        def trigger_ends_the_run(addr, value):
+            orig(addr, value)
+            if addr == 0x04 and value == 4:
+                self.ela_triggers()()
+        self.t.write_reg = trigger_ends_the_run
+        res, eres = self.rec.capture_with_ela(
+            self.cfg, FakeEla(self.log), self.ecfg, abort_running=True,
+            force_trigger_after=0, read_ela=True, ela_timeout=0.01, timeout=0.05)
+        self.assertIsNone(eres)
+        self.assertIn("dcb TRIGGER", self.log)
+        self.assertTrue(res.flags["triggered"])
+
+
 class CliTests(unittest.TestCase):
     """The dcb-* commands on the register model, through cli.main."""
 
@@ -589,6 +751,107 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("not aligned", err)
         self.assertNotIn(4, [a for a, _ in self.t.writes])
+
+    def paired_cli(self, on_arm=True, done=True):
+        log: list[str] = []
+        log_ctrl(self.t, log)
+
+        def fire():
+            self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+            self.t.finish(3000, trig_idx=2989)
+        ela = FakeEla(log, on_arm=fire if on_arm else None)
+        ela.done = done
+        made = []
+
+        def factory(transport, chain=1, instance=None):
+            self.assertIs(transport, self.t)
+            made.append((chain, instance))
+            return ela
+        p = mock.patch.object(cli, "Analyzer", side_effect=factory)
+        p.start()
+        self.addCleanup(p.stop)
+        return ela, log, made
+
+    def test_capture_with_an_ela_trigger_value(self):
+        ela, log, made = self.paired_cli()
+        with tempfile.TemporaryDirectory() as d:
+            p, ep = Path(d) / "c.bin", Path(d) / "e.json"
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--ela-trigger-value", "0x1234", "--ela-chain", "3",
+                "--pre", "5", "--post", "3", "--out", str(p), "--ela-out", str(ep))
+            self.assertEqual(rc, 0, err)
+            meta = json.loads((Path(d) / "c.bin.json").read_text())
+            self.assertEqual(json.loads(ep.read_text())["samples"], [0x1234] * 3)
+            self.assertEqual(dcb._unpack(p.read_bytes(), 16), list(range(2984, 2993)))
+        self.assertEqual(made, [(3, None)])
+        self.assertEqual(log, ["ela attach", "ela configure", "ela force_idle",
+                               "dcb ARM", "ela arm"])
+        trig = ela.config.trigger
+        self.assertEqual((trig.mode, trig.value, trig.mask), ("value_match", 0x1234, 0xFFFF))
+        self.assertEqual((ela.config.pretrigger, ela.config.posttrigger), (0, 0))
+        self.assertIn("ALIGN 3", out)
+        self.assertIn("ELA on chain 3 armed after it: value_match 0x1234/0xFFFF", out)
+        self.assertEqual(meta["armed_with"]["ela"]["config"]["trigger_value"], 0x1234)
+
+    def test_ela_profile_with_an_override(self):
+        ela, log, _ = self.paired_cli()
+        with tempfile.TemporaryDirectory() as d:
+            prof = Path(d) / "trig.json"
+            write_capture_profile_file(prof, {"trigger_mode": "edge_detect",
+                                              "trigger_value": 0x10, "trigger_mask": 0xF0,
+                                              "pretrigger": 4, "posttrigger": 6})
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--ela-profile", str(prof), "--ela-trigger-mask", "0xFF",
+                "--out", str(Path(d) / "c.bin"))
+        self.assertEqual(rc, 0, err)
+        trig = ela.config.trigger
+        self.assertEqual((trig.mode, trig.value, trig.mask), ("edge_detect", 0x10, 0xFF))
+        self.assertEqual((ela.config.pretrigger, ela.config.posttrigger), (4, 6))
+
+    def test_dcb_arm_with_an_ela_then_read(self):
+        ela, log, _ = self.paired_cli(on_arm=False)
+        rc, out, err = self.run_cli("dcb-arm", "--base", "0", "--size", "0x1000",
+                                    "--posttrigger", "10", "--ela-trigger-value", "7")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(log[-2:], ["dcb ARM", "ela arm"])
+        self.assertNotIn("ela close", log)
+
+    def test_paired_run_that_never_ends(self):
+        self.paired_cli(on_arm=False)
+        rc, out, err = self.run_cli(
+            "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+            "--ela-trigger-value", "7", "--timeout", "0.05", "--out", "x.bin")
+        self.assertEqual(rc, 1)
+        self.assertIn("still going and the ELA is armed", err)
+
+    def test_ela_out_when_the_ela_did_not_finish(self):
+        self.paired_cli(done=False)
+        with tempfile.TemporaryDirectory() as d:
+            ep = Path(d) / "e.json"
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--ela-trigger-value", "7", "--out", str(Path(d) / "c.bin"),
+                "--ela-out", str(ep))
+            self.assertFalse(ep.exists())
+        self.assertEqual(rc, 1)
+        self.assertIn("did not complete", err)
+
+    def test_ela_options_that_do_not_go_together(self):
+        cases = [
+            (["--ela-trigger-value", "1", "--no-trigger-in"], "needs trigger_in"),
+            (["--wait-full"], "need --ela-profile or --ela-trigger-value"),
+            (["--ela-trigger-mask", "0xF"], "need --ela-profile or --ela-trigger-value"),
+        ]
+        for extra, why in cases:
+            with self.subTest(extra):
+                rc, out, err = self.run_cli("dcb-capture", "--base", "0", "--size",
+                                            "0x1000", "--posttrigger", "10",
+                                            "--out", "x.bin", *extra)
+                self.assertEqual(rc, 2)
+                self.assertIn(why, err)
+        self.assertEqual(self.t.writes, [])
 
     def test_dcb_commands_refuse_the_broker(self):
         with mock.patch("sys.stderr"):

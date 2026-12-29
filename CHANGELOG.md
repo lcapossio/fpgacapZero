@@ -15,7 +15,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `EXT_TRIG_EN=1` or by a forced trigger; the ring is read back through the
   EJTAG-AXI bridge.  Host side: `fcapz.DeepCapture` and the `dcb-probe`,
   `dcb-status`, `dcb-arm`, `dcb-trigger`, `dcb-abort`, `dcb-read` and
-  `dcb-capture` commands.  `examples/kv260_dcb` runs it on a KV260, with
+  `dcb-capture` commands; `capture_with_ela()` and the `--ela-*` options of
+  `dcb-capture` and `dcb-arm` arm the ELA too, after the recorder.  `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
   reached through `S_AXI_HP0_FPD` (128-bit, 200 MB/s of samples at
   100 MHz); `board/dcb_buffer.py` holds that memory from a Linux CMA heap
