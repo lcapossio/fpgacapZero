@@ -419,7 +419,10 @@ def _note(exc: BaseException, text: str) -> None:
     if add is not None:
         add(text)
     else:  # Python 3.10
-        warnings.warn(text, RuntimeWarning, stacklevel=3)
+        try:
+            warnings.warn(text, RuntimeWarning, stacklevel=3)
+        except Exception:  # noqa: BLE001 - warnings as errors: keep exc
+            pass
 
 
 class DeepCapture:
@@ -466,8 +469,16 @@ class DeepCapture:
         # handle's default (0) is no instance's.
         self._session = _new_session()
 
+    @contextmanager
+    def _guard(self) -> Iterator[None]:
+        """The transport's transaction lock, then this instance's, always in
+        that order: a caller already holding the transaction lock (another
+        core's multi-register sequence) can call any method."""
+        with self._lock(), self._mu:
+            yield
+
     def _forget_run(self) -> None:
-        with self._mu:
+        with self._guard():
             self._run = None
 
     @property
@@ -539,6 +550,11 @@ class DeepCapture:
         raises :class:`_OtherRun` (another run) or
         :class:`DeepCaptureError` (an earlier connection's handle)."""
         self._own(run)
+        # SEQ first: while it is within 2^31 events after RUN_GEN (it is
+        # RUN_GEN the moment the run launches), no later ARM can be named
+        # RUN_GEN again before that many more events, so the run read next
+        # is this one or another, never one that reuses its name.
+        seq = self._rd(_ADDR_SEQ)
         st, gen, owner = self._ident()
         if gen != run.gen:
             raise self._other_run(gen, run)
@@ -546,6 +562,11 @@ class DeepCapture:
             raise _OtherRun(
                 f"the recorder's run 0x{gen:08X} has RUN_OWNER 0x{owner:08X}, not "
                 f"0x{run.owner:08X}: it is another controller's")
+        if (seq - run.gen) & 0xFFFF_FFFF >= 1 << 31:
+            raise _OtherRun(
+                f"SEQ (0x{seq:08X}) has come round towards run 0x{run.gen:08X} "
+                "since it was armed, so a new run may soon take its RUN_GEN: it "
+                "is no longer acted on (a plain abort still ends it)")
         return st
 
     def _check_run(self, run: DeepCaptureRun) -> int:
@@ -570,7 +591,7 @@ class DeepCapture:
         """Open the transport, attach the AXI reader if there is one, then
         :meth:`attach`.  :meth:`close` undoes it.  Both wait for a guarded
         write in progress on another thread."""
-        with self._mu:
+        with self._guard():
             self._t.connect()
             try:
                 if self.axi is not None:
@@ -583,7 +604,7 @@ class DeepCapture:
     def close(self) -> None:
         """Close the transport, through the AXI reader when there is one
         (its close returns the bridge to idle first)."""
-        with self._mu:
+        with self._guard():
             if self.axi is not None and hasattr(self.axi, "close"):
                 self.axi.close()
             else:
@@ -598,7 +619,7 @@ class DeepCapture:
         from then on (the bitstream may have been reloaded, and RUN_GEN
         started over).  Waits for a guarded write in progress on another
         thread (each checks the connection under the same lock)."""
-        with self._mu:
+        with self._guard():
             return self._attach()
 
     def _attach(self) -> dict[str, int]:
@@ -855,7 +876,7 @@ class DeepCapture:
             self.check_config(cfg)
         want = None if cfg is None else self._wanted(cfg)
         mask = 0xFFFF_FFFF
-        with self._mu, self._lock():
+        with self._guard():
             # The abort's wait (up to seconds) runs before the chain is
             # locked; under the lock a run armed since is refused, not aborted.
             if abort_running:
@@ -953,9 +974,10 @@ class DeepCapture:
         reads = 0
         reset = False
         while True:
-            if st & (_ST["busy"] | _ST["done"]):
-                return st
+            # A reset wins: busy can outlive its start by a sample clock.
             reset = reset or bool(st & _ST["resetting"])
+            if not reset and st & (_ST["busy"] | _ST["done"]):
+                return st
             if reset or (reads >= _SEEN_READS and time.monotonic() >= deadline):
                 if st & _ST["cmd_rejected"] and not reset:
                     raise _ArmSettled(
@@ -1057,7 +1079,7 @@ class DeepCapture:
             # Under the instance and transport locks: no attach and no other
             # thread's transaction between the run's check, the deadline's
             # and the write.
-            with self._mu, self._lock():
+            with self._guard():
                 st = self._held(run)
                 if st & settled:
                     return forced, st
@@ -1066,8 +1088,8 @@ class DeepCapture:
                 if time.monotonic() >= deadline:
                     if late_ok and not wrote:
                         return None, st
-                    if late_ok and forced:
-                        return True, st   # taken, not yet seen: the caller waits
+                    # Written, but no trigger seen: a write lost on the way
+                    # is never reported as a forced trigger.
                     raise DeepCaptureError(f"TRIGGER refused: the run did not "
                                            f"trigger (STATUS 0x{st:X})")
                 now = st & _ST["busy"]
@@ -1133,7 +1155,7 @@ class DeepCapture:
         (``False``); ``None`` if *deadline* passed before it was written
         (checked under the transport lock, right before the write)."""
         settled = _ST["triggered"] | _ST["done"]
-        with self._mu, self._lock():
+        with self._guard():
             if self.status() & settled:
                 return False
             if time.monotonic() >= deadline:
@@ -1159,7 +1181,7 @@ class DeepCapture:
         del check   # every write is checked against the run (see below)
         while True:
             # As for TRIGGER_IF: the run's check and the write under the locks.
-            with self._mu, self._lock():
+            with self._guard():
                 st = self._held(run)
                 if st & stopped:
                     return st
@@ -1220,7 +1242,9 @@ class DeepCapture:
                 self._rd(_ADDR_BERR_FIRST), self._rd(_ADDR_RUN_COUNT))
 
     def _result(self, st: int, rs: dict[str, int], end: int, trig: int, berr: int,
-                bfirst: int, count: int, run: DeepCaptureRun | None) -> DeepCaptureResult:
+                bfirst: int, count: int, run: DeepCaptureRun | None,
+                session: int | None = None) -> DeepCaptureResult:
+        session = self._session if session is None else session
         res = DeepCaptureResult(
             status=st,
             sample_width=self.sample_width,
@@ -1231,11 +1255,11 @@ class DeepCapture:
             berr_first=_BRESP[bfirst & 3],
             run_count=count & 0xFFFF,
             run=rs,
-            session=self._session,
+            session=session,
         )
         res.first = res.end_idx
         mine = run if run is not None else self._run
-        if (mine is not None and mine.session == self._session
+        if (mine is not None and mine.session == session
                 and mine.gen == rs["gen"] and mine.owner == rs["owner"]):
             res.armed_with = copy.deepcopy(mine.armed_with)
         return res
@@ -1249,10 +1273,15 @@ class DeepCapture:
         controller re-armed the recorder since, or *run* was armed through
         an earlier connection).
         """
-        if run is not None:
-            self._own(run)
-        _, (st, rs, end, trig, berr, bfirst, count) = self._snapshot(
-            self._read_results, "the run's results")
+        with self._guard():
+            if run is not None:
+                self._own(run)
+            session = self._session
+            _, (st, rs, end, trig, berr, bfirst, count) = self._snapshot(
+                self._read_results, "the run's results")
+            if self._session != session:
+                raise DeepCaptureError("the recorder was attached again while its "
+                                       "results were read")
         if not st & _ST["done"]:
             raise DeepCaptureError(f"no completed run (STATUS 0x{st:X})")
         if run is not None and (rs["gen"] != run.gen or rs["owner"] != run.owner):
@@ -1260,7 +1289,7 @@ class DeepCapture:
                 f"the recorder holds another run (RUN_GEN 0x{rs['gen']:08X}, RUN_OWNER "
                 f"0x{rs['owner']:08X}; not 0x{run.gen:08X}, 0x{run.owner:08X}): it "
                 "was re-armed since, and this run's results are gone")
-        return self._result(st, rs, end, trig, berr, bfirst, count, run)
+        return self._result(st, rs, end, trig, berr, bfirst, count, run, session)
 
     def status_report(self) -> dict[str, Any]:
         """STATUS, the settings, the launched run's settings and (while
@@ -1376,7 +1405,7 @@ class DeepCapture:
             self._own(run)
         except DeepCaptureError as exc:
             return f"{exc}: nothing was aborted"
-        with self._mu, self._lock():
+        with self._guard():
             return self._abandon(run)
 
     def _abandon(self, run: DeepCaptureRun | None) -> str:
@@ -1484,7 +1513,7 @@ class DeepCapture:
         self.check_config(cfg)
         from .capture_profile import capture_profile_from_config
         profile = capture_profile_from_config(ela_config)
-        with self._mu, self._lock():
+        with self._guard():
             ela_meta = {
                 "chain": getattr(ela, "bscan_chain", None),
                 "instance": getattr(ela, "instance", None),
@@ -1531,7 +1560,7 @@ class DeepCapture:
         reads = 0
         while True:
             st = self._held(run)
-            if st & (_ST["busy"] | _ST["done"]):
+            if not st & _ST["resetting"] and st & (_ST["busy"] | _ST["done"]):
                 return st
             reads += 1
             if st & _ST["resetting"] or (reads >= _SEEN_READS

@@ -37,6 +37,7 @@ from fcapz.dcb import (
 ST_BUSY, ST_ARMED, ST_TRIG, ST_DONE = 1, 2, 4, 8
 ST_PEND, ST_FULL, ST_OVF, ST_AXIERR = 16, 32, 64, 128
 ST_ABORT, ST_CFGERR, ST_REJECT = 256, 512, 1024
+ST_RESETTING = 2048
 
 
 class FakeRecorder:
@@ -2889,6 +2890,94 @@ class Round5Tests(unittest.TestCase):
         run = self.free_run()
         self.t.run = dict(self.t.run, owner=run.owner ^ 1)
         self.assertIn("another run", self.rec.run_state(run))
+
+
+class Round6Tests(unittest.TestCase):
+    """Astra round 6."""
+
+    setUp = PairedTests.setUp
+    free_run = Round5Tests.free_run
+
+    def test_a_handle_is_not_acted_on_once_seq_comes_round(self):
+        # R6-H: SEQ wrapped to just short of the run's RUN_GEN; a new ARM
+        # could take that name in the moment before the write.
+        run = self.free_run()
+        self.t.seq = (run.gen - 6) & 0xFFFFFFFF
+        self.t.cmds.clear()
+        for act in (lambda: self.rec.abort(run=run),
+                    lambda: self.rec.force_trigger(run=run),
+                    lambda: self.rec.wait_run(1.0, run=run)):
+            with self.assertRaisesRegex(DeepCaptureError, "come round"):
+                act()
+        self.assertEqual(self.t.cmds, [])
+        self.assertIn("may still be going", self.rec.abandon(run))
+        self.assertEqual(self.t.cmds, [])
+
+    def test_a_caller_holding_the_transaction_lock_cannot_deadlock(self):
+        # R6-M: thread 1 holds the transport's lock and calls abort; thread
+        # 2 entered abort a moment before.
+        run = self.free_run()
+        lk = threading.RLock()
+        self.t.transaction_lock = lambda: lk
+        out = {}
+
+        def t1():
+            with lk:
+                started.set()
+                time.sleep(0.1)              # thread 2 is waiting by now
+                out["t1"] = self.rec.abort(run=run)
+        started = threading.Event()
+        a = threading.Thread(target=t1, daemon=True)
+        a.start()
+        started.wait(2)
+        b = threading.Thread(target=lambda: out.setdefault("t2", self.rec.status()),
+                             daemon=True)
+        c = threading.Thread(target=lambda: self.rec.abort(run=run), daemon=True)
+        b.start()
+        c.start()
+        a.join(3)
+        c.join(3)
+        self.assertFalse(a.is_alive() or c.is_alive(), "deadlocked")
+        self.assertTrue(out["t1"] & ST_ABORT)
+
+    def test_resetting_wins_over_busy(self):
+        # R6-M: busy outlives a reset's start by a sample clock: 0x803.
+        run = self.rec.start(self.cfg)
+        st = ST_RESETTING | ST_BUSY | ST_ARMED
+        self.t.status = st
+        with self.assertRaisesRegex(DeepCaptureError, "reset"):
+            self.rec._accepted(run, st)
+        with self.assertRaisesRegex(DeepCaptureError, "reset while the ELA"):
+            self.rec._still_going(run)
+
+    def test_a_force_lost_on_the_way_in_wait_run_is_an_error(self):
+        # R6-M: every TRIGGER_IF vanishes, cmd_rejected stays clear.
+        run = self.free_run()
+        orig = self.t.write_reg
+        self.t.write_reg = lambda a, v: None if a == 0x90 else orig(a, v)
+        with self.assertRaisesRegex(DeepCaptureError, "did not trigger"):
+            self.rec.wait_run(0.2, run=run, force_trigger_after=0)
+
+    def test_results_keep_the_connection_they_were_read_through(self):
+        # R6-M: an attach while the results are read.
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        orig = self.rec._read_results
+
+        def read():
+            out = orig()
+            self.rec.attach()
+            return out
+        self.rec._read_results = read
+        with self.assertRaisesRegex(DeepCaptureError, "attached again"):
+            self.rec.results(run=run)
+
+    def test_the_310_note_fallback_never_raises(self):
+        class NoNotes:
+            pass
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dcb._note(NoNotes(), "unlocking failed too")   # no exception
 
 
 class BoardSequenceTests(unittest.TestCase):

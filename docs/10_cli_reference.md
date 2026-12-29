@@ -1087,7 +1087,10 @@ trigger a run another controller started meanwhile; before each such write
 the host checks the run's `RUN_GEN` and `RUN_OWNER` again, and that the
 connection has not been attached again since the run was armed (a handle
 from before a reconnect, or from another process, is refused: the
-bitstream may have been reloaded). Those checks tolerate other
+bitstream may have been reloaded), and that `SEQ` has not come within
+2^31 events of wrapping back round to the run's `RUN_GEN` (from then on a
+new run could soon take that name, so only a plain abort ends it). Those
+checks tolerate other
 controllers' settings writes, so busy neighbours cannot stop a session from
 aborting its own run. A read takes its results at one `SEQ` value, checks
 their `RUN_GEN` and `RUN_OWNER` are the run it armed, and checks again
@@ -1099,11 +1102,17 @@ while the lock is being taken; an abort that a failed ARM calls for comes
 after the unlock. If `dcb-capture` fails between the ARM and the run's end
 (Ctrl-C too), it aborts its run, since nothing would read it. A forced
 trigger is never written once `--timeout` has passed, even if the link or
-another thread holds it up. `--abort-running` waits for a run that is
+another thread holds it up, and a forced trigger whose write is lost on
+the way is an error, never reported as forced. A capture-side reset counts
+over busy and done (busy can outlast its start by a sample clock), so a
+reset is never taken for a run. `--abort-running` waits for a run that is
 already ending (writing its last samples) to finish.
 
 This protects the recorder's runs and memory only from controllers that use
-it the same way. `dcb-trigger` and `dcb-abort` (plain commands) and
+it the same way. The deadline bounds when the host issues a write, not
+when another client sharing the cable lets the scan out (a second
+transport on the same FTDI channel, or another hw_server or OpenOCD
+client). `dcb-trigger` and `dcb-abort` (plain commands) and
 `--abort-running` act on whatever run is going; and the ELA that triggers
 the recorder has no such guard, so another controller can still reconfigure
 it.

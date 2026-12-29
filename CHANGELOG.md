@@ -25,7 +25,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the ring it launched; `ABORT_IF` and `TRIGGER_IF` act only on the run they
   name, so a session aborts, triggers and reads back only its own run, and
   `STATUS` never shows the last run's flags for one whose ARM is still on
-  its way.  The plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and
+  its way.  A run handle is refused once `SEQ` nears wrapping back to its
+  `RUN_GEN`, and `DeepCapture` takes the transport's transaction lock
+  before its own, so a caller already inside a transport transaction can
+  use it.  The plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and
   the ELA, are not guarded this way.
   `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
