@@ -5,8 +5,9 @@
 
 `include "fcapz_version.vh"
 
-// DDR deep-capture recorder.
+// Deep capture buffer (DCB).
 //
+// The buffer itself is a region of external memory; this core fills it.
 // Records every sample of probe_in into a ring buffer in external memory
 // through its own AXI4 write master, so a capture can be as deep as the
 // memory region (MBs to GBs) instead of the BRAM an ELA holds.  It has no
@@ -96,7 +97,7 @@
 // ASYNC_FIFO_IMPL=1 (XPM) is not simulated by the cocotb bench.
 //
 // Register map (32-bit, byte addresses):
-//   0x00 VERSION     RO {major, minor, "DR"}
+//   0x00 VERSION     RO {major, minor, "DC"}
 //   0x04 CTRL        WO [0] ARM  [1] ABORT  [2] TRIGGER (force)
 //                       One command per write; ABORT wins over ARM, ARM over
 //                       TRIGGER.  Refused (STATUS.cmd_rejected) while
@@ -140,7 +141,7 @@
 //   0x54 BERR_FIRST  RO [1:0] first non-OKAY BRESP
 //   0x58 RUN_COUNT   RO [15:0] runs completed since the last core reset
 
-module fcapz_ddr_rec #(
+module fcapz_dcb #(
     parameter SAMPLE_W        = 32,
     parameter AXI_DATA_W      = 128,
     parameter AXI_ADDR_W      = 32,
@@ -1214,7 +1215,7 @@ module fcapz_ddr_rec #(
             jtag_rdata <= 32'd0;
         end else begin
             case (jtag_addr)
-                ADDR_VERSION:     jtag_rdata <= `FCAPZ_DDRREC_VERSION_REG;
+                ADDR_VERSION:     jtag_rdata <= `FCAPZ_DCB_VERSION_REG;
                 ADDR_STATUS:      jtag_rdata <= status_word;
                 ADDR_SAMPLE_W:    jtag_rdata <= SAMPLE_W;
                 ADDR_GEOMETRY:    jtag_rdata <= {MAX_OUTS_4, 3'd0, BURST_LEN_9, DATA_W_16};

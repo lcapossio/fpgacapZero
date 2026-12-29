@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 `timescale 1ns/1ps
-// AXI4 slave over one block RAM, for the KV260 DDR-recorder bring-up
+// AXI4 slave over one block RAM, for the KV260 deep capture buffer bring-up
 // design: it stands in for external memory.
 //
 // INCR bursts only (FIXED and WRAP are treated as INCR), full-width beats,

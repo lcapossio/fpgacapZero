@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Run the cocotb bench for fcapz_ddr_rec, the DDR deep-capture recorder.
+"""Run the cocotb bench for fcapz_dcb, the deep capture buffer.
 
-    python sim/run_cocotb_ddr_rec.py                 # default 32-bit samples, 128-bit AXI
-    python sim/run_cocotb_ddr_rec.py --config narrow # 8-bit samples, 32-bit AXI, short bursts
-    python sim/run_cocotb_ddr_rec.py --config all
+    python sim/run_cocotb_dcb.py                 # default 32-bit samples, 128-bit AXI
+    python sim/run_cocotb_dcb.py --config narrow # 8-bit samples, 32-bit AXI, short bursts
+    python sim/run_cocotb_dcb.py --config all
 """
 
 from __future__ import annotations
@@ -22,12 +22,12 @@ from _runner_utils import check_results, relaunch_in_wsl, running_in_wsl
 ROOT = Path(__file__).resolve().parent.parent
 RTL = ROOT / "rtl"
 TB_COCOTB = ROOT / "tb" / "cocotb"
-BUILD_ROOT = ROOT / "build" / "cocotb_ddr_rec"
+BUILD_ROOT = ROOT / "build" / "cocotb_dcb"
 
 VERILOG_SOURCES = [
     RTL / "reset_sync.v",
     RTL / "fcapz_async_fifo.v",
-    RTL / "fcapz_ddr_rec.v",
+    RTL / "fcapz_dcb.v",
 ]
 
 CONFIGS = {
@@ -108,7 +108,7 @@ def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
         sources=VERILOG_SOURCES,
         includes=[RTL],
         parameters=parameters,
-        hdl_toplevel="fcapz_ddr_rec",
+        hdl_toplevel="fcapz_dcb",
         build_dir=build_dir,
         clean=args.clean,
         always=True,
@@ -118,8 +118,8 @@ def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
         build_args=["-Wall"],
     )
     runner.test(
-        test_module="ddr_rec_test",
-        hdl_toplevel="fcapz_ddr_rec",
+        test_module="dcb_test",
+        hdl_toplevel="fcapz_dcb",
         hdl_toplevel_lang="verilog",
         test_filter="|".join(rf".*\.{re.escape(case)}$" for case in testcases),
         build_dir=build_dir,
@@ -129,11 +129,11 @@ def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
         verbose=args.verbose,
         extra_env={
             "COCOTB_RESOLVE_X": "ZEROS",
-            **{f"DDR_PARAM_{k}": str(v) for k, v in parameters.items()},
+            **{f"DCB_PARAM_{k}": str(v) for k, v in parameters.items()},
         },
     )
     check_results(results_xml, testcases)
-    print(f"cocotb DDR recorder [{name}] OK: {build_dir.relative_to(ROOT)}")
+    print(f"cocotb DCB [{name}] OK: {build_dir.relative_to(ROOT)}")
 
 
 def main() -> None:

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
-"""Hardware check of fcapz_ddr_rec on the KV260 designs.
+"""Hardware check of fcapz_dcb on the KV260 designs.
 
-Programs examples/kv260_ddr_rec/kv260_ddr_rec_top.bit (block-RAM ring), or
-with --ddr kv260_ddr_rec_ps_top.bit (ring in the PS DDR), through hw_server
+Programs examples/kv260_dcb/kv260_dcb_top.bit (block-RAM ring), or
+with --ddr kv260_dcb_ps_top.bit (ring in the PS DDR), through hw_server
 (unless --no-program), then:
 
   1. reads the recorder's identity and geometry;
@@ -22,19 +22,19 @@ with --ddr kv260_ddr_rec_ps_top.bit (ring in the PS DDR), through hw_server
 The ring is read back with the EJTAG-AXI bridge's streaming read (burst
 reads on a bridge built without it).
 
-    PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py
+    PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py
 
 With --ddr, --mem-base and --mem-size name the DDR the ring may use: the
-"base" and "size" board/ddr_rec_buffer.py prints while it holds that memory.
+"base" and "size" board/dcb_buffer.py prints while it holds that memory.
 Run 1 reads the whole ring back, so keep it to a few MB (about 1 s per MB).
 
-    PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py \
+    PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py \
         --ddr --mem-base 0x... --mem-size 4M
 
---board-cmd adds checks from the Linux side, with board/ddr_rec_check.py
+--board-cmd adds checks from the Linux side, with board/dcb_check.py
 copied to the board: it is the command that runs that script there, for
-example "ssh root@<board> python3 /tmp/ddr_rec_check.py --json
-/tmp/ddr_rec.json".  The test then takes the ring from the helper's JSON
+example "ssh root@<board> python3 /tmp/dcb_check.py --json
+/tmp/dcb.json".  The test then takes the ring from the helper's JSON
 (--mem-base and --mem-size may be left out), reads the helper's page
 markers through the PL before recording (run it on a freshly started
 helper: run 1 overwrites them), and after run 1 has Linux read the whole
@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
-from fcapz.ddr_rec import DeepCapture, DeepCaptureConfig, check_counter
+from fcapz.dcb import DeepCapture, DeepCaptureConfig, check_counter
 from fcapz.ejtagaxi import EjtagAxiController
 from fcapz.transport import XilinxHwServerTransport, hw_server_chain_shape_kwargs
 
@@ -85,7 +85,7 @@ def check_run(res, label: str) -> None:
 
 
 def board(cmd: str, *extra: str) -> dict:
-    """Run board/ddr_rec_check.py on the board; its JSON line."""
+    """Run board/dcb_check.py on the board; its JSON line."""
     argv = shlex.split(cmd) + list(extra)
     out = subprocess.run(argv, capture_output=True, text=True, timeout=300)
     lines = out.stdout.strip().splitlines()
@@ -123,13 +123,13 @@ def main() -> int:
     ap.add_argument("--bitfile", help="default: the bitstream of the chosen design")
     ap.add_argument("--no-program", action="store_true")
     ap.add_argument("--ddr", action="store_true",
-                    help="the PS-DDR design (kv260_ddr_rec_ps_top.bit)")
+                    help="the PS-DDR design (kv260_dcb_ps_top.bit)")
     ap.add_argument("--mem-base", type=lambda v: int(v, 0),
                     help="--ddr: physical base of the ring (aligned to --mem-size)")
     ap.add_argument("--mem-size", type=parse_size,
                     help="--ddr: ring size in bytes, a power of two (K/M suffix ok)")
     ap.add_argument("--board-cmd",
-                    help="--ddr: command that runs board/ddr_rec_check.py on the board")
+                    help="--ddr: command that runs board/dcb_check.py on the board")
     ap.add_argument("--small-runs", type=int, default=10,
                     help="runs into the small ring (at least; default 10)")
     args = ap.parse_args()
@@ -146,17 +146,17 @@ def main() -> int:
                          f"the helper's {key} {board_info[key]:#x}")
     if args.ddr:
         if args.mem_base is None or args.mem_size is None:
-            ap.error("--ddr needs --mem-base and --mem-size (from board/ddr_rec_buffer.py)")
+            ap.error("--ddr needs --mem-base and --mem-size (from board/dcb_buffer.py)")
         mem_base, mem_bytes = args.mem_base, args.mem_size
         geometry = (16, 128, 16, 8)
-        bitfile = args.bitfile or str(HERE / "kv260_ddr_rec_ps_top.bit")
+        bitfile = args.bitfile or str(HERE / "kv260_dcb_ps_top.bit")
         if mem_bytes < 0x20000 or mem_bytes & (mem_bytes - 1) or mem_base % mem_bytes:
             ap.error("--mem-size must be a power of two of at least 128K, "
                      "and --mem-base a multiple of it")
     else:
         mem_base, mem_bytes = 0, BRAM_BYTES
         geometry = (16, 32, 16, 4)
-        bitfile = args.bitfile or str(HERE / "kv260_ddr_rec_top.bit")
+        bitfile = args.bitfile or str(HERE / "kv260_dcb_top.bit")
 
     t = XilinxHwServerTransport(
         port=args.port, fpga_name=FPGA,

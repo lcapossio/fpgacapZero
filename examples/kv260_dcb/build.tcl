@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-# Vivado build of the KV260 DDR-recorder bring-up design.
+# Vivado build of the KV260 deep capture buffer bring-up design.
 #
 # Usage (from the project root):
-#   vivado -mode batch -source examples/kv260_ddr_rec/build.tcl
-#   vivado -mode batch -source examples/kv260_ddr_rec/build.tcl -tclargs ddr
+#   vivado -mode batch -source examples/kv260_dcb/build.tcl
+#   vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs ddr
 #
-# The default builds the block-RAM ring (kv260_ddr_rec_top.bit); "ddr"
+# The default builds the block-RAM ring (kv260_dcb_top.bit); "ddr"
 # builds the PS-DDR variant, whose ring sits in the PS DDR behind
-# S_AXI_HP0_FPD (kv260_ddr_rec_ps_top.bit).
+# S_AXI_HP0_FPD (kv260_dcb_ps_top.bit).
 #
 # Needs the KV260 SOM board files (Vivado's board store: "kv260_som").
 # Fails if timing is not met.
@@ -17,12 +17,12 @@
 set variant [expr {[llength $argv] ? [lindex $argv 0] : "bram"}]
 switch -- $variant {
     bram {
-        set project_name fpgacapZero_kv260_ddr_rec
-        set top          kv260_ddr_rec_top
+        set project_name fpgacapZero_kv260_dcb
+        set top          kv260_dcb_top
     }
     ddr {
-        set project_name fpgacapZero_kv260_ddr_rec_ps
-        set top          kv260_ddr_rec_ps_top
+        set project_name fpgacapZero_kv260_dcb_ps
+        set top          kv260_dcb_ps_top
     }
     default { error "unknown variant '$variant': use bram or ddr" }
 }
@@ -64,22 +64,22 @@ add_files [list \
     $root/rtl/fcapz_ejtagaxi.v \
     $root/rtl/fcapz_ejtagaxi_xilinx7.v \
     $root/rtl/fcapz_ejtagaxi_xilinxus.v \
-    $root/rtl/fcapz_ddr_rec.v \
+    $root/rtl/fcapz_dcb.v \
     $example_dir/$top.v \
 ]
 if {$variant eq "bram"} {
     add_files [list \
         $root/rtl/fcapz_axi_interconnect.v \
         $example_dir/axi4_bram.v \
-        $example_dir/ddr_rec_demo_core.v \
+        $example_dir/dcb_demo_core.v \
     ]
 }
 foreach h {fcapz_version.vh fcapz_build_id.vh} {
     set_property file_type "Verilog Header" [get_files $root/rtl/$h]
 }
 set_property is_global_include true [get_files $root/rtl/fcapz_version.vh]
-add_files -fileset constrs_1 $example_dir/kv260_ddr_rec.xdc
-set_property USED_IN_SYNTHESIS false [get_files $example_dir/kv260_ddr_rec.xdc]
+add_files -fileset constrs_1 $example_dir/kv260_dcb.xdc
+set_property USED_IN_SYNTHESIS false [get_files $example_dir/kv260_dcb.xdc]
 
 if {$variant eq "bram"} {
     # The same PS block design as the KV260 reference design: pl_clk0 only.
@@ -117,4 +117,4 @@ file copy -force \
     $project_dir/${project_name}.runs/impl_1/$top.bit \
     $example_dir/$top.bit
 
-puts "\n=== Build complete: examples/kv260_ddr_rec/$top.bit ==="
+puts "\n=== Build complete: examples/kv260_dcb/$top.bit ==="

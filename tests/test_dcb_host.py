@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""Host-side DeepCapture against a register model of fcapz_ddr_rec and a
+"""Host-side DeepCapture against a register model of fcapz_dcb and a
 fake memory read through a fake EJTAG-AXI bridge."""
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from fcapz import cli
-from fcapz import ddr_rec
-from fcapz.ddr_rec import (
+from fcapz import dcb
+from fcapz.dcb import (
     DeepCapture,
     DeepCaptureConfig,
     DeepCaptureError,
@@ -28,7 +28,7 @@ ST_ABORT, ST_CFGERR, ST_REJECT = 256, 512, 1024
 
 
 class FakeRecorder:
-    """Register model of fcapz_ddr_rec: settings, commands answered at once,
+    """Register model of fcapz_dcb: settings, commands answered at once,
     and a run that the test ends with :meth:`finish`."""
 
     def __init__(self, sample_w=16, axi_data_w=32, burst_len=16, addr_w=32):
@@ -64,7 +64,7 @@ class FakeRecorder:
 
     def read_reg(self, addr):
         if addr == 0x00:
-            return (0 << 24) | (5 << 16) | 0x4452
+            return (0 << 24) | (5 << 16) | 0x4443
         if addr == 0x08:
             return self.status
         if addr == 0x0C:
@@ -201,7 +201,7 @@ class AttachTests(unittest.TestCase):
         t.read_reg = lambda addr: 0x0005494C  # an ELA's "LA"
         m = FakeMemory()
         rec = DeepCapture(t, axi=m)
-        with self.assertRaisesRegex(RuntimeError, "no fcapz_ddr_rec on chain 2"):
+        with self.assertRaisesRegex(RuntimeError, "no fcapz_dcb on chain 2"):
             rec.connect()
         self.assertTrue(m.closed)
 
@@ -352,7 +352,7 @@ class ReadbackTests(unittest.TestCase):
         m.fill_ring(0, 1 << 19, 2, 300_000, 0xFFFF)
         t.finish(300_000)
         seen = []
-        with mock.patch.object(ddr_rec, "READ_CHUNK_WORDS", 4096):
+        with mock.patch.object(dcb, "READ_CHUNK_WORDS", 4096):
             res = rec.read_result(progress=lambda d, n: seen.append((d, n)))
         self.assertTrue(all(n <= 4096 for _, _, n in m.reads))
         self.assertEqual(seen[-1], (1 << 19, 1 << 19))
@@ -393,7 +393,7 @@ class ReadbackTests(unittest.TestCase):
             n = rec.save_raw(p, 4000, 1000)
             data = p.read_bytes()
         self.assertEqual(n, 2000)
-        self.assertEqual(ddr_rec._unpack(data, 16), list(range(4000, 5000)))
+        self.assertEqual(dcb._unpack(data, 16), list(range(4000, 5000)))
 
 
 class ResultTests(unittest.TestCase):
@@ -427,7 +427,7 @@ class ResultTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    """The ddr-* commands on the register model, through cli.main."""
+    """The dcb-* commands on the register model, through cli.main."""
 
     def setUp(self):
         self.t = FakeRecorder()
@@ -448,19 +448,19 @@ class CliTests(unittest.TestCase):
         return rc, text, etext
 
     def test_arm_then_read_in_separate_processes(self):
-        rc, out, _ = self.run_cli("ddr-arm", "--base", "0x8000", "--size", "0x1000",
+        rc, out, _ = self.run_cli("dcb-arm", "--base", "0x8000", "--size", "0x1000",
                                   "--posttrigger", "10")
         self.assertEqual(rc, 0, out)
         self.assertIn("armed", out)
         self.m.fill_ring(0x8000, 0x1000, 2, 9000, 0xFFFF)
         self.t.finish(9000, trig_idx=8989)
-        rc, out, _ = self.run_cli("ddr-status")
+        rc, out, _ = self.run_cli("dcb-status")
         st = json.loads(out)
         self.assertIn("done", st["flags"])
         self.assertEqual(st["result"]["trig_idx"], 8989)
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "w.csv"
-            rc, out, err = self.run_cli("ddr-read", "--out", str(p), "--pre", "5",
+            rc, out, err = self.run_cli("dcb-read", "--out", str(p), "--pre", "5",
                                         "--post", "3")
             self.assertEqual(rc, 0, err)
             rows = p.read_text().splitlines()[1:]
@@ -478,54 +478,54 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.bin"
             rc, out, err = self.run_cli(
-                "ddr-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
                 "--no-trigger-in", "--force-trigger-after", "0", "--all", "--out", str(p))
             data = p.read_bytes()
             meta = json.loads((Path(d) / "c.bin.json").read_text())
         self.assertEqual(rc, 1)
         self.assertIn("AXI write error", err)
-        self.assertEqual(ddr_rec._unpack(data, 16), list(range(4000 - 2048, 4000)))
+        self.assertEqual(dcb._unpack(data, 16), list(range(4000 - 2048, 4000)))
         self.assertEqual(meta["count"], 2048)
         self.assertEqual(meta["berr_first"], "DECERR")
         self.assertIn((0x30, 0), self.t.writes)
 
     def test_trigger_that_left_the_ring_is_an_error(self):
-        self.run_cli("ddr-arm", "--base", "0", "--size", "0x1000",
+        self.run_cli("dcb-arm", "--base", "0", "--size", "0x1000",
                      "--posttrigger", "5000")
         self.m.fill_ring(0, 0x1000, 2, 9001, 0xFFFF)
         self.t.finish(9001, trig_idx=4000)          # 5000 after it: 2048 held
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "w.bin"
-            rc, out, err = self.run_cli("ddr-read", "--out", str(p),
+            rc, out, err = self.run_cli("dcb-read", "--out", str(p),
                                         "--pre", "10", "--post", "10")
             self.assertEqual(rc, 1)
             self.assertIn("nothing to save", err)
             self.assertIn("6953..9000", err)
             self.assertFalse(p.exists())
             # The default window reaches into the ring: saved, with a warning.
-            rc, out, err = self.run_cli("ddr-read", "--out", str(p))
+            rc, out, err = self.run_cli("dcb-read", "--out", str(p))
             self.assertEqual(rc, 0, err)
             self.assertIn("no longer in the ring", err)
             self.assertEqual(len(p.read_bytes()), 2 * (9001 - 6953))
-            rc, out, err = self.run_cli("ddr-read", "--out", str(p), "--all")
+            rc, out, err = self.run_cli("dcb-read", "--out", str(p), "--all")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(p.read_bytes()), 4096)
 
     def test_read_before_done_fails(self):
-        rc, out, err = self.run_cli("ddr-read", "--out", "x.bin")
+        rc, out, err = self.run_cli("dcb-read", "--out", "x.bin")
         self.assertEqual(rc, 1)
         self.assertIn("no completed run", err)
 
     def test_bad_settings_are_refused_before_the_core(self):
-        rc, out, err = self.run_cli("ddr-arm", "--base", "0x800", "--size", "0x1000",
+        rc, out, err = self.run_cli("dcb-arm", "--base", "0x800", "--size", "0x1000",
                                     "--posttrigger", "1")
         self.assertEqual(rc, 1)
         self.assertIn("not aligned", err)
         self.assertNotIn(4, [a for a, _ in self.t.writes])
 
-    def test_ddr_commands_refuse_the_broker(self):
+    def test_dcb_commands_refuse_the_broker(self):
         with mock.patch("sys.stderr"):
-            rc = cli.main(["--broker", "ddr-probe"])
+            rc = cli.main(["--broker", "dcb-probe"])
         self.assertEqual(rc, 2)
 
 

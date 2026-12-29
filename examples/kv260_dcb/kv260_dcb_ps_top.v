@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 `timescale 1ns/1ps
-// Kria KV260 design for fcapz_ddr_rec recording into the PS DDR.
+// Kria KV260 design for fcapz_dcb recording into the PS DDR.
 //
-// The same cores as kv260_ddr_rec_top.v, but the ring lives in the PS DDR,
+// The same cores as kv260_dcb_top.v, but the ring lives in the PS DDR,
 // reached through S_AXI_HP0_FPD (see create_ps_hp_bd.tcl).  The recorder
 // writes 128-bit beats; the bridge reads the ring back over the same port.
 // Which DDR the ring may use is the host's business: on Linux, a buffer
-// held from a CMA DMA heap (board/ddr_rec_buffer.py) keeps the kernel off
+// held from a CMA DMA heap (board/dcb_buffer.py) keeps the kernel off
 // it.  Everything runs on pl_clk0; the probe is a free-running 16-bit
 // counter that the ELA and the recorder both see.
 //
 //   USER1  fcapz_ela (16-bit, EXT_TRIG_EN=1): its trigger_out triggers the
 //          recorder
-//   USER2  fcapz_ddr_rec register seam (jtag_reg_iface)
+//   USER2  fcapz_dcb register seam (jtag_reg_iface)
 //   USER4  fcapz_ejtagaxi: reads the ring back
 //
 //   recorder (128-bit) -> S_AXI_REC \
 //                                     SmartConnect -> S_AXI_HP0_FPD -> DDR
 //   bridge   (32-bit)  -> S_AXI_BRG /
-module kv260_ddr_rec_ps_top;
+module kv260_dcb_ps_top;
 
     // ---- Clock and power-on reset ----
     wire clk;
@@ -89,7 +89,7 @@ module kv260_ddr_rec_ps_top;
     wire         r_wlast, r_wvalid, r_wready;
     wire         r_bvalid, r_bready;
 
-    fcapz_ddr_rec #(
+    fcapz_dcb #(
         .SAMPLE_W       (16),
         .AXI_DATA_W     (128),
         .AXI_ADDR_W     (32),

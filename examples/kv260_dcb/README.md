@@ -1,6 +1,6 @@
-# KV260 DDR-recorder bring-up
+# KV260 deep capture buffer bring-up
 
-Hardware check for `fcapz_ddr_rec`, the deep-capture recorder, on the AMD
+Hardware check for `fcapz_dcb`, the deep capture buffer, on the AMD
 Kria KV260 (Zynq UltraScale+ `xck26`). A 256 KB block RAM in the PL stands
 in for external memory, so the board's PS DDR, which belongs to whatever
 runs on the PS, is never touched. The recorder, the interconnect and the
@@ -10,7 +10,7 @@ differs.
 | Chain | Core |
 | --- | --- |
 | USER1 | `fcapz_ela`, 16-bit, `EXT_TRIG_EN=1`: its `trigger_out` triggers the recorder |
-| USER2 | `fcapz_ddr_rec` register seam (16-bit samples, 32-bit AXI, 16-beat bursts, XPM FIFO) |
+| USER2 | `fcapz_dcb` register seam (16-bit samples, 32-bit AXI, 16-beat bursts, XPM FIFO) |
 | USER4 | `fcapz_ejtagaxi`: reads the ring back with its streaming read |
 
 The recorder (master s0) and the bridge (master s1) share the block RAM
@@ -22,17 +22,17 @@ stored sample can be checked.
 
 | File | Purpose |
 | --- | --- |
-| `kv260_ddr_rec_top.v` | Top level: PS clock, ELA, recorder seam, bridge |
-| `ddr_rec_demo_core.v` | Recorder, interconnect and block RAM (simulates as is) |
+| `kv260_dcb_top.v` | Top level: PS clock, ELA, recorder seam, bridge |
+| `dcb_demo_core.v` | Recorder, interconnect and block RAM (simulates as is) |
 | `axi4_bram.v` | AXI4 slave over one block RAM |
-| `ddr_rec_demo_sim.v` | Simulation top: the real ELA driving the core |
-| `kv260_ddr_rec.xdc` | BSCAN TCK clock and clock groups |
+| `dcb_demo_sim.v` | Simulation top: the real ELA driving the core |
+| `kv260_dcb.xdc` | BSCAN TCK clock and clock groups |
 | `build.tcl` | Vivado batch build; fails if timing is not met |
-| `test_hw_ddr_rec.py` | Hardware test |
-| `kv260_ddr_rec_ps_top.v` | PS-DDR variant: the ring in the PS DDR, through HP0 |
+| `test_hw_dcb.py` | Hardware test |
+| `kv260_dcb_ps_top.v` | PS-DDR variant: the ring in the PS DDR, through HP0 |
 | `create_ps_hp_bd.tcl` | PS block design of the PS-DDR variant |
-| `board/ddr_rec_buffer.py` | Runs on the board: holds a CMA buffer for the ring |
-| `board/ddr_rec_check.py` | Runs on the board: checks the ring from the Linux side |
+| `board/dcb_buffer.py` | Runs on the board: holds a CMA buffer for the ring |
+| `board/dcb_check.py` | Runs on the board: checks the ring from the Linux side |
 
 The PS block design is the KV260 reference design's
 (`examples/kv260/create_ps_bd.tcl`).
@@ -40,7 +40,7 @@ The PS block design is the KV260 reference design's
 ## Simulate
 
 ```bash
-python sim/run_cocotb_ddr_rec_demo.py
+python sim/run_cocotb_dcb_demo.py
 ```
 
 The test arms the recorder, triggers the ELA on a counter value, and checks
@@ -50,8 +50,8 @@ that the sample stored at `TRIG_IDX` is that value (the recorder's
 ## Build and run
 
 ```bash
-vivado -mode batch -source examples/kv260_ddr_rec/build.tcl
-PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py
+vivado -mode batch -source examples/kv260_dcb/build.tcl
+PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py
 ```
 
 The test programs the bitstream through `hw_server`, then records,
@@ -78,7 +78,7 @@ Status: hardware-tested on a KV260 (Linux 6.12, `pl_clk0` at 100 MHz): a
 at about 930 KB/s over EJTAG-AXI. All checks of the test pass, including
 the Linux-side ones below.
 
-`kv260_ddr_rec_ps_top.v` keeps the same cores but puts the ring in the PS
+`kv260_dcb_ps_top.v` keeps the same cores but puts the ring in the PS
 DDR. The recorder writes 128-bit beats (16-beat bursts, up to 8 in flight)
 into `S_AXI_HP0_FPD` through an AXI SmartConnect, and the bridge reads the
 ring back over the same port. Both masters see only the low 2 GB of DDR, at
@@ -87,11 +87,11 @@ its physical addresses.
 | Chain | Core |
 | --- | --- |
 | USER1 | `fcapz_ela`, as above |
-| USER2 | `fcapz_ddr_rec` (16-bit samples, 128-bit AXI, XPM FIFO) |
+| USER2 | `fcapz_dcb` (16-bit samples, 128-bit AXI, XPM FIFO) |
 | USER4 | `fcapz_ejtagaxi`, reading the DDR |
 
 The recorder writes wherever it is told to, so the ring has to sit in
-memory nothing else uses. On Linux, `board/ddr_rec_buffer.py` takes that
+memory nothing else uses. On Linux, `board/dcb_buffer.py` takes that
 memory from a CMA DMA heap (`/dev/dma_heap/...`), finds its physical address,
 and holds it until it is stopped. It needs no reboot and no device-tree
 change, only a kernel with a CMA heap. Copy it to the board and run it as
@@ -99,7 +99,7 @@ root, detached so a dropped SSH session cannot free the memory; it prints
 the ring's `base` and `size`:
 
 ```bash
-sudo setsid python3 ddr_rec_buffer.py --size 4M --json /tmp/ddr_rec.json &
+sudo setsid python3 dcb_buffer.py --size 4M --json /tmp/dcb.json &
 ```
 
 The HP port is not coherent with the CPU caches, and the heap does no cache
@@ -116,19 +116,19 @@ to run unless HP0's AFI width reads 128 bits (see below).
 Then, with the helper still running:
 
 ```bash
-vivado -mode batch -source examples/kv260_ddr_rec/build.tcl -tclargs ddr
-PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py \
+vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs ddr
+PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py \
     --ddr --mem-base <base> --mem-size 4M
 ```
 
 The bridge reads the ring through the same SmartConnect and HP port the
 recorder writes through, so a write to the wrong physical address could
-still read back right. To rule that out, copy `board/ddr_rec_check.py` to
+still read back right. To rule that out, copy `board/dcb_check.py` to
 the board as well and give the test the command that runs it there:
 
 ```bash
-PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py --ddr \
-    --board-cmd "ssh root@<board> python3 /tmp/ddr_rec_check.py --json /tmp/ddr_rec.json"
+PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py --ddr \
+    --board-cmd "ssh root@<board> python3 /tmp/dcb_check.py --json /tmp/dcb.json"
 ```
 
 The ring then comes from the helper's JSON. Before recording, the test reads
@@ -137,8 +137,8 @@ and per 128 KB (the counter's period); after the ELA run, Linux reads the
 whole ring through `/dev/mem` and compares every sample. Start the helper
 afresh for each such run: the first recording overwrites its markers.
 
-The `ddr-*` CLI commands take the same `--base` and `--size`. Stop the
-helper only once the recorder is idle (`ddr-abort` if needed): after that the
+The `dcb-*` CLI commands take the same `--base` and `--size`. Stop the
+helper only once the recorder is idle (`dcb-abort` if needed): after that the
 kernel may hand the memory to anyone.
 
 The PS keeps the HP port's AFI width that the last PL loader set, and

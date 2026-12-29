@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 
-"""cocotb bench for fcapz_ddr_rec, the DDR deep-capture recorder.
+"""cocotb bench for fcapz_dcb, the deep capture buffer.
 
 The probe bus carries the sample-clock cycle number, so every stored sample
 says which clock it came from: the scoreboard checks that the ring holds an
@@ -12,7 +12,7 @@ rules the recorder promises (aligned bursts inside the ring, no 4 KB
 crossing, WLAST on the right beat, stable payloads under backpressure) and
 can stall, delay responses and answer SLVERR.
 
-Parameters come from DDR_PARAM_* (set by sim/run_cocotb_ddr_rec.py).
+Parameters come from DCB_PARAM_* (set by sim/run_cocotb_dcb.py).
 """
 
 from __future__ import annotations
@@ -25,13 +25,13 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, First, RisingEdge, Timer
 from cocotb.utils import get_sim_time
 
-SAMPLE_W = int(os.environ.get("DDR_PARAM_SAMPLE_W", "32"))
-AXI_DATA_W = int(os.environ.get("DDR_PARAM_AXI_DATA_W", "128"))
-BURST_LEN = int(os.environ.get("DDR_PARAM_BURST_LEN", "16"))
-MAX_OUTSTANDING = int(os.environ.get("DDR_PARAM_MAX_OUTSTANDING", "4"))
-FIFO_DEPTH = int(os.environ.get("DDR_PARAM_FIFO_DEPTH", "512"))
-ALIGN_DEFAULT = int(os.environ.get("DDR_PARAM_ALIGN_DEFAULT", "3"))
-ALIGN_MAX = int(os.environ.get("DDR_PARAM_ALIGN_MAX", "15"))
+SAMPLE_W = int(os.environ.get("DCB_PARAM_SAMPLE_W", "32"))
+AXI_DATA_W = int(os.environ.get("DCB_PARAM_AXI_DATA_W", "128"))
+BURST_LEN = int(os.environ.get("DCB_PARAM_BURST_LEN", "16"))
+MAX_OUTSTANDING = int(os.environ.get("DCB_PARAM_MAX_OUTSTANDING", "4"))
+FIFO_DEPTH = int(os.environ.get("DCB_PARAM_FIFO_DEPTH", "512"))
+ALIGN_DEFAULT = int(os.environ.get("DCB_PARAM_ALIGN_DEFAULT", "3"))
+ALIGN_MAX = int(os.environ.get("DCB_PARAM_ALIGN_MAX", "15"))
 
 SB = SAMPLE_W // 8
 SPB = AXI_DATA_W // SAMPLE_W
@@ -393,7 +393,7 @@ async def triggered_run(b: Bench, pre_cycles: int, post: int, align: int = ALIGN
 @cocotb.test()
 async def identity(dut):
     b = await new_bench(dut)
-    assert await b.rd(VERSION) & 0xFFFF == 0x4452
+    assert await b.rd(VERSION) & 0xFFFF == 0x4443
     assert await b.rd(R_SAMPLE_W) == SAMPLE_W
     geo = await b.rd(GEOMETRY)
     assert geo & 0xFFFF == AXI_DATA_W
@@ -514,7 +514,7 @@ async def overflow_ends_the_run(dut):
     for _ in range(FIFO_DEPTH * (AXI_DATA_W // SAMPLE_W) + 200):
         await RisingEdge(dut.sample_clk)
     b.slave.stall_aw = False
-    st = await b.wait_done()
+    await b.wait_done()
     r = await b.results()
     assert r["status"] & ST_OVF, f"STATUS {r['status']:#x}"
     if r["status"] & ST_TRIG:
@@ -759,7 +759,7 @@ async def minimum_ring(dut):
 @cocotb.test()
 async def high_address_ring(dut):
     """A ring above 4 GB when the address bus is wider than 32 bits."""
-    aw = int(os.environ.get("DDR_PARAM_AXI_ADDR_W", "32"))
+    aw = int(os.environ.get("DCB_PARAM_AXI_ADDR_W", "32"))
     if aw <= 32:
         return
     base = (1 << (aw - 1)) + 0x40000

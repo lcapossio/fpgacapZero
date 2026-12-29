@@ -9,17 +9,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
-- **Deep capture into external memory: `fcapz_ddr_rec`.** A recorder core
-  streams every sample of its probe bus into a ring buffer in DDR (or any AXI4
-  memory) through its own AXI4 write master, triggered by an ELA built with
+- **Deep capture buffer: `fcapz_dcb`.** A core that streams every sample of
+  its probe bus into a ring buffer in DDR (or any AXI4 memory) through its
+  own AXI4 write master, triggered by an ELA built with
   `EXT_TRIG_EN=1` or by a forced trigger; the ring is read back through the
-  EJTAG-AXI bridge.  Host side: `fcapz.DeepCapture` and the `ddr-probe`,
-  `ddr-status`, `ddr-arm`, `ddr-trigger`, `ddr-abort`, `ddr-read` and
-  `ddr-capture` commands.  `examples/kv260_ddr_rec` runs it on a KV260, with
+  EJTAG-AXI bridge.  Host side: `fcapz.DeepCapture` and the `dcb-probe`,
+  `dcb-status`, `dcb-arm`, `dcb-trigger`, `dcb-abort`, `dcb-read` and
+  `dcb-capture` commands.  `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
   reached through `S_AXI_HP0_FPD` (128-bit, 200 MB/s of samples at
-  100 MHz); `board/ddr_rec_buffer.py` holds that memory from a Linux CMA heap
-  without a reboot, and `board/ddr_rec_check.py` lets the test check the ring
+  100 MHz); `board/dcb_buffer.py` holds that memory from a Linux CMA heap
+  without a reboot, and `board/dcb_check.py` lets the test check the ring
   from the Linux side.  Verilog only for now.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at

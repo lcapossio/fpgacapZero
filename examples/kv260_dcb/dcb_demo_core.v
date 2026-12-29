@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 `timescale 1ns/1ps
-// Recorder datapath of the KV260 DDR-recorder bring-up design, without the
+// Recorder datapath of the KV260 deep capture buffer bring-up design, without the
 // JTAG primitives so that it simulates as is:
 //
-//   probe_in, trigger_in -> fcapz_ddr_rec -> s0 \
+//   probe_in, trigger_in -> fcapz_dcb -> s0 \
 //                                               fcapz_axi_interconnect -> axi4_bram
 //   EJTAG-AXI bridge (s1_axi_*) ------------> s1 /
 //
 // The block RAM stands in for external memory; the bridge reads the ring
 // back through the same interconnect.
-module ddr_rec_demo_core #(
+module dcb_demo_core #(
     parameter SAMPLE_W        = 16,
     parameter BUF_WORDS       = 65536,  // 32-bit words of block RAM
     parameter ASYNC_FIFO_IMPL = 0
@@ -67,7 +67,7 @@ module ddr_rec_demo_core #(
     wire [3:0]  r_bid;    wire [1:0]  r_bresp;
     wire        r_bvalid, r_bready;
 
-    fcapz_ddr_rec #(
+    fcapz_dcb #(
         .SAMPLE_W       (SAMPLE_W),
         .AXI_DATA_W     (32),
         .AXI_ADDR_W     (32),

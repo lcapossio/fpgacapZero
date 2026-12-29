@@ -3611,7 +3611,7 @@ Non-destructive status poll. Does not consume RX data.
 rx_ready: True if RX FIFO has data waiting (use this for polling).
 tx_free:  conservative lower bound of TX FIFO free space.
 
-## `fcapz.ddr_rec`
+## `fcapz.dcb`
 
 ### `DeepCapture`
 
@@ -3625,7 +3625,7 @@ DeepCapture(
 ) -> None
 ```
 
-Drive an fcapz_ddr_rec recorder and read its ring back.
+Drive an fcapz_dcb recorder and read its ring back.
 
 *transport* reaches the recorder's register chain (*chain*); *axi* is an
 attached `fcapz.ejtagaxi.EjtagAxiController` (or anything with

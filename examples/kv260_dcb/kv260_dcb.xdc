@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 #
-# KV260 DDR-recorder bring-up constraints.  No PL I/O: the only fabric
+# KV260 deep capture buffer bring-up constraints.  No PL I/O: the only fabric
 # clock, pl_clk0, comes from the PS and is constrained by the PS IP.  The
 # JTAG register seams cross into it through the cores' own synchronizers.
 

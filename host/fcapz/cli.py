@@ -30,7 +30,7 @@ from .capture_profile import (
     read_capture_profile_file,
     write_capture_profile_file,
 )
-from .ddr_rec import DeepCapture, DeepCaptureConfig, decode_status
+from .dcb import DeepCapture, DeepCaptureConfig, decode_status
 from .eio import EioController
 from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
@@ -1002,7 +1002,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Per-poll timeout in seconds",
     )
 
-    _add_ddr_parsers(sub)
+    _add_dcb_parsers(sub)
     return p
 
 
@@ -1011,8 +1011,8 @@ def _int0(value: str) -> int:
     return int(value, 0)
 
 
-def _add_ddr_parsers(sub) -> None:
-    """``ddr-*``: the fcapz_ddr_rec deep-capture recorder."""
+def _add_dcb_parsers(sub) -> None:
+    """``dcb-*``: the fcapz_dcb deep capture buffer."""
     def common(sp, *, reads: bool = False) -> None:
         sp.add_argument(
             "--chain", type=int, default=2, metavar="N",
@@ -1064,48 +1064,48 @@ def _add_ddr_parsers(sub) -> None:
         sp.add_argument("--all", action="store_true",
                         help="Save everything the ring holds (a deep ring is slow)")
 
-    ddr_probe = sub.add_parser(
-        "ddr-probe", help="Read the DDR recorder's identity, geometry and settings")
-    common(ddr_probe)
-    ddr_status = sub.add_parser(
-        "ddr-status", help="Read the DDR recorder's status, and the results of a finished run")
-    common(ddr_status)
-    ddr_arm = sub.add_parser(
-        "ddr-arm",
-        help="Write ring settings and arm the DDR recorder",
+    dcb_probe = sub.add_parser(
+        "dcb-probe", help="Read the DCB's identity, geometry and settings")
+    common(dcb_probe)
+    dcb_status = sub.add_parser(
+        "dcb-status", help="Read the DCB's status, and the results of a finished run")
+    common(dcb_status)
+    dcb_arm = sub.add_parser(
+        "dcb-arm",
+        help="Write ring settings and arm the DCB",
         description="Write the ring settings and start a run.  Arm the recorder "
         "before the ELA whose trigger_out drives it: a trigger that comes "
         "before the arm is not seen.",
     )
-    common(ddr_arm)
-    settings(ddr_arm)
-    ddr_trigger = sub.add_parser("ddr-trigger", help="Force the DDR recorder's trigger")
-    common(ddr_trigger)
-    ddr_abort = sub.add_parser(
-        "ddr-abort", help="End the DDR recorder's run now (what it took is kept)")
-    common(ddr_abort)
-    ddr_read = sub.add_parser(
-        "ddr-read",
-        help="Read a finished DDR recorder run from memory through the EJTAG-AXI bridge",
+    common(dcb_arm)
+    settings(dcb_arm)
+    dcb_trigger = sub.add_parser("dcb-trigger", help="Force the DCB's trigger")
+    common(dcb_trigger)
+    dcb_abort = sub.add_parser(
+        "dcb-abort", help="End the DCB's run now (what it took is kept)")
+    common(dcb_abort)
+    dcb_read = sub.add_parser(
+        "dcb-read",
+        help="Read a finished DCB run from memory through the EJTAG-AXI bridge",
     )
-    common(ddr_read, reads=True)
-    window(ddr_read)
-    ddr_read.add_argument("--timeout", type=float, default=0.0, metavar="SEC",
+    common(dcb_read, reads=True)
+    window(dcb_read)
+    dcb_read.add_argument("--timeout", type=float, default=0.0, metavar="SEC",
                           help="Wait up to SEC for the run to finish (default: don't)")
-    ddr_capture = sub.add_parser(
-        "ddr-capture",
-        help="Arm the DDR recorder, wait for its run and save it",
+    dcb_capture = sub.add_parser(
+        "dcb-capture",
+        help="Arm the DCB, wait for its run and save it",
         description="Arm, wait for the run to end, then read it back: for a "
         "run that the recorder's own forced trigger starts "
         "(--force-trigger-after) or that ends without help.  With an ELA "
-        "trigger, run ddr-arm, then the ELA capture, then ddr-read.",
+        "trigger, run dcb-arm, then the ELA capture, then dcb-read.",
     )
-    common(ddr_capture, reads=True)
-    settings(ddr_capture)
-    window(ddr_capture)
-    ddr_capture.add_argument("--force-trigger-after", type=float, default=None,
+    common(dcb_capture, reads=True)
+    settings(dcb_capture)
+    window(dcb_capture)
+    dcb_capture.add_argument("--force-trigger-after", type=float, default=None,
                              metavar="SEC", help="Force the trigger SEC seconds after the arm")
-    ddr_capture.add_argument("--timeout", type=_positive_float, default=10.0, metavar="SEC",
+    dcb_capture.add_argument("--timeout", type=_positive_float, default=10.0, metavar="SEC",
                              help="Seconds to wait for the run to end (default 10)")
 
 
@@ -1360,10 +1360,10 @@ def _print_axi_transactions(decoded: dict, *, only_anomalies: bool, kind, limit:
         print(f"... {len(rows) - len(shown)} more (raise --limit)")
 
 
-_DDR_EXT = {".csv": "csv", ".vcd": "vcd", ".json": "json"}
+_DCB_EXT = {".csv": "csv", ".vcd": "vcd", ".json": "json"}
 
 
-def _ddr_status_dict(rec: DeepCapture) -> dict:
+def _dcb_status_dict(rec: DeepCapture) -> dict:
     st = rec.status()
     out: dict = {
         "status": st,
@@ -1378,14 +1378,14 @@ def _ddr_status_dict(rec: DeepCapture) -> dict:
     return out
 
 
-def _ddr_progress(done: int, total: int) -> None:
+def _dcb_progress(done: int, total: int) -> None:
     if total >= (1 << 20):
         print(f"\rread {done >> 10} / {total >> 10} KB", end="" if done < total else "\n",
               file=sys.stderr, flush=True)
 
 
-def _ddr_save(rec: DeepCapture, args: argparse.Namespace) -> int:
-    """Save a window of the finished run as ``ddr-read`` was asked to."""
+def _dcb_save(rec: DeepCapture, args: argparse.Namespace) -> int:
+    """Save a window of the finished run as ``dcb-read`` was asked to."""
     res = rec.results()
     if args.all:
         first, count = rec.window(res)
@@ -1402,14 +1402,14 @@ def _ddr_save(rec: DeepCapture, args: argparse.Namespace) -> int:
         print(f"error: nothing to save: {held}, and {trig}the window asked for are "
               "outside it (--all saves what it holds)", file=sys.stderr)
         return 1
-    fmt = args.format or _DDR_EXT.get(Path(args.out).suffix.lower(), "bin")
+    fmt = args.format or _DCB_EXT.get(Path(args.out).suffix.lower(), "bin")
     t0 = time.monotonic()
     res.first = first
     if fmt == "bin":
-        rec.save_raw(args.out, first, count, progress=_ddr_progress)
+        rec.save_raw(args.out, first, count, progress=_dcb_progress)
         res.write_sidecar(args.out, count=count)
     else:
-        res.samples = rec.read_samples(first, count, progress=_ddr_progress)
+        res.samples = rec.read_samples(first, count, progress=_dcb_progress)
         getattr(res, f"write_{fmt}")(args.out)
     dt = time.monotonic() - t0
     trig = "no trigger" if res.trig_idx is None else f"trigger at sample {res.trig_idx}"
@@ -1424,9 +1424,9 @@ def _ddr_save(rec: DeepCapture, args: argparse.Namespace) -> int:
     return 1 if res.axi_err else 0
 
 
-def _run_ddr(transport, args: argparse.Namespace) -> int:
-    """``ddr-*``: drive an fcapz_ddr_rec recorder."""
-    reads = args.cmd in ("ddr-read", "ddr-capture")
+def _run_dcb(transport, args: argparse.Namespace) -> int:
+    """``dcb-*``: drive an fcapz_dcb recorder."""
+    reads = args.cmd in ("dcb-read", "dcb-capture")
     axi = EjtagAxiController(transport, chain=args.axi_chain) if reads else None
     rec = DeepCapture(transport, chain=args.chain, axi=axi,
                       axi_offset=getattr(args, "axi_offset", 0))
@@ -1436,28 +1436,28 @@ def _run_ddr(transport, args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     try:
-        if args.cmd == "ddr-probe":
+        if args.cmd == "dcb-probe":
             print(json.dumps(dict(rec.probe(), **{"settings": rec.settings()}), indent=2))
             return 0
-        if args.cmd == "ddr-status":
-            print(json.dumps(_ddr_status_dict(rec), indent=2))
+        if args.cmd == "dcb-status":
+            print(json.dumps(_dcb_status_dict(rec), indent=2))
             return 0
-        if args.cmd == "ddr-trigger":
+        if args.cmd == "dcb-trigger":
             rec.trigger()
             print("triggered")
             return 0
-        if args.cmd == "ddr-abort":
+        if args.cmd == "dcb-abort":
             rec.abort()
             print("aborted")
             return 0
-        if args.cmd in ("ddr-arm", "ddr-capture"):
+        if args.cmd in ("dcb-arm", "dcb-capture"):
             rec.configure(DeepCaptureConfig(
                 base=args.base, size=args.size, posttrigger=args.posttrigger,
                 align=args.align, trigger_in=not args.no_trigger_in))
             rec.arm(abort_running=args.abort_running)
             print(f"armed: ring 0x{args.base:X} + 0x{args.size:X}, "
                   f"{args.posttrigger} samples after the trigger", flush=True)
-            if args.cmd == "ddr-arm":
+            if args.cmd == "dcb-arm":
                 return 0
             if args.force_trigger_after is not None:
                 time.sleep(args.force_trigger_after)
@@ -1465,9 +1465,9 @@ def _run_ddr(transport, args: argparse.Namespace) -> int:
         if args.timeout > 0 and not rec.wait_done(timeout=args.timeout):
             print(f"error: the run did not end in {args.timeout} s "
                   f"(STATUS 0x{rec.status():X}); it is still going: "
-                  "fcapz ddr-abort ends it", file=sys.stderr)
+                  "fcapz dcb-abort ends it", file=sys.stderr)
             return 1
-        return _ddr_save(rec, args)
+        return _dcb_save(rec, args)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -2024,8 +2024,8 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     pass  # don't mask the original error
 
-    if args.cmd.startswith("ddr-"):
-        return _run_ddr(transport, args)
+    if args.cmd.startswith("dcb-"):
+        return _run_dcb(transport, args)
 
     # -- UART commands -----------------------------------------------------
     if args.cmd in ("uart-send", "uart-recv", "uart-monitor"):

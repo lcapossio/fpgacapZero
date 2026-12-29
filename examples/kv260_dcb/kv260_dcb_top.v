@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 `timescale 1ns/1ps
-// Kria KV260 bring-up design for fcapz_ddr_rec, the deep-capture recorder.
+// Kria KV260 bring-up design for fcapz_dcb, the deep capture buffer.
 //
 // A 256 KB block RAM stands in for external memory, so the board's PS DDR
 // (owned by Linux) is never touched.  Everything runs on pl_clk0; the probe
@@ -9,13 +9,13 @@
 //
 //   USER1  fcapz_ela (16-bit, EXT_TRIG_EN=1): its trigger_out triggers the
 //          recorder, so the ELA's trigger logic picks the recorded trigger
-//   USER2  fcapz_ddr_rec register seam (jtag_reg_iface)
+//   USER2  fcapz_dcb register seam (jtag_reg_iface)
 //   USER4  fcapz_ejtagaxi: reads the ring back through the interconnect
 //
 //   recorder -> s0 \
 //                    fcapz_axi_interconnect -> axi4_bram (64K x 32)
 //   bridge   -> s1 /
-module kv260_ddr_rec_top;
+module kv260_dcb_top;
 
     // ---- Clock and power-on reset ----
     wire clk;
@@ -116,7 +116,7 @@ module kv260_ddr_rec_top;
     );
 
     // ---- Recorder, interconnect, block RAM ----
-    ddr_rec_demo_core #(
+    dcb_demo_core #(
         .SAMPLE_W(16), .BUF_WORDS(65536), .ASYNC_FIFO_IMPL(1)
     ) u_core (
         .clk(clk), .rst(rst),

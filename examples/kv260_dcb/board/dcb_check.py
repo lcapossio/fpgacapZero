@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
-"""Board-side checks for the fcapz_ddr_rec PS-DDR test (runs on the ZynqMP).
+"""Board-side checks for the fcapz_dcb PS-DDR test (runs on the ZynqMP).
 
 The host test reads the ring back through the EJTAG-AXI bridge, which goes
 through the same SmartConnect and HP port as the recorder's writes.  This
@@ -9,11 +9,11 @@ script looks at the same memory from the other side, through Linux's
 /dev/mem (uncached), so a write that went to the wrong physical address
 cannot read back as a pass.  It needs root.
 
-    ddr_rec_check.py --json /tmp/ddr_rec.json info
-        prints the JSON board/ddr_rec_buffer.py wrote (base, size,
+    dcb_check.py --json /tmp/dcb.json info
+        prints the JSON board/dcb_buffer.py wrote (base, size,
         alloc_base, cookie, ...), for the host to locate its page markers.
 
-    ddr_rec_check.py --json /tmp/ddr_rec.json ring --end E --trig T --value V
+    dcb_check.py --json /tmp/dcb.json ring --end E --trig T --value V
         checks every sample slot of the ring at "base" holds what a 16-bit
         free-running counter, equal to V at sample T, recorded in the last
         run, which ended before sample E.  The ring must have been full.
@@ -70,8 +70,8 @@ def expected_ring(size: int, width: int, end: int, trig: int, value: int) -> byt
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--json", default="/tmp/ddr_rec.json",
-                    help="file board/ddr_rec_buffer.py wrote with --json")
+    ap.add_argument("--json", default="/tmp/dcb.json",
+                    help="file board/dcb_buffer.py wrote with --json")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info")
     ring = sub.add_parser("ring")

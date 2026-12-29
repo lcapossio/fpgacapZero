@@ -44,7 +44,7 @@ CORE_IDS: dict[str, tuple[str, str]] = {
     "EJTAGAXI":  ("JX", "EJTAG-AXI bridge"),
     "EJTAGUART": ("JU", "EJTAG-UART bridge"),
     "AXIMON":    ("AM", "AXI Monitor"),
-    "DDRREC":    ("DR", "DDR deep-capture recorder"),
+    "DCB":       ("DC", "Deep capture buffer"),
 }
 
 

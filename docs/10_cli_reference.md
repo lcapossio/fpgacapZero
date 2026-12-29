@@ -146,13 +146,13 @@ EIO/AXI/UART panels are refused — one CLI run builds exactly one transport, so
 | `uart-send` | Send data to UART TX via JTAG-to-UART bridge |
 | `uart-recv` | Receive data from UART RX via JTAG-to-UART bridge |
 | `uart-monitor` | Continuous UART receive (Ctrl+C to stop) |
-| `ddr-probe` | Read the DDR recorder's identity, geometry and settings |
-| `ddr-status` | Read the DDR recorder's status, and the results of a finished run |
-| `ddr-arm` | Write ring settings and arm the DDR recorder |
-| `ddr-trigger` | Force the DDR recorder's trigger |
-| `ddr-abort` | End the DDR recorder's run now (what it took is kept) |
-| `ddr-read` | Read a finished DDR recorder run from memory through the EJTAG-AXI bridge |
-| `ddr-capture` | Arm the DDR recorder, wait for its run and save it |
+| `dcb-probe` | Read the DCB's identity, geometry and settings |
+| `dcb-status` | Read the DCB's status, and the results of a finished run |
+| `dcb-arm` | Write ring settings and arm the DCB |
+| `dcb-trigger` | Force the DCB's trigger |
+| `dcb-abort` | End the DCB's run now (what it took is kept) |
+| `dcb-read` | Read a finished DCB run from memory through the EJTAG-AXI bridge |
+| `dcb-capture` | Arm the DCB, wait for its run and save it |
 
 <!-- END GENERATED cli:subcommands -->
 
@@ -1020,15 +1020,15 @@ Usage: `fcapz [global options] uart-monitor [--chain N] [--timeout SEC]`
 fcapz uart-monitor               # runs forever, Ctrl+C to stop
 ```
 
-## DDR recorder subcommands
+## Deep capture buffer (DCB) subcommands
 
-These drive `fcapz_ddr_rec`, the deep-capture recorder: it streams every
+These drive `fcapz_dcb`, the deep capture buffer: it streams every
 sample of its probe bus into a ring buffer in external memory through an AXI4
 write master of its own, and an ELA built with `EXT_TRIG_EN=1` triggers it
 through `trigger_out`. Its registers sit on a chain of their own (`--chain`,
-default 2). `ddr-read` and `ddr-capture` read the ring back through the
+default 2). `dcb-read` and `dcb-capture` read the ring back through the
 EJTAG-AXI bridge (`--axi-chain`, default 4), with its streaming read where the
-bridge has one. `examples/kv260_ddr_rec` is a working design. None of these
+bridge has one. `examples/kv260_dcb` is a working design. None of these
 run through the broker.
 
 The ring is `--size` bytes (a power of two, at least one AXI burst) at
@@ -1040,12 +1040,12 @@ Arm the recorder before the ELA: a trigger that comes before the arm is not
 seen. With the ELA on USER1 and the recorder on USER2:
 
 ```bash
-fcapz ddr-arm --base 0x0 --size 0x40000 --posttrigger 100000
+fcapz dcb-arm --base 0x0 --size 0x40000 --posttrigger 100000
 fcapz capture --trigger-value 0x1234 --out ela.vcd   # arms the ELA; its trigger starts the record
-fcapz ddr-read --out deep.vcd --pre 20000 --post 20000
+fcapz dcb-read --out deep.vcd --pre 20000 --post 20000
 ```
 
-`ddr-read` saves a window of the run, by default 8192 samples each side of the
+`dcb-read` saves a window of the run, by default 8192 samples each side of the
 trigger; `--all` saves everything the ring holds, which takes a while on a deep
 ring (about 1 MB/s with the streaming read). `bin` output streams the samples as
 the recorder stored them (little-endian, `SAMPLE_W/8` bytes each), with the
@@ -1053,38 +1053,38 @@ run's metadata in `FILE.json` beside it. A run with an AXI write error exits 1
 after saving: the ring may hold stale data. FIFO overflow, an abort or the
 sample-count limit only warn.
 
-### `ddr-probe`
+### `dcb-probe`
 
-<!-- BEGIN GENERATED cli:ddr-probe (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+<!-- BEGIN GENERATED cli:dcb-probe (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] ddr-probe [--chain N]`
-
-| Option | Default | Description |
-|---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
-
-<!-- END GENERATED cli:ddr-probe -->
-
-### `ddr-status`
-
-<!-- BEGIN GENERATED cli:ddr-status (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
-
-Usage: `fcapz [global options] ddr-status [--chain N]`
+Usage: `fcapz [global options] dcb-probe [--chain N]`
 
 | Option | Default | Description |
 |---|---|---|
 | `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
 
-<!-- END GENERATED cli:ddr-status -->
+<!-- END GENERATED cli:dcb-probe -->
+
+### `dcb-status`
+
+<!-- BEGIN GENERATED cli:dcb-status (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] dcb-status [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:dcb-status -->
 
 Prints the STATUS flags and the settings, and when a run is done its results
 (`trig_idx`, `end_idx`, `capacity`, `stored_first`, AXI error counts).
 
-### `ddr-arm`
+### `dcb-arm`
 
-<!-- BEGIN GENERATED cli:ddr-arm (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+<!-- BEGIN GENERATED cli:dcb-arm (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] ddr-arm --base ADDR --size BYTES --posttrigger N [--chain N] [--align N] [--no-trigger-in] [--abort-running]`
+Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N [--chain N] [--align N] [--no-trigger-in] [--abort-running]`
 
 | Option | Default | Description |
 |---|---|---|
@@ -1096,37 +1096,37 @@ Usage: `fcapz [global options] ddr-arm --base ADDR --size BYTES --posttrigger N 
 | `--no-trigger-in` | off | Ignore trigger_in; only a forced TRIGGER starts the record |
 | `--abort-running` | off | Abort a run in progress first (ARM is refused during one) |
 
-<!-- END GENERATED cli:ddr-arm -->
+<!-- END GENERATED cli:dcb-arm -->
 
-### `ddr-trigger`
+### `dcb-trigger`
 
-<!-- BEGIN GENERATED cli:ddr-trigger (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+<!-- BEGIN GENERATED cli:dcb-trigger (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] ddr-trigger [--chain N]`
-
-| Option | Default | Description |
-|---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
-
-<!-- END GENERATED cli:ddr-trigger -->
-
-### `ddr-abort`
-
-<!-- BEGIN GENERATED cli:ddr-abort (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
-
-Usage: `fcapz [global options] ddr-abort [--chain N]`
+Usage: `fcapz [global options] dcb-trigger [--chain N]`
 
 | Option | Default | Description |
 |---|---|---|
 | `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
 
-<!-- END GENERATED cli:ddr-abort -->
+<!-- END GENERATED cli:dcb-trigger -->
 
-### `ddr-read`
+### `dcb-abort`
 
-<!-- BEGIN GENERATED cli:ddr-read (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+<!-- BEGIN GENERATED cli:dcb-abort (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] ddr-read --out FILE [options]`
+Usage: `fcapz [global options] dcb-abort [--chain N]`
+
+| Option | Default | Description |
+|---|---|---|
+| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+
+<!-- END GENERATED cli:dcb-abort -->
+
+### `dcb-read`
+
+<!-- BEGIN GENERATED cli:dcb-read (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+
+Usage: `fcapz [global options] dcb-read --out FILE [options]`
 
 | Option | Default | Description |
 |---|---|---|
@@ -1142,13 +1142,13 @@ Usage: `fcapz [global options] ddr-read --out FILE [options]`
 | `--all` | off | Save everything the ring holds (a deep ring is slow) |
 | `--timeout SEC` | `0.0` | Wait up to SEC for the run to finish (default: don't) |
 
-<!-- END GENERATED cli:ddr-read -->
+<!-- END GENERATED cli:dcb-read -->
 
-### `ddr-capture`
+### `dcb-capture`
 
-<!-- BEGIN GENERATED cli:ddr-capture (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
+<!-- BEGIN GENERATED cli:dcb-capture (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] ddr-capture --base ADDR --size BYTES --posttrigger N --out FILE [options]`
+Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigger N --out FILE [options]`
 
 | Option | Default | Description |
 |---|---|---|
@@ -1171,10 +1171,10 @@ Usage: `fcapz [global options] ddr-capture --base ADDR --size BYTES --posttrigge
 | `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm |
 | `--timeout SEC` | `10.0` | Seconds to wait for the run to end (default 10) |
 
-<!-- END GENERATED cli:ddr-capture -->
+<!-- END GENERATED cli:dcb-capture -->
 
 ```bash
-fcapz ddr-capture --base 0x0 --size 0x40000 --posttrigger 1000 \
+fcapz dcb-capture --base 0x0 --size 0x40000 --posttrigger 1000 \
     --no-trigger-in --force-trigger-after 0.5 --out forced.csv
 ```
 

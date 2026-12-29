@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
 `timescale 1ns/1ps
-// Simulation top for the KV260 DDR-recorder bring-up design: the board's
-// ELA (as kv260_ddr_rec_top builds it) and ddr_rec_demo_core, with both
+// Simulation top for the KV260 deep capture buffer bring-up design: the board's
+// ELA (as kv260_dcb_top builds it) and dcb_demo_core, with both
 // register seams and the readback port brought out instead of the JTAG
 // primitives.  The probe is the same free-running 16-bit counter.
-module ddr_rec_demo_sim (
+module dcb_demo_sim (
     input  wire        clk,
     input  wire        rst,
     input  wire        jtag_clk,
@@ -54,7 +54,7 @@ module ddr_rec_demo_sim (
         .done_out()
     );
 
-    ddr_rec_demo_core #(.SAMPLE_W(16), .BUF_WORDS(4096)) u_core (
+    dcb_demo_core #(.SAMPLE_W(16), .BUF_WORDS(4096)) u_core (
         .clk(clk), .rst(rst),
         .probe_in(counter), .trigger_in(ela_trigger), .armed_out(rec_armed),
         .jtag_clk(jtag_clk), .jtag_rst(1'b0),

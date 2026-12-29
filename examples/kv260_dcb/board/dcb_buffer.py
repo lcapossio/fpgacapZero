@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
-"""Hold a physically contiguous DDR buffer for fcapz_ddr_rec (runs on a ZynqMP board).
+"""Hold a physically contiguous DDR buffer for fcapz_dcb (runs on a ZynqMP board).
 
 The recorder writes the PS DDR through an HP port, behind Linux's back.  This
 script asks a DMA-BUF heap (a CMA heap: /dev/dma_heap/<name>) for a buffer,
@@ -13,7 +13,7 @@ The recorder wants a ring whose base is aligned to its size, so the script
 allocates twice the size and reports the aligned window inside.  The rest of
 the allocation is slack the host may use for guard words.
 
-    sudo setsid python3 ddr_rec_buffer.py --size 4M --json /tmp/ddr_rec.json &
+    sudo setsid python3 dcb_buffer.py --size 4M --json /tmp/dcb.json &
 
 prints one JSON line, then holds the buffer until SIGINT or SIGTERM (SIGHUP
 is ignored, so a dropped SSH session does not free memory the recorder may
@@ -25,7 +25,7 @@ still be writing).  Stop it only once the recorder is idle.
 16 bytes of every page hold the cookie and the page's offset in the
 allocation (two little-endian 64-bit words), the rest is zero.  The host
 test reads them through the PL before recording, to show the PL and Linux
-see the same physical memory (board/ddr_rec_check.py reads the ring back
+see the same physical memory (board/dcb_check.py reads the ring back
 from the Linux side).
 
 Caches: an HP port is not coherent with the CPU caches, and the heap does no

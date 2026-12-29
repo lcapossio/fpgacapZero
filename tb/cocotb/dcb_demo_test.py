@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
-"""cocotb test of the KV260 DDR-recorder bring-up datapath.
+"""cocotb test of the KV260 deep capture buffer bring-up datapath.
 
-Top: examples/kv260_ddr_rec/ddr_rec_demo_sim.v -- a real fcapz_ela whose
-trigger_out drives fcapz_ddr_rec, which writes through
+Top: examples/kv260_dcb/dcb_demo_sim.v -- a real fcapz_ela whose
+trigger_out drives fcapz_dcb, which writes through
 fcapz_axi_interconnect into the block-RAM slave; the ring is read back
 through the interconnect's second port, as the EJTAG-AXI bridge does on
 the board.  The probe is a free-running 16-bit counter, so every stored
@@ -180,7 +180,7 @@ async def ela_trigger_lands_on_its_sample(dut):
     """ELA trigger_out marks the triggering sample, before and after a wrap."""
     b = await start(dut)
     ver = await b.rec_rd(R_VERSION)
-    assert ver & 0xFFFF == 0x4452, f"VERSION {ver:#x}"
+    assert ver & 0xFFFF == 0x4443, f"VERSION {ver:#x}"
     geo = await b.rec_rd(R_GEOMETRY)
     assert geo == 32 | (16 << 16) | (4 << 28), f"GEOMETRY {geo:#x}"
     for post, wait in ((100, 600), (300, CAPACITY + 2500)):

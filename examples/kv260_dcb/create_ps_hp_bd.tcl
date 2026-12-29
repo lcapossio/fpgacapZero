@@ -6,7 +6,7 @@
 # S_AXI_HP0_FPD, that reaches the PS DDR.  An AXI SmartConnect joins two
 # masters from the PL top onto it:
 #
-#   S_AXI_REC  fcapz_ddr_rec, 128-bit, write only
+#   S_AXI_REC  fcapz_dcb, 128-bit, write only
 #   S_AXI_BRG  fcapz_ejtagaxi, 32-bit (the SmartConnect widens it)
 #
 # Both see the low 2 GB of DDR (HP0_DDR_LOW) at its physical address and
