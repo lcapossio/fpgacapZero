@@ -44,6 +44,7 @@ from .probes import (
     write_probe_file,
 )
 from .spi_transport import SpiRegisterTransport
+from .udp_transport import OutcomeUnknownError, UdpRegisterTransport
 from .transport import (
     OpenOcdTransport,
     Transport,
@@ -71,6 +72,8 @@ __all__ = [
     "VendorStubTransport",
     "FtdiMpsseTransport",
     "SpiRegisterTransport",
+    "UdpRegisterTransport",
+    "OutcomeUnknownError",
     "connect_timing_logs_enabled",
     "find_edges",
     "find_rising_edges",

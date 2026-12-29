@@ -293,6 +293,11 @@ class UdpRegisterTransport(Transport):
                     if isinstance(exc, (TimeoutError, socket.timeout)):
                         continue
                     self._drop_socket()
+                    if isinstance(exc, (ConnectionResetError, ConnectionRefusedError)):
+                        # An ICMP port-unreachable, reported on the next recv.
+                        raise ConnectionError(
+                            f"{self.host}:{self.port} is unreachable: nothing listens "
+                            "on that UDP port") from exc
                     raise ConnectionError(f"UDP socket failed: {exc}") from exc
                 status = reply.status
                 if status == Status.OK:
@@ -316,6 +321,11 @@ class UdpRegisterTransport(Transport):
                 name = Status(status).name if status in Status._value2member_map_ else hex(status)
                 if status in (Status.STALE_SEQ, Status.FUTURE_SEQ, Status.SEQ_CONFLICT):
                     self._drop_socket()
+                if opcode == OP_OPEN and status == Status.BUSY:
+                    raise UdpStatusError(
+                        status, f"{self.host}:{self.port} is held by another client (BUSY): "
+                        "wait for it to close or for its session to time out, or take it "
+                        "over (takeover=True, fcapz --udp-takeover)")
                 raise UdpStatusError(
                     status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
             self._drop_socket()

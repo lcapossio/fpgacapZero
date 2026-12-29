@@ -756,6 +756,32 @@ Capture readout uses the ELA's DATA register window. Use
 `TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
 TAP commands over SPI.
 
+### Direct UDP register access
+
+[`fcapz_udp_reg_iface`](../rtl/fcapz_udp_reg_iface.v) puts the register bus
+behind UDP on an Ethernet MAC. `UdpRegisterTransport` speaks its protocol,
+described in the [UDP register link spec](specs/udp_register_link.md); the CLI
+takes it as `--udp HOST[:PORT]` ([chapter 10](10_cli_reference.md#udp-ethernet-register-link)).
+
+```python
+from fcapz import Analyzer, UdpRegisterTransport
+
+transport = UdpRegisterTransport("192.168.137.200")   # port 0xFCA0
+analyzer = Analyzer(transport)
+analyzer.connect()
+```
+
+`connect()` opens a session; another client gets BUSY until it closes or times
+out, unless it passes `takeover=True`. A lost request or reply is resent after
+`timeout` seconds, up to `retries` times, and the target replays its cached
+reply instead of running the request again, so a write runs at most once. A
+write whose replies are all lost raises `OutcomeUnknownError` and ends the
+connection: reconnect and re-read what it may have changed. `read_block`
+fetches up to 360 words per datagram. The bus is chain 1, so use
+`EioController(transport, chain=1)`; behind a core manager it finds the EIO
+slot itself. The [Arty A7 Ethernet test](../examples/arty_a7/eth/test_hw_eth.py) runs this
+transport against the adapter.
+
 ### `QuartusStpTransport`
 
 Talks to Quartus Prime's `quartus_stp -s` Tcl shell and uses Quartus

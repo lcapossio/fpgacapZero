@@ -33,6 +33,8 @@ subcommand follows:
 |---|---|---|
 | `--gui-config PATH` | — | Path to gui.toml (default: per-user fpgacapzero config directory) |
 | `--backend {openocd,hw_server,usb_blaster,ftdi,serial}` | `hw_server` | Transport to use (serial is the byte-stream TAP bridge, not a JTAG probe) |
+| `--udp HOST[:PORT]` | — | Reach the cores over Ethernet through rtl/fcapz_udp_reg_iface.v (default port 64672) instead of a JTAG backend |
+| `--udp-takeover` | off | --udp only: take the target from another client that still holds its session (that client's next request fails) |
 | `--host HOST` | `127.0.0.1` | Transport host (hw_server or OpenOCD) |
 | `--port PORT` | `6666` | Transport TCP port. Left at 6666, hw_server uses its own port 3121; usb_blaster ignores it |
 | `--tap TAP` | `xc7a100t.tap` | OpenOCD TAP name, hw_server FPGA target, or Quartus device name (usb_blaster: auto, empty, or this default selects the first device; ftdi: this default detects the family from the IDCODE) |
@@ -115,6 +117,32 @@ also enumerate as serial ports.
 Unlike the long-lived web session — where the analyzer holds the port and the
 EIO/AXI/UART panels are refused — one CLI run builds exactly one transport, so
 `eio-*`, `axi-*` and `uart-*` work over `serial` too.
+
+### UDP (Ethernet register link)
+
+`--udp HOST[:PORT]` reaches the cores over Ethernet through
+[`fcapz_udp_reg_iface`](specs/udp_register_link.md), in place of `--backend`
+(the two are refused together). The port defaults to 64672 (0xFCA0). The link
+is IPv4 only and has one register bus, chain 1, so `eio-*` defaults to
+`--chain 1` here instead of USER3. The `axi-*` and `uart-*` bridges are refused:
+they shift raw JTAG scans, which a register bus does not carry. A lost
+datagram is retried, and the target runs each request at most once.
+
+```bash
+fcapz --udp 192.168.137.200 discover
+fcapz --udp 192.168.137.200 eio-write 0xCAFEF00D
+fcapz --udp 192.168.137.200 capture --trigger-value 0x1234 --trigger-mask 0xFFFF \
+      --format vcd --out ramp.vcd
+```
+
+The target serves one client at a time and answers any other with BUSY until
+that client's session closes or times out. `--udp-takeover` takes the session
+instead; the other client's next request then fails. A broker (`--broker`)
+holds its session until it exits, so a run without `--broker` meanwhile gets
+BUSY: stop it with `fcapz broker stop`, or keep to one or the other.
+`--program` does not apply:
+load the bitstream over JTAG first. Captures are read one register per request
+for now, so a deep capture takes many round trips.
 
 ## Subcommands at a glance
 
@@ -698,7 +726,7 @@ Usage: `fcapz [global options] eio-probe [--chain N] [--instance N] [--base-addr
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `3` | BSCANE2 USER chain |
+| `--chain N` | — | BSCANE2 USER chain (default 3; 1 with --udp) |
 | `--instance N` | — | Managed core slot on the selected chain |
 | `--base-addr ADDR` | `0` | Register-bus mux offset for a shared-chain EIO (Gowin or PolarFire EIO_EN=1: 0x8000) |
 
@@ -721,7 +749,7 @@ Usage: `fcapz [global options] eio-read [--chain N] [--instance N] [--base-addr 
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `3` | BSCANE2 USER chain |
+| `--chain N` | — | BSCANE2 USER chain (default 3; 1 with --udp) |
 | `--instance N` | — | Managed core slot on the selected chain |
 | `--base-addr ADDR` | `0` | Register-bus mux offset for a shared-chain EIO (Gowin or PolarFire EIO_EN=1: 0x8000) |
 
@@ -742,7 +770,7 @@ Usage: `fcapz [global options] eio-write [--chain N] [--instance N] [--base-addr
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `3` | BSCANE2 USER chain |
+| `--chain N` | — | BSCANE2 USER chain (default 3; 1 with --udp) |
 | `--instance N` | — | Managed core slot on the selected chain |
 | `--base-addr ADDR` | `0` | Register-bus mux offset for a shared-chain EIO (Gowin or PolarFire EIO_EN=1: 0x8000) |
 | `VALUE` | required | Output value (hex or decimal) |

@@ -5,7 +5,8 @@
 Status: **version 1 of the wire protocol, implemented in Verilog and tested on
 the Arty A7.** The adapter, the reply framer, the host transport, the software
 responder and the Arty example exist and pass their tests. Still to come: the
-VHDL twins, `--udp` in the CLI, RPC, MCP and GUI, and the analyzer change below.
+VHDL twins, the UDP target in RPC, MCP and the GUI, and the analyzer change
+below. The CLI takes `--udp HOST[:PORT]`.
 Names marked *tentative* may still change.
 
 ## Index
@@ -362,9 +363,10 @@ when its `read_window_block` returns the same words a sequence of
 
 ### Front ends
 
-CLI, RPC, MCP, GUI and board discovery gain a way to choose the transport
-(*tentative* CLI form `--udp HOST[:PORT]`), following how `SerialTapTransport`
-is wired today.
+The CLI takes `--udp HOST[:PORT]` (port 0xFCA0 by default) in place of
+`--backend`, and `--udp-takeover` to take a held session; `eio-*` defaults to
+chain 1 there, `axi-*` and `uart-*` (JTAG bridges driven by raw DR scans) are
+refused, and `--broker` keys the target as `udp:HOST:PORT`. RPC, MCP and the GUI do not offer the UDP target yet.
 
 ### Software responder
 

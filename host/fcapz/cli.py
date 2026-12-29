@@ -35,6 +35,8 @@ from .ejtagaxi import EjtagAxiController
 from .ejtaguart import EjtagUartController
 from .events import ProbeDefinition, summarize
 from .probes import load_probe_file
+from .udp_transport import DEFAULT_PORT as DEFAULT_UDP_PORT
+from .udp_transport import UdpRegisterTransport
 from .transport import (
     QUARTUS_AUTO_DEVICE_TAPS,
     OpenOcdTransport,
@@ -86,6 +88,54 @@ def _tcp_port(value: str) -> int:
     if not (1 <= n <= 65535):
         raise argparse.ArgumentTypeError(f"port must be 1-65535, got {n}")
     return n
+
+
+def _udp_target(value: str) -> tuple[str, int]:
+    """argparse type: ``HOST[:PORT]`` of a UDP link (IPv4 address or name)."""
+    host, sep, rest = value.strip().partition(":")
+    if ":" in rest:
+        raise argparse.ArgumentTypeError(
+            f"bad UDP target {value!r}: the link is IPv4 only (HOST[:PORT])"
+        )
+    if not host:
+        raise argparse.ArgumentTypeError(f"UDP target {value!r} has no host")
+    return host, _udp_port(rest, value) if sep else DEFAULT_UDP_PORT
+
+
+def _udp_port(text: str, value: str) -> int:
+    try:
+        port = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"bad UDP port in {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"UDP port must be 1-65535, got {port}")
+    return port
+
+
+# The eio-* commands' --chain: USER3 over JTAG, the one bus over UDP.
+_EIO_JTAG_CHAIN = 3
+
+
+def _apply_udp(args: argparse.Namespace, argv: list[str]) -> str | None:
+    """Fold ``--udp`` into the backend options and fill per-backend chain
+    defaults; returns an error message, or None."""
+    target = getattr(args, "udp", None)
+    if target is not None:
+        # argparse also takes an unambiguous abbreviation (--bac, --backe ...).
+        if any(len(a.split("=", 1)[0]) >= 5 and "--backend".startswith(a.split("=", 1)[0])
+               for a in argv):
+            return "--udp replaces --backend: give one or the other"
+        if getattr(args, "program", None):
+            return "--program needs a JTAG backend: the UDP link cannot configure the FPGA"
+        if args.cmd.startswith(("axi-read", "axi-write", "axi-dump", "axi-fill",
+                                "axi-load", "uart-")):
+            return (f"{args.cmd} drives a JTAG bridge with raw DR scans, which the "
+                    "UDP register link does not carry")
+        args.backend = "udp"
+        args.udp_host, args.udp_port = target
+    if getattr(args, "chain", 0) is None:
+        args.chain = 1 if args.backend == "udp" else _EIO_JTAG_CHAIN
+    return None
 
 
 def _uint16(value: str) -> int:
@@ -243,6 +293,11 @@ def _ir_table_for_tap(tap: str) -> dict[int, int] | None:
 
 
 def _make_transport(args: argparse.Namespace):
+    if args.backend == "udp":
+        # Register bus behind rtl/fcapz_udp_reg_iface.v: one bus, chain 1.
+        return UdpRegisterTransport(
+            args.udp_host, args.udp_port, takeover=getattr(args, "udp_takeover", False)
+        )
     if args.backend == "serial":
         # Byte-stream virtual TAP (rtl/fcapz_uart_tap.v): a serial port in place
         # of a probe daemon, so no host/port/tap and no IR table -- chains are
@@ -313,6 +368,24 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["openocd", "hw_server", "usb_blaster", "ftdi", "serial"],
         default="hw_server",
         help="Transport to use (serial is the byte-stream TAP bridge, not a JTAG probe)",
+    )
+    p.add_argument(
+        "--udp",
+        type=_udp_target,
+        default=None,
+        metavar="HOST[:PORT]",
+        help=(
+            "Reach the cores over Ethernet through rtl/fcapz_udp_reg_iface.v "
+            f"(default port {DEFAULT_UDP_PORT}) instead of a JTAG backend"
+        ),
+    )
+    p.add_argument(
+        "--udp-takeover",
+        action="store_true",
+        help=(
+            "--udp only: take the target from another client that still holds "
+            "its session (that client's next request fails)"
+        ),
     )
     p.add_argument(
         "--host", default="127.0.0.1", help="Transport host (hw_server or OpenOCD)"
@@ -814,8 +887,8 @@ def build_parser() -> argparse.ArgumentParser:
     # -- EIO subcommands ---------------------------------------------------
     eio_probe = sub.add_parser("eio-probe", help="Read EIO core identity and widths")
     eio_probe.add_argument(
-        "--chain", type=int, default=3, metavar="N",
-        help="BSCANE2 USER chain",
+        "--chain", type=int, default=None, metavar="N",
+        help="BSCANE2 USER chain (default 3; 1 with --udp)",
     )
     eio_probe.add_argument(
         "--instance",
@@ -834,8 +907,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     eio_read = sub.add_parser("eio-read", help="Read EIO input probes")
     eio_read.add_argument(
-        "--chain", type=int, default=3, metavar="N",
-        help="BSCANE2 USER chain",
+        "--chain", type=int, default=None, metavar="N",
+        help="BSCANE2 USER chain (default 3; 1 with --udp)",
     )
     eio_read.add_argument(
         "--instance",
@@ -854,8 +927,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     eio_write = sub.add_parser("eio-write", help="Write EIO output probes")
     eio_write.add_argument(
-        "--chain", type=int, default=3, metavar="N",
-        help="BSCANE2 USER chain",
+        "--chain", type=int, default=None, metavar="N",
+        help="BSCANE2 USER chain (default 3; 1 with --udp)",
     )
     eio_write.add_argument(
         "--instance",
@@ -1684,6 +1757,10 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    udp_error = _apply_udp(args, argv)
+    if udp_error:
+        print(f"error: {udp_error}", file=sys.stderr)
+        return 2
 
     if args.cmd == "capture-profile":
         try:

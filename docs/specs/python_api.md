@@ -2641,6 +2641,159 @@ Read *words* consecutive 32-bit registers starting at *addr*.
 Returns a list of *words* unsigned 32-bit integers.  Raises
 `RuntimeError` if not connected or on I/O failure.
 
+## `fcapz.udp_transport`
+
+### `UdpRegisterTransport`
+
+```python
+UdpRegisterTransport(
+    host: str,
+    port: int = 64672,
+    *,
+    timeout: float = 0.25,
+    retries: int = 8,
+    takeover: bool = False,
+    rcvbuf: int = 4194304,
+    local_addr: tuple[str, int] | None = None,
+) -> None
+```
+
+Subclass of `Transport`.
+
+Reach a register bus behind `rtl/fcapz_udp_reg_iface.v` over UDP.
+
+`connect` opens a session (OPEN); each register access is then one
+request and one reply.  Lost packets are retried: the target runs each
+request at most once and replays its cached reply to a retry.  A write
+whose reply never arrives raises `OutcomeUnknownError` and ends the
+connection; reconnect, and re-read whatever state the write may have
+changed.
+
+*takeover* sets OPEN's `TAKEOVER` flag, which takes the target from
+another client that still holds a session.  The link has one register bus,
+selected as chain 1, and no burst path.
+
+#### `UdpRegisterTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `UdpRegisterTransport.close`
+
+```python
+close() -> None
+```
+
+Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `UdpRegisterTransport.cancel`
+
+```python
+cancel() -> None
+```
+
+Abort the request in flight from another thread by closing the socket.
+
+#### `UdpRegisterTransport.link_info`
+
+```python
+link_info() -> dict | None
+```
+
+Facts about the link itself, or `None` when there are none.
+
+Distinct from the core identity a `probe` returns: this describes what
+the host is talking *through*, which for a byte-stream bridge is a real
+negotiated thing (protocol version, chain count, DR width) rather than a
+constant of the wire.
+
+#### `UdpRegisterTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+Select the transport-defined JTAG user chain for later accesses.
+
+For Xilinx/OpenOCD transports this is the BSCANE2 USER chain number
+mapped through the backend's IR table.  For virtual-JTAG transports it
+may be the vendor instance identifier, such as Intel's
+`sld_virtual_jtag` `instance_index`.
+
+Subclasses that support multi-chain access must override this, and
+keep the selected chain in `_active_chain` (or override
+`_current_chain`): `slot_scope` reads it to give an enclosing
+scope back its chain and to write a slot select on the manager's own
+chain.
+Raises `ValueError` if *chain* is invalid for that transport.
+Raises `NotImplementedError` on transports that only support a
+single fixed chain.
+
+#### `UdpRegisterTransport.discovery_chains`
+
+```python
+discovery_chains() -> tuple[int, ...]
+```
+
+Chains `fcapz.discovery.discover_cores` looks at by default.
+
+USER1-4 here; transports narrow it to the chains they can select.
+
+#### `UdpRegisterTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `UdpRegisterTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `UdpRegisterTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> List[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
+
+### `OutcomeUnknownError`
+
+```python
+OutcomeUnknownError
+```
+
+Subclass of `ConnectionError`.
+
+A write was sent but its reply never arrived: it may or may not have run.
+
 ## `fcapz.transport`
 
 ### `connect_timing_logs_enabled`
