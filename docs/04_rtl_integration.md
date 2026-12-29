@@ -329,6 +329,8 @@ apply the design's CDC constraints between the sample and register domains.
 Use asynchronous clock groups where the crossing design allows a blanket
 exception and preserve any path-specific delay bounds on bundled CDC data.
 
+The [Arty A7 SPI test](../examples/arty_a7/spi/README.md) is a complete
+managed design with these constraints for one host.
 The [SPI testbench](../tb/fcapz_spi_reg_iface_tb.sv) includes standalone
 and managed-core wiring examples. Run the SPI regression with
 `python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.

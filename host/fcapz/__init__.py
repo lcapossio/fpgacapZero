@@ -43,6 +43,7 @@ from .probes import (
     probes_to_arg,
     write_probe_file,
 )
+from .spi_transport import SpiRegisterTransport
 from .transport import (
     OpenOcdTransport,
     Transport,
@@ -69,6 +70,7 @@ __all__ = [
     "XilinxHwServerTransport",
     "VendorStubTransport",
     "FtdiMpsseTransport",
+    "SpiRegisterTransport",
     "connect_timing_logs_enabled",
     "find_edges",
     "find_rising_edges",

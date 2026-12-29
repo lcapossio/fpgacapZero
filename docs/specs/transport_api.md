@@ -243,6 +243,21 @@ selected ELA control chain instead of switching to USER2.
 - Hardware-validated on the Forgix board (Efinix Trion T8F49).  See
   [chapter 14](../14_transports.md).
 
+### `SpiRegisterTransport`
+- Register access through the SPI adapter `fcapz_spi_reg_iface`, without a
+  TAP.  The caller supplies the SPI port as a function that exchanges bytes in
+  one chip-select assertion (mode 0, MSB first).
+- One 8-byte frame per register access.  `read_block()` reads one word per
+  frame: there is no burst path, and `raw_dr_scan()` is not available.
+- The link has one register bus, selected as chain 1.
+- A port error or a short reply raises `ConnectionError`, and so does the rest
+  of a `slot_scope` or `read_block()` after another thread closes or reconnects.
+- The frames carry no check, so a missing target is not detected: identify
+  the core with `Analyzer.probe()` first.
+- Hardware-validated on the Arty A7 with the FPGA as its own SPI host
+  (`examples/arty_a7/spi`), not with an external host.  See
+  [chapter 14](../14_transports.md#direct-spi-register-access).
+
 ### `VendorStubTransport`
 - Placeholder for future vendor backends.
 - Raises `NotImplementedError` on all operations.

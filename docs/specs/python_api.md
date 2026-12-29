@@ -2474,6 +2474,173 @@ Default implementation calls `raw_dr_scan` in a loop.
 Override for transports that support batched transfers (e.g. a
 single `jtag sequence` round-trip in XSDB).
 
+## `fcapz.spi_transport`
+
+### `SpiRegisterTransport`
+
+```python
+SpiRegisterTransport(
+    exchange: Callable[[bytes], bytes],
+    *,
+    open: Callable[[], None] | None = None,
+    close: Callable[[], None] | None = None,
+    cmd_read: int = 0,
+    cmd_write: int = 128,
+) -> None
+```
+
+Subclass of `Transport`.
+
+Reach a decoded register bus behind `rtl/fcapz_spi_reg_iface.v`.
+
+The class owns the SPI frame format and leaves the SPI port to the caller.
+*exchange* sends its bytes in one chip-select assertion (mode 0, MSB
+first) and returns the bytes received meanwhile, the same number.  With
+pyftdi or spidev:
+
+```text
+SpiRegisterTransport(lambda data: port.exchange(data, duplex=True))
+SpiRegisterTransport(lambda data: bytes(dev.xfer2(list(data))))
+```
+
+*open* and *close*, if given, are called by `connect` and
+`close`.  Without them the caller owns the port, which must be ready
+before `connect`.  *close* must accept a port that is partly open,
+since it is also called when *open* fails, and one that is in use, since
+`cancel` calls it from another thread to end an exchange.  An error
+it raises is logged.
+
+*cmd_read* and *cmd_write* must match the adapter's `CMD_READ` and
+`CMD_WRITE`.
+
+The link has one register bus, selected as chain 1, and no burst path or
+raw DR scans.  Its frames carry no check: an absent or unpowered target
+reads as whatever level MISO rests at, so identify the core
+(`Analyzer.probe()`) before trusting a value.
+
+Class constants:
+
+```python
+FRAME_BYTES = 8
+CMD_READ = 0
+CMD_WRITE = 128
+```
+
+#### `SpiRegisterTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `SpiRegisterTransport.close`
+
+```python
+close() -> None
+```
+
+Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `SpiRegisterTransport.cancel`
+
+```python
+cancel() -> None
+```
+
+Abort the call in flight from another thread, by closing the port.
+
+It makes no register access, so a core manager keeps this session's
+`MGR_OWNER`.  Without a *close* function the exchange in flight runs
+to its end, and its call then fails.
+
+#### `SpiRegisterTransport.slot_scope`
+
+```python
+slot_scope(
+    selection: SlotSelection | None,
+    *,
+    chain: int | None = None,
+) -> Iterator[None]
+```
+
+As in the base class.  The body also belongs to one session: after a
+reconnect by another thread its accesses fail with `ConnectionError`.
+
+#### `SpiRegisterTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+Select the transport-defined JTAG user chain for later accesses.
+
+For Xilinx/OpenOCD transports this is the BSCANE2 USER chain number
+mapped through the backend's IR table.  For virtual-JTAG transports it
+may be the vendor instance identifier, such as Intel's
+`sld_virtual_jtag` `instance_index`.
+
+Subclasses that support multi-chain access must override this, and
+keep the selected chain in `_active_chain` (or override
+`_current_chain`): `slot_scope` reads it to give an enclosing
+scope back its chain and to write a slot select on the manager's own
+chain.
+Raises `ValueError` if *chain* is invalid for that transport.
+Raises `NotImplementedError` on transports that only support a
+single fixed chain.
+
+#### `SpiRegisterTransport.discovery_chains`
+
+```python
+discovery_chains() -> tuple[int, ...]
+```
+
+Chains `fcapz.discovery.discover_cores` looks at by default.
+
+USER1-4 here; transports narrow it to the chains they can select.
+
+#### `SpiRegisterTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `SpiRegisterTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `SpiRegisterTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> list[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
+
 ## `fcapz.transport`
 
 ### `connect_timing_logs_enabled`
