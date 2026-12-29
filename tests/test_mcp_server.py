@@ -1856,7 +1856,7 @@ class TypedToolSchemaTests(unittest.TestCase):
         self.assertIsNone(connect["default"])
         self.assertIn(
             {
-                "enum": ["hw_server", "openocd", "usb_blaster", "ftdi", "serial"],
+                "enum": ["hw_server", "openocd", "usb_blaster", "ftdi", "serial", "udp"],
                 "type": "string",
             },
             connect["anyOf"],
