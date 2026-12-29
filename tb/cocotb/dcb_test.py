@@ -405,6 +405,10 @@ async def identity(dut):
     assert await b.rd(TRIG_CFG) == 1
     st = await b.rd(STATUS)
     assert st == 0, f"idle STATUS {st:#x}"
+    # Before the first ARM (the first test of the simulation) no run is
+    # named: RUN_GEN, RUN_OWNER, RUN_SIZE and RUN_CFG read 0.
+    for addr in (0x60, 0x84, 0x6C, 0x70, 0x78):
+        assert await b.rd(addr) == 0, f"{addr:#x} before the first ARM"
 
 
 @cocotb.test()
@@ -1367,52 +1371,118 @@ async def axi_reset_between_axi_edges(dut):
 
 
 # ---------------------------------------------------------------------------
-# Run tags: the identity of a run, and the settings it was launched with
+# Sharing the core: SEQ, OWNER, RUN_GEN and the conditional commands
 # ---------------------------------------------------------------------------
-FEATURES, RUN_TAG, RUN_BASE_LO, RUN_SIZE_LO, RUN_POST, RUN_CFG = (
+FEATURES, RUN_GEN, RUN_BASE_LO, RUN_SIZE_LO, RUN_POST, RUN_CFG = (
     0x5C, 0x60, 0x64, 0x6C, 0x74, 0x78)
-IF_TAG = 8
-
-
-def tagged(cmd: int, tag: int, if_tag: bool = False) -> int:
-    return cmd | (IF_TAG if if_tag else 0) | (tag << 16)
-
-
-async def arm_tagged(b: Bench, tag: int, tries: int = 4000) -> int:
-    """ARM with *tag*, retrying while the seam or the capture side refuses."""
-    for _ in range(tries):
-        b.slave.mem[:] = bytearray([FILL]) * b.slave.size
-        await b.wr(CTRL, tagged(CMD_ARM, tag))
-        st = await b.wait_cmd(limit=4000)
-        if not st & ST_REJECT:
-            return st
-    raise AssertionError(f"ARM never accepted, STATUS={st:#x}")
+SEQ, OWNER, RUN_OWNER, ARM_IF, ABORT_IF, TRIGGER_IF = (
+    0x7C, 0x80, 0x84, 0x88, 0x8C, 0x90)
 
 
 async def run_settings(b: Bench) -> dict:
-    return {"tag": await b.rd(RUN_TAG), "base": await b.rd64(RUN_BASE_LO),
-            "size": await b.rd64(RUN_SIZE_LO), "post": await b.rd(RUN_POST),
-            "cfg": await b.rd(RUN_CFG)}
+    return {"gen": await b.rd(RUN_GEN), "owner": await b.rd(RUN_OWNER),
+            "base": await b.rd64(RUN_BASE_LO), "size": await b.rd64(RUN_SIZE_LO),
+            "post": await b.rd(RUN_POST), "cfg": await b.rd(RUN_CFG)}
+
+
+async def arm_if(b: Bench, tries: int = 4000) -> tuple[int, int]:
+    """ARM_IF at the SEQ just read, retrying while it moves or the core
+    refuses; returns (STATUS, the RUN_GEN it launched)."""
+    for _ in range(tries):
+        b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+        s = await b.rd(SEQ)
+        await b.wr(ARM_IF, s)
+        st = await b.wait_cmd(limit=4000)
+        if not st & ST_REJECT:
+            gen = await b.rd(RUN_GEN)
+            assert gen == (s + 1) & 0xFFFFFFFF, f"RUN_GEN {gen:#x} after ARM_IF({s:#x})"
+            return st, gen
+    raise AssertionError(f"ARM_IF never accepted, STATUS={st:#x}")
+
+
+async def command_if(b: Bench, addr: int, gen: int) -> int:
+    await b.wr(addr, gen)
+    return await b.wait_cmd()
 
 
 @cocotb.test()
-async def run_settings_follow_the_launched_arm(dut):
-    """RUN_TAG and RUN_* describe the launched ARM, whatever the register
-    file says afterwards, and a refused ARM changes none of them."""
+async def seq_counts_every_event_and_never_resets(dut):
+    """SEQ steps on each settings write (same value too), launched command,
+    command answer, result and reset edge; not on reads, refused writes to
+    read-only registers or a jtag reset."""
     b = await new_bench(dut)
-    assert await b.rd(FEATURES) & 1
+    assert await b.rd(FEATURES) == 2
+    before = await run_settings(b)
+    s0 = await b.rd(SEQ)
+    for _ in range(3):
+        assert await b.rd(SEQ) == s0                      # reads change nothing
+    await b.wr(POSTTRIG, 5)
+    await b.wr(POSTTRIG, 5)
+    await b.wr(OWNER, 0xC0FFEE)
+    await b.wr(SEQ, 0)                                    # read-only: ignored
+    await b.wr(RUN_GEN, 0)
+    s1 = await b.rd(SEQ)
+    assert s1 == s0 + 3, f"{s0:#x} -> {s1:#x}"
+    assert await b.rd(OWNER) == 0xC0FFEE
+    dut.jtag_rst.value = 1
+    await ClockCycles(dut.jtag_clk, 3)
+    dut.jtag_rst.value = 0
+    assert await b.rd(SEQ) == s1
+    # A refused conditional command changes nothing.
+    await b.wr(ABORT_IF, 0)
+    st = await b.wait_cmd()
+    assert st & ST_REJECT and await b.rd(SEQ) == s1, f"{st:#x}"
+    assert await run_settings(b) == before
+    # ARM: its launch and its answer; the run's results: one more.
+    await b.configure(post=3, trig_en=1)
+    s2 = await b.rd(SEQ)
+    st, gen = await arm_if(b)
+    assert gen == s2 + 1
+    s3 = await b.rd(SEQ)
+    assert s3 == s2 + 2, f"{s2:#x} -> {s3:#x}"          # launch + answer
+    await b.trigger_after(5)
+    await b.wait_done()
+    assert await b.rd(SEQ) == s3 + 1                      # results
+    # A capture reset: entering and leaving it.
+    dut.sample_rst.value = 1
+    await ClockCycles(dut.sample_clk, 4)
+    dut.sample_rst.value = 0
+    await b.wait_ready()
+    assert await b.rd(SEQ) == s3 + 3
+    assert (await run_settings(b))["gen"] == gen         # the run stays named
+    b.check_slave()
+
+
+@cocotb.test()
+async def arm_if_launches_only_the_settings_read_back(dut):
+    """A settings write after the controller read SEQ refuses its ARM_IF,
+    and nothing is written to memory; the same SEQ never launches twice."""
+    b = await new_bench(dut)
     base, size = b.slave.base, b.slave.size
     await b.configure(post=40, align=2, trig_en=1)
-    st = await arm_tagged(b, 0xBEEF)
+    await b.wr(OWNER, 0xA11CE)
+    before = await run_settings(b)
+    s = await b.rd(SEQ)
+    await b.wr(BASE_LO, base + 4 * size)          # another controller's write
+    bursts = b.slave.bursts
+    await b.wr(ARM_IF, s)
+    st = await b.wait_cmd()
+    assert st & ST_REJECT and not st & (ST_BUSY | ST_CFGERR), f"{st:#x}"
+    for _ in range(50):
+        st = await b.rd(STATUS)
+    assert not st & ST_BUSY and b.slave.bursts == bursts, f"{st:#x}"
+    assert await run_settings(b) == before
+    await b.wr(BASE_LO, base)
+    st, gen = await arm_if(b)
     assert st & ST_BUSY, f"{st:#x}"
-    want = {"tag": 0xBEEF, "base": base, "size": size, "post": 40, "cfg": 0x100 | 2}
+    want = {"gen": gen, "owner": 0xA11CE, "base": base, "size": size,
+            "post": 40, "cfg": 0x100 | 2}
     assert await run_settings(b) == want
     # Settings written mid-run (another controller's) reach the register
-    # file only.
+    # file only; an ARM_IF at a stale SEQ is refused.
     await b.configure(post=7, align=0, trig_en=0, base=base + 4 * size, size=size // 2)
-    assert await run_settings(b) == want
-    await b.wr(CTRL, tagged(CMD_ARM, 0x1234))
-    st = await b.wait_cmd()
+    await b.wr(OWNER, 0xB0B)
+    st = await command_if(b, ARM_IF, gen - 1)
     assert st & ST_REJECT, f"{st:#x}"
     assert await run_settings(b) == want
     trig = await b.trigger_after(5)
@@ -1421,40 +1491,43 @@ async def run_settings_follow_the_launched_arm(dut):
     r = await b.results()
     b.check_window(r["end_idx"], r["trig_idx"], trig - 2)
     assert r["end_idx"] == r["trig_idx"] + 41
+    # The finished run's SEQ cannot launch again.
+    await b.configure(post=40, align=2, trig_en=1)
+    st = await command_if(b, ARM_IF, gen - 1)
+    assert st & ST_REJECT and not st & ST_BUSY, f"{st:#x}"
     b.check_slave()
 
 
 @cocotb.test()
-async def if_tag_commands_reach_only_their_run(dut):
-    """ABORT and TRIGGER with IF_TAG are refused for another run's tag."""
+async def conditional_commands_reach_only_their_run(dut):
+    """ABORT_IF and TRIGGER_IF are refused for any other RUN_GEN, and once
+    their run has ended; CTRL commands act on whatever run there is."""
     b = await new_bench(dut)
     await b.configure(post=1 << 20, trig_en=0)
-    await arm_tagged(b, 0x00A1)
-    for cmd in (CMD_TRIG, CMD_ABORT):
-        await b.wr(CTRL, tagged(cmd, 0x00A2, if_tag=True))
-        st = await b.wait_cmd()
-        assert st & ST_REJECT and st & ST_BUSY, f"cmd {cmd}: {st:#x}"
-        assert not st & ST_TRIG, f"cmd {cmd}: {st:#x}"
-    await b.wr(CTRL, tagged(CMD_TRIG, 0x00A1, if_tag=True))
-    st = await b.wait_cmd()
+    _, gen = await arm_if(b)
+    for addr in (TRIGGER_IF, ABORT_IF):
+        for other in (gen + 1, gen - 1, gen ^ 0x8000_0000, 0):
+            st = await command_if(b, addr, other)
+            assert st & ST_REJECT and st & ST_BUSY, f"{addr:#x} {other:#x}: {st:#x}"
+            assert not st & ST_TRIG, f"{addr:#x}: {st:#x}"
+    st = await command_if(b, TRIGGER_IF, gen)
     assert not st & ST_REJECT, f"{st:#x}"
     for _ in range(20):
         st = await b.rd(STATUS)
     assert st & ST_TRIG and st & ST_BUSY, f"{st:#x}"
-    await b.wr(CTRL, tagged(CMD_ABORT, 0x00A1, if_tag=True))
-    st = await b.wait_cmd()
+    st = await command_if(b, ABORT_IF, gen)
     assert not st & ST_REJECT, f"{st:#x}"
     st = await b.wait_done()
     assert st & ST_ABORT, f"{st:#x}"
-    # The run has ended: its own tag cannot abort anything now.
-    await b.wr(CTRL, tagged(CMD_ABORT, 0x00A1, if_tag=True))
-    st = await b.wait_cmd()
+    st = await command_if(b, ABORT_IF, gen)
     assert st & ST_REJECT and st & ST_DONE, f"{st:#x}"
-    # Without IF_TAG the tag is not compared, and a plain ARM is tag 0.
+    # A plain ARM also gets a fresh RUN_GEN; a plain ABORT ends any run.
     await b.configure(post=1 << 20, trig_en=0)
+    s = await b.rd(SEQ)
     await b.arm()
-    assert await b.rd(RUN_TAG) == 0
-    await b.wr(CTRL, tagged(CMD_ABORT, 0x7777))
+    gen2 = await b.rd(RUN_GEN)
+    assert gen2 == s + 1 and gen2 > gen
+    await b.wr(CTRL, CMD_ABORT)
     st = await b.wait_cmd()
     assert not st & ST_REJECT, f"{st:#x}"
     await b.wait_done()
@@ -1462,17 +1535,17 @@ async def if_tag_commands_reach_only_their_run(dut):
 
 
 @cocotb.test()
-async def reset_near_publish_never_shows_old_results_under_a_new_tag(dut):
-    """A reset at any point around a run's end, then an ARM with a new tag
-    as soon as one is taken: DONE never rises until the new run ends, so
-    done results always belong to RUN_TAG's run.  (The memory keeps up, so
-    the new run cannot end by itself.)"""
+async def reset_near_publish_never_shows_old_results_under_a_new_gen(dut):
+    """A reset at any point around a run's end, then an ARM_IF as soon as
+    one is taken: DONE never rises until the new run ends, so done results
+    always belong to RUN_GEN's run.  (The memory keeps up, so the new run
+    cannot end by itself.)"""
     b = await new_bench(dut, periods=(6.0 * SLOW * max(1, 2 // SPB), 8.0, 31.0))
-    for k, wait in enumerate(range(0, 48, 3)):
-        old, new = 0x100 + k, 0x200 + k
+    gens = set()
+    for wait in range(0, 48, 3):
         await b.configure(post=0, align=0, trig_en=1)
         b.trig_hold = True
-        await arm_tagged(b, old)
+        _, old = await arm_if(b)
         b.trig_hold = False
         await ClockCycles(dut.sample_clk, wait)
         await FallingEdge(dut.sample_clk)
@@ -1480,14 +1553,66 @@ async def reset_near_publish_never_shows_old_results_under_a_new_tag(dut):
         await FallingEdge(dut.sample_clk)
         dut.sample_rst.value = 0
         await b.configure(post=1 << 20, align=0, trig_en=0)
-        await arm_tagged(b, new)
-        assert await b.rd(RUN_TAG) == new
+        _, new = await arm_if(b)
+        assert new > old and not {old, new} & gens
+        gens |= {old, new}
         for _ in range(150):
             st = await b.rd(STATUS)
-            assert not st & ST_DONE, f"wait {wait}: DONE under the new tag, {st:#x}"
-        await b.wr(CTRL, tagged(CMD_ABORT, new, if_tag=True))
-        st = await b.wait_cmd()
+            assert not st & ST_DONE, f"wait {wait}: DONE under the new run, {st:#x}"
+        st = await command_if(b, ABORT_IF, new)
         assert not st & ST_REJECT, f"wait {wait}: {st:#x}"
         st = await b.wait_done(limit=8000)
-        assert st & ST_ABORT and await b.rd(RUN_TAG) == new, f"wait {wait}: {st:#x}"
+        assert st & ST_ABORT and await b.rd(RUN_GEN) == new, f"wait {wait}: {st:#x}"
+    b.check_slave()
+
+
+@cocotb.test()
+async def arm_if_never_shares_a_clock_with_another_seq_event(dut):
+    """A controller reads SEQ during a capture reset and writes ARM_IF as the
+    reset ends: in the clock the reset's release steps SEQ (the one SEQ
+    event that can meet a launchable ARM), the ARM is refused, so no other
+    event shares its RUN_GEN.  Watches the core's own signals; the sweep
+    must land that clock."""
+    b = await new_bench(dut)
+    stats = {"on": True, "same_clock": 0, "launched": 0}
+
+    async def watch():
+        while stats["on"]:
+            await RisingEdge(dut.jtag_clk)
+            other = int(dut.seq_other.value)
+            if int(dut.arm_launch.value):
+                stats["launched"] += 1
+                assert not other, "an ARM launched in the clock of another SEQ event"
+            if (other and int(dut.arm_if.value) and int(dut.ready_j.value)
+                    and not int(dut.rst_new_j.value)
+                    and int(dut.jtag_wdata.value) == int(dut.seq.value)):
+                stats["same_clock"] += 1
+
+    cocotb.start_soon(watch())
+    rng = random.Random(11)
+    await b.configure(post=1 << 20, align=0, trig_en=0)
+    for trial in range(400):
+        if stats["same_clock"] >= 3:
+            break
+        await b.wait_ready()
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 1
+        for _ in range(200):
+            if (await b.rd(STATUS)) & ST_RESETTING:
+                break
+        s = await b.rd(SEQ)                      # read while resetting
+        await Timer(rng.randrange(1, 31_000), unit="ps")
+        dut.sample_rst.value = 0
+        await ClockCycles(dut.jtag_clk, trial % 24)
+        await b.wr(ARM_IF, s)
+        await b.wait_cmd()
+        await b.wait_ready()
+        if (await b.rd(STATUS)) & ST_BUSY:
+            await command_if(b, ABORT_IF, await b.rd(RUN_GEN))
+            await b.wait_done(limit=8000)
+    stats["on"] = False
+    assert stats["same_clock"] >= 1, f"the sweep never hit the clock: {stats}"
+    assert stats["launched"] == 0, f"a stale ARM_IF launched: {stats}"
+    dut._log.info(f"same-clock ARM_IF refused {stats['same_clock']} times in "
+                  f"{trial} trials")
     b.check_slave()

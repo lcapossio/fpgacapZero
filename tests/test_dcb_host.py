@@ -10,7 +10,9 @@ import json
 import tempfile
 import time
 import unittest
+import warnings
 from contextlib import contextmanager
+from dataclasses import fields, replace
 from pathlib import Path
 from unittest import mock
 
@@ -32,8 +34,10 @@ ST_ABORT, ST_CFGERR, ST_REJECT = 256, 512, 1024
 
 
 class FakeRecorder:
-    """Register model of fcapz_dcb: settings, commands answered at once,
-    and a run that the test ends with :meth:`finish`."""
+    """Register model of fcapz_dcb: settings, SEQ and the conditional
+    commands, commands answered at once, and a run that the test ends with
+    :meth:`finish`.  SEQ steps as in the RTL: a settings or OWNER write,
+    a launched command, its answer, a run's results."""
 
     def __init__(self, sample_w=16, axi_data_w=32, burst_len=16, addr_w=32):
         self.sample_w = sample_w
@@ -41,23 +45,31 @@ class FakeRecorder:
         self.burst_len = burst_len
         self.addr_w = addr_w
         self.regs = {0x18: 0, 0x1C: 0, 0x20: 0, 0x24: 0, 0x28: 0,
-                     0x2C: 3, 0x30: 1}
+                     0x2C: 3, 0x30: 1, 0x80: 0}
         self.status = 0
         self.trig_idx = 0
         self.end_idx = 0
         self.run_count = 0
         self.berr = (0, 0)
-        self.features = 1
-        # The launched ARM: RUN_TAG and RUN_* (set when the seam takes ARM).
-        self.run = {"tag": 0, "base": 0, "size": 0, "post": 0, "align": 3, "trig": 1}
-        # CTRL writes keep only the command bits [2:0]; ctrl has them whole.
+        self.features = 2
+        self.seq = 0x1000
+        # The launched ARM: RUN_GEN, RUN_OWNER and RUN_* (zero before one).
+        self.run = {"gen": 0, "owner": 0, "base": 0, "size": 0, "post": 0,
+                    "align": 0, "trig": 0}
+        self.flush = False          # ending (S_FLUSH / S_END): ABORT refused
+        # Every write; CTRL keeps only its command bits.  cmds names every
+        # command written, launched or not.
         self.writes: list[tuple[int, int]] = []
-        self.ctrl: list[int] = []
+        self.cmds: list[str] = []
         self.chains: list[int] = []
         self.armed_with: dict | None = None
         self.connected = False
         self.closed = False
         self.lock_depth = 0
+        # Called with (addr, value) before a write takes effect, and with
+        # addr after a read: another controller's moves.
+        self.before_write = None
+        self.after_read = None
 
     # Transport surface ------------------------------------------------
     @contextmanager
@@ -84,6 +96,12 @@ class FakeRecorder:
         yield
 
     def read_reg(self, addr):
+        value = self._read(addr)
+        if self.after_read is not None:
+            self.after_read(addr)
+        return value
+
+    def _read(self, addr):
         if addr == 0x00:
             return (0 << 24) | (5 << 16) | 0x4443
         if addr == 0x08:
@@ -110,9 +128,13 @@ class FakeRecorder:
             return self.run_count
         if addr == 0x5C:
             return self.features
+        if addr == 0x7C:
+            return self.seq
         run = self.run
         if addr == 0x60:
-            return run["tag"]
+            return run["gen"]
+        if addr == 0x84:
+            return run["owner"]
         if addr in (0x64, 0x68):
             return (run["base"] >> (0 if addr == 0x64 else 32)) & 0xFFFFFFFF
         if addr in (0x6C, 0x70):
@@ -124,56 +146,85 @@ class FakeRecorder:
         return self.regs.get(addr, 0)
 
     def write_reg(self, addr, value):
-        if addr != 0x04:
+        if self.before_write is not None:
+            self.before_write(addr, value)
+        cmd = {0x04: None, 0x88: "ARM_IF", 0x8C: "ABORT_IF", 0x90: "TRIGGER_IF"}
+        if addr not in cmd:
             self.writes.append((addr, value))
-            self.regs[addr] = value
+            if addr in self.regs:          # settings and OWNER (others: ignored)
+                self.regs[addr] = value
+                self.seq += 1
             return
-        self.writes.append((addr, value & 7))
-        self.ctrl.append(value)
-        sticky = self.status & ST_CFGERR
-        tag = value >> 16
-        if value & 6 and value & 8 and tag != self.run["tag"]:   # IF_TAG, other run
+        if addr == 0x04:
+            value &= 7
+            name = ("ABORT" if value & 2 else "ARM" if value & 1
+                    else "TRIGGER" if value & 4 else None)
+            ok = True
+        else:
+            name = cmd[addr]
+            ok = (value == self.seq if addr == 0x88
+                  else value == self.run["gen"] and self.run["gen"] != 0)
+        self.writes.append((addr, value))
+        if name is None:
+            return
+        self.cmds.append(name)
+        self.status &= ~(ST_REJECT | ST_CFGERR)
+        kind = name.split("_")[0]
+        if not ok:
             self.status |= ST_REJECT
-        elif value & 2:                    # ABORT
-            if self.status & ST_BUSY:
-                self.status = (self.status & ~ST_REJECT) | ST_ABORT
-                self.finish(self.end_idx, aborted=True)
-            else:
-                self.status |= ST_REJECT
-        elif value & 1:                    # ARM
+        elif kind == "ARM":
             size = self.regs[0x20] | (self.regs[0x24] << 32)
             base = self.regs[0x18] | (self.regs[0x1C] << 32)
-            ok = (size and not size & (size - 1)
-                  and size >= self.burst_len * self.axi_data_w // 8
-                  and not base & (size - 1))
+            good = (size and not size & (size - 1)
+                    and size >= self.burst_len * self.axi_data_w // 8
+                    and not base & (size - 1))
             if self.status & ST_BUSY:
                 self.status |= ST_REJECT
-            elif not ok:
+            elif not good:
                 self.status |= ST_REJECT | ST_CFGERR
             else:
+                self.seq += 1                                   # launched
                 self.status = ST_BUSY | ST_ARMED
+                self.flush = False
                 self.armed_with = {"base": base, "size": size}
-                self.run = {"tag": tag, "base": base, "size": size,
-                            "post": self.regs[0x28], "align": self.regs[0x2C] & 0xFF,
-                            "trig": self.regs[0x30] & 1}
-                sticky = 0
-        elif value & 4:                    # TRIGGER
-            if self.status & ST_ARMED:
-                self.status = (self.status & ~(ST_ARMED | ST_REJECT)) | ST_TRIG
+                self.run = {"gen": self.seq, "owner": self.regs[0x80], "base": base,
+                            "size": size, "post": self.regs[0x28],
+                            "align": self.regs[0x2C] & 0xFF, "trig": self.regs[0x30] & 1}
+                self.seq += 1                                   # answered
+        else:
+            self.seq += 1                                       # launched
+            if kind == "ABORT":
+                if self.status & ST_BUSY and not self.flush:
+                    self.status |= ST_ABORT
+                    self.finish(self.end_idx, aborted=True)
+                else:
+                    self.status |= ST_REJECT
+            elif self.status & ST_ARMED:                        # TRIGGER
+                self.status = (self.status & ~ST_ARMED) | ST_TRIG
             else:
                 self.status |= ST_REJECT
-        self.status |= sticky
+            self.seq += 1                                       # answered
 
     # Test control -------------------------------------------------------
-    def other_controller_arms(self, tag=0x0BAD, base=0x40000, size=0x1000):
-        """Another session's run starts (its settings, its tag)."""
+    def other_controller_arms(self, base=0x40000, size=0x1000, owner=0x0BAD0BAD):
+        """Another session's run starts (its settings, its OWNER), with a
+        plain ARM."""
+        self.seq += 1
         self.status = ST_BUSY | ST_ARMED
+        self.flush = False
         self.armed_with = {"base": base, "size": size}
-        self.run = dict(self.run, tag=tag, base=base, size=size)
+        self.run = dict(self.run, gen=self.seq, owner=owner, base=base, size=size)
+        self.seq += 1
+
+    def other_controller_writes(self, addr=0x28, value=0x77):
+        """Another session writes a setting."""
+        self.regs[addr] = value
+        self.seq += 1
 
     def flushing(self):
         """An overflow being flushed to memory: busy, not armed, not done."""
         self.status = ST_BUSY | ST_FULL | ST_OVF
+        self.flush = True
 
     def finish(self, end_idx, *, trig_idx=None, flags=0, aborted=False):
         size = self.armed_with["size"] if self.armed_with else 0
@@ -187,8 +238,32 @@ class FakeRecorder:
         if cap and end_idx >= cap:
             st |= ST_FULL
         self.status = st
+        self.flush = False
         self.end_idx = end_idx
         self.run_count += 1
+        self.seq += 1                                           # results
+
+
+class LockingRecorder(FakeRecorder):
+    """A transport that can lock the scan chain (like XsdbTransport)."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.chain_locked = False
+        self.lock_log: list[str] = []
+
+    def jtag_lock(self, timeout_ms=5000):
+        assert not self.chain_locked
+        self.chain_locked = True
+        self.lock_log.append("lock")
+
+    def jtag_unlock(self):
+        self.chain_locked = False
+        self.lock_log.append("unlock")
+
+    def write_reg(self, addr, value):
+        self.lock_log.append(f"w{addr:02X}{'*' if self.chain_locked else ''}")
+        super().write_reg(addr, value)
 
 
 class FakeMemory:
@@ -295,14 +370,25 @@ class FakeEla:
         self.log.append("ela close")
 
 
+def trig_cmds(t):
+    return [c for c in t.cmds if c.startswith("TRIGGER")]
+
+
+def arm_cmds(t):
+    return [c for c in t.cmds if c.startswith("ARM")]
+
+
 def log_ctrl(t, log):
     """Log the recorder's CTRL commands into *log*."""
     orig = t.write_reg
     names = {1: "dcb ARM", 2: "dcb ABORT", 4: "dcb TRIGGER"}
+    conditional = {0x88: "dcb ARM", 0x8C: "dcb ABORT", 0x90: "dcb TRIGGER"}
 
     def write(addr, value):
         if addr == 0x04:
             log.append(names.get(value & 7, f"dcb CTRL {value}"))
+        elif addr in conditional:
+            log.append(conditional[addr])
         orig(addr, value)
     t.write_reg = write
 
@@ -397,17 +483,17 @@ class ConfigTests(unittest.TestCase):
         self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
         self.rec.arm()
         self.assertTrue(self.rec.force_trigger())
-        self.assertIn((0x04, 4), self.t.writes)
+        self.assertIn("TRIGGER_IF", self.t.cmds)
 
     def test_force_trigger_skips_a_run_that_already_triggered(self):
         self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
         self.rec.arm()
         self.t.status = ST_BUSY | ST_TRIG          # trigger_in got there first
         self.assertFalse(self.rec.force_trigger())
-        self.assertNotIn((0x04, 4), self.t.writes)
+        self.assertEqual(trig_cmds(self.t), [])
         self.t.finish(100, trig_idx=98)
         self.assertFalse(self.rec.force_trigger())  # the run has ended
-        self.assertNotIn((0x04, 4), self.t.writes)
+        self.assertEqual(trig_cmds(self.t), [])
 
     def test_force_trigger_losing_the_race_inside_the_command(self):
         # trigger_in fires between the status read and the TRIGGER write:
@@ -417,7 +503,7 @@ class ConfigTests(unittest.TestCase):
         orig = self.t.write_reg
 
         def trigger_in_first(addr, value):
-            if addr == 0x04 and value & 7 == 4:
+            if addr == 0x90:
                 self.t.status = ST_BUSY | ST_TRIG
             orig(addr, value)
         self.t.write_reg = trigger_in_first
@@ -434,14 +520,14 @@ class ConfigTests(unittest.TestCase):
 
         def arm_then_trigger_in(addr, value):
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 1:        # ARM: trigger_in fires at once
+            if addr == 0x88:        # ARM: trigger_in fires at once
                 m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
                 t.finish(3000, trig_idx=2989)
         t.write_reg = arm_then_trigger_in
         res = rec.capture(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10),
                           force_trigger_after=0, timeout=1.0)
         self.assertEqual(res.trig_idx, 2989)
-        self.assertNotIn((0x04, 4), t.writes)
+        self.assertEqual(trig_cmds(t), [])
 
     def test_cmd_pending_that_never_clears(self):
         self.t.status = ST_PEND
@@ -634,7 +720,7 @@ class PairedTests(unittest.TestCase):
         res = self.rec.results()
         self.assertEqual(res.run["align"], 3)
         self.assertEqual(res.run["trigger_in"], 1)
-        self.assertEqual(res.run["tag"], self.rec.run_tag)
+        self.assertEqual(res.run["gen"], self.rec.run.gen)
         self.assertEqual(res.armed_with["ela"]["config"]["trigger_value"], 0x1234)
         self.assertEqual(res.armed_with["ela"]["chain"], 1)
 
@@ -692,14 +778,14 @@ class PairedTests(unittest.TestCase):
         self.assertNotIn("ela close", self.log)
 
     def test_capture_with_ela_that_never_triggers(self):
-        with self.assertRaisesRegex(TimeoutError, "still going and the ELA is armed"):
+        with self.assertRaisesRegex(TimeoutError, "still going .* and the ELA is armed"):
             self.rec.capture_with_ela(self.cfg, FakeEla(self.log), self.ecfg, timeout=0.05)
         # The forced trigger is the fallback; the ELA's capture is then not read.
         orig = self.t.write_reg
 
         def trigger_ends_the_run(addr, value):
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 4:
+            if addr == 0x90:
                 self.ela_triggers()()
         self.t.write_reg = trigger_ends_the_run
         res, eres = self.rec.capture_with_ela(
@@ -712,8 +798,7 @@ class PairedTests(unittest.TestCase):
     # ---- review fixes ---------------------------------------------------
     def busy(self):
         """Another run in progress, armed with other settings."""
-        self.t.status = ST_BUSY | ST_ARMED
-        self.t.armed_with = {"base": 0x8000, "size": 0x1000}
+        self.t.other_controller_arms(base=0x8000, size=0x1000)
         self.t.writes.clear()
 
     def test_a_run_in_progress_is_refused_before_anything_changes(self):
@@ -730,7 +815,8 @@ class PairedTests(unittest.TestCase):
     def test_abort_running_aborts_once_the_ela_takes_its_config(self):
         self.busy()
         self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg, abort_running=True)
-        self.assertEqual(self.log, ["ela configure", "dcb ABORT", "ela force_idle",
+        # A force_idle that fails leaves the run in progress alone.
+        self.assertEqual(self.log, ["ela configure", "ela force_idle", "dcb ABORT",
                                     "dcb ARM", "ela arm"])
 
     def test_the_whole_sequence_holds_the_transport_lock(self):
@@ -776,7 +862,7 @@ class PairedTests(unittest.TestCase):
         orig = self.t.write_reg
 
         def no_abort(addr, value):
-            if addr == 0x04 and value & 7 == 2:
+            if addr == 0x8C:
                 raise OSError("cable unplugged")
             orig(addr, value)
         self.t.write_reg = no_abort
@@ -815,7 +901,7 @@ class PairedTests(unittest.TestCase):
 
                 def overflow_at_arm(addr, value):
                     orig(addr, value)
-                    if addr == 0x04 and value & 7 == 1:   # overflows before filling
+                    if addr == 0x88:   # overflows before filling
                         self.t.finish(100, flags=ST_OVF)
                 self.t.write_reg = overflow_at_arm
                 with self.assertRaisesRegex(RunEndedError, "overflow"):
@@ -866,7 +952,7 @@ class PairedTests(unittest.TestCase):
             with self.subTest(kw), self.assertRaises(ValueError):
                 self.rec.capture_with_ela(self.cfg, FakeEla(self.log), self.ecfg, **kw)
         self.assertEqual(self.log, [])
-        self.assertNotIn((0x04, 1), self.t.writes)
+        self.assertEqual(arm_cmds(self.t), [])
 
     def test_a_run_that_ends_early_skips_the_force_delay(self):
         ela = FakeEla(self.log, on_arm=self.ela_triggers())
@@ -878,7 +964,8 @@ class PairedTests(unittest.TestCase):
         self.assertNotIn("dcb TRIGGER", self.log)
         self.assertEqual(res.trig_idx, 2989)
 
-    def test_the_ela_wait_comes_before_the_slow_read(self):
+    def test_the_recorder_is_read_before_the_ela_wait(self):
+        # R3-M2: nothing the ELA does (a lost link) may cost the run.
         ela = FakeEla(self.log, on_arm=self.ela_triggers())
         ela.done = True
         seen = []
@@ -889,7 +976,8 @@ class PairedTests(unittest.TestCase):
             return orig(timeout)
         ela.wait_done = wait_done
         self.rec.capture_with_ela(self.cfg, ela, self.ecfg, read_ela=True, pre=1, post=1)
-        self.assertEqual(seen, [0])
+        self.assertEqual(len(seen), 1)
+        self.assertGreater(seen[0], 0)
 
     def test_timeout_message_reports_the_ela_state(self):
         ela = FakeEla(self.log)
@@ -943,7 +1031,7 @@ class CliTests(unittest.TestCase):
     def test_capture_forced_bin_and_axi_error_exit(self):
         def arm_then_finish(addr, value, orig=self.t.write_reg):
             orig(addr, value)
-            if addr == 4 and value & 7 == 4:     # TRIGGER: the run ends
+            if addr == 0x90:     # TRIGGER: the run ends
                 self.m.fill_ring(0, 0x1000, 2, 4000, 0xFFFF)
                 self.t.berr = (1, 3)
                 self.t.finish(4000, trig_idx=3989, flags=ST_AXIERR)
@@ -968,7 +1056,7 @@ class CliTests(unittest.TestCase):
 
         def arm_then_trigger_in(addr, value, orig=self.t.write_reg):
             orig(addr, value)
-            if addr == 4 and value & 7 == 1:     # ARM: trigger_in fires at once
+            if addr == 0x88:     # ARM: trigger_in fires at once
                 self.t.status = ST_BUSY | ST_TRIG
                 polls.append(0)
 
@@ -989,14 +1077,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             self.assertTrue(p.exists())
         self.assertIn("the run had already triggered: not forced", out)
-        self.assertNotIn((0x04, 4), self.t.writes)
+        self.assertEqual(trig_cmds(self.t), [])
 
     def test_forced_trigger_after_the_run_ended(self):
         # The run ends (here at the arm) before the force is due: no force,
         # and no claim that trigger_in fired.
         def arm_then_end(addr, value, orig=self.t.write_reg):
             orig(addr, value)
-            if addr == 4 and value & 7 == 1:
+            if addr == 0x88:
                 self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
                 self.t.finish(3000, trig_idx=2989)
         self.t.write_reg = arm_then_end
@@ -1009,7 +1097,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertLess(took, 2.0)      # the 5 s force delay is not slept
         self.assertNotIn("not forced", out)
-        self.assertNotIn((0x04, 4), self.t.writes)
+        self.assertEqual(trig_cmds(self.t), [])
 
     def test_trigger_that_left_the_ring_is_an_error(self):
         self.run_cli("dcb-arm", "--base", "0", "--size", "0x1000",
@@ -1117,7 +1205,7 @@ class CliTests(unittest.TestCase):
             "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
             "--ela-trigger-value", "7", "--timeout", "0.05", "--out", "x.bin")
         self.assertEqual(rc, 1)
-        self.assertIn("still going and the ELA is armed", err)
+        self.assertRegex(err, "still going .*; the ELA is armed")
 
     def test_ela_out_when_the_ela_did_not_finish(self):
         self.paired_cli(done=False)
@@ -1168,7 +1256,7 @@ class PairedCliReviewTests(unittest.TestCase):
 
     def assert_untouched(self, log):
         self.assertEqual([e for e in log if e != "ela attach"], [])
-        self.assertNotIn((0x04, 1), self.t.writes)
+        self.assertEqual(arm_cmds(self.t), [])
 
     def test_wide_trigger_default_mask_covers_every_bit(self):
         ela, log = self.ela_cli(width=64, wide=True, stages=1)
@@ -1281,7 +1369,7 @@ class PairedCliReviewTests(unittest.TestCase):
 
         def overflow_at_arm(addr, value):
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 self.t.finish(100, flags=ST_OVF)
         self.t.write_reg = overflow_at_arm
         rc, out, err = self.run_cli(
@@ -1301,8 +1389,8 @@ class PairedCliReviewTests(unittest.TestCase):
         self.assertEqual([w for w in self.t.writes if w[0] != 0x04], [])
 
 
-class RunTagTests(unittest.TestCase):
-    """Round 2: run tags keep each session to its own run (H1-H5, M1-M4, L1)."""
+class RunGenTests(unittest.TestCase):
+    """Rounds 2-3: RUN_GEN keeps each session to its own run."""
 
     setUp = PairedTests.setUp
     ela_triggers = PairedTests.ela_triggers
@@ -1314,7 +1402,7 @@ class RunTagTests(unittest.TestCase):
 
         def write(addr, value):
             orig_w(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 state["armed"] = True
 
         def read(addr):
@@ -1324,21 +1412,29 @@ class RunTagTests(unittest.TestCase):
             return orig_r(addr)
         self.t.write_reg, self.t.read_reg = write, read
 
-    def test_an_image_without_run_tags_is_refused(self):
-        t = FakeRecorder()
-        t.features = 0
-        with self.assertRaisesRegex(RuntimeError, "no run tags"):
-            DeepCapture(t).attach()
+    def test_an_image_without_seq_is_refused(self):
+        for features in (0, 1):          # 1: the run-tag image of round 2
+            with self.subTest(features=features):
+                t = FakeRecorder()
+                t.features = features
+                with self.assertRaisesRegex(RuntimeError, "no SEQ"):
+                    DeepCapture(t).attach()
 
-    def test_arm_tags_the_run_and_commands_carry_the_tag(self):
-        self.rec.start(self.cfg)
-        tag = self.rec.run_tag
-        self.assertTrue(0 < tag <= 0xFFFF)
-        self.assertEqual(self.t.ctrl[-1], 1 | tag << 16)
+    def test_arm_names_the_run_and_commands_carry_its_gen(self):
+        seq = self.t.seq
+        run = self.rec.start(self.cfg)
+        arm_if = [v for a, v in self.t.writes if a == 0x88]
+        self.assertEqual(len(arm_if), 1)
+        self.assertGreater(arm_if[0], seq)           # read after the settings
+        self.assertEqual(run.gen, arm_if[0] + 1)
+        self.assertEqual((run.gen, run.owner), (self.t.run["gen"], self.t.run["owner"]))
+        self.assertNotEqual(run.owner, 0)
+        self.assertIs(self.rec.run, run)
         self.assertTrue(self.rec.force_trigger())
-        self.assertEqual(self.t.ctrl[-1], 4 | 8 | tag << 16)
+        self.assertEqual(self.t.writes[-1], (0x90, run.gen))
         self.rec.abort()
-        self.assertEqual(self.t.ctrl[-1], 2 | 8 | tag << 16)
+        self.assertEqual(self.t.writes[-1], (0x8C, run.gen))
+        self.assertEqual(self.t.cmds, ["ARM_IF", "TRIGGER_IF", "ABORT_IF"])
 
     def test_cleanup_never_aborts_another_controllers_run(self):
         # H1: our run overflows while the ELA is armed, another controller
@@ -1359,7 +1455,7 @@ class RunTagTests(unittest.TestCase):
         orig = self.t.write_reg
 
         def write(addr, value):
-            if addr == 0x04 and value & 7 == 2:
+            if addr == 0x8C:
                 self.t.other_controller_arms()
             orig(addr, value)
         ela = FakeEla(self.log, on_arm=fail)
@@ -1413,18 +1509,21 @@ class RunTagTests(unittest.TestCase):
         self.rec.start(self.cfg)
         self.assertEqual(unlocked, [])
 
-    def test_settings_changed_before_the_arm_abort_our_run(self):
-        # H3: another controller rewrote the base between configure and ARM.
-        orig = self.t.write_reg
-
-        def write(addr, value):
-            if addr == 0x04 and value & 7 == 1:
-                orig(0x18, 0x4000)
-            orig(addr, value)
-        self.t.write_reg = write
-        with self.assertRaisesRegex(DeepCaptureError, r"base 0x4000 \(not 0x0\).*aborted"):
+    def test_settings_changed_before_the_arm_refuse_it(self):
+        # R3-H6: another controller rewrote the base after our look, before
+        # the ARM: the core refuses the ARM, and nothing reaches the memory.
+        def foreign(addr, value):
+            if addr == 0x88:
+                self.t.before_write = None
+                self.t.other_controller_writes(0x18, 0x4000)
+        self.t.before_write = foreign
+        with self.assertRaisesRegex(DeepCaptureError,
+                                    r"base 0x4000 \(not 0x0\).*nothing was armed"):
             self.rec.start(self.cfg)
-        self.assertTrue(self.t.status & ST_ABORT)
+        self.assertEqual(self.t.run["gen"], 0)
+        self.assertIsNone(self.t.armed_with)
+        self.assertEqual(self.t.cmds, ["ARM_IF"])
+        self.assertIsNone(self.rec.run)
 
     def test_an_arm_refused_for_another_run_leaves_its_ring_readable(self):
         # H3: the other run started after our look; its ring stays known.
@@ -1435,14 +1534,14 @@ class RunTagTests(unittest.TestCase):
                 self.t.other_controller_arms(base=0x4000)
             orig(addr, value)
         self.t.write_reg = write
-        with self.assertRaisesRegex(DeepCaptureError, "ARM refused"):
+        with self.assertRaisesRegex(DeepCaptureError, "another controller armed"):
             self.rec.start(self.cfg)
         self.assertEqual(self.rec.run_ring(), (0x4000, 0x1000))
+        self.assertEqual(arm_cmds(self.t), [])
 
     def test_a_reset_and_a_reused_run_count_do_not_pass_as_ours(self):
         # H4: our run 1, a core reset, then another controller's run 1.
-        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
-        tag = self.rec.run_tag
+        run = self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
         self.t.finish(100, trig_idx=89)
         self.assertIn("ela", self.rec.results().armed_with)
         self.t.run_count = 0
@@ -1453,10 +1552,10 @@ class RunTagTests(unittest.TestCase):
         self.assertEqual(res.armed_with, {})
         self.assertEqual(res.run["base"], 0x4000)
         with self.assertRaisesRegex(DeepCaptureError, "another run"):
-            self.rec.results(expect_tag=tag)
+            self.rec.results(run=run)
 
-    def test_a_replacement_run_during_the_ela_wait_is_not_returned(self):
-        # H5: another controller re-arms and finishes while we wait for the ELA.
+    def test_a_replacement_run_during_the_ela_wait_cannot_reach_the_result(self):
+        # Round 2 H5, R3-M2: the recorder's run is read before the ELA wait.
         ela = FakeEla(self.log, on_arm=self.ela_triggers())
 
         def wait_done(timeout=10.0):
@@ -1464,8 +1563,11 @@ class RunTagTests(unittest.TestCase):
             self.t.finish(2048, trig_idx=2000)
             return True
         ela.wait_done = wait_done
-        with self.assertRaisesRegex(DeepCaptureError, "another run"):
-            self.rec.capture_with_ela(self.cfg, ela, self.ecfg, read_ela=True)
+        res, eres = self.rec.capture_with_ela(self.cfg, ela, self.ecfg, read_ela=True,
+                                              pre=1, post=1)
+        self.assertEqual((res.trig_idx, res.run["base"]), (2989, 0))
+        self.assertEqual(res.run["gen"], self.rec.run.gen)
+        self.assertIsNotNone(eres)
 
     def test_a_rearm_during_the_readback_is_reported(self):
         self.rec.start(self.cfg)
@@ -1486,7 +1588,7 @@ class RunTagTests(unittest.TestCase):
 
         def write(addr, value):
             orig_w(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 self.t.flushing()
                 reads["n"] = 0
 
@@ -1510,7 +1612,7 @@ class RunTagTests(unittest.TestCase):
 
         def write(addr, value):
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 self.t.flushing()
         self.t.write_reg = write
         with self.assertRaisesRegex(DeepCaptureError, "stopped waiting for its trigger"):
@@ -1522,7 +1624,7 @@ class RunTagTests(unittest.TestCase):
 
         def write(addr, value):
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 self.t.status = ST_BUSY | ST_TRIG
         self.t.write_reg = write
         with self.assertRaisesRegex(DeepCaptureError, "triggered before the ELA"):
@@ -1531,17 +1633,17 @@ class RunTagTests(unittest.TestCase):
 
     def test_no_trigger_after_the_deadline(self):
         # M2: the poll wakes late, past both the force time and the deadline.
-        self.rec.start(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10))
-        self.rec._arm_time = time.monotonic() - 1.0
-        ended, forced = self.rec.wait_run(0.01, force_trigger_after=0.005)
+        run = self.rec.start(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10))
+        late = replace(run, arm_time=time.monotonic() - 1.0)
+        ended, forced = self.rec.wait_run(0.01, run=late, force_trigger_after=0.005)
         self.assertEqual((ended, forced), (False, None))
-        self.assertNotIn((0x04, 4), self.t.writes)
+        self.assertEqual(trig_cmds(self.t), [])
 
     def test_the_waits_count_from_the_arm(self):
-        self.rec.start(self.cfg)
-        self.rec._arm_time = time.monotonic() - 60.0
+        run = self.rec.start(self.cfg)
         t0 = time.monotonic()
-        self.assertEqual(self.rec.wait_run(30.0), (False, None))
+        late = replace(run, arm_time=t0 - 60.0)
+        self.assertEqual(self.rec.wait_run(30.0, run=late), (False, None))
         self.assertLess(time.monotonic() - t0, 10.0)
 
     def test_a_ring_full_after_the_deadline_is_a_timeout(self):
@@ -1551,7 +1653,7 @@ class RunTagTests(unittest.TestCase):
 
         def write(addr, value):
             orig_w(addr, value)
-            if addr == 0x04 and value & 7 == 1:
+            if addr == 0x88:
                 t_arm["t"] = time.monotonic()
 
         def read(addr):
@@ -1591,10 +1693,11 @@ class RunTagTests(unittest.TestCase):
         self.assertEqual(self.t.status & (ST_BUSY | ST_ABORT), ST_BUSY)
 
     def test_the_abort_running_abort_names_the_run_it_saw(self):
-        self.t.other_controller_arms(tag=0x0BAD)
+        self.t.other_controller_arms()
+        seen = self.t.run["gen"]
         self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg, abort_running=True)
-        aborts = [v for v in self.t.ctrl if v & 7 == 2]
-        self.assertEqual(aborts, [2 | 8 | 0x0BAD << 16])
+        self.assertEqual([(a, v) for a, v in self.t.writes if a in (0x04, 0x8C)],
+                         [(0x8C, seen)])
 
     def test_the_ela_slot_is_read_under_the_lock(self):
         # L1
@@ -1613,6 +1716,394 @@ class RunTagTests(unittest.TestCase):
         self.assertTrue(seen and all(seen))
 
 
+def raised_with_notes(test, exc_type, fn):
+    """Run *fn*, which must raise *exc_type*: its text, its notes, and on
+    Python 3.10 (no notes) the warnings that stand in for them."""
+    with warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
+        with test.assertRaises(exc_type) as cm:
+            fn()
+    return " ".join([str(cm.exception), *getattr(cm.exception, "__notes__", []),
+                     *(str(w.message) for w in warned)])
+
+
+class ExclusivityTests(unittest.TestCase):
+    """Round 3: SEQ, OWNER and the conditional commands make each session's
+    ARM, commands and results its own, whatever other controllers do."""
+
+    setUp = PairedTests.setUp
+    ela_triggers = PairedTests.ela_triggers
+
+    def second_session(self):
+        rec = DeepCapture(self.t, axi=self.m)
+        rec.attach()
+        return rec
+
+    def test_two_sessions_racing_to_arm_get_one_run(self):
+        # Session B arms between A's look and A's ARM_IF.
+        b = self.second_session()
+        cfg_b = DeepCaptureConfig(base=0x4000, size=0x1000, posttrigger=5)
+
+        def b_first(addr, value):
+            if addr == 0x88:
+                self.t.before_write = None
+                b.start(cfg_b)
+        self.t.before_write = b_first
+        with self.assertRaisesRegex(DeepCaptureError, "another controller"):
+            self.rec.start(self.cfg)
+        self.assertIsNone(self.rec.run)
+        self.assertEqual((b.run.gen, b.run.owner), (self.t.run["gen"], self.t.run["owner"]))
+        self.assertEqual(self.t.run["base"], 0x4000)
+        self.assertEqual(self.t.cmds, ["ARM_IF", "ARM_IF"])   # B's taken, A's refused
+
+    def test_same_settings_still_one_owner(self):
+        # B writes the very same settings, and its OWNER, after A's look:
+        # A's ARM_IF is refused, and A's look again sees B's OWNER.
+        b = self.second_session()
+
+        def b_writes(addr, value):
+            if addr == 0x88:
+                self.t.before_write = None
+                b.configure(self.cfg)
+                b._wr(0x80, 0xB0B)
+        self.t.before_write = b_writes
+        with self.assertRaisesRegex(DeepCaptureError, "OWNER.*nothing was armed"):
+            self.rec.start(self.cfg)
+        self.assertIsNone(self.rec.run)
+        self.assertEqual(self.t.run["gen"], 0)
+
+    def test_settings_rewritten_unchanged_do_not_stop_the_arm(self):
+        # Another session rewrites the same values (no ARM, no OWNER): the
+        # first ARM_IF is refused, the second, at the new SEQ, launches.
+        b = self.second_session()
+
+        def b_writes(addr, value):
+            if addr == 0x88:
+                self.t.before_write = None
+                b.configure(self.cfg)
+        self.t.before_write = b_writes
+        run = self.rec.start(self.cfg)
+        self.assertEqual(self.t.cmds, ["ARM_IF", "ARM_IF"])
+        self.assertEqual(run.gen, self.t.run["gen"])
+
+    def test_a_refused_arm_keeps_the_run_this_session_owns(self):
+        # R3-H1
+        run = self.rec.start(self.cfg)
+        with self.assertRaisesRegex(DeepCaptureError, "in progress"):
+            self.rec.start(self.cfg)
+        self.assertIs(self.rec.run, run)
+
+        # Settings changed by another controller refuse the next ARM: the
+        # session still holds its ended run.
+        self.t.finish(10)
+
+        def foreign(addr, value):
+            if addr == 0x30:
+                self.t.before_write = None
+                self.t.other_controller_writes(0x28, 99)
+        self.t.before_write = foreign
+        with self.assertRaisesRegex(DeepCaptureError, "nothing was armed"):
+            self.rec.start(self.cfg)
+        self.assertIs(self.rec.run, run)
+        self.assertEqual(self.rec.results(run=run).run["gen"], run.gen)
+
+    def test_the_abort_running_abort_never_ends_a_replacement(self):
+        # R3-H2: the run seen ends, and another controller arms a new one,
+        # between the look and the ABORT_IF.
+        self.t.other_controller_arms()
+
+        def replaced(addr, value):
+            if addr == 0x8C:
+                self.t.before_write = None
+                self.t.finish(10)
+                self.t.other_controller_arms(base=0x4000)
+        self.t.before_write = replaced
+        with self.assertRaisesRegex(DeepCaptureError, "left alone"):
+            self.rec.start(self.cfg, abort_running=True)
+        self.assertEqual(self.t.status & (ST_BUSY | ST_ABORT), ST_BUSY)
+        self.assertEqual(self.t.run["base"], 0x4000)
+        self.assertEqual(arm_cmds(self.t), [])
+
+    def test_results_are_never_torn_between_two_runs(self):
+        # R3-H3: another run is armed and ends while the results are read.
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+
+        def rearm(addr):
+            if addr == 0x48:
+                self.t.after_read = None
+                self.t.other_controller_arms(base=0x4000)
+                self.t.finish(2048, trig_idx=2000)
+        self.t.after_read = rearm
+        res = self.rec.results()
+        self.assertEqual((res.end_idx, res.trig_idx, res.run["base"]), (2048, 2000, 0x4000))
+        self.assertEqual(res.armed_with, {})
+        self.t.after_read = rearm
+        self.t.run = dict(self.t.run, gen=run.gen, owner=run.owner, base=0)
+        with self.assertRaisesRegex(DeepCaptureError, "another run"):
+            self.rec.results(run=run)
+
+    def test_a_snapshot_that_never_settles_gives_up(self):
+        def busy_seq(addr):
+            if addr == 0x7C:
+                self.t.seq += 1
+        self.t.after_read = busy_seq
+        with self.assertRaisesRegex(DeepCaptureError, "kept changing"):
+            self.rec.run_settings()
+
+    def test_a_stale_handle_acts_on_nothing(self):
+        # R3-H4: a thread holding the first run while the session re-arms.
+        run1 = self.rec.start(self.cfg)
+        self.t.finish(10)
+        run2 = self.rec.start(self.cfg)
+        self.assertNotEqual(run1.gen, run2.gen)
+        self.t.cmds.clear()
+        with self.assertRaisesRegex(DeepCaptureError, "another run"):
+            self.rec.force_trigger(run=run1)
+        with self.assertRaisesRegex(DeepCaptureError, "another run"):
+            self.rec.abort(run=run1)
+        with self.assertRaisesRegex(DeepCaptureError, "another run"):
+            self.rec.wait_run(1.0, run=run1, force_trigger_after=0)
+        self.assertEqual(self.t.cmds, [])
+        self.assertEqual(self.t.status & (ST_BUSY | ST_ARMED), ST_BUSY | ST_ARMED)
+        # The second run's end is not the first's.
+        self.t.finish(20)
+        with self.assertRaisesRegex(DeepCaptureError, "another run"):
+            self.rec.wait_run(1.0, run=run1)
+        self.assertEqual(self.rec.wait_run(1.0, run=run2), (True, None))
+
+    def test_the_gen_is_the_seq_plus_one_and_never_repeats(self):
+        # R3-H5: 32 bits, one per ARM.
+        gens = set()
+        for _ in range(5):
+            run = self.rec.start(self.cfg)
+            self.assertEqual(run.gen, [v for a, v in self.t.writes if a == 0x88][-1] + 1)
+            gens.add(run.gen)
+            self.rec.abort()
+        self.assertEqual(len(gens), 5)
+
+    def test_a_dropped_command_is_written_again(self):
+        # R3-M4: another controller's command in flight drops ours, and its
+        # answer clears cmd_rejected: the state, not the flag, decides.
+        run = self.rec.start(self.cfg)
+        orig = self.t.write_reg
+        dropped = []
+
+        def drop_first(addr, value):
+            if addr in (0x8C, 0x90) and addr not in dropped:
+                dropped.append(addr)        # as the core does while one is pending
+                self.t.status |= ST_REJECT
+                return
+            orig(addr, value)
+        self.t.write_reg = drop_first
+        self.assertTrue(self.rec.force_trigger(run=run))
+        self.assertTrue(self.t.status & ST_TRIG)
+        self.rec.abort(run=run)
+        self.assertTrue(self.t.status & ST_ABORT)
+        self.assertEqual(dropped, [0x90, 0x8C])
+
+    def test_a_trigger_in_the_end_flags_gap_is_not_an_error(self):
+        # busy falls a moment before done: wait for done, write nothing.
+        run = self.rec.start(self.cfg)
+        self.t.status = ST_FULL
+        orig = self.t.read_reg
+        state = {"n": 3}
+
+        def read(addr):
+            if addr == 0x08 and state["n"]:
+                state["n"] -= 1
+                if not state["n"]:
+                    self.t.finish(100, trig_idx=89)
+            return orig(addr)
+        self.t.read_reg = read
+        self.t.cmds.clear()
+        self.assertFalse(self.rec.force_trigger(run=run))
+        self.assertEqual(self.t.cmds, [])
+
+    def test_a_trigger_that_never_takes_is_an_error(self):
+        run = self.rec.start(self.cfg)
+        orig = self.t.write_reg
+        self.t.write_reg = lambda a, v: None if a == 0x90 else orig(a, v)
+        with self.assertRaisesRegex(DeepCaptureError, "did not trigger"):
+            self.rec.force_trigger(run=run, timeout=0.05)
+
+    def test_the_forced_trigger_never_waits_past_the_deadline(self):
+        # R3-M1: the TRIGGER gets what is left before the deadline, no floor.
+        run = self.rec.start(self.cfg)
+        seen = []
+        orig = self.rec.force_trigger
+
+        def force(*, run=None, timeout=1.0):
+            seen.append(timeout)
+            return orig(run=run, timeout=timeout)
+        self.rec.force_trigger = force
+        late = replace(run, arm_time=time.monotonic() - 0.095)
+        self.rec.wait_run(0.1, run=late, force_trigger_after=0.09)
+        self.assertEqual(len(seen), 1)
+        self.assertLess(seen[0], 0.006)       # no 0.05 s floor
+
+    def test_start_aborts_a_run_whose_answer_was_lost(self):
+        # R3-M3: unpaired start, the ARM taken but its answer lost.
+        for exc in (OSError("link"), KeyboardInterrupt()):
+            with self.subTest(exc=type(exc).__name__):
+                self.rec, self.t, self.m = make()
+                RunGenTests.interrupt_after_arm(self, exc)
+                text = raised_with_notes(
+                    self, type(exc) if isinstance(exc, KeyboardInterrupt)
+                    else DeepCaptureError, lambda: self.rec.start(self.cfg))
+                self.assertIn("aborted", text)
+                self.assertTrue(self.t.status & ST_ABORT)
+                self.assertIsNone(self.rec.run)
+
+    def test_ctrl_c_in_the_ring_fill_keeps_the_abort_note(self):
+        # R3-M3: the abandon's outcome reaches the user after Ctrl-C.
+        orig = self.t.read_reg
+        state = {"n": 0}
+
+        def read(addr):
+            if addr == 0x08 and self.t.status & ST_BUSY:
+                state["n"] += 1
+                if state["n"] == 6:
+                    raise KeyboardInterrupt
+            return orig(addr)
+        self.t.read_reg = read
+        text = raised_with_notes(self, KeyboardInterrupt, lambda: self.rec.arm_with_ela(
+            self.cfg, FakeEla(self.log), self.ecfg, wait_full=True))
+        self.assertIn("aborted", text)
+        self.assertTrue(self.t.status & ST_ABORT)
+
+    def test_the_end_flags_before_done_are_a_run_that_ended(self):
+        # Publication gap: busy falls a moment before done.
+        orig_w, orig_r = self.t.write_reg, self.t.read_reg
+        state = {"gap": 0}
+
+        def write(addr, value):
+            orig_w(addr, value)
+            if addr == 0x88:
+                self.t.status = ST_FULL | ST_OVF
+                state["gap"] = 5      # past the ARM's answer and its check
+
+        def read(addr):
+            if addr == 0x08 and state["gap"]:
+                state["gap"] -= 1
+                if not state["gap"]:
+                    self.t.finish(2048, flags=ST_OVF)
+            return orig_r(addr)
+        self.t.write_reg, self.t.read_reg = write, read
+        with self.assertRaisesRegex(RunEndedError, "overflow"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
+
+    def test_a_ring_seen_full_only_after_the_deadline_is_a_timeout(self):
+        # R3-M1: the fill wait's deadline is checked before ring_full.
+        orig = self.t.write_reg
+
+        def write(addr, value):
+            orig(addr, value)
+            if addr == 0x88:
+                self.t.status |= ST_FULL
+                time.sleep(0.05)      # past the deadline (coarse clocks too)
+        self.t.write_reg = write
+        with self.assertRaisesRegex(TimeoutError, "did not fill"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg,
+                                  wait_full=True, timeout=0.01)
+        self.assertNotIn("ela arm", self.log)
+
+    def test_run_state_says_whose_run_it_is(self):
+        run = self.rec.start(self.cfg)
+        self.assertIn("still going", self.rec.run_state(run))
+        self.t.finish(10)
+        self.assertIn("has ended", self.rec.run_state(run))
+        self.t.other_controller_arms()
+        self.assertIn("another run", self.rec.run_state(run))
+        self.assertNotIn("still going", self.rec.run_state(run))
+
+    def test_the_result_appends_its_new_field(self):
+        names = [f.name for f in fields(dcb.DeepCaptureResult)]
+        self.assertEqual(names[-2:], ["armed_with", "run"])
+
+
+class ChainLockTests(unittest.TestCase):
+    """The scan chain is locked from the settings to the ARM, never longer."""
+
+    def setUp(self):
+        self.t = LockingRecorder()
+        self.m = FakeMemory()
+        self.rec = DeepCapture(self.t, axi=self.m)
+        self.rec.connect()
+        self.cfg = DeepCaptureConfig(base=0, size=0x1000, posttrigger=10)
+
+    def test_start_locks_the_settings_through_the_arm(self):
+        self.rec.start(self.cfg)
+        log = self.t.lock_log
+        self.assertEqual((log[0], log[-1]), ("lock", "unlock"))
+        self.assertTrue(all(w.endswith("*") for w in log[1:-1]), log)
+        self.assertIn("w88*", log)
+
+    def test_the_ring_fill_and_the_ela_arm_are_unlocked(self):
+        locked = []
+        ela = FakeEla([], on_arm=lambda: locked.append(self.t.chain_locked))
+        orig = self.t.read_reg
+
+        def read(addr):
+            if addr == 0x08 and self.t.status & ST_BUSY:
+                locked.append(self.t.chain_locked)
+                self.t.status |= ST_FULL
+            return orig(addr)
+        self.t.read_reg = read
+        self.rec.arm_with_ela(self.cfg, ela, CaptureConfig(
+            pretrigger=0, posttrigger=0, sample_width=16, depth=1024,
+            trigger=TriggerConfig("value_match", 0x1234, 0xFFFF)), wait_full=True)
+        self.assertTrue(locked)
+        # Reads under the lock come from the ARM's own checks; the fill
+        # wait and the ELA's arm come after the unlock.
+        self.assertFalse(locked[-1])
+        self.assertFalse(self.t.chain_locked)
+
+    def test_the_abort_running_wait_is_not_under_the_lock(self):
+        self.t.other_controller_arms()
+        self.rec.start(self.cfg, abort_running=True)
+        log = self.t.lock_log
+        self.assertIn("w8C", log)                       # the abort, unlocked
+        self.assertLess(log.index("w8C"), log.index("lock"))
+        self.assertEqual(log.count("lock"), 1)
+        self.assertIn("w88*", log)
+
+    def test_a_run_armed_after_the_abort_is_refused_not_aborted(self):
+        self.t.other_controller_arms()
+        orig = self.t.jtag_lock
+
+        def lock(timeout_ms=5000):
+            self.t.other_controller_arms(base=0x4000)
+            orig(timeout_ms)
+        self.t.jtag_lock = lock
+        with self.assertRaisesRegex(DeepCaptureError, "in progress"):
+            self.rec.start(self.cfg, abort_running=True)
+        self.assertEqual(self.t.cmds.count("ABORT_IF"), 1)
+        self.assertEqual(self.t.status & (ST_BUSY | ST_ABORT), ST_BUSY)
+        self.assertFalse(self.t.chain_locked)
+
+    def test_a_refused_lock_writes_nothing(self):
+        def refuse(timeout_ms=5000):
+            raise RuntimeError("xsdb: jtag lock failed")
+        self.t.jtag_lock = refuse
+        self.t.writes.clear()
+        with self.assertRaisesRegex(DeepCaptureError, "another JTAG client"):
+            self.rec.start(self.cfg)
+        self.assertEqual(self.t.writes, [])
+
+
+class SidecarTests(unittest.TestCase):
+    def test_the_clash_check_names_the_sidecar_the_writer_writes(self):
+        # R3-M5: --out cap.bin/ writes cap.bin.json.
+        import argparse
+        with tempfile.TemporaryDirectory() as d:
+            out = str(Path(d) / "cap.bin") + "/"
+            args = argparse.Namespace(out=out, format=None,
+                                      ela_out=str(Path(d) / "cap.bin.json"))
+            self.assertEqual(dcb.sidecar_path(out), Path(d) / "cap.bin.json")
+            self.assertIn("metadata file", cli._dcb_out_clash(args))
+
+
 class BoardSequenceTests(unittest.TestCase):
     """The exact sequences examples/kv260_dcb/test_hw_dcb.py runs."""
 
@@ -1622,7 +2113,7 @@ class BoardSequenceTests(unittest.TestCase):
 
         def write(addr, value):      # a forced trigger ends the run at once
             orig(addr, value)
-            if addr == 0x04 and value & 7 == 4 and self.t.status & ST_TRIG:
+            if addr == 0x90 and self.t.status & ST_TRIG:
                 self.m.fill_ring(0x8000, 0x1000, 2, 3000, 0xFFFF)
                 self.t.finish(3000, trig_idx=2989)
         self.t.write_reg = write
@@ -1633,8 +2124,8 @@ class BoardSequenceTests(unittest.TestCase):
                 DeepCaptureConfig(base=0x8000, size=0x1000, posttrigger=10,
                                   trigger_in=False),
                 force_trigger_after=0.02, timeout=5.0)
-            self.assertEqual((res.run["tag"], res.run["base"], res.run["size"]),
-                             (self.rec.run_tag, 0x8000, 0x1000))
+            self.assertEqual((res.run["gen"], res.run["base"], res.run["size"]),
+                             (self.rec.run.gen, 0x8000, 0x1000))
 
     def test_a_refused_abort_then_our_abort(self):
         self.rec.configure(DeepCaptureConfig(base=0x8000, size=0x1000, posttrigger=0,
@@ -1642,14 +2133,30 @@ class BoardSequenceTests(unittest.TestCase):
         self.rec.arm()
         self.m.fill_ring(0x8000, 0x1000, 2, 3000, 0xFFFF)
         self.t.end_idx = 3000
-        with self.assertRaises(DeepCaptureError):
-            self.rec._command(dcb.CMD_ABORT, "ABORT", 1.0, tag=self.rec.run_tag ^ 0x8000)
-        self.assertTrue(self.rec.status() & 0x1)
+        self.rec._wr(dcb._ADDR_ABORT_IF, self.rec.run.gen ^ 0x8000_0000)
+        st = self.rec._answer("ABORT", 1.0)
+        self.assertEqual(st & (ST_REJECT | ST_BUSY | ST_ABORT), ST_REJECT | ST_BUSY)
         self.rec.abort()
         self.assertTrue(self.rec.wait_done(timeout=5.0))
         res = self.rec.read_result()
         self.assertTrue(res.aborted)
-        self.assertEqual(res.run["tag"], self.rec.run_tag)
+        self.assertEqual(res.run["gen"], self.rec.run.gen)
+
+    def test_a_stale_arm_if_starts_nothing(self):
+        res = self.rec.capture(
+            DeepCaptureConfig(base=0x8000, size=0x1000, posttrigger=10, trigger_in=False),
+            force_trigger_after=0.02, timeout=5.0)
+        self.rec.configure(DeepCaptureConfig(base=0x8000, size=0x1000, posttrigger=0,
+                                             trigger_in=False))
+        gen0 = self.rec.run_settings()["gen"]
+        seq = self.rec._rd(dcb._ADDR_SEQ)
+        self.rec._wr(dcb._ADDR_POSTTRIG, 0)
+        self.rec._wr(dcb._ADDR_ARM_IF, seq)
+        st = self.rec._answer("ARM", 1.0)
+        self.assertTrue(st & 0x400 and not st & 0x201, hex(st))
+        self.assertEqual(self.rec.run_settings()["gen"], gen0)
+        self.assertTrue(self.rec.status() & 0x8)
+        self.assertEqual(self.rec.results().end_idx, res.end_idx)
 
     def test_the_cleanup_abort_stops_any_run(self):
         # After an abandoned arm, or with another tag running, the test's
@@ -1747,7 +2254,7 @@ class Round2CliTests(unittest.TestCase):
                 "--ela-profile", "fast")
         self.assertEqual(rc, 2)
         self.assertIn("cannot read capture profile fast", err)
-        self.assertNotIn((0x04, 1), self.t.writes)
+        self.assertEqual(arm_cmds(self.t), [])
 
     def test_dcb_read_reports_a_rearm_during_the_read(self):
         self.run_cli("dcb-arm", "--base", "0x8000", "--size", "0x1000",
@@ -1771,7 +2278,7 @@ class Round2CliTests(unittest.TestCase):
         rc, out, err = self.run_cli("dcb-abort")
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.t.status & ST_ABORT)
-        self.assertEqual(self.t.ctrl[-1], 2)
+        self.assertEqual(self.t.cmds, ["ABORT"])      # plain: no run named
 
     def test_status_shows_the_launched_run(self):
         self.run_cli("dcb-arm", "--base", "0x8000", "--size", "0x1000",

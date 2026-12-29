@@ -63,10 +63,13 @@ reading each ring back over JTAG:
 2. At least ten runs into a 4 KB ring at a nonzero base, alternately ended
    by a forced `TRIGGER` and by `ABORT`. The ring is filled with a poison
    pattern before each run, so only fresh samples pass; the words just
-   outside the ring stay unchanged, `RUN_COUNT` steps by one, the run tag and
-   launched ring read back as armed, and runs of
+   outside the ring stay unchanged, `RUN_COUNT` steps by one, the run's
+   `RUN_GEN`, `RUN_OWNER` and launched ring read back as armed, and runs of
    both kinds must end on a partly filled bus beat.
-3. An aborted run over the whole ring: the flushed samples are consecutive.
+3. An `ARM_IF` at a `SEQ` value a settings write has passed is refused and
+   starts nothing; then an aborted run over the whole ring, after an
+   `ABORT_IF` naming another run was refused: the flushed samples are
+   consecutive.
 
 Loading this bitstream replaces the PL image of whatever the board was
 running.

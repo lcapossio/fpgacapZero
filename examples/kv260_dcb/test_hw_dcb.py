@@ -16,10 +16,12 @@ with --ddr kv260_dcb_ps_top.bit (ring in the PS DDR), through hw_server
      a forced TRIGGER or by ABORT.  Before each run the ring is filled
      with a poison pattern, so stale data cannot pass; the words around
      the ring must stay untouched, RUN_COUNT must step by one, the run's
-     RUN_TAG and RUN_* registers must name this ARM and ring, and some
-     runs of each kind must end on a partly filled bus beat;
-  4. aborts a run over the whole ring and checks the flushed samples,
-     after an ABORT carrying another run's tag was refused.
+     RUN_GEN, RUN_OWNER and RUN_* registers must name this ARM and ring,
+     and some runs of each kind must end on a partly filled bus beat;
+  4. checks that an ARM_IF at a SEQ value a setting write has passed is
+     refused and starts nothing, then aborts a run over the whole ring and
+     checks the flushed samples, after an ABORT_IF naming another RUN_GEN
+     was refused.
 
 The ring is read back with the EJTAG-AXI bridge's streaming read (burst
 reads on a bridge built without it).
@@ -55,7 +57,8 @@ import time
 from pathlib import Path
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
-from fcapz.dcb import CMD_ABORT, DeepCapture, DeepCaptureConfig, DeepCaptureError, check_counter
+from fcapz import dcb as dcbmod
+from fcapz.dcb import DeepCapture, DeepCaptureConfig, check_counter
 from fcapz.ejtagaxi import EjtagAxiController
 from fcapz.transport import XilinxHwServerTransport, hw_server_chain_shape_kwargs
 
@@ -274,19 +277,19 @@ def main() -> int:
             else:
                 rec.configure(DeepCaptureConfig(base=base, size=size, posttrigger=0,
                                                 trigger_in=False))
-                rec.arm()
+                run = rec.arm()
                 time.sleep(0.01 + 0.003 * i)
-                rec.abort()
+                rec.abort(run=run)
                 assert rec.wait_done(timeout=5.0)
-                res = rec.read_result()
+                res = rec.read_result(run=run)
                 assert res.aborted and res.trig_idx is None, res.metadata()
             assert res.flags["ring_full"] and res.end_idx > 2 * cap, res.metadata()
             assert len(res.samples) == cap, res.metadata()
             assert res.berr_count == 0 and not (res.overflow or res.axi_err), res.metadata()
             assert res.run_count == runs + 1, f"RUN_COUNT {res.run_count} after {runs}"
             runs = res.run_count
-            assert (res.run["tag"], res.run["base"], res.run["size"]) == (
-                rec.run_tag, base, size), f"RUN_* {res.run}, tag {rec.run_tag:#06x}"
+            assert (res.run["gen"], res.run["owner"], res.run["base"], res.run["size"]) == (
+                rec.run.gen, rec.run.owner, base, size), f"RUN_* {res.run}, run {rec.run}"
             assert bridge.burst_read_range(base - 4 * guard, guard) == below_w, \
                 "below ring written"
             assert bridge.burst_read_range(base + size, guard) == above_w, \
@@ -304,21 +307,28 @@ def main() -> int:
         print(f"Small ring: {done} runs, all fresh and consecutive; partial last beat in "
               f"{partial['forced']} forced and {partial['aborted']} aborted runs")
 
-        # 4. ABORT flushes what was recorded
+        # 4. A stale ARM_IF starts nothing; ABORT flushes what was recorded
         rec.configure(DeepCaptureConfig(base=mem_base, size=mem_bytes, posttrigger=0,
                                         trigger_in=False))
-        rec.arm()
+        gen0 = rec.run_settings()["gen"]
+        seq = rec._rd(dcbmod._ADDR_SEQ)
+        rec._wr(dcbmod._ADDR_POSTTRIG, 0)            # another session's write
+        rec._wr(dcbmod._ADDR_ARM_IF, seq)
+        st = rec._answer("ARM", 1.0)
+        assert st & 0x400 and not st & 0x201, f"stale ARM_IF: STATUS {st:#x}"
+        assert rec.run_settings()["gen"] == gen0, "a stale ARM_IF named a run"
+        assert rec.status() & 0x8, "a stale ARM_IF ended the last run's results"
+        run = rec.arm()
         time.sleep(0.02)
-        try:   # another session's tag: refused, and the run goes on
-            rec._command(CMD_ABORT, "ABORT", 1.0, tag=rec.run_tag ^ 0x8000)
-            raise AssertionError("an ABORT with another run's tag was carried out")
-        except DeepCaptureError:
-            assert rec.status() & 0x1, f"run ended: STATUS {rec.status():#x}"
-        rec.abort()
+        rec._wr(dcbmod._ADDR_ABORT_IF, run.gen ^ 0x8000_0000)   # another run's
+        st = rec._answer("ABORT", 1.0)
+        assert st & 0x400 and st & 0x1 and not st & 0x100, \
+            f"an ABORT_IF naming another run was carried out: STATUS {st:#x}"
+        rec.abort(run=run)
         assert rec.wait_done(timeout=5.0)
-        res = rec.read_result()
+        res = rec.read_result(run=run)
         print(f"Aborted run: STATUS {res.status:#x} END_IDX {res.end_idx}; "
-              "an ABORT with another tag was refused")
+              "a stale ARM_IF and an ABORT_IF naming another run were refused")
         assert res.aborted and res.trig_idx is None, res.metadata()
         assert not (res.overflow or res.axi_err), res.metadata()
         assert res.berr_count == 0 and res.run_count == runs + 1, res.metadata()

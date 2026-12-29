@@ -36,8 +36,10 @@ from .dcb import (
     DeepCapture,
     DeepCaptureConfig,
     DeepCaptureError,
+    DeepCaptureRun,
     RunEndedError,
     decode_status,
+    sidecar_path,
 )
 from .eio import EioController
 from .ejtagaxi import EjtagAxiController
@@ -1452,10 +1454,10 @@ def _dcb_progress(done: int, total: int) -> None:
 
 
 def _dcb_save(rec: DeepCapture, args: argparse.Namespace,
-              expect_tag: int | None = None) -> int:
+              run: DeepCaptureRun | None = None) -> int:
     """Save a window of the finished run as ``dcb-read`` was asked to (with
-    *expect_tag*, only if it is that ARM's run)."""
-    res = rec.results(expect_tag=expect_tag)
+    *run*, only if it is that run)."""
+    res = rec.results(run=run)
     ring = {"base": res.run["base"], "size": res.run["size"]}
     if args.all:
         first, count = rec.window(res)
@@ -1551,10 +1553,11 @@ def _dcb_out_clash(args: argparse.Namespace) -> str | None:
     if not ela_out:
         return None
     fmt = args.format or _DCB_EXT.get(Path(args.out).suffix.lower(), "bin")
-    written = [args.out] + ([args.out + ".json"] if fmt == "bin" else [])
-    for path in written:
+    written = [(args.out, "--out")]
+    if fmt == "bin":
+        written.append((str(sidecar_path(args.out)), "the metadata file beside --out"))
+    for path, what in written:
         if _same_path(path, ela_out):
-            what = "--out" if path == args.out else "the metadata file beside --out"
             return f"--ela-out {ela_out} is {what}"
     return None
 
@@ -1664,6 +1667,7 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
             print("aborted")
             return 0
         ela = None
+        run = None
         if args.cmd in ("dcb-arm", "dcb-capture"):
             cfg = DeepCaptureConfig(
                 base=args.base, size=args.size, posttrigger=args.posttrigger,
@@ -1677,19 +1681,19 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                     print(f"error: {exc}", file=sys.stderr)
                     return 2
                 try:
-                    rec.arm_with_ela(cfg, ela, ela_cfg, wait_full=args.wait_full,
-                                     timeout=args.timeout,
-                                     abort_running=args.abort_running)
+                    run = rec.arm_with_ela(cfg, ela, ela_cfg, wait_full=args.wait_full,
+                                           timeout=args.timeout,
+                                           abort_running=args.abort_running)
                 except RunEndedError as exc:
                     print(f"error: {exc}: fcapz dcb-read saves it", file=sys.stderr)
                     return 1
             else:
-                rec.start(cfg, abort_running=args.abort_running)
+                run = rec.start(cfg, abort_running=args.abort_running)
             # The waits count from the ARM, not from these lines.
+            align = cfg.align if cfg.align is not None else rec.run_settings()["align"]
             print(f"armed: ring 0x{args.base:X} + 0x{args.size:X}, "
                   f"{args.posttrigger} samples after the trigger, "
-                  f"ALIGN {rec.run_settings()['align']}, run tag 0x{rec.run_tag:04X}",
-                  flush=True)
+                  f"ALIGN {align}, run 0x{run.gen:08X}", flush=True)
             if paired:
                 t = ela_cfg.trigger
                 trig = (f"{len(ela_cfg.sequence)}-stage sequence" if ela_cfg.sequence
@@ -1697,7 +1701,7 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                 print(f"ELA on chain {args.ela_chain} armed after it: {trig}", flush=True)
             if args.cmd == "dcb-arm":
                 return 0
-            ended, forced = rec.wait_run(args.timeout,
+            ended, forced = rec.wait_run(args.timeout, run=run,
                                          force_trigger_after=args.force_trigger_after)
             if forced is False:
                 st = rec.status()
@@ -1709,13 +1713,19 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
         else:
             ended = True
         if not ended:
-            tail = "" if ela is None else f" and {DeepCapture.ela_state(ela)}"
+            tail = "" if ela is None else f"; {DeepCapture.ela_state(ela)}"
+            state = ("it is still going (fcapz dcb-abort ends it)" if run is None
+                     else rec.run_state(run))
             print(f"error: the run did not end in {args.timeout} s "
-                  f"(STATUS 0x{rec.status():X}); it is still going{tail}"
-                  ": fcapz dcb-abort ends it", file=sys.stderr)
+                  f"(STATUS 0x{rec.status():X}): {state}{tail}", file=sys.stderr)
             return 1
-        # The ELA had its time once the run ended: check before the slow read,
-        # but save the recorder's run even if the ELA cannot be read.
+        # The recorder's run first: nothing the ELA does (a lost link that
+        # retires the transport) may cost it.
+        try:
+            rc = _dcb_save(rec, args, run=run)
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            rc = 1
         want_ela = ela is not None and bool(getattr(args, "ela_out", None))
         ela_done, ela_exc = False, None
         if want_ela:
@@ -1723,7 +1733,6 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                 ela_done = bool(ela.wait_done(timeout=2.0))
             except Exception as exc:
                 ela_exc = exc
-        rc = _dcb_save(rec, args, expect_tag=rec.run_tag if arms else None)
         if ela_exc is not None:
             print(f"error: the ELA's capture could not be read "
                   f"({type(ela_exc).__name__}: {ela_exc}): {args.ela_out} not written",

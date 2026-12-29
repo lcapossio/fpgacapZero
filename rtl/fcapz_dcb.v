@@ -99,18 +99,17 @@
 // Register map (32-bit, byte addresses):
 //   0x00 VERSION     RO {major, minor, "DC"}
 //   0x04 CTRL        WO [0] ARM  [1] ABORT  [2] TRIGGER (force)
-//                       [3] IF_TAG  [31:16] TAG
 //                       One command per write; ABORT wins over ARM, ARM over
 //                       TRIGGER.  Refused (STATUS.cmd_rejected) while
 //                       STATUS.cmd_pending or STATUS.resetting; ARM is also
 //                       refused while an accepted run has not yet delivered
 //                       its results (ABORT it first).  ARM copies the
-//                       settings below, and TAG as the run's RUN_TAG, when
-//                       it is written and clears STATUS.done; the settings
-//                       stay writable at any time and take effect at the
-//                       next ARM.  With IF_TAG, ABORT and TRIGGER are also
-//                       refused unless TAG equals RUN_TAG, so a controller
-//                       can end or trigger only the run it armed.
+//                       settings below (OWNER included) when it is written
+//                       and clears STATUS.done; the settings stay writable
+//                       at any time and take effect at the next ARM.  These
+//                       act on whatever run there is; ARM_IF, ABORT_IF and
+//                       TRIGGER_IF (0x88-0x90) are the same commands with a
+//                       condition, for controllers that share the core.
 //   0x08 STATUS      RO [0] busy       a run is in progress
 //                       [1] armed      running, waiting for the trigger
 //                       [2] triggered
@@ -144,15 +143,35 @@
 //   0x50 BERR_COUNT  RO non-OKAY write responses (saturates)
 //   0x54 BERR_FIRST  RO [1:0] first non-OKAY BRESP
 //   0x58 RUN_COUNT   RO [15:0] runs completed since the last core reset
-//   0x5C FEATURES    RO [0] run tags: CTRL TAG/IF_TAG and 0x60-0x78
-//   Settings of the last ARM the seam launched (the run in progress, or the
-//   one the results describe while STATUS.done; an ARM the capture side
-//   then refuses also sets them, and leaves done clear):
-//   0x60 RUN_TAG     RO [15:0] its CTRL TAG
+//   0x5C FEATURES    RO [1] SEQ, OWNER and the conditional commands
+//   The last ARM the seam launched (the run in progress, or the one the
+//   results describe while STATUS.done; an ARM the capture side then
+//   refuses also sets these, and leaves done clear).  All read 0 before the
+//   first ARM:
+//   0x60 RUN_GEN     RO the SEQ value its launch made: unique to that ARM
 //   0x64 RUN_BASE_LO RO   0x68 RUN_BASE_HI RO
 //   0x6C RUN_SIZE_LO RO   0x70 RUN_SIZE_HI RO   (bytes)
 //   0x74 RUN_POST    RO
 //   0x78 RUN_CFG     RO [7:0] probe delay  [8] trigger_in enable
+//   0x84 RUN_OWNER   RO the OWNER setting it launched with
+//   Sharing the core between controllers:
+//   0x7C SEQ         RO steps by one in every seam clock with an event: a
+//                       write to a setting (0x18-0x30, 0x80; equal value or
+//                       not), a launched command, a command's answer, a
+//                       run's results arriving, the capture side entering or
+//                       leaving reset.  Never reset, so it never repeats
+//                       before 2^32 events.  Equal SEQ before and after a
+//                       set of reads means none of these changed between.
+//   0x80 OWNER       RW any value; a controller writes its own, so a run it
+//                       launched carries it in RUN_OWNER
+//   0x88 ARM_IF      WO ARM, carried out only if the value written equals
+//                       SEQ (and nothing else happens in that clock): the
+//                       settings launched are exactly the ones read back
+//                       at that SEQ, and RUN_GEN is then SEQ + 1
+//   0x8C ABORT_IF    WO ABORT, only if the value written equals RUN_GEN
+//   0x90 TRIGGER_IF  WO TRIGGER, only if the value written equals RUN_GEN
+//                       A condition that fails refuses the command as above
+//                       (cmd_rejected), and changes nothing else.
 
 module fcapz_dcb #(
     parameter SAMPLE_W        = 32,
@@ -401,18 +420,24 @@ module fcapz_dcb #(
     localparam ADDR_BERR_FIRST  = 16'h0054;
     localparam ADDR_RUN_COUNT   = 16'h0058;
     localparam ADDR_FEATURES    = 16'h005C;
-    localparam ADDR_RUN_TAG     = 16'h0060;
+    localparam ADDR_RUN_GEN     = 16'h0060;
     localparam ADDR_RUN_BASE_LO = 16'h0064;
     localparam ADDR_RUN_BASE_HI = 16'h0068;
     localparam ADDR_RUN_SIZE_LO = 16'h006C;
     localparam ADDR_RUN_SIZE_HI = 16'h0070;
     localparam ADDR_RUN_POST    = 16'h0074;
     localparam ADDR_RUN_CFG     = 16'h0078;
-    localparam [31:0] FEATURES  = 32'h0000_0001;   // [0] run tags
+    localparam ADDR_SEQ         = 16'h007C;
+    localparam ADDR_OWNER       = 16'h0080;
+    localparam ADDR_RUN_OWNER   = 16'h0084;
+    localparam ADDR_ARM_IF      = 16'h0088;
+    localparam ADDR_ABORT_IF    = 16'h008C;
+    localparam ADDR_TRIGGER_IF  = 16'h0090;
+    localparam [31:0] FEATURES  = 32'h0000_0002;   // [1] SEQ/OWNER/_IF commands
 
     // Settings and the command handshake keep their power-up values: no
     // reset can tear them while the capture side is copying them.
-    reg  [31:0] r_base_lo, r_base_hi, r_size_lo, r_size_hi, r_post;
+    reg  [31:0] r_base_lo, r_base_hi, r_size_lo, r_size_hi, r_post, r_owner;
     reg  [ALIGN_SEL_W-1:0] r_align;
     reg         r_trig_en;
     reg  [1:0]  cmd_code;      // settles one clock before cmd_req rises
@@ -426,9 +451,15 @@ module fcapz_dcb #(
     reg  [31:0]            k_post;
     reg  [ALIGN_SEL_W-1:0] k_align;
     reg                    k_trig_en;
-    reg  [15:0]            k_tag;      // RUN_TAG: read by the seam only
+    reg  [31:0]            k_gen;      // RUN_GEN, RUN_OWNER: read by the
+    reg  [31:0]            k_owner;    // seam only
+    reg  [31:0]            seq;        // SEQ: never reset
+    reg                    rst_seen_d; // last clock's !ready_j | rst_new_j
     initial begin
-        k_tag     = 16'd0;
+        k_gen      = 32'd0;
+        k_owner    = 32'd0;
+        seq        = 32'd0;
+        rst_seen_d = 1'b0;
         k_base    = {AXI_ADDR_W{1'b0}};
         k_mask    = {AXI_ADDR_W{1'b0}};
         k_cap     = {CNT_W{1'b0}};
@@ -442,6 +473,7 @@ module fcapz_dcb #(
         r_size_lo  = 32'd0;
         r_size_hi  = 32'd0;
         r_post     = 32'd0;
+        r_owner    = 32'd0;
         r_align    = ALIGN_DEFAULT;
         r_trig_en  = 1'b1;
         cmd_code   = CMD_NOP;
@@ -492,6 +524,7 @@ module fcapz_dcb #(
     // cmd_ack_d keeps it up through the clock that records a rejection, so
     // cmd_rejected is final once cmd_pending reads 0.
     wire cmd_pending = cmd_launch | cmd_req | cmd_ack_j | cmd_ack_d;
+    wire cmd_finished = cmd_ack_d && !cmd_ack_j;   // the capture side answered
 
     // Settings check for ARM
     wire [63:0] base64     = {r_base_hi, r_base_lo};
@@ -503,20 +536,37 @@ module fcapz_dcb #(
                   (base64 < addr_span) && ((base64 & size_m1_64) == 64'd0) &&
                   (r_align <= ALIGN_MAX);
 
-    wire ctrl_wr = jtag_wr_en && (jtag_addr == ADDR_CTRL);
     wire cfg_wr  = jtag_wr_en;
-    wire [1:0] ctrl_cmd = jtag_wdata[1] ? CMD_ABORT :
+    wire ctrl_wr  = jtag_wr_en && (jtag_addr == ADDR_CTRL);
+    wire arm_if   = jtag_wr_en && (jtag_addr == ADDR_ARM_IF);
+    wire abort_if = jtag_wr_en && (jtag_addr == ADDR_ABORT_IF);
+    wire trig_if  = jtag_wr_en && (jtag_addr == ADDR_TRIGGER_IF);
+    wire cmd_wr   = ctrl_wr | arm_if | abort_if | trig_if;
+    wire [1:0] ctrl_cmd = abort_if ? CMD_ABORT :
+                          arm_if   ? CMD_ARM   :
+                          trig_if  ? CMD_TRIG  :
+                          !ctrl_wr ? CMD_NOP   :
+                          jtag_wdata[1] ? CMD_ABORT :
                           jtag_wdata[0] ? CMD_ARM   :
                           jtag_wdata[2] ? CMD_TRIG  : CMD_NOP;
-    // IF_TAG: ABORT or TRIGGER only for the run whose tag the write carries.
-    wire tag_ok = !jtag_wdata[3] || (jtag_wdata[31:16] == k_tag);
+    wire set_wr = jtag_wr_en && ((jtag_addr >= ADDR_BASE_LO && jtag_addr <= ADDR_TRIG_CFG) ||
+                                 jtag_addr == ADDR_OWNER);
+    // SEQ events other than this clock's own command and settings write
+    wire rst_seen   = !ready_j | rst_new_j;
+    wire seq_other  = res_new_j | (rst_seen != rst_seen_d) | cmd_finished;
+    // The conditions: ARM_IF the SEQ the controller verified, with nothing
+    // else happening in this clock; ABORT_IF / TRIGGER_IF a launched run's
+    // RUN_GEN.
+    wire cond_ok = arm_if ? (jtag_wdata == seq && !seq_other) :
+                   (abort_if | trig_if) ? (jtag_wdata == k_gen && k_gen != 32'd0) :
+                   1'b1;
     // A command is launched only with none in flight, the capture side out
-    // of reset, and for ARM good settings and no earlier run whose results
-    // the seam has not yet received, for the others a matching tag.
-    wire can_launch = !cmd_pending && ready_j && !rst_new_j;
-    wire arm_launch = ctrl_wr && can_launch && ctrl_cmd == CMD_ARM && cfg_ok && !run_out;
-    wire cmd_launch_now = ctrl_wr && can_launch && ctrl_cmd != CMD_NOP &&
-                          (ctrl_cmd == CMD_ARM ? (cfg_ok && !run_out) : tag_ok);
+    // of reset, its condition met, and for ARM good settings and no earlier
+    // run whose results the seam has not yet received.
+    wire can_launch = !cmd_pending && ready_j && !rst_new_j && cond_ok;
+    wire arm_launch = cmd_wr && can_launch && ctrl_cmd == CMD_ARM && cfg_ok && !run_out;
+    wire cmd_launch_now = cmd_wr && can_launch && ctrl_cmd != CMD_NOP &&
+                          (ctrl_cmd != CMD_ARM || (cfg_ok && !run_out));
 
     // Settings and the handshake
     always @(posedge jtag_clk) begin
@@ -529,15 +579,20 @@ module fcapz_dcb #(
                 ADDR_POSTTRIG: r_post    <= jtag_wdata;
                 ADDR_ALIGN:    r_align   <= jtag_wdata[ALIGN_SEL_W-1:0];
                 ADDR_TRIG_CFG: r_trig_en <= jtag_wdata[0];
+                ADDR_OWNER:    r_owner   <= jtag_wdata;
                 default: ;
             endcase
         end
+        rst_seen_d <= rst_seen;
+        if (set_wr || cmd_launch_now || seq_other)
+            seq <= seq + 32'd1;
         if (cmd_launch_now) begin
             cmd_code   <= ctrl_cmd;
             cmd_launch <= 1'b1;
         end
         if (arm_launch) begin
-            k_tag     <= jtag_wdata[31:16];
+            k_gen     <= seq + 32'd1;
+            k_owner   <= r_owner;
             k_base    <= base64[AXI_ADDR_W-1:0];
             k_mask    <= size_m1_64[AXI_ADDR_W-1:0];
             k_cap     <= size64[CNT_W+SB_LOG2-1:SB_LOG2];
@@ -557,13 +612,12 @@ module fcapz_dcb #(
     // Sticky error flags: the only state jtag_rst clears.  cmd_nack is held
     // from the moment the capture side answers until its next command, so it
     // is settled when the seam sees cmd_ack fall.
-    wire cmd_finished = cmd_ack_d && !cmd_ack_j;
     always @(posedge jtag_clk or posedge jtag_rst) begin
         if (jtag_rst) begin
             cfg_err      <= 1'b0;
             cmd_rejected <= 1'b0;
         end else begin
-            if (ctrl_wr && ctrl_cmd != CMD_NOP) begin
+            if (cmd_wr && ctrl_cmd != CMD_NOP) begin
                 if (cmd_launch_now) begin
                     cmd_rejected <= 1'b0;
                     if (ctrl_cmd == CMD_ARM)
@@ -1239,7 +1293,8 @@ module fcapz_dcb #(
     // The launched run's settings: k_* change only at arm_launch, in this
     // clock domain, and never while a run is outstanding (run_out).
     wire [63:0] run_base64 = {{(64-AXI_ADDR_W){1'b0}}, k_base};
-    wire [63:0] run_size64 = {{(64-AXI_ADDR_W){1'b0}}, k_mask} + 64'd1;
+    wire [63:0] run_size64 = (k_gen == 32'd0) ? 64'd0 :
+                             {{(64-AXI_ADDR_W){1'b0}}, k_mask} + 64'd1;
 
     always @(posedge jtag_clk or posedge jtag_rst) begin
         if (jtag_rst) begin
@@ -1267,13 +1322,17 @@ module fcapz_dcb #(
                 ADDR_BERR_FIRST:  jtag_rdata <= {30'd0, j_berr_first};
                 ADDR_RUN_COUNT:   jtag_rdata <= {16'd0, j_run_count};
                 ADDR_FEATURES:    jtag_rdata <= FEATURES;
-                ADDR_RUN_TAG:     jtag_rdata <= {16'd0, k_tag};
+                ADDR_RUN_GEN:     jtag_rdata <= k_gen;
                 ADDR_RUN_BASE_LO: jtag_rdata <= run_base64[31:0];
                 ADDR_RUN_BASE_HI: jtag_rdata <= run_base64[63:32];
                 ADDR_RUN_SIZE_LO: jtag_rdata <= run_size64[31:0];
                 ADDR_RUN_SIZE_HI: jtag_rdata <= run_size64[63:32];
                 ADDR_RUN_POST:    jtag_rdata <= k_post;
-                ADDR_RUN_CFG:     jtag_rdata <= {23'd0, k_trig_en, k_align};
+                ADDR_RUN_CFG:     jtag_rdata <= (k_gen == 32'd0) ? 32'd0 :
+                                                {23'd0, k_trig_en, k_align};
+                ADDR_SEQ:         jtag_rdata <= seq;
+                ADDR_OWNER:       jtag_rdata <= r_owner;
+                ADDR_RUN_OWNER:   jtag_rdata <= k_owner;
                 default:          jtag_rdata <= 32'd0;
             endcase
         end

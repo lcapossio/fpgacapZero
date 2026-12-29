@@ -83,9 +83,11 @@ TESTCASES = (
     "axi_error_gone_on_an_immediate_rearm",
     "fifo_reset_waits_for_capture_stop",
     "axi_reset_between_axi_edges",
-    "run_settings_follow_the_launched_arm",
-    "if_tag_commands_reach_only_their_run",
-    "reset_near_publish_never_shows_old_results_under_a_new_tag",
+    "seq_counts_every_event_and_never_resets",
+    "arm_if_launches_only_the_settings_read_back",
+    "conditional_commands_reach_only_their_run",
+    "reset_near_publish_never_shows_old_results_under_a_new_gen",
+    "arm_if_never_shares_a_clock_with_another_seq_event",
 )
 
 
