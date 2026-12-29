@@ -57,7 +57,15 @@ set_multicycle_path -setup -end 2 -from [get_clocks spi_sck] -to $from_spi
 set_multicycle_path -hold  -end 3 -from [get_clocks spi_sck] -to $from_spi
 
 # The JTAG registers, the SPI side and the ELA's sample clock are unrelated.
-set_clock_groups -asynchronous \
-    -group [get_clocks {board_clk spi_sck}] \
-    -group [get_clocks tck_bscan] \
-    -group [get_clocks -of_objects [get_pins u_pll/CLKOUT0]]
+# Settings and results cross between them as buses that must settle before the
+# synchronized flag that announces them, so each crossing may take at most one
+# period of the faster clock.  Clock groups would leave them unchecked.
+set spi_side [get_clocks {board_clk spi_sck}]
+set jtag     [get_clocks tck_bscan]
+set sample   [get_clocks -of_objects [get_pins u_pll/CLKOUT0]]
+set_max_delay -datapath_only -from $spi_side -to $sample   8.0
+set_max_delay -datapath_only -from $sample   -to $spi_side 8.0
+set_max_delay -datapath_only -from $jtag     -to $spi_side 10.0
+set_max_delay -datapath_only -from $spi_side -to $jtag     10.0
+set_max_delay -datapath_only -from $jtag     -to $sample   8.0
+set_max_delay -datapath_only -from $sample   -to $jtag     8.0

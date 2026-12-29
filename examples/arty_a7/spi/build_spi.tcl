@@ -41,30 +41,68 @@ read_verilog [list \
 read_xdc $here/arty_a7_spi.xdc
 
 # "Timing met" means little if the SPI paths were never timed, so require them.
-proc spi_path {what from to} {
-    foreach {check option} {setup -setup hold -hold} {
-        set path [get_timing_paths $option -from $from -to $to]
-        if {[llength $path] == 0 || [get_property SLACK $path] eq ""} {
+proc spi_path {what from to {checks {setup hold}}} {
+    foreach check $checks {
+        set path [get_timing_paths -$check -from $from -to $to]
+        set slack [expr {[llength $path] ? [get_property SLACK $path] : ""}]
+        # A path without a requirement has an empty or infinite slack.
+        if {![string is double -strict $slack] || abs($slack) > 1e6} {
             error "the $what path has no $check check"
         }
-        puts "SPI $what $check slack: [get_property SLACK $path] ns"
+        puts "SPI $what $check slack: $slack ns"
     }
 }
 proc check_spi_paths {} {
-    set sck [get_clocks spi_sck]
-    spi_path "MOSI to pad"   [get_cells u_master/spi_mosi_reg] [get_ports {sw[0]}]
-    spi_path "MOSI from pad" [get_ports {sw[0]}] $sck
-    spi_path "CS to pad"     [get_cells u_master/spi_cs_n_reg] [get_ports {sw[2]}]
-    spi_path "CS from pad"   [get_ports {sw[2]}] $sck
-    spi_path "MISO to pad"   $sck [get_ports {sw[3]}]
-    spi_path "MISO from pad" [get_ports {sw[3]}] [get_cells u_master/miso_q_reg]
-    spi_path "register bus"  $sck $sck
+    set sck    [get_clocks spi_sck]
+    set jtag   [get_clocks tck_bscan]
+    set board  [get_clocks board_clk]
+    set sample [get_clocks -of_objects [get_pins u_pll/CLKOUT0]]
+    set spi    [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ u_spi/*}]
+    set target [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ u_debug/*}]
+    # The VHDL adapter's registers have an _r in their names.
+    set miso    [get_cells -regexp {u_spi/spi_miso(_r)?_reg}]
+    set miso_oe [get_cells -regexp {u_spi/spi_miso_oe(_r)?_reg}]
+
+    spi_path "MOSI to pad"        [get_cells u_master/spi_mosi_reg] [get_ports {sw[0]}]
+    spi_path "MOSI from pad"      [get_ports {sw[0]}] $spi
+    spi_path "CS to pad"          [get_cells u_master/spi_cs_n_reg] [get_ports {sw[2]}]
+    spi_path "CS from pad"        [get_ports {sw[2]}] $spi
+    spi_path "MISO to pad"        $miso [get_ports {sw[3]}]
+    spi_path "MISO enable to pad" $miso_oe [get_ports {sw[3]}]
+    spi_path "MISO from pad"      [get_ports {sw[3]}] [get_cells u_master/miso_q_reg]
+    spi_path "MISO enable"        $miso_oe [get_cells u_master/oe_q_reg]
+    spi_path "register request"   $spi $target
+    spi_path "register reply"     $target $spi
+
+    # Crossings between unrelated clocks: only their longest delay is limited.
+    spi_path "to sample clock"      $sck $sample setup
+    spi_path "from sample clock"    $sample $sck setup
+    spi_path "JTAG to master"       $jtag $board setup
+    spi_path "master to JTAG"       $board $jtag setup
+    spi_path "EIO outputs to JTAG"  $sck $jtag setup
+
     set report [check_timing -return_string]
-    foreach {- count what} [regexp -all -inline \
-            {There are (\d+) (register/latch pins with no clock|pins that are not constrained for maximum delay)} \
-            $report] {
-        if {$count > 0} { error "$count $what" }
+    foreach item {no_clock unconstrained_internal_endpoints no_input_delay generated_clocks} {
+        if {![regexp "checking $item \\((\\d+)\\)" $report -> count]} {
+            error "check_timing did not report $item"
+        }
+        if {$count > 0} { error "check_timing: $count $item" }
     }
+}
+# Setup, hold and pulse width of the whole design, from the timing summary.
+proc check_timing_met {report} {
+    set lines [split $report \n]
+    set head [lsearch -regexp $lines {WNS\(ns\).*WHS\(ns\).*WPWS\(ns\)}]
+    set row [regexp -all -inline {\S+} [lindex $lines [expr {$head + 2}]]]
+    if {$head < 0 || [llength $row] != 12} { error "cannot read the timing summary" }
+    foreach {check slack failing} [list setup [lindex $row 0] [lindex $row 2] \
+            hold [lindex $row 4] [lindex $row 6] {pulse width} [lindex $row 8] [lindex $row 10]] {
+        if {![string is double -strict $slack] || $slack < 0 || $failing != 0} {
+            error "timing not met: $check slack $slack ns, $failing failing endpoints"
+        }
+        lappend result "$check $slack ns"
+    }
+    return [join $result ", "]
 }
 
 synth_design -top arty_a7_spi_top -part $part -include_dirs [list $root/rtl]
@@ -78,10 +116,6 @@ report_timing_summary -file ${stem}_timing.rpt
 puts "=== After routing ==="
 check_spi_paths
 
-set wns [get_property SLACK [get_timing_paths -setup]]
-set whs [get_property SLACK [get_timing_paths -hold]]
-if {$wns < 0 || $whs < 0} {
-    error "timing not met: setup $wns ns, hold $whs ns"
-}
+set timing [check_timing_met [report_timing_summary -return_string]]
 write_bitstream -force $stem.bit
-puts "=== Build complete: $stem.bit (setup $wns ns, hold $whs ns) ==="
+puts "=== Build complete: $stem.bit ($timing) ==="
