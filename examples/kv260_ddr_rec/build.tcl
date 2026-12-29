@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+# Vivado build of the KV260 DDR-recorder bring-up design.
+#
+# Usage (from the project root):
+#   vivado -mode batch -source examples/kv260_ddr_rec/build.tcl
+#
+# Needs the KV260 SOM board files (Vivado's board store: "kv260_som").
+# Writes examples/kv260_ddr_rec/kv260_ddr_rec_top.bit; fails if timing is
+# not met.
+
+set project_name fpgacapZero_kv260_ddr_rec
+set part         xck26-sfvc784-2LV-c
+set example_dir  [file normalize [file dirname [info script]]]
+set root         [file normalize $example_dir/../..]
+
+if {[info exists ::env(FPGACAP_PROJECT_DIR)]} {
+    set project_dir [file normalize $::env(FPGACAP_PROJECT_DIR)]
+} else {
+    set project_dir [file normalize $root/vivado/$project_name]
+}
+
+create_project $project_name $project_dir -part $part -force
+
+set board [lindex [lsort -dictionary [get_board_parts -quiet *:kv260_som:*]] end]
+if {$board eq ""} {
+    error "KV260 SOM board files not found; install kv260_som from the\
+           Vivado board store (Tools > Vivado Store > Boards)"
+}
+set_property board_part $board [current_project]
+
+add_files [list \
+    $root/rtl/fcapz_version.vh \
+    $root/rtl/fcapz_build_id.vh \
+    $root/rtl/reset_sync.v \
+    $root/rtl/dpram.v \
+    $root/rtl/trig_compare.v \
+    $root/rtl/fcapz_ela.v \
+    $root/rtl/fcapz_eio.v \
+    $root/rtl/fcapz_regbus_mux.v \
+    $root/rtl/fcapz_ela_xilinx7.v \
+    $root/rtl/fcapz_ela_xilinxus.v \
+    $root/rtl/jtag_reg_iface.v \
+    $root/rtl/jtag_pipe_iface.v \
+    $root/rtl/jtag_burst_read.v \
+    $root/rtl/jtag_tap/jtag_tap_xilinx7.v \
+    $root/rtl/fcapz_async_fifo.v \
+    $root/rtl/fcapz_ejtagaxi.v \
+    $root/rtl/fcapz_ejtagaxi_xilinx7.v \
+    $root/rtl/fcapz_ejtagaxi_xilinxus.v \
+    $root/rtl/fcapz_ddr_rec.v \
+    $root/rtl/fcapz_axi_interconnect.v \
+    $example_dir/axi4_bram.v \
+    $example_dir/ddr_rec_demo_core.v \
+    $example_dir/kv260_ddr_rec_top.v \
+]
+foreach h {fcapz_version.vh fcapz_build_id.vh} {
+    set_property file_type "Verilog Header" [get_files $root/rtl/$h]
+}
+set_property is_global_include true [get_files $root/rtl/fcapz_version.vh]
+add_files -fileset constrs_1 $example_dir/kv260_ddr_rec.xdc
+set_property USED_IN_SYNTHESIS false [get_files $example_dir/kv260_ddr_rec.xdc]
+
+# The same PS block design as the KV260 reference design: pl_clk0 only.
+source $root/examples/kv260/create_ps_bd.tcl
+fcapz_create_ps_bd kv260_ps
+generate_target all [get_files kv260_ps.bd]
+make_wrapper -files [get_files kv260_ps.bd] -top -import
+
+set_property top kv260_ddr_rec_top [current_fileset]
+
+launch_runs impl_1 -to_step write_bitstream -jobs 4
+wait_on_run impl_1
+
+set impl_status [get_property STATUS [get_runs impl_1]]
+if {![string match "*Complete*" $impl_status]} {
+    error "impl_1 did not complete: $impl_status"
+}
+
+open_run impl_1
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+puts "Worst setup slack: $wns ns"
+if {$wns < 0} {
+    error "timing not met (WNS $wns ns)"
+}
+report_utilization -file $project_dir/utilization.rpt
+
+file copy -force \
+    $project_dir/${project_name}.runs/impl_1/kv260_ddr_rec_top.bit \
+    $example_dir/kv260_ddr_rec_top.bit
+
+puts "\n=== Build complete: examples/kv260_ddr_rec/kv260_ddr_rec_top.bit ==="
