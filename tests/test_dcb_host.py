@@ -1981,7 +1981,7 @@ class ExclusivityTests(unittest.TestCase):
                 orig(addr, value)
         self.t.write_reg = refuse
         late = replace(run, arm_time=time.monotonic() - 0.99)
-        with self.assertRaisesRegex(DeepCaptureError, "did not trigger"):
+        with self.assertRaisesRegex(DeepCaptureError, "TRIGGER refused: the run did not trigger"):
             self.rec.wait_run(1.0, run=late, force_trigger_after=0.98)
 
     def test_the_forced_trigger_never_waits_past_the_deadline(self):
@@ -2913,6 +2913,17 @@ class Round6Tests(unittest.TestCase):
         self.assertIn("may still be going", self.rec.abandon(run))
         self.assertEqual(self.t.cmds, [])
 
+    def test_a_read_back_is_refused_once_seq_comes_round(self):
+        # A run read back while others armed round to its RUN_GEN: a newer
+        # run of that name (same owner read earlier) can't be told from it.
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        res = self.rec.results(run=run)
+        self.t.seq = (run.gen - 6) & 0xFFFFFFFF
+        with self.assertRaisesRegex(DeepCaptureError, "come round"):
+            self.rec.check_unchanged(res)
+        self.assertIn("come round", self.rec.run_state(run))
+
     def test_a_caller_holding_the_transaction_lock_cannot_deadlock(self):
         # R6-M: thread 1 holds the transport's lock and calls abort; thread
         # 2 entered abort a moment before.
@@ -2955,7 +2966,7 @@ class Round6Tests(unittest.TestCase):
         run = self.free_run()
         orig = self.t.write_reg
         self.t.write_reg = lambda a, v: None if a == 0x90 else orig(a, v)
-        with self.assertRaisesRegex(DeepCaptureError, "did not trigger"):
+        with self.assertRaisesRegex(DeepCaptureError, "not refused.*lost on the way"):
             self.rec.wait_run(0.2, run=run, force_trigger_after=0)
 
     def test_results_keep_the_connection_they_were_read_through(self):

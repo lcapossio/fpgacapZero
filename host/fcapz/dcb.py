@@ -550,24 +550,31 @@ class DeepCapture:
         raises :class:`_OtherRun` (another run) or
         :class:`DeepCaptureError` (an earlier connection's handle)."""
         self._own(run)
-        # SEQ first: while it is within 2^31 events after RUN_GEN (it is
-        # RUN_GEN the moment the run launches), no later ARM can be named
-        # RUN_GEN again before that many more events, so the run read next
-        # is this one or another, never one that reuses its name.
-        seq = self._rd(_ADDR_SEQ)
-        st, gen, owner = self._ident()
+        st, gen, owner, came_round = self._ident_of(run.gen)
         if gen != run.gen:
             raise self._other_run(gen, run)
         if owner != run.owner:
             raise _OtherRun(
                 f"the recorder's run 0x{gen:08X} has RUN_OWNER 0x{owner:08X}, not "
                 f"0x{run.owner:08X}: it is another controller's")
-        if (seq - run.gen) & 0xFFFF_FFFF >= 1 << 31:
+        if came_round:
             raise _OtherRun(
-                f"SEQ (0x{seq:08X}) has come round towards run 0x{run.gen:08X} "
-                "since it was armed, so a new run may soon take its RUN_GEN: it "
-                "is no longer acted on (a plain abort still ends it)")
+                f"SEQ has come round towards run 0x{run.gen:08X} since it was "
+                "armed, so a new run may soon take its RUN_GEN: it is no longer "
+                "acted on (a plain abort still ends it)")
         return st
+
+    def _ident_of(self, gen0: int) -> tuple[int, int, int, bool]:
+        """:meth:`_ident`, and whether a run named *gen0* can no longer be
+        told from a later one of that name: true once SEQ, read first, is
+        2^31 events or more past *gen0*.  While it is within that (it is
+        *gen0* the moment the run launches), no later ARM can be named *gen0*
+        before that many more events, so the run read is that one or
+        another, never one that reuses its name."""
+        seq = self._rd(_ADDR_SEQ)
+        st, gen, owner = self._ident()
+        came_round = gen == gen0 and (seq - gen0) & 0xFFFF_FFFF >= 1 << 31
+        return st, gen, owner, came_round
 
     def _check_run(self, run: DeepCaptureRun) -> int:
         """Raise unless the recorder holds *run* (:meth:`_held`)."""
@@ -1090,6 +1097,11 @@ class DeepCapture:
                         return None, st
                     # Written, but no trigger seen: a write lost on the way
                     # is never reported as a forced trigger.
+                    if forced:
+                        raise DeepCaptureError(
+                            f"TRIGGER written and not refused, but the run did not "
+                            f"trigger by the deadline (STATUS 0x{st:X}): it may have "
+                            "been lost on the way")
                     raise DeepCaptureError(f"TRIGGER refused: the run did not "
                                            f"trigger (STATUS 0x{st:X})")
                 now = st & _ST["busy"]
@@ -1312,7 +1324,12 @@ class DeepCapture:
             raise DeepCaptureError(
                 "the recorder was attached again while the run was read back (maybe "
                 "to a reloaded bitstream): the samples read may be another run's")
-        st, gen, owner = self._ident()
+        st, gen, owner, came_round = self._ident_of(res.run.get("gen", -1))
+        if came_round:
+            raise DeepCaptureError(
+                "SEQ has come round towards the run's RUN_GEN, so a newer run of "
+                "that name cannot be told from it: the samples read may be "
+                "another run's")
         if (not st & _ST["done"] or gen != res.run.get("gen")
                 or owner != res.run.get("owner")):
             raise DeepCaptureError(
@@ -1323,11 +1340,14 @@ class DeepCapture:
     def run_state(self, run: DeepCaptureRun) -> str:
         """What became of *run*, for a message; never raises."""
         try:
-            st, gen, owner = self._ident()
+            st, gen, owner, came_round = self._ident_of(run.gen)
         except Exception:
             return "the recorder's state is unknown"
         if run.session != self._session:
             return "it was armed through an earlier connection: its state is unknown"
+        if came_round:
+            return ("SEQ has come round towards its RUN_GEN, so it cannot be told "
+                    "from a newer run of that name: its state is unknown")
         if gen != run.gen or owner != run.owner:
             return (f"the recorder holds another run now (RUN_GEN 0x{gen:08X}): "
                     "another controller re-armed it")

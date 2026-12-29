@@ -1101,8 +1101,9 @@ ARM's confirmation, never during the wait, and released if Ctrl-C comes
 while the lock is being taken; an abort that a failed ARM calls for comes
 after the unlock. If `dcb-capture` fails between the ARM and the run's end
 (Ctrl-C too), it aborts its run, since nothing would read it. A forced
-trigger is never written once `--timeout` has passed, even if the link or
-another thread holds it up, and a forced trigger whose write is lost on
+trigger is never issued once `--timeout` has passed, even if the link or
+another thread of this process holds it up (see below for other clients on
+the same cable), and a forced trigger whose write is lost on
 the way is an error, never reported as forced. A capture-side reset counts
 over busy and done (busy can outlast its start by a sample clock), so a
 reset is never taken for a run. `--abort-running` waits for a run that is
