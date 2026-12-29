@@ -134,3 +134,4 @@ nav:
       - Waveform schema: specs/waveform_schema.md
       - AXI monitor (design plan): specs/axi_monitor.md
       - Run-length capture (design plan): specs/rle_capture.md
+      - UDP register link (design plan): specs/udp_register_link.md

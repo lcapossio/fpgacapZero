@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2094" height="702" viewBox="0 0 2094 702" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" style="background:#f8fafc">
+  <defs>
+    <marker id="ah-solid" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#1f2937"/></marker>
+    <marker id="ah-thin" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#374151"/></marker>
+    <marker id="ah-stream" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#5C5C00"/></marker>
+    <marker id="ah-axil" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#0D47A1"/></marker>
+    <marker id="ah-tilelink" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#00796B"/></marker>
+    <marker id="ah-cdc" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#6A1B9A"/></marker>
+    <marker id="ah-open" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0.5,0.5 L0.5,5.5 L8,3 z" fill="#f8fafc" stroke="#1f2937" stroke-width="1"/></marker>
+    <linearGradient id="grad-mac" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="50%" stop-color="#FFCC80"/><stop offset="50%" stop-color="#90CAF9"/></linearGradient>
+    <linearGradient id="grad-ela" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="50%" stop-color="#A5D6A7"/><stop offset="50%" stop-color="#90CAF9"/></linearGradient>
+  </defs>
+  <rect width="2094" height="702" fill="#f8fafc" id="_canvas_bg"/>
+  <text x="911.0" y="24" text-anchor="middle" font-size="21" font-weight="600" fill="#1f2937" letter-spacing="0.2">Proposed fcapz Ethernet debug link - Arty A7 (direct register bus)</text>
+  <rect id="host" x="36" y="66" width="230" height="90" fill="#E0E0E0" stroke="#424242" stroke-width="1.4" rx="8"/>
+  <text x="151" y="109" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">Host PC</text>
+  <text x="151" y="125" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">UdpRegisterTransport</text>
+  <rect id="phy" x="416" y="66" width="230" height="90" fill="#E0E0E0" stroke="#424242" stroke-width="1.4" rx="8"/>
+  <text x="531" y="109" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">DP83848J PHY</text>
+  <text x="531" y="125" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">onboard 10/100</text>
+  <rect id="mac" x="796" y="66" width="230" height="90" fill="url(#grad-mac)" stroke="#1f2937" stroke-width="1.4" rx="8"/>
+  <text x="911" y="109" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">eth_mac_sys</text>
+  <text x="911" y="125" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">emacZero, MII CDC</text>
+  <rect id="net_rx" x="1556" y="66" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="1671" y="109" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">net_rx</text>
+  <text x="1671" y="125" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">emacZero; + bcast flag</text>
+  <rect id="arp" x="416" y="236" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="531" y="279" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">arp_responder</text>
+  <text x="531" y="295" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">emacZero</text>
+  <rect id="tx_arb" x="796" y="236" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="911" y="279" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">tx arbiter</text>
+  <text x="911" y="295" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">emacZero</text>
+  <rect id="framer" x="1176" y="236" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="1291" y="279" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">fcapz_udp_tx_frame</text>
+  <text x="1291" y="295" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">NEW: Eth/IPv4/UDP headers</text>
+  <rect id="udp_reg" x="1556" y="236" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="1671" y="279" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">fcapz_udp_reg_iface</text>
+  <text x="1671" y="295" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">NEW: batched reg ops</text>
+  <rect id="core_mgr" x="1556" y="406" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="1671" y="456" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">fcapz_core_manager</text>
+  <rect id="ela" x="1176" y="406" width="230" height="90" fill="url(#grad-ela)" stroke="#1f2937" stroke-width="1.4" rx="8"/>
+  <text x="1291" y="449" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">fcapz_ela</text>
+  <text x="1291" y="465" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">slot 0</text>
+  <rect id="eio" x="1556" y="576" width="230" height="90" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.4" rx="8"/>
+  <text x="1671" y="619" text-anchor="middle" font-size="18" font-weight="600" fill="#1f2937">fcapz_eio</text>
+  <text x="1671" y="635" text-anchor="middle" font-size="15" font-style="italic" fill="#1f2937" opacity="0.85">slot 1</text>
+  <mask id="edge-label-clearance" maskUnits="userSpaceOnUse">
+    <rect width="2094" height="702" fill="#ffffff"/>
+    <rect x="285.7" y="86.0" width="35.7" height="19.0" fill="#000000"/>
+    <rect x="688.6" y="86.0" width="24.8" height="19.0" fill="#000000"/>
+    <rect x="1259.0" y="86.0" width="64.0" height="19.0" fill="#000000"/>
+    <rect x="650.0" y="171.0" width="64.0" height="19.0" fill="#000000"/>
+    <rect x="669.0" y="271.0" width="64.0" height="19.0" fill="#000000"/>
+    <rect x="917.0" y="206.5" width="64.0" height="19.0" fill="#000000"/>
+    <rect x="1501.9" y="426.0" width="33.2" height="19.0" fill="#000000"/>
+    <rect x="1677.0" y="506.5" width="33.2" height="19.0" fill="#000000"/>
+    <rect x="1677.0" y="166.5" width="92.4" height="19.0" fill="#000000"/>
+    <rect x="1677.0" y="336.5" width="108.2" height="19.0" fill="#000000"/>
+    <rect x="1458.8" y="256.0" width="93.2" height="19.0" fill="#000000"/>
+    <rect x="1106.5" y="256.0" width="64.0" height="19.0" fill="#000000"/>
+  </mask>
+  <path id="edge_host_to_phy" d="M 266.0,111.0 L 341.0,111.0 L 416.0,111.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_phy_to_mac" d="M 646.0,111.0 L 756.0,111.0 L 756.0,126.0 L 796.0,126.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_mac_to_net_rx" d="M 1026.0,111.0 L 1556.0,111.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_mac_to_arp" d="M 826.0,156.0 L 826.0,196.0 L 531.0,196.0 L 531.0,236.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_arp_to_tx_arb" d="M 646.0,296.0 L 756.0,296.0 L 756.0,281.0 L 796.0,281.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_tx_arb_to_mac" d="M 911.0,236.0 L 911.0,196.0 L 911.0,156.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_core_mgr_to_ela" d="M 1556.0,451.0 L 1481.0,451.0 L 1406.0,451.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_core_mgr_to_eio" d="M 1671.0,496.0 L 1671.0,536.0 L 1671.0,576.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_net_rx_to_udp_reg" d="M 1671.0,156.0 L 1671.0,196.0 L 1671.0,236.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_udp_reg_to_core_mgr" d="M 1671.0,326.0 L 1671.0,366.0 L 1671.0,406.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_udp_reg_to_framer" d="M 1556.0,281.0 L 1481.0,281.0 L 1406.0,281.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)" mask="url(#edge-label-clearance)"/>
+  <path id="edge_framer_to_tx_arb" d="M 1176.0,281.0 L 1101.0,281.0 L 1026.0,281.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)" mask="url(#edge-label-clearance)"/>
+  <text x="303.5" y="100.8" text-anchor="middle" font-size="15" fill="#1f2937">UDP</text>
+  <text x="701.0" y="100.8" text-anchor="middle" font-size="15" fill="#1f2937">MII</text>
+  <text x="1291.0" y="100.8" text-anchor="middle" font-size="15" fill="#1f2937">AXI-S 8b</text>
+  <text x="682.0" y="185.8" text-anchor="middle" font-size="15" fill="#1f2937">AXI-S 8b</text>
+  <text x="701.0" y="285.8" text-anchor="middle" font-size="15" fill="#1f2937">AXI-S 8b</text>
+  <text x="949.0" y="221.2" text-anchor="middle" font-size="15" fill="#1f2937">AXI-S 8b</text>
+  <text x="1518.5" y="440.8" text-anchor="middle" font-size="15" fill="#1f2937">regs</text>
+  <text x="1693.6" y="521.2" text-anchor="middle" font-size="15" fill="#1f2937">regs</text>
+  <text x="1723.2" y="181.2" text-anchor="middle" font-size="15" fill="#1f2937">UDP payload</text>
+  <text x="1731.1" y="351.2" text-anchor="middle" font-size="15" fill="#1f2937">regbus 16a/32d</text>
+  <text x="1505.4" y="270.8" text-anchor="middle" font-size="15" fill="#1f2937">reply payload</text>
+  <text x="1138.5" y="270.8" text-anchor="middle" font-size="15" fill="#1f2937">AXI-S 8b</text>
+  <rect id="legend_card" x="1838" y="46" width="240" height="190" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" rx="6"/>
+  <text x="1958" y="74" text-anchor="middle" font-size="13" font-weight="700" fill="#1f2937" letter-spacing="0.4">Clock domains</text>
+  <rect x="1852" y="86" width="22" height="14" fill="#FFCC80" stroke="#E65100" stroke-width="1.2" rx="2"/>
+  <text x="1884" y="98" font-size="13" fill="#1f2937">mii  25 MHz</text>
+  <rect x="1852" y="108" width="22" height="14" fill="#90CAF9" stroke="#0D47A1" stroke-width="1.2" rx="2"/>
+  <text x="1884" y="120" font-size="13" fill="#1f2937">sys  100 MHz</text>
+  <rect x="1852" y="130" width="22" height="14" fill="#A5D6A7" stroke="#1B5E20" stroke-width="1.2" rx="2"/>
+  <text x="1884" y="142" font-size="13" fill="#1f2937">sample  125 MHz</text>
+  <text x="1958" y="170" text-anchor="middle" font-size="13" font-weight="700" fill="#1f2937" letter-spacing="0.4">Connection styles</text>
+  <path id="legend-arrow-generic" d="M 1852,189.0 L 1894,189.0" stroke="#374151" stroke-width="1.4" fill="none" marker-end="url(#ah-thin)"/>
+  <text x="1904" y="194" font-size="13" fill="#1f2937">Generic / discrete</text>
+  <path id="legend-arrow-axi-stream" d="M 1852,211.0 L 1894,211.0" stroke="#5C5C00" stroke-width="2.2" fill="none" marker-end="url(#ah-stream)"/>
+  <text x="1904" y="216" font-size="13" fill="#1f2937">AXI-Stream</text>
+</svg>
