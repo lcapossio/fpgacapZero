@@ -5,12 +5,27 @@
 #
 # Usage (from the project root):
 #   vivado -mode batch -source examples/kv260_ddr_rec/build.tcl
+#   vivado -mode batch -source examples/kv260_ddr_rec/build.tcl -tclargs ddr
+#
+# The default builds the block-RAM ring (kv260_ddr_rec_top.bit); "ddr"
+# builds the PS-DDR variant, whose ring sits in the PS DDR behind
+# S_AXI_HP0_FPD (kv260_ddr_rec_ps_top.bit).
 #
 # Needs the KV260 SOM board files (Vivado's board store: "kv260_som").
-# Writes examples/kv260_ddr_rec/kv260_ddr_rec_top.bit; fails if timing is
-# not met.
+# Fails if timing is not met.
 
-set project_name fpgacapZero_kv260_ddr_rec
+set variant [expr {[llength $argv] ? [lindex $argv 0] : "bram"}]
+switch -- $variant {
+    bram {
+        set project_name fpgacapZero_kv260_ddr_rec
+        set top          kv260_ddr_rec_top
+    }
+    ddr {
+        set project_name fpgacapZero_kv260_ddr_rec_ps
+        set top          kv260_ddr_rec_ps_top
+    }
+    default { error "unknown variant '$variant': use bram or ddr" }
+}
 set part         xck26-sfvc784-2LV-c
 set example_dir  [file normalize [file dirname [info script]]]
 set root         [file normalize $example_dir/../..]
@@ -50,11 +65,15 @@ add_files [list \
     $root/rtl/fcapz_ejtagaxi_xilinx7.v \
     $root/rtl/fcapz_ejtagaxi_xilinxus.v \
     $root/rtl/fcapz_ddr_rec.v \
-    $root/rtl/fcapz_axi_interconnect.v \
-    $example_dir/axi4_bram.v \
-    $example_dir/ddr_rec_demo_core.v \
-    $example_dir/kv260_ddr_rec_top.v \
+    $example_dir/$top.v \
 ]
+if {$variant eq "bram"} {
+    add_files [list \
+        $root/rtl/fcapz_axi_interconnect.v \
+        $example_dir/axi4_bram.v \
+        $example_dir/ddr_rec_demo_core.v \
+    ]
+}
 foreach h {fcapz_version.vh fcapz_build_id.vh} {
     set_property file_type "Verilog Header" [get_files $root/rtl/$h]
 }
@@ -62,13 +81,21 @@ set_property is_global_include true [get_files $root/rtl/fcapz_version.vh]
 add_files -fileset constrs_1 $example_dir/kv260_ddr_rec.xdc
 set_property USED_IN_SYNTHESIS false [get_files $example_dir/kv260_ddr_rec.xdc]
 
-# The same PS block design as the KV260 reference design: pl_clk0 only.
-source $root/examples/kv260/create_ps_bd.tcl
-fcapz_create_ps_bd kv260_ps
-generate_target all [get_files kv260_ps.bd]
-make_wrapper -files [get_files kv260_ps.bd] -top -import
+if {$variant eq "bram"} {
+    # The same PS block design as the KV260 reference design: pl_clk0 only.
+    source $root/examples/kv260/create_ps_bd.tcl
+    set bd kv260_ps
+    fcapz_create_ps_bd $bd
+} else {
+    # pl_clk0 plus S_AXI_HP0_FPD behind a SmartConnect.
+    source $example_dir/create_ps_hp_bd.tcl
+    set bd kv260_ps_hp
+    fcapz_create_ps_hp_bd $bd
+}
+generate_target all [get_files $bd.bd]
+make_wrapper -files [get_files $bd.bd] -top -import
 
-set_property top kv260_ddr_rec_top [current_fileset]
+set_property top $top [current_fileset]
 
 launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
@@ -87,7 +114,7 @@ if {$wns < 0} {
 report_utilization -file $project_dir/utilization.rpt
 
 file copy -force \
-    $project_dir/${project_name}.runs/impl_1/kv260_ddr_rec_top.bit \
-    $example_dir/kv260_ddr_rec_top.bit
+    $project_dir/${project_name}.runs/impl_1/$top.bit \
+    $example_dir/$top.bit
 
-puts "\n=== Build complete: examples/kv260_ddr_rec/kv260_ddr_rec_top.bit ==="
+puts "\n=== Build complete: examples/kv260_ddr_rec/$top.bit ==="

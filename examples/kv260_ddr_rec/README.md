@@ -29,6 +29,10 @@ stored sample can be checked.
 | `kv260_ddr_rec.xdc` | BSCAN TCK clock and clock groups |
 | `build.tcl` | Vivado batch build; fails if timing is not met |
 | `test_hw_ddr_rec.py` | Hardware test |
+| `kv260_ddr_rec_ps_top.v` | PS-DDR variant: the ring in the PS DDR, through HP0 |
+| `create_ps_hp_bd.tcl` | PS block design of the PS-DDR variant |
+| `board/ddr_rec_buffer.py` | Runs on the board: holds a CMA buffer for the ring |
+| `board/ddr_rec_check.py` | Runs on the board: checks the ring from the Linux side |
 
 The PS block design is the KV260 reference design's
 (`examples/kv260/create_ps_bd.tcl`).
@@ -50,14 +54,97 @@ vivado -mode batch -source examples/kv260_ddr_rec/build.tcl
 PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py
 ```
 
-The test programs the bitstream through `hw_server`, then runs three
-recordings, reading each ring back over JTAG:
+The test programs the bitstream through `hw_server`, then records,
+reading each ring back over JTAG:
 
-1. ELA-triggered, over the whole 256 KB: consecutive samples, and the
-   sample at `TRIG_IDX` equals the ELA's trigger value.
-2. A 4 KB ring at a nonzero base, ended by a forced `TRIGGER`: the words
-   just outside the ring are unchanged.
-3. An aborted run: the flushed samples are consecutive.
+1. ELA-triggered, over the whole 256 KB: consecutive samples, the sample at
+   `TRIG_IDX` equals the ELA's trigger value, and the ELA's own capture
+   matches the recorder's samples around it.
+2. At least ten runs into a 4 KB ring at a nonzero base, alternately ended
+   by a forced `TRIGGER` and by `ABORT`. The ring is filled with a poison
+   pattern before each run, so only fresh samples pass; the words just
+   outside the ring stay unchanged, `RUN_COUNT` steps by one, and runs of
+   both kinds must end on a partly filled bus beat.
+3. An aborted run over the whole ring: the flushed samples are consecutive.
 
 Loading this bitstream replaces the PL image of whatever the board was
 running.
+
+## PS-DDR variant
+
+Status: hardware-tested on a KV260 (Linux 6.12, `pl_clk0` at 100 MHz): a
+4 MB ring in CMA took 16-bit samples at a nominal 200 MB/s through the
+128-bit HP0 port, with no overflow and no AXI write error, and was read back
+at about 930 KB/s over EJTAG-AXI. All checks of the test pass, including
+the Linux-side ones below.
+
+`kv260_ddr_rec_ps_top.v` keeps the same cores but puts the ring in the PS
+DDR. The recorder writes 128-bit beats (16-beat bursts, up to 8 in flight)
+into `S_AXI_HP0_FPD` through an AXI SmartConnect, and the bridge reads the
+ring back over the same port. Both masters see only the low 2 GB of DDR, at
+its physical addresses.
+
+| Chain | Core |
+| --- | --- |
+| USER1 | `fcapz_ela`, as above |
+| USER2 | `fcapz_ddr_rec` (16-bit samples, 128-bit AXI, XPM FIFO) |
+| USER4 | `fcapz_ejtagaxi`, reading the DDR |
+
+The recorder writes wherever it is told to, so the ring has to sit in
+memory nothing else uses. On Linux, `board/ddr_rec_buffer.py` takes that
+memory from a CMA DMA heap (`/dev/dma_heap/...`), finds its physical address,
+and holds it until it is stopped. It needs no reboot and no device-tree
+change, only a kernel with a CMA heap. Copy it to the board and run it as
+root, detached so a dropped SSH session cannot free the memory; it prints
+the ring's `base` and `size`:
+
+```bash
+sudo setsid python3 ddr_rec_buffer.py --size 4M --json /tmp/ddr_rec.json &
+```
+
+The HP port is not coherent with the CPU caches, and the heap does no cache
+maintenance for a buffer no device uses. Otherwise a dirty line evicted
+later could land on recorded data. The helper writes a marker into the
+first 16 bytes of every page, evicts the caches by reading a scratch buffer
+many times their size, and checks through `/dev/mem` (uncached) that every
+marker, and the kernel's zero fill around it, has reached DRAM. That also
+tells it where the buffer is. The eviction is a workaround, checked but not
+guaranteed: a production design should let the kernel own the buffer
+through a driver that does the cache maintenance. The helper also refuses
+to run unless HP0's AFI width reads 128 bits (see below).
+
+Then, with the helper still running:
+
+```bash
+vivado -mode batch -source examples/kv260_ddr_rec/build.tcl -tclargs ddr
+PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py \
+    --ddr --mem-base <base> --mem-size 4M
+```
+
+The bridge reads the ring through the same SmartConnect and HP port the
+recorder writes through, so a write to the wrong physical address could
+still read back right. To rule that out, copy `board/ddr_rec_check.py` to
+the board as well and give the test the command that runs it there:
+
+```bash
+PYTHONPATH=host python examples/kv260_ddr_rec/test_hw_ddr_rec.py --ddr \
+    --board-cmd "ssh root@<board> python3 /tmp/ddr_rec_check.py --json /tmp/ddr_rec.json"
+```
+
+The ring then comes from the helper's JSON. Before recording, the test reads
+the helper's page markers through the PL, at one address per address bit
+and per 128 KB (the counter's period); after the ELA run, Linux reads the
+whole ring through `/dev/mem` and compares every sample. Start the helper
+afresh for each such run: the first recording overwrites its markers.
+
+The `ddr-*` CLI commands take the same `--base` and `--size`. Stop the
+helper only once the recorder is idle (`ddr-abort` if needed): after that the
+kernel may hand the memory to anyone.
+
+The PS keeps the HP port's AFI width that the last PL loader set, and
+loading a bitstream over JTAG does not change it. This design assumes
+128 bits, which is what most KV260 PL images use; the helper reads the
+width registers and stops if they say otherwise.
+
+Loading this bitstream replaces the PL image of whatever the board was
+running. Stop anything that uses the PL, and its DMA, first.
