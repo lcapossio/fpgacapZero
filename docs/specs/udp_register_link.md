@@ -1,9 +1,12 @@
-# UDP Register Link (design plan)
+# UDP Register Link
 
 <a id="udp-top"></a>
 
-Status: **design plan, version 1 of the wire protocol.** Nothing described here
-is implemented yet. Names marked *tentative* may change during implementation.
+Status: **version 1 of the wire protocol, implemented in Verilog and tested on
+the Arty A7.** The adapter, the reply framer, the host transport, the software
+responder and the Arty example exist and pass their tests. Still to come: the
+VHDL twins, `--udp` in the CLI, RPC, MCP and GUI, and the analyzer change below.
+Names marked *tentative* may still change.
 
 ## Index
 
@@ -231,6 +234,8 @@ CLOSE gets `NO_SESSION`, which the host treats as success.
 - Pick a fresh random nonce for every OPEN (not for its retries) and never
   reuse a sequence number in a session. Ordinary requests start at `seq` 1;
   `seq` 0 is never valid for them.
+- A sequence number is used up only by an `OK` reply. After an error reply
+  (which does not advance the target's `seq`) the next request reuses it.
 - On timeout, resend the same datagram unchanged, up to a retry limit.
 - A `WRITE` whose reply never arrived has an unknown outcome when the retries
   run out, or when a retry gets `NO_SESSION` or `NOT_OWNER`. Raise an error that says so, invalidate any
@@ -249,7 +254,7 @@ drives the register bus. It does not build Ethernet, IP or UDP headers
 (`fcapz_udp_tx_frame` does), so it works behind any MAC and IPv4/UDP stack that
 provides the ports below.
 
-### Parameters (*tentative*)
+### Parameters
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -259,7 +264,7 @@ provides the ports below.
 | `RANGE_LIMIT` | `17'h0F000` | `READ_RANGE` addresses must be below it. `17'h10000` means no limit. |
 | `SESSION_TIMEOUT` | 5 s worth of clocks | Idle time after which another endpoint may OPEN. |
 
-### Ports (*tentative*)
+### Ports
 
 | Group | Ports |
 |---|---|
@@ -267,7 +272,7 @@ provides the ports below.
 | UDP receive | `rx_data[7:0]`, `rx_valid`, `rx_last`, `rx_err` (with `rx_last`: discard), `rx_bcast` (with `rx_last`: IPv4 destination was broadcast), `rx_src_mac[47:0]`, `rx_src_ip[31:0]`, `rx_src_port[15:0]`, `rx_dst_port[15:0]`, `rx_udp_length[15:0]`. No back-pressure: bytes are accepted whenever `rx_valid` is high. |
 | Reply out | `tx_data[7:0]`, `tx_valid`, `tx_ready`, `tx_last`, and, stable from the first byte to the last: `tx_len[15:0]` (payload bytes), `tx_sum[15:0]` (ones' complement sum of the payload), `tx_dst_mac`, `tx_dst_ip`, `tx_dst_port`. |
 | Register bus | `reg_wr_en`, `reg_rd_en`, `reg_addr[15:0]`, `reg_wdata[31:0]`, `reg_rdata[31:0]` |
-| Status | `session_active`, for an LED. |
+| Status | `session_active`, for an LED; `rx_good`, a one-clock pulse for each request that passed the silent-drop checks. |
 
 ### Behaviour
 
@@ -285,15 +290,17 @@ provides the ports below.
   `STREAM_RELEASE`, are toggle handshakes; the analyzer already waits on their
   busy bits before issuing the next one. The adapter does not interpret
   registers.
-- **Reply cache.** One synchronous RAM of 1472 bytes holds the last committed
-  reply. Error replies and OPEN replies (first or replayed) are header-only or
-  short, and are built from registers without touching the RAM, so a stray
+- **Reply cache.** A synchronous RAM of 512 32-bit words holds the payload of
+  the last committed reply (at most 360 words). Its header is not stored: the
+  committed request's opcode, session, seq, `addr` and `count` are kept in
+  registers, with the reply's CRC, payload sum and length, and the header is
+  rebuilt from them on a replay. Error replies and OPEN replies (first or
+  replayed) are built from registers without touching the RAM, so a stray
   packet between a lost reply and its retry cannot overwrite the cached reply.
-  The RAM is written only when a request runs. The CRC
-  and the payload's ones' complement sum are accumulated while the reply is
-  written, so length, checksum and CRC are known before the first byte goes
-  out. A replay re-reads the same RAM. The MAC's TX FIFO is never used as the
-  cache.
+  The RAM is written only when a request runs. The CRC and the payload's ones'
+  complement sum are accumulated a word at a time while the reply is built, so
+  length, checksum and CRC are known before the first byte goes out. The MAC's
+  TX FIFO is never used as the cache.
 - **Back-pressure.** `tx_data`, `tx_valid` and `tx_last` hold until accepted,
   including on the last byte.
 - **Clocking.** The register bus runs on the free-running `clk`. Each core's
@@ -304,7 +311,7 @@ provides the ports below.
 
 ## RTL: `fcapz_udp_tx_frame`
 
-New file `rtl/fcapz_udp_tx_frame.v` (*tentative* name), also vendor-agnostic.
+New file `rtl/fcapz_udp_tx_frame.v`, also vendor-agnostic.
 It wraps one reply payload in Ethernet II, IPv4 and UDP headers and sends it as
 an 8-bit AXI-Stream frame for a MAC (`eth_mac_sys` on the Arty).
 
@@ -326,7 +333,7 @@ receive stream (IPv4 destination bytes 30 to 33 of the frame). Exporting it from
 
 ## Host: `UdpRegisterTransport`
 
-New class in `host/fcapz/udp_transport.py` (*tentative*), modelled on
+New class in `host/fcapz/udp_transport.py`, modelled on
 `SpiRegisterTransport`.
 
 - `connect()` opens a connected UDP socket to the target (request and reply on
@@ -361,7 +368,7 @@ is wired today.
 
 ### Software responder
 
-`host/fcapz/udp_responder.py` (*tentative*) implements the target side of this
+`host/fcapz/udp_responder.py` implements the target side of this
 spec in Python over a register backend. The tests run it against a simulated
 register file on a local UDP port. Later, with a memory-mapped backend, the
 same code becomes the SoC agent.
@@ -377,8 +384,14 @@ New directory `examples/arty_a7/eth/`:
   `fcapz_udp_reg_iface` and `fcapz_udp_tx_frame` on the 100 MHz system clock,
   plus `fcapz_core_manager` with an ELA in slot 0 (a counter on an unrelated
   125 MHz clock) and an EIO in slot 1 (inputs equal outputs XOR a constant),
-  as in the SPI example. ICMP echo is optional.
-- Constraints, a build script, and a VHDL top later.
+  as in the SPI example, and emacZero's ping responder. emacZero's PHY setup
+  sequencer stays: it sets the MAC address and the PHY, sends a gratuitous ARP
+  and reports over the UART.
+- `arty_a7_eth.xdc` adds the sample-clock crossings to emacZero's Arty
+  constraints; `build_eth.py` builds with Vivado and fails when timing is not
+  met. A VHDL top comes later.
+- LEDs: PHY link, session held, a toggle per accepted request, a toggle per
+  reply sent.
 - Default addresses as in emacZero's Arty demo: MAC `02:00:00:00:00:01`, IP
   `192.168.137.200`, host NIC `192.168.137.1/24`.
 - The build script checks for the submodule and, if it is missing, tells the
@@ -392,11 +405,11 @@ New directory `examples/arty_a7/eth/`:
 
 ## Throughput
 
-Estimates, not measurements; the implementation will measure them.
-
 - **Version 1 (one request, one reply):** each full reply carries 360 words in
-  about 123 µs of wire time, plus the host's turnaround. Budget
+  about 123 µs of wire time, plus the host's turnaround. The estimate was
   **25 to 45 Mbit/s** of register data, depending mainly on host turnaround.
+  Measured on the Arty from a Windows host over a direct cable: **4.2 MB/s
+  (33 Mbit/s)** of `READ_RANGE` data, with no retries.
 - **Later streamed reads:** about **93.6 Mbit/s** (11.7 MB/s) of register data
   at full 100 Mbit/s line rate. emacZero has measured 95.16 Mbit/s of UDP from
   the FPGA on this board.
@@ -441,6 +454,36 @@ Before a hardware release, at least:
 Items 1 to 5 run without hardware: the RTL in simulation with packets fed in,
 and the host transport against the software responder on a local UDP port.
 The VHDL twin is checked for equivalence with the Verilog.
+
+What exists now:
+
+- `tb/fcapz_udp_reg_iface_tb.sv`, with vectors from `tb/gen_udp_reg_vectors.py`
+  (the software responder is the reference model), at `RD_WAIT` 2 and 3:
+  items 1 and 2, a reused `seq`, a second client, a target reset between
+  requests, item 4 except the FCS (the MAC's job), random back-pressure on
+  every byte, busy drops, timeouts, takeover, the range checks and the
+  validation order. The register model presents read data only in the clock
+  `RD_WAIT` after `reg_rd_en`.
+- `tb/fcapz_udp_eth_tb.sv`, with frames from `tb/gen_udp_eth_vectors.py`:
+  Ethernet frames through emacZero's `net_rx`, the adapter, the framer and a
+  real `fcapz_debug_multi_core`, with every reply frame compared byte for byte
+  against an independent IPv4/UDP encoder, including a UDP sum that computes
+  to zero.
+- `tests/test_udp_transport.py`: the transport against the responder, with 20%
+  loss each way (200 writes run exactly 200 times), outcome-unknown writes,
+  BUSY and takeover, and `read_block` across the range limit.
+- `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
+  write and read-back pairs, value-match captures up to full depth with every
+  counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and
+  takeover, `NO_SESSION`, and a bad-CRC drop.
+
+Not yet covered: item 3's reset part way through a request, ARP and ICMP
+competing for the transmitter in simulation, and items 6 to 9 beyond the
+board test above. The Arty top's broadcast detector is not simulated (the
+integration testbench ties `rx_bcast` low); on the board an OPEN sent to
+255.255.255.255 got no reply while unicast ones did, but nothing confirmed
+that the broadcast reached the board. The board run needed no retries, so
+replays from the reply cache are proven in simulation only.
 
 <a id="udp-deferred"></a>
 

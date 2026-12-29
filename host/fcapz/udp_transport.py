@@ -1,0 +1,394 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""Register access over UDP through the ``fcapz_udp_reg_iface`` adapter.
+
+The wire protocol is specified in ``docs/specs/udp_register_link.md``.  This
+module holds the packet codec, shared with the software responder in
+:mod:`fcapz.udp_responder`, and :class:`UdpRegisterTransport`.
+"""
+
+from __future__ import annotations
+
+import enum
+import logging
+import secrets
+import socket
+import struct
+import threading
+import time
+import zlib
+from dataclasses import dataclass
+from typing import List
+
+from .transport import Transport
+
+_log = logging.getLogger(__name__)
+
+MAGIC = b"FCZE"
+VERSION = 1
+DEFAULT_PORT = 0xFCA0
+HEADER = struct.Struct(">4sBBBBQQHHI")
+HEADER_BYTES = HEADER.size  # 32
+CRC_OFFSET = 28
+MAX_DATAGRAM = 1472
+MAX_RANGE_WORDS = (MAX_DATAGRAM - HEADER_BYTES) // 4  # 360
+DEFAULT_RANGE_LIMIT = 0xF000
+
+FLAG_RESPONSE = 0x01
+FLAG_TAKEOVER = 0x02
+
+OP_OPEN = 0x01
+OP_CLOSE = 0x02
+OP_READ = 0x10
+OP_WRITE = 0x11
+OP_READ_RANGE = 0x12
+
+#: Exact request length of each version 1 opcode.
+REQUEST_BYTES = {
+    OP_OPEN: HEADER_BYTES + 8,
+    OP_CLOSE: HEADER_BYTES,
+    OP_READ: HEADER_BYTES,
+    OP_WRITE: HEADER_BYTES + 4,
+    OP_READ_RANGE: HEADER_BYTES,
+}
+
+OPEN_REPLY_BYTES = HEADER_BYTES + 16
+
+
+class Status(enum.IntEnum):
+    OK = 0x00
+    BAD_VERSION = 0x01
+    BAD_OPCODE = 0x02
+    BAD_LENGTH = 0x03
+    RANGE = 0x04
+    NO_SESSION = 0x05
+    NOT_OWNER = 0x06
+    STALE_SEQ = 0x07
+    FUTURE_SEQ = 0x08
+    SEQ_CONFLICT = 0x09
+    BUSY = 0x0A
+
+
+class ProtocolError(ValueError):
+    """A datagram that is not a well-formed packet of this protocol."""
+
+
+@dataclass(frozen=True)
+class Packet:
+    version: int
+    opcode: int
+    flags: int
+    status: int
+    session: int
+    seq: int
+    addr: int
+    count: int
+    crc: int
+    payload: bytes
+
+
+def packet_crc(data: bytes) -> int:
+    """CRC-32 of a datagram with its ``crc`` field taken as zero."""
+    return zlib.crc32(data[:CRC_OFFSET] + bytes(4) + data[CRC_OFFSET + 4:]) & 0xFFFF_FFFF
+
+
+def encode(
+    opcode: int,
+    *,
+    flags: int = 0,
+    status: int = 0,
+    session: int = 0,
+    seq: int = 0,
+    addr: int = 0,
+    count: int = 0,
+    payload: bytes = b"",
+    version: int = VERSION,
+    magic: bytes = MAGIC,
+) -> bytes:
+    """Build one datagram, CRC included."""
+    head = HEADER.pack(magic, version, opcode, flags, status, session, seq, addr, count, 0)
+    data = head + bytes(payload)
+    crc = packet_crc(data)
+    return data[:CRC_OFFSET] + crc.to_bytes(4, "big") + data[CRC_OFFSET + 4:]
+
+
+def decode(data: bytes) -> Packet:
+    """Parse a datagram; raise :class:`ProtocolError` unless the header, magic
+    and CRC are good.  The opcode and lengths are the caller's to check."""
+    if not HEADER_BYTES <= len(data) <= MAX_DATAGRAM:
+        raise ProtocolError(f"datagram of {len(data)} bytes")
+    magic, version, opcode, flags, status, session, seq, addr, count, crc = (
+        HEADER.unpack_from(data))
+    if magic != MAGIC:
+        raise ProtocolError(f"bad magic {magic!r}")
+    if crc != packet_crc(data):
+        raise ProtocolError("bad CRC")
+    return Packet(version, opcode, flags, status, session, seq, addr, count, crc,
+                  bytes(data[HEADER_BYTES:]))
+
+
+class UdpStatusError(ConnectionError):
+    """The target refused a request.  *status* is the :class:`Status`."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class OutcomeUnknownError(ConnectionError):
+    """A write was sent but its reply never arrived: it may or may not have run."""
+
+
+class UdpRegisterTransport(Transport):
+    """Reach a register bus behind ``rtl/fcapz_udp_reg_iface.v`` over UDP.
+
+    :meth:`connect` opens a session (OPEN); each register access is then one
+    request and one reply.  Lost packets are retried: the target runs each
+    request at most once and replays its cached reply to a retry.  A write
+    whose reply never arrives raises :class:`OutcomeUnknownError` and ends the
+    connection; reconnect, and re-read whatever state the write may have
+    changed.
+
+    *takeover* sets OPEN's ``TAKEOVER`` flag, which takes the target from
+    another client that still holds a session.  The link has one register bus,
+    selected as chain 1, and no burst path.
+    """
+
+    transport_kind = "bytestream"
+
+    def __init__(
+        self,
+        host: str,
+        port: int = DEFAULT_PORT,
+        *,
+        timeout: float = 0.25,
+        retries: int = 8,
+        takeover: bool = False,
+        rcvbuf: int = 4 << 20,
+        local_addr: tuple[str, int] | None = None,
+    ) -> None:
+        if not 0 < port <= 0xFFFF:
+            raise ValueError(f"UDP port out of range: {port}")
+        if retries < 0:
+            raise ValueError("retries must be >= 0")
+        self.host = host
+        self.port = port
+        self.timeout = float(timeout)
+        self.retries = int(retries)
+        self.takeover = bool(takeover)
+        self.rcvbuf = int(rcvbuf)
+        self.local_addr = local_addr
+        self._sock: socket.socket | None = None
+        self._session_id = 0
+        self._seq = 0
+        self.max_range_words = 1
+        self.range_limit = 0
+        #: Counters for diagnostics.
+        self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
+        # Held for each request and while the socket opens or closes.
+        self._io_lock = threading.RLock()
+
+    # ---- connection ----
+
+    def connect(self) -> None:
+        self.close()
+        with self._io_lock:
+            self._forget_hub_state()
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.rcvbuf)
+                except OSError as exc:
+                    _log.warning("could not set the UDP receive buffer: %s", exc)
+                got = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+                if got < self.rcvbuf // 2:
+                    _log.debug("UDP receive buffer is %d bytes", got)
+                sock.bind(self.local_addr or ("", 0))
+                sock.connect((self.host, self.port))
+                self._sock = sock
+                nonce = secrets.randbits(64)
+                reply = self._request(
+                    OP_OPEN, payload=nonce.to_bytes(8, "big"),
+                    flags=FLAG_TAKEOVER if self.takeover else 0, nonce=nonce)
+            except BaseException:
+                self._sock = None
+                sock.close()
+                raise
+            self._session_id = reply.session
+            self._seq = 0
+            self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
+            limit = int.from_bytes(reply.payload[10:12], "big")
+            self.range_limit = limit or 0x10000
+
+    def close(self) -> None:
+        with self._io_lock:
+            if self._sock is None:
+                return
+            try:
+                self._release_ownership_on_close()
+            except Exception as exc:  # noqa: BLE001 - closing anyway
+                _log.debug("releasing core managers on close failed: %s", exc)
+            try:
+                self._request(OP_CLOSE)
+            except Exception as exc:  # noqa: BLE001 - the target times the session out
+                _log.debug("UDP CLOSE failed: %s", exc)
+            self._drop_socket()
+
+    def cancel(self) -> None:
+        """Abort the request in flight from another thread by closing the socket."""
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            sock.close()
+
+    def _drop_socket(self) -> None:
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            sock.close()
+
+    def link_info(self) -> dict | None:
+        if self._sock is None:
+            return None
+        return {"link": "udp", "host": self.host, "port": self.port,
+                "protocol_version": VERSION, "max_range_words": self.max_range_words,
+                "range_limit": self.range_limit}
+
+    def select_chain(self, chain: int) -> None:
+        if chain != 1:
+            raise ValueError(f"the UDP register link has only chain 1, not {chain}")
+
+    def discovery_chains(self) -> tuple[int, ...]:
+        return (1,)
+
+    # ---- one request ----
+
+    def _request(self, opcode: int, *, addr: int = 0, count: int = 0,
+                 payload: bytes = b"", flags: int = 0, nonce: int | None = None) -> Packet:
+        with self._io_lock:
+            sock = self._sock
+            if sock is None:
+                raise RuntimeError("UDP register transport is not connected")
+            is_open = opcode == OP_OPEN
+            session = 0 if is_open else self._session_id
+            seq = 0 if is_open else self._seq + 1
+            datagram = encode(opcode, flags=flags, session=session, seq=seq,
+                              addr=addr, count=count, payload=payload)
+            if opcode in (OP_READ, OP_READ_RANGE):
+                reply_bytes = HEADER_BYTES + 4 * count
+            elif is_open:
+                reply_bytes = OPEN_REPLY_BYTES
+            else:
+                reply_bytes = HEADER_BYTES
+            self.stats["requests"] += 1
+            for attempt in range(self.retries + 1):
+                if attempt:
+                    self.stats["retries"] += 1
+                try:
+                    sock.send(datagram)
+                    reply = self._await_reply(sock, opcode, session, seq, addr, count,
+                                              nonce)
+                except OSError as exc:
+                    if self._sock is not sock:
+                        raise ConnectionError("UDP transport closed during a request") from exc
+                    if isinstance(exc, (TimeoutError, socket.timeout)):
+                        continue
+                    self._drop_socket()
+                    raise ConnectionError(f"UDP socket failed: {exc}") from exc
+                status = reply.status
+                if status == Status.OK:
+                    if len(reply.payload) + HEADER_BYTES != reply_bytes:
+                        self._drop_socket()
+                        raise ConnectionError(
+                            f"UDP reply of {len(reply.payload) + HEADER_BYTES} bytes, "
+                            f"expected {reply_bytes}")
+                    if not is_open:
+                        self._seq = seq
+                    return reply
+                if opcode == OP_CLOSE and attempt and status == Status.NO_SESSION:
+                    return reply  # the first CLOSE ran; its reply was lost
+                if status in (Status.NO_SESSION, Status.NOT_OWNER):
+                    self._drop_socket()
+                    if opcode == OP_WRITE and attempt:
+                        raise OutcomeUnknownError(
+                            f"write to {addr:#06x}: reply lost, then the session ended "
+                            f"({Status(status).name}); the write may or may not have run")
+                    raise UdpStatusError(status, f"UDP session lost: {Status(status).name}")
+                name = Status(status).name if status in Status._value2member_map_ else hex(status)
+                if status in (Status.STALE_SEQ, Status.FUTURE_SEQ, Status.SEQ_CONFLICT):
+                    self._drop_socket()
+                raise UdpStatusError(
+                    status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
+            self._drop_socket()
+            if opcode == OP_WRITE:
+                raise OutcomeUnknownError(
+                    f"write to {addr:#06x}: no reply after {self.retries + 1} tries; "
+                    "the write may or may not have run")
+            raise ConnectionError(
+                f"no UDP reply from {self.host}:{self.port} after {self.retries + 1} tries")
+
+    def _await_reply(self, sock: socket.socket, opcode: int, session: int, seq: int,
+                     addr: int, count: int, nonce: int | None) -> Packet:
+        """The reply to the request just sent; late replies to earlier tries or
+        requests are skipped.  Raises ``TimeoutError`` when none arrives."""
+        deadline = time.monotonic() + self.timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no UDP reply")
+            sock.settimeout(left)
+            data = sock.recv(2048)
+            try:
+                pkt = decode(data)
+            except ProtocolError:
+                self.stats["stale_replies"] += 1
+                continue
+            if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
+                    or pkt.opcode != opcode or pkt.seq != seq
+                    or pkt.addr != addr or pkt.count != count):
+                self.stats["stale_replies"] += 1
+                continue
+            if opcode == OP_OPEN:
+                if pkt.status == Status.OK and (
+                        len(pkt.payload) < 8
+                        or int.from_bytes(pkt.payload[:8], "big") != nonce):
+                    self.stats["stale_replies"] += 1
+                    continue
+            elif pkt.session != session:
+                self.stats["stale_replies"] += 1
+                continue
+            return pkt
+
+    # ---- register access ----
+
+    def read_reg(self, addr: int) -> int:
+        if not 0 <= addr <= 0xFFFF:
+            raise ValueError(f"register address out of range: {addr:#x}")
+        reply = self._request(OP_READ, addr=addr, count=1)
+        return int.from_bytes(reply.payload, "big")
+
+    def write_reg(self, addr: int, value: int) -> None:
+        if not 0 <= addr <= 0xFFFF:
+            raise ValueError(f"register address out of range: {addr:#x}")
+        self._request(OP_WRITE, addr=addr, count=1,
+                      payload=(int(value) & 0xFFFF_FFFF).to_bytes(4, "big"))
+
+    def read_block(self, addr: int, words: int) -> List[int]:
+        if words <= 0:
+            return []
+        if not 0 <= addr <= addr + 4 * (words - 1) <= 0xFFFF:
+            raise ValueError(f"register block out of range: {words} words at {addr:#x}")
+        out: List[int] = []
+        with self.transaction_lock():
+            while words:
+                if addr % 4 or addr >= self.range_limit:
+                    out.append(self.read_reg(addr))
+                    addr += 4
+                    words -= 1
+                    continue
+                n = min(words, self.max_range_words, (self.range_limit - addr) // 4)
+                reply = self._request(OP_READ_RANGE, addr=addr, count=n)
+                out.extend(int.from_bytes(reply.payload[i:i + 4], "big")
+                           for i in range(0, 4 * n, 4))
+                addr += 4 * n
+                words -= n
+        return out

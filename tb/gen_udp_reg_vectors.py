@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design - <hello@bard0.com>
+
+"""Write the stimulus and expected replies for tb/fcapz_udp_reg_iface_tb.sv.
+
+The expected replies come from the software responder (host/fcapz/udp_responder.py),
+which is the reference model of the protocol, so the testbench shares no CRC or
+checksum code with the RTL.
+
+    python tb/gen_udp_reg_vectors.py OUT.hex
+
+Record format, one byte per line in hex (see the testbench):
+  01 REQ     ep opts dst_port[2] udp_len[2] len[2] data...
+             opts: bit0 rx_err, bit1 broadcast, bit2 sent while busy (dropped)
+  02 REPLY   len[2] sum[2] data...   next reply, to the last REQ's endpoint
+  03 NOREPLY                          no reply within a while
+  04 BUS     wr[2] rd[2]              register pulses since the last BUS
+  05 WAIT    cycles[4]
+  06 RESET
+  FF END
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "host"))
+
+from fcapz.udp_responder import UdpRegisterResponder  # noqa: E402
+from fcapz.udp_transport import (  # noqa: E402
+    DEFAULT_PORT, FLAG_TAKEOVER, OP_CLOSE, OP_OPEN, OP_READ, OP_READ_RANGE, OP_WRITE,
+    encode,
+)
+
+# Must match the testbench.
+FORCED_CYCLE_COUNT = 0x0123_4567_89AB_CDEF
+SESSION_TIMEOUT = 50_000
+MAX_RANGE_WORDS = 360
+RANGE_LIMIT = 0xF000
+ENDPOINTS = [(f"192.168.137.{1 + k}", 50000 + k) for k in range(4)]
+
+
+def init_word(index: int) -> int:
+    return (index * 0x9E3779B1 + 0x12345) & 0xFFFF_FFFF
+
+
+class TbRegisters:
+    """The testbench's register model: 16384 words; the address's low two bits
+    are XORed into the top of a read so an unaligned read is visible."""
+
+    def __init__(self) -> None:
+        self.mem = [init_word(i) for i in range(16384)]
+        self.reads = 0
+        self.writes = 0
+
+    def read(self, addr: int) -> int:
+        self.reads += 1
+        return self.mem[addr >> 2] ^ ((addr & 3) << 30)
+
+    def write(self, addr: int, value: int) -> None:
+        self.writes += 1
+        self.mem[addr >> 2] = value & 0xFFFF_FFFF
+
+
+def fold_sum(data: bytes) -> int:
+    s = sum(int.from_bytes(data[i:i + 2], "big") for i in range(0, len(data), 2))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return s
+
+
+class Gen:
+    def __init__(self) -> None:
+        self.out: list[int] = []
+        self.clock = 0
+        self.regs = TbRegisters()
+        self.resp = self.new_responder()
+        self.bus_wr = 0
+        self.bus_rd = 0
+        self.seq = {}   # per endpoint: last committed seq
+        self.session = {}
+
+    def new_responder(self) -> UdpRegisterResponder:
+        return UdpRegisterResponder(
+            self.regs, max_range_words=MAX_RANGE_WORDS, range_limit=RANGE_LIMIT,
+            session_timeout=SESSION_TIMEOUT, clock=lambda: self.clock,
+            session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce)
+
+    def u16(self, v: int) -> None:
+        self.out += [(v >> 8) & 0xFF, v & 0xFF]
+
+    def send(self, ep: int, data: bytes, *, err: bool = False, bcast: bool = False,
+             busy: bool = False, dst_port: int = DEFAULT_PORT,
+             udp_len: int | None = None, defer: bool = False) -> bytes | None:
+        """Send one datagram; record the expected reply (or silence)."""
+        udp_len = len(data) + 8 if udp_len is None else udp_len
+        self.out += [0x01, ep, (err << 0) | (bcast << 1) | (busy << 2)]
+        self.u16(dst_port)
+        self.u16(udp_len)
+        self.u16(len(data))
+        self.out += list(data)
+        if err or busy or udp_len != len(data) + 8:
+            reply = None
+        else:
+            reply = self.resp.handle(data, ENDPOINTS[ep], dst_port=dst_port, broadcast=bcast)
+        if busy:
+            return None   # the REPLY or NOREPLY of the request in flight follows
+        if not defer:
+            self.expect(reply)
+        return reply
+
+    def expect(self, reply: bytes | None) -> None:
+        if reply is None:
+            self.out.append(0x03)
+        else:
+            self.out.append(0x02)
+            self.u16(len(reply))
+            self.u16(fold_sum(reply))
+            self.out += list(reply)
+        self.bus()
+
+    def bus(self) -> None:
+        wr, rd = self.regs.writes - self.bus_wr, self.regs.reads - self.bus_rd
+        self.bus_wr, self.bus_rd = self.regs.writes, self.regs.reads
+        self.out.append(0x04)
+        self.u16(wr)
+        self.u16(rd)
+
+    def wait(self, cycles: int) -> None:
+        self.out.append(0x05)
+        self.out += list(cycles.to_bytes(4, "big"))
+        self.clock += cycles
+
+    def reset(self) -> None:
+        self.out.append(0x06)
+        self.resp = self.new_responder()
+
+    # ---- protocol helpers ----
+
+    def open(self, ep: int, nonce: int, *, takeover: bool = False) -> bytes | None:
+        pkt = encode(OP_OPEN, flags=FLAG_TAKEOVER if takeover else 0,
+                     payload=nonce.to_bytes(8, "big"))
+        reply = self.send(ep, pkt)
+        if reply and reply[7] == 0:
+            self.session[ep] = int.from_bytes(reply[8:16], "big")
+            self.seq[ep] = 0
+        return reply
+
+    def req(self, ep: int, opcode: int, addr: int = 0, count: int = 0, payload: bytes = b"",
+            *, seq: int | None = None, session: int | None = None, **kw) -> bytes:
+        s = self.seq.get(ep, 0) + 1 if seq is None else seq
+        sess = self.session.get(ep, 0) if session is None else session
+        return encode(opcode, session=sess, seq=s, addr=addr, count=count, payload=payload)
+
+    def run(self, ep: int, pkt: bytes, **kw) -> bytes | None:
+        reply = self.send(ep, pkt, **kw)
+        if reply and reply[7] == 0 and reply[5] != OP_OPEN:
+            self.seq[ep] = int.from_bytes(pkt[16:24], "big")
+        return reply
+
+    def end(self) -> list[int]:
+        return self.out + [0xFF]
+
+
+def build() -> list[int]:
+    g = Gen()
+    rnd = random.Random(2026)
+    A, B, C = 0, 1, 2
+
+    # Nothing works before OPEN.
+    g.run(A, g.req(A, OP_READ, 0x0100, 1, seq=1, session=0))
+
+    g.open(A, 0x1111_2222_3333_4444)
+    g.open(A, 0x1111_2222_3333_4444)             # retried OPEN: replayed
+    g.open(B, 0x5555_6666_7777_8888)             # BUSY
+
+    # Reads, writes, unaligned read, ranges.
+    g.run(A, g.req(A, OP_READ, 0xF001, 1))
+    g.run(A, g.req(A, OP_WRITE, 0x0104, 1, (0xDEADBEEF).to_bytes(4, "big")))
+    g.run(A, g.req(A, OP_READ, 0x0104, 1))
+    for count in (1, 2, 7, 64, 359, 360):
+        g.run(A, g.req(A, OP_READ_RANGE, 0x0100 + 4 * rnd.randrange(64), count))
+    g.run(A, g.req(A, OP_READ_RANGE, 0xF000 - 4 * 360, 360))   # ends exactly at the limit
+
+    # Range errors.
+    for addr, count in ((0x0100, 0), (0x0100, 361), (0x0102, 4), (0xEFFC, 2),
+                        (0xF000, 1), (0xFFFC, 2)):
+        g.run(A, g.req(A, OP_READ_RANGE, addr, count))
+    g.run(A, g.req(A, OP_READ, 0x0100, 2))
+    g.run(A, g.req(A, OP_WRITE, 0x0100, 0, bytes(4)))
+    g.run(A, g.req(A, OP_CLOSE, 4, 0))
+
+    # Header errors.
+    pkt = bytearray(g.req(A, OP_READ, 0x0100, 1))
+    g.run(A, encode(OP_READ, version=2, session=g.session[A], seq=g.seq[A] + 1,
+                    addr=0x100, count=1))
+    g.run(A, encode(OP_READ, flags=0x01, session=g.session[A], seq=g.seq[A] + 1,
+                    addr=0x100, count=1))
+    g.run(A, encode(OP_READ, flags=FLAG_TAKEOVER, session=g.session[A],
+                    seq=g.seq[A] + 1, addr=0x100, count=1))
+    g.run(A, encode(0x13, session=g.session[A], seq=g.seq[A] + 1))
+    g.run(A, encode(OP_READ, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
+                    count=1, payload=bytes(4)))          # too long, valid CRC
+    g.run(A, encode(OP_OPEN, addr=4, payload=bytes(8)))  # OPEN with addr
+
+    # Silent drops: bad CRC, magic, port, broadcast, rx_err, UDP length,
+    # oversize, and every truncation of a request.
+    bad = bytearray(pkt)
+    bad[29] ^= 1
+    g.send(A, bytes(bad))
+    bad = bytearray(pkt)
+    bad[0] ^= 0x20
+    g.send(A, bytes(bad))
+    g.send(A, bytes(pkt), dst_port=DEFAULT_PORT + 1)
+    g.send(A, bytes(pkt), bcast=True)
+    g.send(A, bytes(pkt), err=True)
+    g.send(A, bytes(pkt), udp_len=len(pkt) + 9)
+    g.send(A, encode(OP_READ, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
+                     count=1, payload=bytes(1441)))      # 1473 bytes
+    wpkt = g.req(A, OP_WRITE, 0x0108, 1, (0x0BADF00D).to_bytes(4, "big"))
+    for n in range(1, len(wpkt)):
+        g.send(A, wpkt[:n])
+
+    # Exactly once: the write's reply is "lost" and the write retried; a
+    # stray packet from another endpoint in between must not spoil the cache.
+    g.run(A, wpkt)
+    g.send(B, g.req(B, OP_READ, 0x0100, 1, seq=1, session=g.session[A]))  # NOT_OWNER
+    g.send(A, wpkt)                                        # replay, no second write
+    g.send(A, wpkt)
+    g.run(A, g.req(A, OP_READ, 0x0108, 1))
+
+    # Old duplicates and conflicts.
+    old = g.req(A, OP_WRITE, 0x010C, 1, (1).to_bytes(4, "big"))
+    g.run(A, old)
+    for _ in range(3):
+        g.run(A, g.req(A, OP_READ, 0x0100, 1))
+    g.send(A, old)                                          # STALE_SEQ, no write
+    g.send(A, g.req(A, OP_READ, 0x0104, 1, seq=g.seq[A]))   # SEQ_CONFLICT
+    g.send(A, g.req(A, OP_READ, 0x0104, 1, seq=g.seq[A] + 2))  # FUTURE_SEQ
+    g.send(A, g.req(A, OP_READ, 0x0104, 1, seq=0))          # STALE_SEQ
+    g.send(A, g.req(A, OP_READ, 0x0104, 1, session=g.session[A] ^ 1))  # NO_SESSION
+    # A cached READ_RANGE reply replays in full.
+    rr = g.req(A, OP_READ_RANGE, 0x0200, 100)
+    g.run(A, rr)
+    g.send(A, rr)
+
+    # A datagram that starts while the adapter is busy is dropped whole, and a
+    # later request still works.
+    big = g.req(A, OP_READ_RANGE, 0x0400, 360)
+    reply_big = g.send(A, big, defer=True)
+    g.seq[A] += 1
+    g.send(A, g.req(A, OP_WRITE, 0x0110, 1, bytes(4)), busy=True)
+    g.expect(reply_big)
+    g.run(A, g.req(A, OP_READ, 0x0110, 1))
+
+    # TAKEOVER, and the old owner's view.
+    g.open(B, 0x9999_AAAA_BBBB_CCCC, takeover=True)
+    g.send(A, g.req(A, OP_READ, 0x0100, 1))                 # NO_SESSION
+    g.run(B, g.req(B, OP_WRITE, 0x0114, 1, (7).to_bytes(4, "big")))
+
+    # Session timeout lets another endpoint OPEN.
+    g.open(C, 0x0101_0202_0303_0404)                        # BUSY
+    g.wait(SESSION_TIMEOUT + 10_000)
+    g.open(C, 0x0101_0202_0303_0404)
+    g.run(C, g.req(C, OP_READ, 0x0114, 1))
+
+    # CLOSE, then a retried CLOSE gets NO_SESSION.
+    close = g.req(C, OP_CLOSE)
+    g.run(C, close)
+    g.send(C, close)
+
+    # Reset clears the session.
+    g.open(A, 0x4242_4242_4242_4242)
+    g.reset()
+    g.run(A, g.req(A, OP_READ, 0x0100, 1))                  # NO_SESSION
+    g.open(A, 0x4343_4343_4343_4343)
+    g.run(A, g.req(A, OP_READ_RANGE, 0x0100, 360))
+    return g.end()
+
+
+def main() -> int:
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "sim" / "udp_reg_vectors.hex"
+    data = build()
+    out.write_text("".join(f"{b:02x}\n" for b in data))
+    print(f"[gen_udp_reg_vectors] {len(data)} bytes -> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
