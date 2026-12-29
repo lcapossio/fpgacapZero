@@ -37,7 +37,7 @@ from fcapz.udp_transport import (  # noqa: E402
 )
 
 # Must match the testbench.
-FORCED_CYCLE_COUNT = 0x0123_4567_89AB_CDEF
+FORCED_CYCLE_COUNT = 0x89AB_CDEF  # the RTL count is 32 bits
 SESSION_TIMEOUT = 50_000
 MAX_RANGE_WORDS = 360
 RANGE_LIMIT = 0xF000

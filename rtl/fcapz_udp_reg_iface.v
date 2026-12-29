@@ -34,6 +34,11 @@
 // committed reply's payload is kept in the RAM, so error replies and OPEN
 // replies never disturb the cached reply.
 //
+// The cached reply keeps only its CRC, checksum and length.  A replay needs
+// the same session, seq and request CRC as the committed request, so its other
+// header fields are the retried request's, which are still in the rq_
+// registers.
+//
 // Verilog-2001, vendor-agnostic.  One clock; rst is synchronous to it.
 
 module fcapz_udp_reg_iface #(
@@ -219,25 +224,37 @@ module fcapz_udp_reg_iface #(
 
     // ---- session state ----
     reg        sess_valid;
-    reg [63:0] session, host_nonce, exp_seq, exp_seq_m1;
+    reg [63:0] session, host_nonce;
+    // last_seq: the seq of the cached reply (0 after an OPEN); the next
+    // request's seq is last_seq + 1.  has_reply: a reply is cached.
+    reg [63:0] last_seq;
+    reg        has_reply;
     reg [31:0] own_ip;
     reg [15:0] own_port;
     reg [31:0] last_crc;
     reg [31:0] idle_cnt;
-    reg [63:0] cycle_cnt;
+    // Free-running count mixed into new session IDs (the spec's
+    // cycle_count, zero-extended): with a random nonce per OPEN, its width
+    // only matters when a host reuses a nonce.
+    reg [31:0] cycle_cnt;
     wire idle_expired = (idle_cnt >= SESSION_TIMEOUT);
     wire own_match = (tx_dst_ip == own_ip) && (tx_dst_port == own_port);
     assign session_active = sess_valid;
 
+    // Check 7's sequence comparison, as one subtraction.
+    wire [64:0] seq_diff   = {1'b0, rq_seq} - {1'b0, last_seq};
+    wire        seq_behind = seq_diff[64];                    // rq_seq < last_seq
+    wire        seq_same   = (seq_diff[63:0] == 64'd0);
+    wire        seq_next   = (seq_diff[63:0] == 64'd1);
+
     // ---- reply under construction (register-built header) ----
     reg [7:0]  sr_status;
-    reg [63:0] sr_session;
     reg [31:0] sr_crc;
     reg [15:0] sr_sum;
-    // ---- cached reply (header registers; payload in the RAM) ----
-    reg [7:0]  c_op;
-    reg [63:0] c_session, c_seq;
-    reg [15:0] c_addr, c_count;
+    // A good OPEN reply carries the session; every other reply echoes the
+    // request's.
+    wire [63:0] sr_session = (rq_op == OP_OPEN && sr_status == ST_OK) ? session : rq_session;
+    // ---- cached reply (payload in the RAM) ----
     reg [31:0] c_crc;
     reg [15:0] c_sum;
     reg [8:0]  c_nwords;
@@ -263,7 +280,10 @@ module fcapz_udp_reg_iface #(
         .clk_b(clk), .addr_b(ram_raddr), .dout_b(ram_q)
     );
 
-    // Words of a register-built reply.  Word 7 is the CRC field.
+    reg        tx_cached;           // 1: cached reply, 0: register-built
+
+    // Header words of a reply, and an OPEN reply's payload.  Word 7 is the
+    // CRC field.
     localparam [15:0] MAX_RANGE_W16 = MAX_RANGE_WORDS;
     function [31:0] wq;
         input [3:0] i;
@@ -277,7 +297,7 @@ module fcapz_udp_reg_iface #(
                 4'd4:  wq = rq_seq[63:32];
                 4'd5:  wq = rq_seq[31:0];
                 4'd6:  wq = {rq_addr, rq_count};
-                4'd7:  wq = crc_zero ? 32'd0 : sr_crc;
+                4'd7:  wq = crc_zero ? 32'd0 : tx_cached ? c_crc : sr_crc;
                 4'd8:  wq = rq_payload[63:32];    // OPEN: nonce echo
                 4'd9:  wq = rq_payload[31:0];
                 4'd10: wq = {MAX_RANGE_W16, RANGE_LIMIT[15:0]};
@@ -286,25 +306,7 @@ module fcapz_udp_reg_iface #(
         end
     endfunction
 
-    // Header words of the cached reply.
-    function [31:0] wc;
-        input [2:0] i;
-        begin
-            case (i)
-                3'd0: wc = MAGIC;
-                3'd1: wc = {8'h01, c_op, 8'h01, ST_OK};
-                3'd2: wc = c_session[63:32];
-                3'd3: wc = c_session[31:0];
-                3'd4: wc = c_seq[63:32];
-                3'd5: wc = c_seq[31:0];
-                3'd6: wc = {c_addr, c_count};
-                default: wc = c_crc;
-            endcase
-        end
-    endfunction
-
     // ---- transmit ----
-    reg        tx_cached;           // 1: cached reply, 0: register-built
     reg [8:0]  tx_nwords, tx_idx;
     reg [1:0]  tx_b;
     reg [31:0] tx_word;
@@ -312,10 +314,10 @@ module fcapz_udp_reg_iface #(
     function [31:0] tx_word_at;
         input [8:0] n;
         begin
-            if (n < 9'd8)
-                tx_word_at = tx_cached ? wc(n[2:0]) : wq(n[3:0], 1'b0);
+            if (n >= 9'd8 && tx_cached)
+                tx_word_at = ram_q;
             else
-                tx_word_at = tx_cached ? ram_q : wq(n[3:0], 1'b0);
+                tx_word_at = wq(n[3:0], 1'b0);
         end
     endfunction
 
@@ -343,12 +345,16 @@ module fcapz_udp_reg_iface #(
     wire [17:0] range_end = {2'b00, rq_addr} + {rq_count, 2'b00};
     wire        range_bad = (rq_count == 16'd0) || (rq_count > MAX_RANGE_W16) ||
                             (rq_addr[1:0] != 2'b00) || (range_end > {1'b0, RANGE_LIMIT});
-    wire [31:0] feed_word = wq(b_idx, 1'b1);
+    // One CRC and checksum step for both feeds: header words in S_BUILD,
+    // read data in S_RD_FEED.
+    wire [31:0] feed_word = (state == S_RD_FEED) ? cap : wq(b_idx, 1'b1);
+    wire [31:0] crc_next  = crc32_word(crc, feed_word);
+    wire [31:0] sum_next  = sum + {16'd0, feed_word[31:16]} + {16'd0, feed_word[15:0]};
     wire [31:0] crc_final = ~crc;
     wire [31:0] sum_final = sum + {16'd0, crc_final[31:16]} + {16'd0, crc_final[15:0]};
 
     always @(posedge clk) begin
-        cycle_cnt <= cycle_cnt + 64'd1;
+        cycle_cnt <= cycle_cnt + 32'd1;
         ram_we    <= 1'b0;
         reg_rd_en <= 1'b0;
         reg_wr_en <= 1'b0;
@@ -359,10 +365,10 @@ module fcapz_udp_reg_iface #(
         if (rst) begin
             state      <= S_IDLE;
             sess_valid <= 1'b0;
-            cycle_cnt  <= 64'd0;
+            cycle_cnt  <= 32'd0;
             idle_cnt   <= 32'd0;
-            exp_seq    <= 64'd0;
-            exp_seq_m1 <= 64'd0;
+            last_seq   <= 64'd0;
+            has_reply  <= 1'b0;
             tx_cached  <= 1'b0;
         end else begin
             case (state)
@@ -384,7 +390,7 @@ module fcapz_udp_reg_iface #(
 
                 S_DEC: begin
                     sr_status  <= ST_OK;
-                    sr_session <= rq_session;
+                    tx_cached  <= 1'b0;
                     b_idx      <= 4'd0;
                     b_n        <= 4'd8;
                     b_ram      <= 1'b0;
@@ -415,17 +421,15 @@ module fcapz_udp_reg_iface #(
                 S_OPEN: begin
                     state <= S_BUILD;
                     if (sess_valid && own_match && rq_payload == host_nonce) begin
-                        sr_session <= session;      // replay the OPEN reply
-                        b_n        <= 4'd12;
+                        b_n        <= 4'd12;        // replay the OPEN reply
                     end else if (!sess_valid || idle_expired || rq_flags[1]) begin
-                        session    <= cycle_cnt ^ rq_payload;
-                        sr_session <= cycle_cnt ^ rq_payload;
+                        session    <= {32'd0, cycle_cnt} ^ rq_payload;
                         sess_valid <= 1'b1;
                         own_ip     <= tx_dst_ip;
                         own_port   <= tx_dst_port;
                         host_nonce <= rq_payload;
-                        exp_seq    <= 64'd1;
-                        exp_seq_m1 <= 64'd0;
+                        last_seq   <= 64'd0;
+                        has_reply  <= 1'b0;
                         idle_cnt   <= 32'd0;
                         b_n        <= 4'd12;
                     end else begin
@@ -441,17 +445,17 @@ module fcapz_udp_reg_iface #(
                         sr_status <= ST_NOT_OWNER;
                     end else begin
                         idle_cnt <= 32'd0;
-                        if (rq_seq == exp_seq)
+                        if (seq_next)
                             state <= S_RANGE;
-                        else if (rq_seq == exp_seq_m1 && rq_seq != 64'd0) begin
+                        else if (seq_same && has_reply) begin
                             if (rq_crc == last_crc) begin
                                 tx_cached <= 1'b1;
                                 state     <= S_TX0;
                             end else begin
                                 sr_status <= ST_SEQ_CONFLICT;
                             end
-                        end else if (rq_seq > exp_seq)
-                            sr_status <= ST_FUTURE_SEQ;
+                        end else if (!seq_behind && !seq_same)
+                            sr_status <= ST_FUTURE_SEQ;     // rq_seq > last_seq + 1
                         else
                             sr_status <= ST_STALE_SEQ;
                     end
@@ -475,8 +479,8 @@ module fcapz_udp_reg_iface #(
                 // Feed the header words (CRC field as 0), and an OPEN reply's
                 // payload, into the CRC and checksum.
                 S_BUILD: begin
-                    crc   <= crc32_word(crc, feed_word);
-                    sum   <= sum + {16'd0, feed_word[31:16]} + {16'd0, feed_word[15:0]};
+                    crc   <= crc_next;
+                    sum   <= sum_next;
                     b_idx <= b_idx + 4'd1;
                     if (b_idx == b_n - 4'd1)
                         state <= b_ram ? S_RUN : S_SBFIN;
@@ -485,7 +489,6 @@ module fcapz_udp_reg_iface #(
                 S_SBFIN: begin
                     sr_crc    <= crc_final;
                     sr_sum    <= fold16(sum_final);
-                    tx_cached <= 1'b0;
                     tx_nwords <= {5'd0, b_n};
                     state     <= S_TX0;
                 end
@@ -519,8 +522,8 @@ module fcapz_udp_reg_iface #(
                 end
 
                 S_RD_FEED: begin
-                    crc       <= crc32_word(crc, cap);
-                    sum       <= sum + {16'd0, cap[31:16]} + {16'd0, cap[15:0]};
+                    crc       <= crc_next;
+                    sum       <= sum_next;
                     ram_we    <= 1'b1;
                     ram_wdata <= cap;
                     ram_waddr <= wptr;
@@ -541,18 +544,13 @@ module fcapz_udp_reg_iface #(
                     state <= S_FIN;
 
                 S_FIN: begin
-                    c_op       <= rq_op;
-                    c_session  <= rq_session;
-                    c_seq      <= rq_seq;
-                    c_addr     <= rq_addr;
-                    c_count    <= rq_count;
                     c_crc      <= crc_final;
                     c_sum      <= fold16(sum_final);
                     c_nwords   <= (rq_op == OP_READ) ? 9'd9 :
                                   (rq_op == OP_READ_RANGE) ? 9'd8 + rq_count[8:0] : 9'd8;
                     last_crc   <= rq_crc;
-                    exp_seq    <= rq_seq + 64'd1;
-                    exp_seq_m1 <= rq_seq;
+                    last_seq   <= rq_seq;
+                    has_reply  <= 1'b1;
                     if (rq_op == OP_CLOSE)
                         sess_valid <= 1'b0;
                     tx_cached  <= 1'b1;

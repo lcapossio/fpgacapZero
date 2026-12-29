@@ -13,7 +13,7 @@
 
 module fcapz_udp_reg_iface_tb;
     parameter RD_WAIT = 2;
-    localparam [63:0] FORCED_CYCLE_COUNT = 64'h0123_4567_89AB_CDEF;
+    localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam integer SESSION_TIMEOUT = 50000;
 
     reg clk = 1'b0;

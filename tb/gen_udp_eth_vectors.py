@@ -34,7 +34,7 @@ from fcapz.udp_transport import (  # noqa: E402
 )
 
 # Must match the testbench.
-FORCED_CYCLE_COUNT = 0x0123_4567_89AB_CDEF
+FORCED_CYCLE_COUNT = 0x89AB_CDEF  # the RTL count is 32 bits
 BOARD_MAC = bytes.fromhex("020000000001")
 BOARD_IP = bytes([192, 168, 137, 200])
 HOST_MAC = bytes.fromhex("0200000010aa")

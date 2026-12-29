@@ -11,7 +11,7 @@
 // Needs third_party/emaczero (git submodule update --init third_party/emaczero).
 
 module fcapz_udp_eth_tb;
-    localparam [63:0] FORCED_CYCLE_COUNT = 64'h0123_4567_89AB_CDEF;
+    localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam [47:0] BOARD_MAC = 48'h02_00_00_00_00_01;
     localparam [31:0] BOARD_IP  = 32'hC0A8_89C8;
 
