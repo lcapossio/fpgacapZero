@@ -1,0 +1,4 @@
+[submodule "third_party/emaczero"]
+	path = third_party/emaczero
+	url = https://github.com/lcapossio/emacZero.git
+	update = none
