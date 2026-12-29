@@ -30,7 +30,13 @@ from .events import (
     summarize,
 )
 from .ftdi_transport import FtdiMpsseTransport
-from .dcb import DeepCapture, DeepCaptureConfig, DeepCaptureError, DeepCaptureResult
+from .dcb import (
+    DeepCapture,
+    DeepCaptureConfig,
+    DeepCaptureError,
+    DeepCaptureResult,
+    RunEndedError,
+)
 from .capture_profile import (
     CAPTURE_PROFILE_FORMAT,
     load_capture_profile,
@@ -94,6 +100,7 @@ __all__ = [
     "DeepCaptureConfig",
     "DeepCaptureError",
     "DeepCaptureResult",
+    "RunEndedError",
     "CAPTURE_PROFILE_FORMAT",
     "load_capture_profile",
     "save_capture_profile",

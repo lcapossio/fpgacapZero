@@ -137,11 +137,13 @@ and per 128 KB (the counter's period); after the ELA run, Linux reads the
 whole ring through `/dev/mem` and compares every sample. Start the helper
 afresh for each such run: the first recording overwrites its markers.
 
-The `dcb-*` CLI commands take the same `--base` and `--size`; for example,
-an ELA-triggered run that saves 1000 samples each side of the trigger:
+The `dcb-*` CLI commands take the same ring: `--base` is the `base` in the
+helper's JSON (it changes from one start of the helper to the next), and
+`--size` its `size`. For example, an ELA-triggered run that saves 1000
+samples each side of the trigger:
 
 ```bash
-fcapz --tap xck26 dcb-capture --base 0x51400000 --size 0x400000 \
+fcapz --tap xck26 dcb-capture --base <base> --size <size> \
     --posttrigger 100000 --ela-trigger-value 0x1234 --wait-full \
     --out deep.vcd --pre 1000 --post 1000
 ```

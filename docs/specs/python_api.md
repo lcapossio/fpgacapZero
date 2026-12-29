@@ -3668,7 +3668,8 @@ attach() -> dict[str, int]
 
 Check the recorder's identity on an open transport and read its
 geometry.  Raises `RuntimeError` if the chain holds no
-recorder.
+recorder.  Forgets the run armed before (a new session may follow
+another tool's).
 
 #### `DeepCapture.probe`
 
@@ -3726,6 +3727,16 @@ Start a run with the configured settings; returns STATUS.
 
 A run still in progress makes the core refuse ARM; with
 *abort_running* it is aborted (and waited for) first.
+
+#### `DeepCapture.start`
+
+```python
+start(cfg: DeepCaptureConfig, *, abort_running: bool = False) -> int
+```
+
+`configure` and `arm`, refusing (or with
+*abort_running*, aborting) a run in progress before writing any
+setting.  Returns STATUS.
 
 #### `DeepCapture.run_ring`
 
@@ -3785,6 +3796,26 @@ Result registers of the last completed run (no samples).
 
 Raises `DeepCaptureError` if no completed run is reported.
 
+#### `DeepCapture.wait_run`
+
+```python
+wait_run(
+    timeout: float,
+    *,
+    force_trigger_after: float | None = None,
+    poll_interval: float = 0.01,
+) -> tuple[bool, bool | None]
+```
+
+Wait up to *timeout* seconds for the run to end, forcing the
+trigger *force_trigger_after* seconds in unless the run has
+triggered or ended by then (`force_trigger`).
+
+Returns `(ended, forced)`: *forced* is `None` if the force was
+not reached, else what `force_trigger` returned.  Both delays
+count from this call; raises `ValueError` for a delay that
+is negative, not finite, or (the force) not shorter than *timeout*.
+
 #### `DeepCapture.arm_with_ela`
 
 ```python
@@ -3810,15 +3841,34 @@ ELA is configured and driven to a verified idle first, so an ELA
 left armed by an earlier session cannot trigger the run early; then
 the recorder is armed; then, with *wait_full*, this waits up to
 *timeout* seconds for the ring to fill (so the run keeps a whole
-ring of history before the trigger); then the ELA is armed.
+ring of history before the trigger); then the ELA is armed.  The
+transport's transaction lock is held throughout, so another thread
+cannot change either core between the steps.
 
-Checks the ELA before arming anything: raises
-`DeepCaptureError` if it has no `trigger_out` (built
+Checks everything it can before touching either core: raises
+`DeepCaptureError` if the ELA has no `trigger_out` (built
 without `EXT_TRIG_EN`, or `fcapz_ela_tiny`), if *cfg* ignores
-`trigger_in`, or if *ela_config* asks for `startup_arm`.
-Returns the recorder's STATUS after the ELA's arm.  The ELA's own
-trigger delay does not move the recorder's trigger sample: the
-recorder marks the sample that caused the trigger.
+`trigger_in`, if *ela_config* asks for `startup_arm`, or if a
+run is in progress (unless *abort_running*, which aborts it).
+
+If a step fails once the recorder is armed, the recorder's run is
+aborted, since nothing would trigger it, and the error says so:
+`TimeoutError` if the ring did not fill in time,
+`DeepCaptureError` (chained to the cause) otherwise.  A run
+that ends before the ELA's arm (an overflow) is left as it is, to
+read back, and the ELA is not armed.  Returns the recorder's STATUS
+after the ELA's arm.  The ELA's own trigger delay does not move the
+recorder's trigger sample: the recorder marks the sample that
+caused the trigger.
+
+#### `DeepCapture.ela_state`
+
+```python
+@staticmethod
+ela_state(ela: Any) -> str
+```
+
+What the ELA is doing, for a message; never raises.
 
 #### `DeepCapture.capture_with_ela`
 
@@ -3845,10 +3895,12 @@ The recorder's run decides: it can end without the ELA (overflow,
 or a forced TRIGGER *force_trigger_after* seconds after the arms,
 as a fallback for a trigger condition that never comes).  With
 *read_ela* the ELA's own capture is read too, if it completes
-within *ela_timeout* seconds after the run; else `ela_result` is
-`None`.  Raises `TimeoutError` if the run does not end in
-*timeout* seconds: the run is left going and the ELA armed.
-*window* goes to `read_result`.
+within *ela_timeout* seconds of the run's end (checked before the
+recorder's samples are read); else `ela_result` is `None`.
+*timeout* bounds the ring fill (with *wait_full*), then the run,
+each counted from its start.  Raises `TimeoutError` if the
+run does not end in time: the run is left going.  *window* goes to
+`read_result`.
 
 #### `DeepCapture.iter_raw`
 
@@ -3948,7 +4000,9 @@ TRIGGER *force_trigger_after* seconds after the arm; if
 `trigger_in` got there first, the force is skipped
 (`force_trigger`).  *window* goes to `read_result`.
 Raises `TimeoutError` if the run does not end in *timeout*
-seconds; the run is left going.
+seconds from the arm (the force must come before that); the run is
+left going.  A run in progress is refused before any setting is
+written, unless *abort_running*.
 
 ### `DeepCaptureConfig`
 
@@ -4105,6 +4159,18 @@ write_vcd(path: str | Path, *, timescale: str = '1 ns') -> None
 
 One time unit per sample, from the run's sample `first`;
 `sample` holds the probe bus and `trigger` marks TRIG_IDX.
+
+### `RunEndedError`
+
+```python
+RunEndedError
+```
+
+Subclass of `DeepCaptureError`.
+
+The run ended (an overflow, say) before the ELA paired with it could
+be armed: the ELA is not armed, and the ring keeps what the run
+recorded.
 
 ## `fcapz`
 

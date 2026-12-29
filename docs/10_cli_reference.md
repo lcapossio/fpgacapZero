@@ -1038,23 +1038,33 @@ samples, the trigger among them unless `--posttrigger` is larger than that.
 
 A trigger that comes before the recorder is armed is not seen, so the ELA
 must be armed after it. `dcb-capture` and `dcb-arm` do that themselves when
-given `--ela-trigger-value` (a value match on every probe bit, or the bits of
-`--ela-trigger-mask`) or `--ela-profile NAME|FILE` (every ELA setting, from a
-[capture profile](#capture-profile)): they configure the ELA (`--ela-chain`,
-default 1), drive it to a verified idle so a run armed earlier cannot fire
-early, arm the recorder, and then arm the ELA. With the ELA on USER1 and the
-recorder on USER2:
+given `--ela-trigger-value` or `--ela-profile NAME|FILE` (every ELA setting,
+from a [capture profile](#capture-profile)): they configure the ELA
+(`--ela-chain`, default 1), drive it to a verified idle so a run armed earlier
+cannot fire early, arm the recorder, and then arm the ELA. Without
+`--ela-trigger-mask`, `--ela-trigger-value` matches every bit the ELA's
+trigger compares: all the probe bits on an ELA built with `WIDE_TRIG` and one
+trigger stage, else the low 32 (a wider value is refused). A profile with a
+trigger sequence takes no `--ela-trigger-*` overrides, since the sequencer
+ignores the simple trigger. With the ELA on USER1 and the recorder on USER2:
 
 ```bash
 fcapz dcb-capture --base 0x0 --size 0x40000 --posttrigger 100000 \
     --ela-trigger-value 0x1234 --out deep.vcd --pre 20000 --post 20000
 ```
 
-`--wait-full` arms the ELA only once the ring has filled, so a whole ring of
-history comes before the trigger. `--ela-out FILE` also saves the ELA's own
-capture (its window is the profile's pre/post-trigger, one sample without a
-profile). `--force-trigger-after` still works as a fallback for an ELA trigger
-that never comes. The recorder marks the sample that caused the trigger, so an
+`--wait-full` arms the ELA only once the ring has filled (within `--timeout`),
+so a whole ring of history comes before the trigger. `--ela-out FILE` also
+saves the ELA's own capture (its window is the profile's pre/post-trigger, one
+sample without a profile). `--force-trigger-after` still works as a fallback
+for an ELA trigger that never comes; it must be shorter than `--timeout`, and
+both count from the arm.
+
+A run already in progress is refused before either core is touched, unless
+`--abort-running`. If arming the ELA fails once the recorder is armed (the
+ring never fills, the link breaks), the recorder's run is aborted, since
+nothing would trigger it. A run that ends before the ELA is armed (a FIFO
+overflow) exits 1 with the ELA unarmed, and `dcb-read` saves what it recorded. The recorder marks the sample that caused the trigger, so an
 ELA `trigger_delay` does not move it; `--align` must match the ELA's trigger
 latency, `max(INPUT_PIPE, 1) + 2` sample clocks (3, the core's reset value, for
 `INPUT_PIPE` up to 1). `fcapz_ela_tiny` has no `trigger_out`.
@@ -1115,6 +1125,7 @@ Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N 
 | `--ela-trigger-mode {value_match,edge_detect,both}` | — | ELA trigger mode (default: the profile's, else value_match) |
 | `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
 | `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
+| `--timeout SEC` | `10.0` | Seconds --wait-full waits for the ring to fill (default 10) |
 
 <!-- END GENERATED cli:dcb-arm -->
 
@@ -1195,8 +1206,8 @@ Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigge
 | `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
 | `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
 | `--ela-out FILE` | — | Also save the ELA's own capture (json, csv or vcd, from the extension; default json) |
-| `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm, unless trigger_in has fired by then |
-| `--timeout SEC` | `10.0` | Seconds to wait for the run to end (default 10) |
+| `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm, unless the run has triggered by then (less than --timeout) |
+| `--timeout SEC` | `10.0` | Seconds to wait for the run to end, from the arm; with --wait-full, for the ring to fill too (default 10) |
 
 <!-- END GENERATED cli:dcb-capture -->
 

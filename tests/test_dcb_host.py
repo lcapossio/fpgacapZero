@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from fcapz.dcb import (
     DeepCapture,
     DeepCaptureConfig,
     DeepCaptureError,
+    RunEndedError,
     check_counter,
 )
 
@@ -50,8 +52,20 @@ class FakeRecorder:
         self.armed_with: dict | None = None
         self.connected = False
         self.closed = False
+        self.lock_depth = 0
 
     # Transport surface ------------------------------------------------
+    @contextmanager
+    def _held(self):
+        self.lock_depth += 1
+        try:
+            yield
+        finally:
+            self.lock_depth -= 1
+
+    def transaction_lock(self):
+        return self._held()
+
     def connect(self):
         self.connected = True
 
@@ -183,35 +197,54 @@ class FakeEla:
     """The Analyzer surface DeepCapture.arm_with_ela uses, logging every
     call into *log*, the list the recorder's CTRL writes go to as well."""
 
-    def __init__(self, log, *, ext=True, width=16, depth=1024, on_arm=None):
+    def __init__(self, log, *, ext=True, width=16, depth=1024, on_arm=None,
+                 wide=False, stages=1, transport=None):
         self.log = log
         self.ext = ext
         self.width = width
         self.depth = depth
         self.on_arm = on_arm
+        self.wide = wide
+        self.stages = stages
+        self.transport = transport   # if given, every call checks its lock is held
         self.config = None
         self.done = False
+        self.armed = False
         self.bscan_chain = 1
         self.instance = None
+        self.unlocked: list[str] = []
+
+    def _locked(self, name):
+        if self.transport is not None and not self.transport.lock_depth:
+            self.unlocked.append(name)
 
     def attach(self):
         self.log.append("ela attach")
 
     def probe(self):
+        self._locked("probe")
         return {"sample_width": self.width, "depth": self.depth,
-                "has_ext_trigger": self.ext}
+                "has_ext_trigger": self.ext, "has_wide_trigger": self.wide,
+                "trig_stages": self.stages}
 
     def configure(self, cfg):
+        self._locked("configure")
         self.log.append("ela configure")
         self.config = cfg
 
     def force_idle(self):
+        self._locked("force_idle")
         self.log.append("ela force_idle")
 
     def arm(self):
+        self._locked("arm")
         self.log.append("ela arm")
         if self.on_arm is not None:
             self.on_arm()
+        self.armed = True
+
+    def status(self):
+        return {"armed": self.armed and not self.done, "done": self.done}
 
     def wait_done(self, timeout=10.0):
         return self.done
@@ -620,7 +653,7 @@ class PairedTests(unittest.TestCase):
         self.assertNotIn("ela close", self.log)
 
     def test_capture_with_ela_that_never_triggers(self):
-        with self.assertRaisesRegex(TimeoutError, "ELA is still armed"):
+        with self.assertRaisesRegex(TimeoutError, "still going and the ELA is armed"):
             self.rec.capture_with_ela(self.cfg, FakeEla(self.log), self.ecfg, timeout=0.05)
         # The forced trigger is the fallback; the ELA's capture is then not read.
         orig = self.t.write_reg
@@ -636,6 +669,195 @@ class PairedTests(unittest.TestCase):
         self.assertIsNone(eres)
         self.assertIn("dcb TRIGGER", self.log)
         self.assertTrue(res.flags["triggered"])
+
+    # ---- review fixes ---------------------------------------------------
+    def busy(self):
+        """Another run in progress, armed with other settings."""
+        self.t.status = ST_BUSY | ST_ARMED
+        self.t.armed_with = {"base": 0x8000, "size": 0x1000}
+        self.t.writes.clear()
+
+    def test_a_run_in_progress_is_refused_before_anything_changes(self):
+        self.busy()
+        ela = FakeEla(self.log)
+        with self.assertRaisesRegex(DeepCaptureError, "in progress"):
+            self.rec.arm_with_ela(self.cfg, ela, self.ecfg)
+        self.assertEqual(self.log, [])
+        self.assertEqual(self.t.writes, [])     # no setting written
+        with self.assertRaisesRegex(DeepCaptureError, "in progress"):
+            self.rec.start(self.cfg)
+        self.assertEqual(self.t.writes, [])
+
+    def test_abort_running_aborts_before_touching_the_ela(self):
+        self.busy()
+        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg, abort_running=True)
+        self.assertEqual(self.log, ["dcb ABORT", "ela configure", "ela force_idle",
+                                    "dcb ARM", "ela arm"])
+
+    def test_the_whole_sequence_holds_the_transport_lock(self):
+        reads = {"n": 0}
+        orig = self.t.read_reg
+
+        def read(addr):
+            if addr == 0x08 and self.t.status & ST_BUSY:
+                reads["n"] += 1
+                if reads["n"] == 3:
+                    self.t.status |= ST_FULL
+                if self.t.lock_depth == 0:
+                    reads["unlocked"] = True
+            return orig(addr)
+        self.t.read_reg = read
+        ela = FakeEla(self.log, transport=self.t)
+        self.rec.arm_with_ela(self.cfg, ela, self.ecfg, wait_full=True)
+        self.assertEqual(ela.unlocked, [])
+        self.assertNotIn("unlocked", reads)     # nor the ring-full wait
+        self.assertEqual(self.t.lock_depth, 0)
+
+    def test_metadata_is_built_before_anything_is_armed(self):
+        with mock.patch("fcapz.capture_profile.capture_profile_from_config",
+                        side_effect=ValueError("bad probe spec")):
+            with self.assertRaisesRegex(ValueError, "bad probe spec"):
+                self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
+        self.assertEqual(self.log, [])
+
+    def test_a_failed_ela_arm_aborts_the_recorder_run(self):
+        def fail():
+            raise RuntimeError("the ELA's core manager changed")
+        with self.assertRaisesRegex(DeepCaptureError,
+                                    "core manager changed.*run was aborted") as cm:
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=fail), self.ecfg)
+        self.assertIsInstance(cm.exception.__cause__, RuntimeError)
+        self.assertEqual(self.log[-2:], ["ela arm", "dcb ABORT"])
+        res = self.rec.results()                # the aborted run
+        self.assertNotIn("ela", res.armed_with)
+
+    def test_a_failed_abort_says_the_run_may_still_be_going(self):
+        def fail():
+            raise RuntimeError("link lost")
+        orig = self.t.write_reg
+
+        def no_abort(addr, value):
+            if addr == 0x04 and value == 2:
+                raise OSError("cable unplugged")
+            orig(addr, value)
+        self.t.write_reg = no_abort
+        with self.assertRaisesRegex(DeepCaptureError, "may still be going"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=fail), self.ecfg)
+
+    def test_a_link_timeout_in_the_ela_arm_is_not_reported_as_a_ring_fill(self):
+        def fail():
+            raise TimeoutError("JTAG read timed out")
+        with self.assertRaisesRegex(DeepCaptureError,
+                                    "arming the ELA failed.*JTAG read timed out") as cm:
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=fail), self.ecfg)
+        self.assertNotIn("ELA is not armed", str(cm.exception))
+        self.assertEqual(self.log[-1], "dcb ABORT")
+
+    def test_ctrl_c_before_the_ela_arm_aborts_the_run(self):
+        def interrupt():
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=interrupt),
+                                  self.ecfg)
+        self.assertEqual(self.log[-1], "dcb ABORT")
+
+    def test_wait_full_timeout_aborts_the_run(self):
+        with self.assertRaisesRegex(TimeoutError, "ELA is not armed.*run was aborted"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg,
+                                  wait_full=True, timeout=0.05)
+        self.assertEqual(self.log[-1], "dcb ABORT")
+        self.assertFalse(self.t.status & ST_BUSY)
+
+    def test_a_run_that_ends_before_the_ela_arm_is_kept(self):
+        for wait_full in (True, False):
+            with self.subTest(wait_full=wait_full):
+                self.log.clear()
+                orig = self.t.write_reg
+
+                def overflow_at_arm(addr, value):
+                    orig(addr, value)
+                    if addr == 0x04 and value == 1:   # overflows before filling
+                        self.t.finish(100, flags=ST_OVF)
+                self.t.write_reg = overflow_at_arm
+                with self.assertRaisesRegex(RunEndedError, "overflow"):
+                    self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg,
+                                          wait_full=wait_full)
+                self.t.write_reg = orig
+                self.assertNotIn("ela arm", self.log)
+                self.assertNotIn("dcb ABORT", self.log)
+                self.assertTrue(self.rec.results().overflow)
+
+    def test_a_later_run_by_another_controller_is_not_read_as_ours(self):
+        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
+        self.m.fill_ring(0, 0x1000, 2, 100, 0xFFFF)
+        self.t.finish(100, trig_idx=89)
+        self.assertIn("ela", self.rec.results().armed_with)
+        # Another controller runs the recorder on another ring.
+        other = DeepCapture(self.t, axi=self.m)
+        other.connect()
+        other.start(DeepCaptureConfig(base=0x4000, size=0x1000, posttrigger=10))
+        for k in range(2048):
+            self.m.mem[0x4000 + 2 * k:0x4000 + 2 * k + 2] = (0x8000 + k).to_bytes(2, "little")
+        self.t.finish(2048, trig_idx=2000)
+        res = self.rec.read_result(pre=1, post=1)
+        self.assertEqual(res.armed_with, {})
+        self.assertEqual(self.rec.run_ring(), (0x4000, 0x1000))
+        self.assertEqual(res.samples, [0x8000 + 1999, 0x8000 + 2000, 0x8000 + 2001])
+
+    def test_reconnect_forgets_the_run(self):
+        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
+        self.rec.connect()
+        self.t.finish(100, trig_idx=89)
+        self.assertEqual(self.rec.results().armed_with, {})
+
+    def test_results_do_not_share_the_cached_settings(self):
+        self.rec.arm_with_ela(self.cfg, FakeEla(self.log), self.ecfg)
+        self.t.finish(100, trig_idx=89)
+        first = self.rec.results()
+        first.armed_with["ela"]["config"]["trigger_value"] = 99
+        self.assertEqual(self.rec.results().armed_with["ela"]["config"]["trigger_value"],
+                         0x1234)
+
+    def test_bad_waits_are_refused_before_arming(self):
+        for kw in ({"force_trigger_after": 10.0, "timeout": 10.0},
+                   {"force_trigger_after": -1.0},
+                   {"force_trigger_after": float("nan")},
+                   {"timeout": float("inf")},
+                   {"ela_timeout": -1.0}):
+            with self.subTest(kw), self.assertRaises(ValueError):
+                self.rec.capture_with_ela(self.cfg, FakeEla(self.log), self.ecfg, **kw)
+        self.assertEqual(self.log, [])
+        self.assertNotIn((0x04, 1), self.t.writes)
+
+    def test_a_run_that_ends_early_skips_the_force_delay(self):
+        ela = FakeEla(self.log, on_arm=self.ela_triggers())
+        t0 = time.monotonic()
+        res, _ = self.rec.capture_with_ela(self.cfg, ela, self.ecfg,
+                                           force_trigger_after=5.0, timeout=10.0,
+                                           pre=1, post=1)
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertNotIn("dcb TRIGGER", self.log)
+        self.assertEqual(res.trig_idx, 2989)
+
+    def test_the_ela_wait_comes_before_the_slow_read(self):
+        ela = FakeEla(self.log, on_arm=self.ela_triggers())
+        ela.done = True
+        seen = []
+        orig = ela.wait_done
+
+        def wait_done(timeout=10.0):
+            seen.append(len(self.m.reads))
+            return orig(timeout)
+        ela.wait_done = wait_done
+        self.rec.capture_with_ela(self.cfg, ela, self.ecfg, read_ela=True, pre=1, post=1)
+        self.assertEqual(seen, [0])
+
+    def test_timeout_message_reports_the_ela_state(self):
+        ela = FakeEla(self.log)
+        ela.done = True       # finished its capture; the recorder's run goes on
+        with self.assertRaisesRegex(TimeoutError, "ELA has finished its capture"):
+            self.rec.capture_with_ela(self.cfg, ela, self.ecfg, timeout=0.05)
+
 
 
 class CliTests(unittest.TestCase):
@@ -702,12 +924,24 @@ class CliTests(unittest.TestCase):
         self.assertIn((0x30, 0), self.t.writes)
 
     def test_capture_when_trigger_in_beats_the_forced_trigger(self):
+        polls = []
+        orig_r = self.t.read_reg
+
         def arm_then_trigger_in(addr, value, orig=self.t.write_reg):
             orig(addr, value)
             if addr == 4 and value == 1:     # ARM: trigger_in fires at once
-                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
-                self.t.finish(3000, trig_idx=2989)
+                self.t.status = ST_BUSY | ST_TRIG
+                polls.append(0)
+
+        def read(addr):
+            if addr == 0x08 and polls:
+                polls[0] += 1
+                if polls[0] == 5:            # the post-trigger ends a little later
+                    self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                    self.t.finish(3000, trig_idx=2989)
+            return orig_r(addr)
         self.t.write_reg = arm_then_trigger_in
+        self.t.read_reg = read
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.bin"
             rc, out, err = self.run_cli(
@@ -715,7 +949,27 @@ class CliTests(unittest.TestCase):
                 "--force-trigger-after", "0", "--all", "--out", str(p))
             self.assertEqual(rc, 0, err)
             self.assertTrue(p.exists())
-        self.assertIn("not forced", out)
+        self.assertIn("the run had already triggered: not forced", out)
+        self.assertNotIn((0x04, 4), self.t.writes)
+
+    def test_forced_trigger_after_the_run_ended(self):
+        # The run ends (here at the arm) before the force is due: no force,
+        # and no claim that trigger_in fired.
+        def arm_then_end(addr, value, orig=self.t.write_reg):
+            orig(addr, value)
+            if addr == 4 and value == 1:
+                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                self.t.finish(3000, trig_idx=2989)
+        self.t.write_reg = arm_then_end
+        with tempfile.TemporaryDirectory() as d:
+            t0 = time.monotonic()
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--force-trigger-after", "5", "--all", "--out", str(Path(d) / "c.bin"))
+            took = time.monotonic() - t0
+        self.assertEqual(rc, 0, err)
+        self.assertLess(took, 2.0)      # the 5 s force delay is not slept
+        self.assertNotIn("not forced", out)
         self.assertNotIn((0x04, 4), self.t.writes)
 
     def test_trigger_that_left_the_ring_is_an_error(self):
@@ -819,7 +1073,7 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("ela close", log)
 
     def test_paired_run_that_never_ends(self):
-        self.paired_cli(on_arm=False)
+        self.paired_cli(on_arm=False, done=False)
         rc, out, err = self.run_cli(
             "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
             "--ela-trigger-value", "7", "--timeout", "0.05", "--out", "x.bin")
@@ -857,6 +1111,155 @@ class CliTests(unittest.TestCase):
         with mock.patch("sys.stderr"):
             rc = cli.main(["--broker", "dcb-probe"])
         self.assertEqual(rc, 2)
+
+
+
+class PairedCliReviewTests(unittest.TestCase):
+    """dcb-arm / dcb-capture with an ELA: option checks and failure paths."""
+
+    setUp = CliTests.setUp
+    run_cli = CliTests.run_cli
+    paired_cli = CliTests.paired_cli
+
+    def ela_cli(self, **kw):
+        ela, log, _ = self.paired_cli(on_arm=False)
+        for k, v in kw.items():
+            setattr(ela, k, v)
+        return ela, log
+
+    def assert_untouched(self, log):
+        self.assertEqual([e for e in log if e != "ela attach"], [])
+        self.assertNotIn((0x04, 1), self.t.writes)
+
+    def test_wide_trigger_default_mask_covers_every_bit(self):
+        ela, log = self.ela_cli(width=64, wide=True, stages=1)
+        rc, out, err = self.run_cli(
+            "dcb-arm", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+            "--ela-trigger-value", "0x100000007")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ela.config.trigger.mask, (1 << 64) - 1)
+        self.assertEqual(ela.config.trigger.value, 0x100000007)
+
+    def test_wide_default_mask_reaches_the_real_analyzer(self):
+        # The real Analyzer on the host-stack register model: the default mask
+        # must program the upper mask word, not only the low 32 bits.
+        import argparse
+
+        from fcapz import analyzer as an
+        from fcapz.analyzer import Analyzer
+        from test_host_stack import FakeTransport
+
+        t = FakeTransport()
+        t.regs[0x000C] = 64                  # SAMPLE_W
+        t.regs[0x003C] = 0x0001_0161         # FEATURES: TRIG_STAGES=1, HAS_EXT
+        t.regs[0x00E0] = 0x3_01FF | (1 << 18)  # COMPARE_CAPS with WIDE_TRIG
+        ela = Analyzer(t)
+        ela.connect()
+        args = argparse.Namespace(ela_trigger_value=0x1_0000_0007, ela_trigger_mask=None,
+                                  ela_trigger_mode=None, ela_profile=None)
+        cfg = cli._dcb_ela_config(args, ela.probe(), None)
+        writes = []
+        orig = t.write_reg
+
+        def spy(addr, value):
+            writes.append((addr, value))
+            orig(addr, value)
+        t.write_reg = spy
+        ela.configure(cfg)
+        pairs = list(zip(writes, writes[1:]))
+        self.assertIn(((an._ADDR_WIDE_SEL, (1 << 4) | 1), (an._ADDR_WIDE_DATA, 0xFFFF_FFFF)),
+                      pairs)
+        self.assertIn(((an._ADDR_WIDE_SEL, (1 << 4) | 0), (an._ADDR_WIDE_DATA, 1)), pairs)
+
+    def test_a_value_wider_than_the_compare_is_refused(self):
+        for kw in ({"width": 64, "wide": False}, {"width": 64, "wide": True, "stages": 4}):
+            with self.subTest(kw):
+                self.t.writes.clear()
+                ela, log = self.ela_cli(**kw)
+                rc, out, err = self.run_cli(
+                    "dcb-arm", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                    "--ela-trigger-value", "0x100000007")
+                self.assertEqual(rc, 2)
+                self.assertIn("wider than the 32 bits", err)
+                self.assert_untouched(log)
+
+    def test_trigger_overrides_with_a_sequence_profile_are_refused(self):
+        ela, log = self.ela_cli()
+        with tempfile.TemporaryDirectory() as d:
+            prof = Path(d) / "seq.json"
+            write_capture_profile_file(prof, {"trigger_sequence": [
+                {"value_a": 7, "mask_a": 0xFFFF, "is_final": True}]})
+            rc, out, err = self.run_cli(
+                "dcb-arm", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--ela-profile", str(prof), "--ela-trigger-value", "42")
+        self.assertEqual(rc, 2)
+        self.assertIn("trigger sequence", err)
+        self.assertFalse(self.t.connected)
+        self.assert_untouched(log)
+
+    def test_ela_out_cannot_overwrite_the_capture(self):
+        ela, log = self.ela_cli()
+        with tempfile.TemporaryDirectory() as d:
+            for out, ela_out, what in (("x.json", "x.json", "is --out"),
+                                       ("x.bin", "x.bin.json", "metadata file")):
+                with self.subTest(out=out):
+                    rc, _, err = self.run_cli(
+                        "dcb-capture", "--base", "0", "--size", "0x1000",
+                        "--posttrigger", "10", "--ela-trigger-value", "7",
+                        "--out", str(Path(d) / out), "--ela-out", str(Path(d) / ela_out))
+                    self.assertEqual(rc, 2)
+                    self.assertIn(what, err)
+        self.assertFalse(self.t.connected)
+        self.assert_untouched(log)
+
+    def test_force_delay_must_be_shorter_than_the_timeout(self):
+        rc, _, err = self.run_cli(
+            "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+            "--force-trigger-after", "30", "--out", "x.bin")
+        self.assertEqual(rc, 2)
+        self.assertIn("shorter than --timeout", err)
+        self.assertFalse(self.t.connected)
+        for bad in ("-1", "nan", "inf"):
+            with self.subTest(bad), self.assertRaises(SystemExit):
+                self.run_cli("dcb-capture", "--base", "0", "--size", "0x1000",
+                             "--force-trigger-after", bad, "--out", "x.bin")
+
+    def test_dcb_arm_wait_full_takes_a_timeout_and_aborts_on_it(self):
+        ela, log = self.ela_cli()
+        t0 = time.monotonic()
+        rc, out, err = self.run_cli(
+            "dcb-arm", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+            "--ela-trigger-value", "7", "--wait-full", "--timeout", "0.05")
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("ring did not fill in 0.05 s", err)
+        self.assertIn("run was aborted", err)
+        self.assertEqual(log[-1], "dcb ABORT")
+
+    def test_overflow_during_wait_full_is_an_error_not_success(self):
+        ela, log = self.ela_cli()
+        orig = self.t.write_reg
+
+        def overflow_at_arm(addr, value):
+            orig(addr, value)
+            if addr == 0x04 and value == 1:
+                self.t.finish(100, flags=ST_OVF)
+        self.t.write_reg = overflow_at_arm
+        rc, out, err = self.run_cli(
+            "dcb-arm", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+            "--ela-trigger-value", "7", "--wait-full")
+        self.assertEqual(rc, 1)
+        self.assertIn("overflow", err)
+        self.assertIn("dcb-read saves it", err)
+        self.assertNotIn("ela arm", log)
+
+    def test_unpaired_arm_refuses_a_run_in_progress_untouched(self):
+        self.t.status = ST_BUSY | ST_ARMED
+        rc, out, err = self.run_cli(
+            "dcb-arm", "--base", "0x4000", "--size", "0x1000", "--posttrigger", "10")
+        self.assertEqual(rc, 1)
+        self.assertIn("in progress", err)
+        self.assertEqual([w for w in self.t.writes if w[0] != 0x04], [])
 
 
 if __name__ == "__main__":
