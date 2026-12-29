@@ -35,6 +35,7 @@ from .dcb import (
     DeepCaptureConfig,
     DeepCaptureError,
     DeepCaptureResult,
+    ElaCaptureError,
     RunEndedError,
 )
 from .capture_profile import (
@@ -100,6 +101,7 @@ __all__ = [
     "DeepCaptureConfig",
     "DeepCaptureError",
     "DeepCaptureResult",
+    "ElaCaptureError",
     "RunEndedError",
     "CAPTURE_PROFILE_FORMAT",
     "load_capture_profile",

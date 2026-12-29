@@ -1364,3 +1364,130 @@ async def axi_reset_between_axi_edges(dut):
             f"k={k}: STATUS {st:#x}, {r}"
     watcher.cancel()
     assert not bad, f"FIFO write side reset while capturing at {bad[:4]} ns"
+
+
+# ---------------------------------------------------------------------------
+# Run tags: the identity of a run, and the settings it was launched with
+# ---------------------------------------------------------------------------
+FEATURES, RUN_TAG, RUN_BASE_LO, RUN_SIZE_LO, RUN_POST, RUN_CFG = (
+    0x5C, 0x60, 0x64, 0x6C, 0x74, 0x78)
+IF_TAG = 8
+
+
+def tagged(cmd: int, tag: int, if_tag: bool = False) -> int:
+    return cmd | (IF_TAG if if_tag else 0) | (tag << 16)
+
+
+async def arm_tagged(b: Bench, tag: int, tries: int = 4000) -> int:
+    """ARM with *tag*, retrying while the seam or the capture side refuses."""
+    for _ in range(tries):
+        b.slave.mem[:] = bytearray([FILL]) * b.slave.size
+        await b.wr(CTRL, tagged(CMD_ARM, tag))
+        st = await b.wait_cmd(limit=4000)
+        if not st & ST_REJECT:
+            return st
+    raise AssertionError(f"ARM never accepted, STATUS={st:#x}")
+
+
+async def run_settings(b: Bench) -> dict:
+    return {"tag": await b.rd(RUN_TAG), "base": await b.rd64(RUN_BASE_LO),
+            "size": await b.rd64(RUN_SIZE_LO), "post": await b.rd(RUN_POST),
+            "cfg": await b.rd(RUN_CFG)}
+
+
+@cocotb.test()
+async def run_settings_follow_the_launched_arm(dut):
+    """RUN_TAG and RUN_* describe the launched ARM, whatever the register
+    file says afterwards, and a refused ARM changes none of them."""
+    b = await new_bench(dut)
+    assert await b.rd(FEATURES) & 1
+    base, size = b.slave.base, b.slave.size
+    await b.configure(post=40, align=2, trig_en=1)
+    st = await arm_tagged(b, 0xBEEF)
+    assert st & ST_BUSY, f"{st:#x}"
+    want = {"tag": 0xBEEF, "base": base, "size": size, "post": 40, "cfg": 0x100 | 2}
+    assert await run_settings(b) == want
+    # Settings written mid-run (another controller's) reach the register
+    # file only.
+    await b.configure(post=7, align=0, trig_en=0, base=base + 4 * size, size=size // 2)
+    assert await run_settings(b) == want
+    await b.wr(CTRL, tagged(CMD_ARM, 0x1234))
+    st = await b.wait_cmd()
+    assert st & ST_REJECT, f"{st:#x}"
+    assert await run_settings(b) == want
+    trig = await b.trigger_after(5)
+    await b.wait_done()
+    assert await run_settings(b) == want
+    r = await b.results()
+    b.check_window(r["end_idx"], r["trig_idx"], trig - 2)
+    assert r["end_idx"] == r["trig_idx"] + 41
+    b.check_slave()
+
+
+@cocotb.test()
+async def if_tag_commands_reach_only_their_run(dut):
+    """ABORT and TRIGGER with IF_TAG are refused for another run's tag."""
+    b = await new_bench(dut)
+    await b.configure(post=1 << 20, trig_en=0)
+    await arm_tagged(b, 0x00A1)
+    for cmd in (CMD_TRIG, CMD_ABORT):
+        await b.wr(CTRL, tagged(cmd, 0x00A2, if_tag=True))
+        st = await b.wait_cmd()
+        assert st & ST_REJECT and st & ST_BUSY, f"cmd {cmd}: {st:#x}"
+        assert not st & ST_TRIG, f"cmd {cmd}: {st:#x}"
+    await b.wr(CTRL, tagged(CMD_TRIG, 0x00A1, if_tag=True))
+    st = await b.wait_cmd()
+    assert not st & ST_REJECT, f"{st:#x}"
+    for _ in range(20):
+        st = await b.rd(STATUS)
+    assert st & ST_TRIG and st & ST_BUSY, f"{st:#x}"
+    await b.wr(CTRL, tagged(CMD_ABORT, 0x00A1, if_tag=True))
+    st = await b.wait_cmd()
+    assert not st & ST_REJECT, f"{st:#x}"
+    st = await b.wait_done()
+    assert st & ST_ABORT, f"{st:#x}"
+    # The run has ended: its own tag cannot abort anything now.
+    await b.wr(CTRL, tagged(CMD_ABORT, 0x00A1, if_tag=True))
+    st = await b.wait_cmd()
+    assert st & ST_REJECT and st & ST_DONE, f"{st:#x}"
+    # Without IF_TAG the tag is not compared, and a plain ARM is tag 0.
+    await b.configure(post=1 << 20, trig_en=0)
+    await b.arm()
+    assert await b.rd(RUN_TAG) == 0
+    await b.wr(CTRL, tagged(CMD_ABORT, 0x7777))
+    st = await b.wait_cmd()
+    assert not st & ST_REJECT, f"{st:#x}"
+    await b.wait_done()
+    b.check_slave()
+
+
+@cocotb.test()
+async def reset_near_publish_never_shows_old_results_under_a_new_tag(dut):
+    """A reset at any point around a run's end, then an ARM with a new tag
+    as soon as one is taken: DONE never rises until the new run ends, so
+    done results always belong to RUN_TAG's run.  (The memory keeps up, so
+    the new run cannot end by itself.)"""
+    b = await new_bench(dut, periods=(6.0 * SLOW * max(1, 2 // SPB), 8.0, 31.0))
+    for k, wait in enumerate(range(0, 48, 3)):
+        old, new = 0x100 + k, 0x200 + k
+        await b.configure(post=0, align=0, trig_en=1)
+        b.trig_hold = True
+        await arm_tagged(b, old)
+        b.trig_hold = False
+        await ClockCycles(dut.sample_clk, wait)
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 1
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 0
+        await b.configure(post=1 << 20, align=0, trig_en=0)
+        await arm_tagged(b, new)
+        assert await b.rd(RUN_TAG) == new
+        for _ in range(150):
+            st = await b.rd(STATUS)
+            assert not st & ST_DONE, f"wait {wait}: DONE under the new tag, {st:#x}"
+        await b.wr(CTRL, tagged(CMD_ABORT, new, if_tag=True))
+        st = await b.wait_cmd()
+        assert not st & ST_REJECT, f"wait {wait}: {st:#x}"
+        st = await b.wait_done(limit=8000)
+        assert st & ST_ABORT and await b.rd(RUN_TAG) == new, f"wait {wait}: {st:#x}"
+    b.check_slave()

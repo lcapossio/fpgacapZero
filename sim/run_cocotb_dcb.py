@@ -83,6 +83,9 @@ TESTCASES = (
     "axi_error_gone_on_an_immediate_rearm",
     "fifo_reset_waits_for_capture_stop",
     "axi_reset_between_axi_edges",
+    "run_settings_follow_the_launched_arm",
+    "if_tag_commands_reach_only_their_run",
+    "reset_near_publish_never_shows_old_results_under_a_new_tag",
 )
 
 

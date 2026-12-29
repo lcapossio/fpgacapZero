@@ -1041,10 +1041,11 @@ must be armed after it. `dcb-capture` and `dcb-arm` do that themselves when
 given `--ela-trigger-value` or `--ela-profile NAME|FILE` (every ELA setting,
 from a [capture profile](#capture-profile)): they configure the ELA
 (`--ela-chain`, default 1), drive it to a verified idle so a run armed earlier
-cannot fire early, arm the recorder, and then arm the ELA. Without
-`--ela-trigger-mask`, `--ela-trigger-value` matches every bit the ELA's
-trigger compares: all the probe bits on an ELA built with `WIDE_TRIG` and one
-trigger stage, else the low 32 (a wider value is refused). A profile with a
+cannot fire early, arm the recorder, and then arm the ELA. With neither a
+profile nor `--ela-trigger-mask`, `--ela-trigger-value` matches every bit the
+ELA's trigger compares: all the probe bits on an ELA built with `WIDE_TRIG`
+and one trigger stage, else the low 32 (a wider value is refused). With a
+profile, `--ela-trigger-value` keeps the profile's mask. A profile with a
 trigger sequence takes no `--ela-trigger-*` overrides, since the sequencer
 ignores the simple trigger. With the ELA on USER1 and the recorder on USER2:
 
@@ -1053,20 +1054,35 @@ fcapz dcb-capture --base 0x0 --size 0x40000 --posttrigger 100000 \
     --ela-trigger-value 0x1234 --out deep.vcd --pre 20000 --post 20000
 ```
 
-`--wait-full` arms the ELA only once the ring has filled (within `--timeout`),
-so a whole ring of history comes before the trigger. `--ela-out FILE` also
-saves the ELA's own capture (its window is the profile's pre/post-trigger, one
-sample without a profile). `--force-trigger-after` still works as a fallback
-for an ELA trigger that never comes; it must be shorter than `--timeout`, and
-both count from the arm.
+`--wait-full` arms the ELA only once the ring has filled, so a whole ring of
+history comes before the trigger. `--ela-out FILE` also saves the ELA's own
+capture (its window is the profile's pre/post-trigger, one sample without a
+profile); if the ELA cannot be read, the recorder's run is still saved and the
+command exits 1. `--force-trigger-after` still works as a fallback for an ELA
+trigger that never comes; it must be shorter than `--timeout`. The ring fill,
+the force and `--timeout` all count from the moment the recorder's ARM is
+written, and no TRIGGER is written once `--timeout` has passed.
 
-A run already in progress is refused before either core is touched, unless
-`--abort-running`. If arming the ELA fails once the recorder is armed (the
-ring never fills, the link breaks), the recorder's run is aborted, since
-nothing would trigger it. A run that ends before the ELA is armed (a FIFO
-overflow) exits 1 with the ELA unarmed, and `dcb-read` saves what it recorded. The recorder marks the sample that caused the trigger, so an
-ELA `trigger_delay` does not move it; `--align` must match the ELA's trigger
-latency, `max(INPUT_PIPE, 1) + 2` sample clocks (3, the core's reset value, for
+Every ARM carries a new run tag, which the recorder keeps with the ring and
+settings that ARM launched (`dcb-status` shows them under `run`). An abort or
+forced trigger from the session that armed the run names its tag, so it never
+ends or triggers a run another controller started meanwhile, and a read checks
+the run it saves is still the one the recorder reports. `dcb-read` reads the
+ring the run was launched with, even if the settings registers were rewritten
+since. `dcb-trigger` and `dcb-abort` act on whatever run is going.
+
+A run already in progress is refused before the recorder's settings are
+written, unless `--abort-running`, which aborts it once the ELA has accepted
+its settings. If arming the ELA fails once the recorder's ARM is written (the
+ring never fills, the link breaks, Ctrl-C), the recorder's run is aborted,
+since nothing would trigger it; if the link is too broken for that, the error
+says the run may still be going. A run seen to end before the ELA is armed (a
+FIFO overflow, being flushed or finished) exits 1 with the ELA unarmed, and
+`dcb-read` saves what it recorded; one that ends in the moment between that
+look and the ELA's arm simply ends without the ELA's trigger. The recorder
+marks the sample that caused the trigger, so an ELA `trigger_delay` does not
+move it; `--align` must match the ELA's trigger latency,
+`max(INPUT_PIPE, 1) + 2` sample clocks (3, the core's reset value, for
 `INPUT_PIPE` up to 1). `fcapz_ela_tiny` has no `trigger_out`.
 
 `dcb-read` saves a window of the run, by default 8192 samples each side of the

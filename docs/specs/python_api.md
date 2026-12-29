@@ -3635,6 +3635,15 @@ lives in.  It is needed only by `read_samples` and
 recorder writes; *axi_offset* is added to every ring address when the
 two masters see the memory at different addresses.
 
+#### `DeepCapture.run_tag`
+
+```python
+@property
+run_tag -> int | None
+```
+
+Tag of the last ARM this session wrote, or `None`.
+
 #### `DeepCapture.chain`
 
 ```python
@@ -3668,8 +3677,8 @@ attach() -> dict[str, int]
 
 Check the recorder's identity on an open transport and read its
 geometry.  Raises `RuntimeError` if the chain holds no
-recorder.  Forgets the run armed before (a new session may follow
-another tool's).
+recorder, or one built before run tags.  Forgets the run armed
+before (a new session may follow another tool's).
 
 #### `DeepCapture.probe`
 
@@ -3698,7 +3707,17 @@ status() -> int
 settings() -> dict[str, int]
 ```
 
-Settings currently in the register file.
+Settings currently in the register file (for the next ARM;
+another controller may have written them).
+
+#### `DeepCapture.run_settings`
+
+```python
+run_settings() -> dict[str, int]
+```
+
+Tag and settings of the last ARM the core launched: the run in
+progress, or the one the results describe while STATUS.done.
 
 #### `DeepCapture.check_config`
 
@@ -3723,10 +3742,13 @@ Write *cfg*; it takes effect at the next `arm`.
 arm(*, abort_running: bool = False, timeout: float = 1.0) -> int
 ```
 
-Start a run with the configured settings; returns STATUS.
+Start a run with the settings in the register file, under a new
+tag (`run_tag`); returns STATUS.
 
 A run still in progress makes the core refuse ARM; with
-*abort_running* it is aborted (and waited for) first.
+*abort_running* it is aborted (and waited for) first.  Raises
+`DeepCaptureError` if the core refuses ARM, or if the run it
+launched is not this ARM's.
 
 #### `DeepCapture.start`
 
@@ -3736,7 +3758,8 @@ start(cfg: DeepCaptureConfig, *, abort_running: bool = False) -> int
 
 `configure` and `arm`, refusing (or with
 *abort_running*, aborting) a run in progress before writing any
-setting.  Returns STATUS.
+setting, then checking the run was launched with *cfg*; the
+transport's transaction lock is held throughout.  Returns STATUS.
 
 #### `DeepCapture.run_ring`
 
@@ -3744,16 +3767,20 @@ setting.  Returns STATUS.
 run_ring() -> tuple[int, int]
 ```
 
-`(base, size)` of the last run armed here, else the register
-file's (a run armed by another tool used the settings it wrote).
+`(base, size)` of the run the core launched last (RUN_BASE,
+RUN_SIZE), whoever armed it.
 
 #### `DeepCapture.trigger`
 
 ```python
-trigger(*, timeout: float = 1.0) -> int
+trigger(*, timeout: float = 1.0, any_run: bool = False) -> int
 ```
 
 Force the trigger on the next sample (refused unless armed).
+
+After an `arm` here, only this session's run is triggered
+(IF_TAG); *any_run*, or a session that armed nothing, triggers
+whatever run is armed.
 
 #### `DeepCapture.force_trigger`
 
@@ -3768,15 +3795,20 @@ already triggered, or has ended, the core would refuse TRIGGER,
 yet the run is good.  Returns `True` if this call forced the
 trigger, `False` if the run had already triggered or ended.
 Raises `DeepCaptureError` if the core refuses TRIGGER for
-any other reason (no run armed, capture side in reset).
+any other reason (no run armed, capture side in reset, or, after an
+`arm` here, the recorder holding another run).
 
 #### `DeepCapture.abort`
 
 ```python
-abort(*, timeout: float = 1.0) -> int
+abort(*, timeout: float = 1.0, any_run: bool = False) -> int
 ```
 
 End the run now; what it recorded is flushed to memory.
+
+After an `arm` here, only this session's run is aborted
+(IF_TAG); *any_run*, or a session that armed nothing, aborts
+whatever run is going.
 
 #### `DeepCapture.wait_done`
 
@@ -3789,12 +3821,25 @@ Wait for STATUS.done; `False` on timeout.
 #### `DeepCapture.results`
 
 ```python
-results() -> DeepCaptureResult
+results(*, expect_tag: int | None = None) -> DeepCaptureResult
 ```
 
 Result registers of the last completed run (no samples).
 
-Raises `DeepCaptureError` if no completed run is reported.
+Raises `DeepCaptureError` if no completed run is reported, or
+if *expect_tag* is given and the completed run is not that ARM's
+(another controller re-armed the recorder since).
+
+#### `DeepCapture.check_unchanged`
+
+```python
+check_unchanged(res: DeepCaptureResult) -> None
+```
+
+After reading *res*'s samples: raise `DeepCaptureError`
+unless the recorder still reports that same completed run (an ARM
+clears STATUS.done, so a run started meanwhile, which may have
+overwritten the ring, shows here).
 
 #### `DeepCapture.wait_run`
 
@@ -3807,14 +3852,19 @@ wait_run(
 ) -> tuple[bool, bool | None]
 ```
 
-Wait up to *timeout* seconds for the run to end, forcing the
-trigger *force_trigger_after* seconds in unless the run has
-triggered or ended by then (`force_trigger`).
+Wait until *timeout* seconds after the arm for the run to end,
+forcing the trigger *force_trigger_after* seconds after it unless
+the run has triggered or ended by then (`force_trigger`).
 
-Returns `(ended, forced)`: *forced* is `None` if the force was
-not reached, else what `force_trigger` returned.  Both delays
-count from this call; raises `ValueError` for a delay that
-is negative, not finite, or (the force) not shorter than *timeout*.
+Both delays count from this session's last `arm` (from this
+call if it armed nothing); a run seen ended wins over the deadline,
+and no TRIGGER is written once the deadline has passed.  Returns
+`(ended, forced)`: *forced* is `None` if the force was not
+reached, else what `force_trigger` returned.  Raises
+`ValueError` for a delay that is negative, not finite, or (the
+force) not shorter than *timeout*, and `DeepCaptureError` if
+the run that ended is not this session's (another controller aborted
+and re-armed the recorder).
 
 #### `DeepCapture.arm_with_ela`
 
@@ -3839,27 +3889,35 @@ transport (use its `attach()`, not `connect()`), built with
 `fcapz.analyzer.CaptureConfig` that sets its trigger.  The
 ELA is configured and driven to a verified idle first, so an ELA
 left armed by an earlier session cannot trigger the run early; then
-the recorder is armed; then, with *wait_full*, this waits up to
-*timeout* seconds for the ring to fill (so the run keeps a whole
-ring of history before the trigger); then the ELA is armed.  The
+the recorder is armed; then, with *wait_full*, this waits for the
+ring to fill until *timeout* seconds after the recorder's ARM (so
+the run keeps a whole ring of history before the trigger); then the
+ELA is armed, if the run is still waiting for its trigger.  The
 transport's transaction lock is held throughout, so another thread
-cannot change either core between the steps.
+on this transport cannot change either core between the steps;
+another controller is kept off by the run's tag.
 
 Checks everything it can before touching either core: raises
 `DeepCaptureError` if the ELA has no `trigger_out` (built
 without `EXT_TRIG_EN`, or `fcapz_ela_tiny`), if *cfg* ignores
 `trigger_in`, if *ela_config* asks for `startup_arm`, or if a
-run is in progress (unless *abort_running*, which aborts it).
+run is in progress (unless *abort_running*, which aborts it once
+the ELA has taken *ela_config*, so a configuration the ELA refuses
+leaves that run alone).
 
-If a step fails once the recorder is armed, the recorder's run is
-aborted, since nothing would trigger it, and the error says so:
+If a step fails once the recorder's ARM is written (including a lost
+answer to it, or Ctrl-C), this session's run is aborted, since
+nothing would trigger it, and the error says so:
 `TimeoutError` if the ring did not fill in time,
 `DeepCaptureError` (chained to the cause) otherwise.  A run
 that ends before the ELA's arm (an overflow) is left as it is, to
-read back, and the ELA is not armed.  Returns the recorder's STATUS
-after the ELA's arm.  The ELA's own trigger delay does not move the
-recorder's trigger sample: the recorder marks the sample that
-caused the trigger.
+read back, the ELA is not armed, and `RunEndedError` is
+raised.  The run's end is seen through STATUS, so a run that ends in
+the moment between that check and the ELA's arm is not caught here:
+it ends without the ELA's trigger, as `wait_run` then shows.
+Returns the recorder's STATUS after the ELA's arm.  The ELA's own
+trigger delay does not move the recorder's trigger sample: the
+recorder marks the sample that caused the trigger.
 
 #### `DeepCapture.ela_state`
 
@@ -3892,14 +3950,18 @@ capture_with_ela(
 read it back; returns `(result, ela_result)`.
 
 The recorder's run decides: it can end without the ELA (overflow,
-or a forced TRIGGER *force_trigger_after* seconds after the arms,
-as a fallback for a trigger condition that never comes).  With
-*read_ela* the ELA's own capture is read too, if it completes
-within *ela_timeout* seconds of the run's end (checked before the
-recorder's samples are read); else `ela_result` is `None`.
-*timeout* bounds the ring fill (with *wait_full*), then the run,
-each counted from its start.  Raises `TimeoutError` if the
-run does not end in time: the run is left going.  *window* goes to
+or a forced TRIGGER *force_trigger_after* seconds after the
+recorder's ARM, as a fallback for a trigger condition that never
+comes).  With *read_ela* the ELA's own capture is read too, if it
+completes within *ela_timeout* seconds of the run's end (checked
+before the recorder's samples are read); else `ela_result` is
+`None`.  *timeout* bounds the ring fill (with *wait_full*) and the
+run together, counted from the recorder's ARM.  Raises
+`TimeoutError` if the run does not end in time: the run is
+left going.  Raises `DeepCaptureError` if the recorder was
+re-armed by another controller before its run was read back, and
+`ElaCaptureError`, holding the recorder's result, if the
+ELA's capture could not be read.  *window* goes to
 `read_result`.
 
 #### `DeepCapture.iter_raw`
@@ -3919,8 +3981,8 @@ Run samples `first .. first + count - 1` as stored (little-endian,
 SAMPLE_W/8 bytes each), in pieces, so a deep ring need not be held
 in memory.
 
-*base* and *size* default to the ring of the last run
-(`run_ring`).  The caller keeps the range inside what the ring
+*base* and *size* default to the ring of the run the core launched
+last (`run_ring`).  The caller keeps the range inside what the ring
 holds (`DeepCaptureResult.stored_first` .. `end_idx - 1`).
 *progress* gets `(bytes_done, bytes_total)` after each piece.
 
@@ -3973,11 +4035,16 @@ read_result(
     first: int | None = None,
     count: int | None = None,
     progress: Callable[[int, int], None] | None = None,
+    expect_tag: int | None = None,
 ) -> DeepCaptureResult
 ```
 
 Results of the last run, with the samples of a `window`
 (by default all the ring holds: mind its size).
+
+Raises `DeepCaptureError` if the recorder is re-armed or reset
+before the samples are read (`check_unchanged`), or (with
+*expect_tag*) holds another run than that ARM's.
 
 #### `DeepCapture.capture`
 
@@ -4002,7 +4069,8 @@ TRIGGER *force_trigger_after* seconds after the arm; if
 Raises `TimeoutError` if the run does not end in *timeout*
 seconds from the arm (the force must come before that); the run is
 left going.  A run in progress is refused before any setting is
-written, unless *abort_running*.
+written, unless *abort_running*.  Raises `DeepCaptureError` if
+another controller re-arms the recorder before the run is read back.
 
 ### `DeepCaptureConfig`
 
@@ -4062,6 +4130,7 @@ before the trigger).
 | `berr_count` | `int` | `0` |  |
 | `berr_first` | `str` | `'OKAY'` |  |
 | `run_count` | `int` | `0` |  |
+| `run` | `dict[str, int]` | `dict()` |  |
 | `armed_with` | `dict[str, Any]` | `dict()` |  |
 
 #### `DeepCaptureResult.flags`
@@ -4159,6 +4228,18 @@ write_vcd(path: str | Path, *, timescale: str = '1 ns') -> None
 
 One time unit per sample, from the run's sample `first`;
 `sample` holds the probe bus and `trigger` marks TRIG_IDX.
+
+### `ElaCaptureError`
+
+```python
+ElaCaptureError(message: str, result: DeepCaptureResult) -> None
+```
+
+Subclass of `DeepCaptureError`.
+
+The recorder's run was read back, but the paired ELA's capture
+could not be: `result` holds the recorder's
+`DeepCaptureResult`.
 
 ### `RunEndedError`
 

@@ -15,9 +15,11 @@ with --ddr kv260_dcb_ps_top.bit (ring in the PS DDR), through hw_server
   3. records again and again into a small ring at a nonzero base, ended by
      a forced TRIGGER or by ABORT.  Before each run the ring is filled
      with a poison pattern, so stale data cannot pass; the words around
-     the ring must stay untouched, RUN_COUNT must step by one, and some
+     the ring must stay untouched, RUN_COUNT must step by one, the run's
+     RUN_TAG and RUN_* registers must name this ARM and ring, and some
      runs of each kind must end on a partly filled bus beat;
-  4. aborts a run over the whole ring and checks the flushed samples.
+  4. aborts a run over the whole ring and checks the flushed samples,
+     after an ABORT carrying another run's tag was refused.
 
 The ring is read back with the EJTAG-AXI bridge's streaming read (burst
 reads on a bridge built without it).
@@ -53,7 +55,7 @@ import time
 from pathlib import Path
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
-from fcapz.dcb import DeepCapture, DeepCaptureConfig, check_counter
+from fcapz.dcb import CMD_ABORT, DeepCapture, DeepCaptureConfig, DeepCaptureError, check_counter
 from fcapz.ejtagaxi import EjtagAxiController
 from fcapz.transport import XilinxHwServerTransport, hw_server_chain_shape_kwargs
 
@@ -283,6 +285,8 @@ def main() -> int:
             assert res.berr_count == 0 and not (res.overflow or res.axi_err), res.metadata()
             assert res.run_count == runs + 1, f"RUN_COUNT {res.run_count} after {runs}"
             runs = res.run_count
+            assert (res.run["tag"], res.run["base"], res.run["size"]) == (
+                rec.run_tag, base, size), f"RUN_* {res.run}, tag {rec.run_tag:#06x}"
             assert bridge.burst_read_range(base - 4 * guard, guard) == below_w, \
                 "below ring written"
             assert bridge.burst_read_range(base + size, guard) == above_w, \
@@ -305,10 +309,16 @@ def main() -> int:
                                         trigger_in=False))
         rec.arm()
         time.sleep(0.02)
+        try:   # another session's tag: refused, and the run goes on
+            rec._command(CMD_ABORT, "ABORT", 1.0, tag=rec.run_tag ^ 0x8000)
+            raise AssertionError("an ABORT with another run's tag was carried out")
+        except DeepCaptureError:
+            assert rec.status() & 0x1, f"run ended: STATUS {rec.status():#x}"
         rec.abort()
         assert rec.wait_done(timeout=5.0)
         res = rec.read_result()
-        print(f"Aborted run: STATUS {res.status:#x} END_IDX {res.end_idx}")
+        print(f"Aborted run: STATUS {res.status:#x} END_IDX {res.end_idx}; "
+              "an ABORT with another tag was refused")
         assert res.aborted and res.trig_idx is None, res.metadata()
         assert not (res.overflow or res.axi_err), res.metadata()
         assert res.berr_count == 0 and res.run_count == runs + 1, res.metadata()
@@ -323,7 +333,7 @@ def main() -> int:
         if rec is not None:
             try:
                 if rec.status() & 0x3:          # busy or armed
-                    rec.abort()
+                    rec.abort(any_run=True)     # whoever's: stop the DDR writes
                     rec.wait_done(timeout=2.0)
                     print(f"recorder aborted, STATUS {rec.status():#x}", file=sys.stderr)
             except Exception as exc:            # noqa: BLE001 - report, keep closing
