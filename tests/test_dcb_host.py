@@ -2574,6 +2574,27 @@ class Round5Tests(unittest.TestCase):
         at.join(2)
         self.assertEqual(order, ["write", "attach"])
 
+    def test_connect_waits_for_a_guarded_write_on_another_thread(self):
+        entered, release, order = threading.Event(), threading.Event(), []
+        orig = self.t.connect
+        self.t.connect = lambda: (order.append("connect"), orig())
+
+        def hold():
+            with self.rec._mu:
+                entered.set()
+                release.wait(2)
+                order.append("write")
+        th = threading.Thread(target=hold)
+        th.start()
+        entered.wait(2)
+        ct = threading.Thread(target=self.rec.connect)
+        ct.start()
+        time.sleep(0.05)
+        release.set()
+        th.join(2)
+        ct.join(2)
+        self.assertEqual(order, ["write", "connect"])
+
     def finished(self):
         run = self.rec.start(self.cfg)
         self.m.fill_ring(0, 0x1000, 2, 100, 0xFFFF)
@@ -2711,6 +2732,53 @@ class Round5Tests(unittest.TestCase):
             self.t.status = 0
         with self.assertRaisesRegex(DeepCaptureError, "reset while the ELA was armed"):
             self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=reset), self.ecfg)
+
+    def test_a_paired_run_ending_right_after_the_ela_arm_is_kept(self):
+        # Busy falls a moment before done: a run that triggers and ends at
+        # once is read in that gap first, and is no reset.
+        orig = self.t.read_reg
+        state = {"gap": 0}
+
+        def ends():
+            self.t.status = ST_TRIG | ST_FULL          # flags out, done not yet
+            state["gap"] = 3
+
+        def read(addr):
+            if addr == 0x08 and state["gap"]:
+                state["gap"] -= 1
+                if not state["gap"]:
+                    self.t.finish(3000, trig_idx=2989)
+            return orig(addr)
+        self.t.read_reg = read
+        run = self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=ends), self.ecfg)
+        self.assertTrue(run.status & ST_DONE)
+        self.assertNotIn("dcb ABORT", self.log)
+
+    def test_settings_traffic_after_the_arm_write_does_not_fail_the_arm(self):
+        # The confirmation reads the run's identity, not SEQ.
+        orig = self.t.before_write
+
+        def churn(addr, value):
+            if addr == 0x88:
+                self.t.before_write = orig
+                self.t.after_read = lambda a: (self.t.other_controller_writes(addr=0x30)
+                                               if a == 0x7C else None)
+        self.t.before_write = churn
+        run = self.rec.start(self.cfg)
+        self.assertEqual(self.rec.run, run)
+        self.assertNotIn("ABORT_IF", self.t.cmds)
+
+    def test_a_refused_or_failed_lock_is_released_too(self):
+        rec, t = self.locking()
+        orig = t.jtag_lock
+
+        def lock(timeout_ms=5000):
+            orig(timeout_ms)                         # granted, then the reply is lost
+            raise RuntimeError("xsdb: reply timed out")
+        t.jtag_lock = lock
+        with self.assertRaisesRegex(DeepCaptureError, "another JTAG client.*timed out"):
+            rec.start(self.cfg)
+        self.assertFalse(t.chain_locked)
 
     def test_a_reset_as_the_run_ends_is_not_a_readable_end(self):
         run = self.rec.start(self.cfg)

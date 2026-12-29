@@ -568,23 +568,26 @@ class DeepCapture:
     # ---- Connection ------------------------------------------------------
     def connect(self) -> dict[str, int]:
         """Open the transport, attach the AXI reader if there is one, then
-        :meth:`attach`.  :meth:`close` undoes it."""
-        self._t.connect()
-        try:
-            if self.axi is not None:
-                self.axi.attach()
-            return self.attach()
-        except BaseException:
-            self.close()
-            raise
+        :meth:`attach`.  :meth:`close` undoes it.  Both wait for a guarded
+        write in progress on another thread."""
+        with self._mu:
+            self._t.connect()
+            try:
+                if self.axi is not None:
+                    self.axi.attach()
+                return self.attach()
+            except BaseException:
+                self.close()
+                raise
 
     def close(self) -> None:
         """Close the transport, through the AXI reader when there is one
         (its close returns the bridge to idle first)."""
-        if self.axi is not None and hasattr(self.axi, "close"):
-            self.axi.close()
-        else:
-            self._t.close()
+        with self._mu:
+            if self.axi is not None and hasattr(self.axi, "close"):
+                self.axi.close()
+            else:
+                self._t.close()
 
     def attach(self) -> dict[str, int]:
         """Check the recorder's identity on an open transport and read its
@@ -806,13 +809,14 @@ class DeepCapture:
 
         try:
             lock()
-        except RuntimeError as exc:   # not granted: nothing to release
-            raise DeepCaptureError(f"another JTAG client holds the chain ({exc}): "
-                                   "try again") from exc
         except BaseException as exc:
-            # Interrupted (Ctrl-C, a lost link) once hw_server may have
-            # granted it: release it, or no other client could scan.
+            # Refused, or interrupted (Ctrl-C, a lost link) once hw_server
+            # may have granted it: release it (harmless if not held), or no
+            # other client could scan.
             release(exc)
+            if isinstance(exc, RuntimeError):
+                raise DeepCaptureError(f"another JTAG client holds the chain, or "
+                                       f"its lock was lost ({exc}): try again") from exc
             raise
         try:
             yield
@@ -899,9 +903,9 @@ class DeepCapture:
                             settings=dict(now), session=self._session)
                         self._wr(_ADDR_ARM_IF, seq)
                         self._answer("ARM", timeout)
-                        _, (gen, run_owner, st) = self._snapshot(
-                            lambda: (self._gen_now(), self._rd(_ADDR_RUN_OWNER),
-                                     self.status()))
+                        # By run identity: other controllers' settings writes
+                        # may go on now that the ARM is in.
+                        st, gen, run_owner = self._ident()
                         if gen == gen0:
                             # No ARM launched since the look (this run's RUN_GEN
                             # differs from gen0): this one was refused.  cfg_err
@@ -1498,11 +1502,7 @@ class DeepCapture:
             try:
                 self._ready_for_ela(run, wait_full, run.arm_time + timeout, timeout)
                 ela.arm()
-                st = self._held(run)
-                if st & _ST["resetting"] or not st & (_ST["busy"] | _ST["done"]):
-                    raise DeepCaptureError(
-                        f"the recorder was reset while the ELA was armed (STATUS "
-                        f"0x{st:X}): the run is over")
+                st = self._still_going(run)
             except _RingFillTimeout as exc:
                 raise TimeoutError(f"{exc}; the ELA is not armed and "
                                    f"{self._abandon(run)}") from exc
@@ -1521,6 +1521,24 @@ class DeepCapture:
             if self._run is not None and self._run.gen == run.gen:
                 self._run = run
             return run
+
+    def _still_going(self, run: DeepCaptureRun) -> int:
+        """After the ELA's arm: STATUS, once *run* is seen going or ended
+        (busy falls a moment before done is published, so a run ending
+        right then is read again).  Raises :class:`DeepCaptureError` for a
+        capture reset (which keeps RUN_GEN but clears busy and done)."""
+        deadline = time.monotonic() + 0.1
+        reads = 0
+        while True:
+            st = self._held(run)
+            if st & (_ST["busy"] | _ST["done"]):
+                return st
+            reads += 1
+            if st & _ST["resetting"] or (reads >= _SEEN_READS
+                                         and time.monotonic() >= deadline):
+                raise DeepCaptureError(
+                    f"the recorder was reset while the ELA was armed (STATUS "
+                    f"0x{st:X}): the run is over")
 
     def _ready_for_ela(self, run: DeepCaptureRun, wait_full: bool, deadline: float,
                        timeout: float) -> None:

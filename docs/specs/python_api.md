@@ -3679,7 +3679,8 @@ connect() -> dict[str, int]
 ```
 
 Open the transport, attach the AXI reader if there is one, then
-`attach`.  `close` undoes it.
+`attach`.  `close` undoes it.  Both wait for a guarded
+write in progress on another thread.
 
 #### `DeepCapture.close`
 
