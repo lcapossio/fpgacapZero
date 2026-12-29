@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 import threading
+import time
 
 import pytest
 
@@ -144,3 +145,135 @@ def test_responder_check_order():
                     dst_port=0xFCA1, broadcast=False) is None
     assert r.handle(encode(OP_READ, session=42, seq=2, addr=0, count=1), ep,
                     dst_port=0xFCA0, broadcast=True) is None
+
+
+def test_responder_replays_any_reply_in_its_window():
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42,
+                             window=4)
+    ep = ("10.0.0.1", 1000)
+
+    def ask(pkt):
+        return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
+
+    opened = ask(encode(OP_OPEN, payload=bytes(8)))
+    assert int.from_bytes(opened.payload[12:16], "big") == 4   # features: the window
+    reqs = [encode(OP_READ, session=42, seq=s, addr=4 * s, count=1) for s in range(1, 7)]
+    first = [ask(p) for p in reqs]
+    assert all(p.status == Status.OK for p in first)
+    for s in range(3, 7):   # the last four replay, byte for byte
+        assert r.handle(reqs[s - 1], ep, dst_port=0xFCA0, broadcast=False) == \
+            encode(OP_READ, flags=FLAG_RESPONSE, session=42, seq=s, addr=4 * s, count=1,
+                   payload=pattern(4 * s).to_bytes(4, "big"))
+    assert ask(reqs[1]).status == Status.STALE_SEQ
+    assert ask(encode(OP_READ, session=42, seq=4, addr=0, count=1)).status == \
+        Status.SEQ_CONFLICT
+    assert ask(encode(OP_READ, session=42, seq=8, addr=0, count=1)).status == \
+        Status.FUTURE_SEQ
+
+
+@pytest.mark.parametrize("window", [1, 2, 4, 8, 16])
+def test_window_comes_from_the_open_reply(window):
+    _, server = make_server(window=window)
+    with server:
+        t = connect(server)
+        try:
+            assert t.window == min(window, 8)
+            assert t.link_info()["window"] == t.window
+            want = [pattern(a) for a in range(0, 4 * 2000, 4)]
+            assert t.read_block(0, 2000) == want
+        finally:
+            t.close()
+
+
+class _Recorder:
+    """Wraps the transport's socket; tracks requests in flight."""
+
+    def __init__(self, sock):
+        self._sock = sock
+        self.sent_seq = 0
+        self.acked = set()
+        self.max_in_flight = 0
+
+    def send(self, data):
+        self.sent_seq = max(self.sent_seq, decode(data).seq)
+        low = min((s for s in range(1, self.sent_seq + 1) if s not in self.acked),
+                  default=self.sent_seq + 1)
+        self.max_in_flight = max(self.max_in_flight, self.sent_seq - low + 1)
+        return self._sock.send(data)
+
+    def recv(self, n):
+        data = self._sock.recv(n)
+        self.acked.add(decode(data).seq)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_block_reads_keep_the_window_full():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            rec = _Recorder(t._sock)
+            t._sock = rec
+            reads = regs.reads
+            want = [pattern(a) for a in range(0, 4 * 3600, 4)]
+            assert t.read_block(0, 3600) == want
+            assert rec.max_in_flight == 4
+            assert regs.reads - reads == 3600
+            t._sock = rec._sock
+        finally:
+            t.close()
+
+
+def test_lost_request_in_flight_is_resent_without_waiting():
+    state = {"armed": False}
+
+    def drop(direction, data):
+        # Lose the first READ_RANGE request of the block, once.
+        if state["armed"] and direction == "rx" and decode(data).opcode == OP_READ_RANGE:
+            state["armed"] = False
+            return True
+        return False
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server, timeout=2.0)
+        try:
+            state["armed"] = True
+            reads = regs.reads
+            want = [pattern(a) for a in range(0, 4 * 1440, 4)]
+            start = time.monotonic()
+            assert t.read_block(0, 1440) == want
+            assert time.monotonic() - start < 1.0   # FUTURE_SEQ, not the timeout
+            assert regs.reads - reads == 1440
+            assert t.stats["retries"] > 0
+            assert t.read_reg(0x10) == pattern(0x10)  # seq accounting intact
+        finally:
+            t.close()
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_block_reads_run_once_and_match_under_loss(seed):
+    rng = random.Random(seed)
+    lock = threading.Lock()
+
+    def drop(direction, data):
+        with lock:
+            return rng.random() < 0.15
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server, retries=30, timeout=0.03)
+        try:
+            for start, words in ((0, 3600), (0x2000, 1000), (0x100, 361)):
+                reads = regs.reads
+                want = [pattern(a) for a in range(start, start + 4 * words, 4)]
+                assert t.read_block(start, words) == want
+                assert regs.reads - reads == words
+            t.write_reg(0x0400, 7)
+            assert t.read_reg(0x0400) == 7
+            assert t.stats["retries"] > 0
+        finally:
+            t.close()

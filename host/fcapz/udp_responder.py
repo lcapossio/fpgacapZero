@@ -5,7 +5,7 @@
 
 :class:`UdpRegisterResponder` answers the packets of
 ``docs/specs/udp_register_link.md`` from a register backend, with the same
-validation order, session rules and reply cache as ``rtl/fcapz_udp_reg_iface.v``.
+validation order, session rules and reply window as ``rtl/fcapz_udp_reg_iface.v``.
 The tests run it against a simulated register file, and it is the reference
 model for the RTL testbench's vectors.  With a memory-mapped backend it can
 serve as the agent on a SoC whose Ethernet port belongs to the processor.
@@ -24,6 +24,7 @@ from typing import Protocol
 from .udp_transport import (
     DEFAULT_PORT,
     DEFAULT_RANGE_LIMIT,
+    DEFAULT_WINDOW,
     FLAG_RESPONSE,
     FLAG_TAKEOVER,
     HEADER,
@@ -75,7 +76,9 @@ class UdpRegisterResponder:
     *clock* returns the current time in the unit of *session_timeout* (seconds
     by default).  *session_id* turns an OPEN's nonce into a session ID; the
     default mixes in a free-running nanosecond count, as the RTL mixes in its
-    cycle counter.
+    cycle counter.  *window* is how many requests a host may keep in flight:
+    the responder keeps that many replies for retries and reports it in the
+    OPEN reply.
     """
 
     def __init__(
@@ -88,15 +91,19 @@ class UdpRegisterResponder:
         session_timeout: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
         session_id: Callable[[int], int] | None = None,
+        window: int = DEFAULT_WINDOW,
     ) -> None:
         if not 1 <= max_range_words <= MAX_RANGE_WORDS:
             raise ValueError(f"max_range_words must be 1..{MAX_RANGE_WORDS}")
         if not 0 < range_limit <= 0x10000 or range_limit % 4:
             raise ValueError("range_limit must be a multiple of 4 in 4..0x10000")
+        if not 1 <= window <= 255:
+            raise ValueError("window must be 1..255")
         self.backend = backend
         self.listen_port = listen_port
         self.max_range_words = max_range_words
         self.range_limit = range_limit
+        self.window = window
         self.session_timeout = session_timeout
         self.clock = clock
         self.session_id = session_id or (
@@ -105,8 +112,8 @@ class UdpRegisterResponder:
         self.owner: Endpoint | None = None
         self.host_nonce = 0
         self.expected_seq = 0
-        self.last_crc = 0
-        self.cached_reply = b""
+        # seq -> (request CRC, reply) for the last *window* committed requests
+        self.cached: dict[int, tuple[int, bytes]] = {}
         self.last_activity = 0.0
         self._lock = threading.Lock()
 
@@ -156,15 +163,14 @@ class UdpRegisterResponder:
                 self.owner = ep
                 self.host_nonce = nonce
                 self.expected_seq = 1
-                self.last_crc = 0
-                self.cached_reply = b""
+                self.cached = {}
                 self.last_activity = now
             else:
                 return error(Status.BUSY)
             payload = (nonce.to_bytes(8, "big")
                        + self.max_range_words.to_bytes(2, "big")
                        + (self.range_limit & 0xFFFF).to_bytes(2, "big")
-                       + bytes(4))
+                       + self.window.to_bytes(4, "big"))
             return encode(OP_OPEN, flags=FLAG_RESPONSE, session=self.session, seq=seq,
                           addr=addr, count=count, payload=payload)
 
@@ -176,9 +182,10 @@ class UdpRegisterResponder:
         expected = self.expected_seq
         if seq == expected:
             pass
-        elif seq != 0 and seq == expected - 1:
-            return self.cached_reply if crc == self.last_crc else error(Status.SEQ_CONFLICT)
-        elif seq == 0 or seq < expected - 1:
+        elif seq in self.cached:
+            req_crc, cached = self.cached[seq]
+            return cached if crc == req_crc else error(Status.SEQ_CONFLICT)
+        elif seq < expected:
             return error(Status.STALE_SEQ)
         else:
             return error(Status.FUTURE_SEQ)
@@ -204,8 +211,8 @@ class UdpRegisterResponder:
                 for i in range(count))
         reply = encode(opcode, flags=FLAG_RESPONSE, session=session, seq=seq, addr=addr,
                        count=count, payload=payload)
-        self.cached_reply = reply
-        self.last_crc = crc
+        self.cached[seq] = (crc, reply)
+        self.cached.pop(seq - self.window, None)
         self.expected_seq = seq + 1
         if opcode == OP_CLOSE:
             self.session = None

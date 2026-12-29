@@ -2664,7 +2664,9 @@ Reach a register bus behind `rtl/fcapz_udp_reg_iface.v` over UDP.
 
 `connect` opens a session (OPEN); each register access is then one
 request and one reply.  Lost packets are retried: the target runs each
-request at most once and replays its cached reply to a retry.  A write
+request at most once and replays its cached reply to a retry.  A block
+read keeps up to `window` READ_RANGE requests in flight, as many as
+the target's OPEN reply allows.  A write
 whose reply never arrives raises `OutcomeUnknownError` and ends the
 connection; reconnect, and re-read whatever state the write may have
 changed.

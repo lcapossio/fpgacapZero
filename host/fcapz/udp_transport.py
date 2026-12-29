@@ -34,6 +34,10 @@ CRC_OFFSET = 28
 MAX_DATAGRAM = 1472
 MAX_RANGE_WORDS = (MAX_DATAGRAM - HEADER_BYTES) // 4  # 360
 DEFAULT_RANGE_LIMIT = 0xF000
+#: Requests in flight that the RTL and the software responder allow by default.
+DEFAULT_WINDOW = 4
+#: The most requests in flight the transport uses, whatever the target allows.
+MAX_WINDOW = 8
 
 FLAG_RESPONSE = 0x01
 FLAG_TAKEOVER = 0x02
@@ -140,12 +144,20 @@ class OutcomeUnknownError(ConnectionError):
     """A write was sent but its reply never arrived: it may or may not have run."""
 
 
+def _words(payload: bytes) -> list[int]:
+    # struct, not int.from_bytes per word: ten times faster, which matters
+    # next to a full reply's 123 us on a 100 Mbit/s wire.
+    return list(struct.unpack(f">{len(payload) // 4}I", payload))
+
+
 class UdpRegisterTransport(Transport):
     """Reach a register bus behind ``rtl/fcapz_udp_reg_iface.v`` over UDP.
 
     :meth:`connect` opens a session (OPEN); each register access is then one
     request and one reply.  Lost packets are retried: the target runs each
-    request at most once and replays its cached reply to a retry.  A write
+    request at most once and replays its cached reply to a retry.  A block
+    read keeps up to :attr:`window` READ_RANGE requests in flight, as many as
+    the target's OPEN reply allows.  A write
     whose reply never arrives raises :class:`OutcomeUnknownError` and ends the
     connection; reconnect, and re-read whatever state the write may have
     changed.
@@ -188,6 +200,8 @@ class UdpRegisterTransport(Transport):
         self._seq = 0
         self.max_range_words = 1
         self.range_limit = 0
+        #: Requests a block read keeps in flight (from the OPEN reply).
+        self.window = 1
         #: Counters for diagnostics.
         self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
         # Held for each request and while the socket opens or closes.
@@ -224,6 +238,9 @@ class UdpRegisterTransport(Transport):
             self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
             limit = int.from_bytes(reply.payload[10:12], "big")
             self.range_limit = limit or 0x10000
+            # Version 1 targets send features = 0: one request at a time.
+            features = int.from_bytes(reply.payload[12:16], "big")
+            self.window = min(MAX_WINDOW, max(1, features & 0xFF))
 
     def close(self) -> None:
         with self._io_lock:
@@ -255,7 +272,7 @@ class UdpRegisterTransport(Transport):
             return None
         return {"link": "udp", "host": self.host, "port": self.port,
                 "protocol_version": VERSION, "max_range_words": self.max_range_words,
-                "range_limit": self.range_limit}
+                "range_limit": self.range_limit, "window": self.window}
 
     def select_chain(self, chain: int) -> None:
         if chain != 1:
@@ -393,16 +410,140 @@ class UdpRegisterTransport(Transport):
             raise ValueError(f"register block out of range: {words} words at {addr:#x}")
         out: List[int] = []
         with self.transaction_lock():
-            while words:
-                if addr % 4 or addr >= self.range_limit:
-                    out.append(self.read_reg(addr))
-                    addr += 4
-                    words -= 1
-                    continue
+            # READ_RANGE needs word alignment and stays below range_limit;
+            # the rest goes one READ at a time.
+            chunks = []
+            while words and addr % 4 == 0 and addr < self.range_limit:
                 n = min(words, self.max_range_words, (self.range_limit - addr) // 4)
-                reply = self._request(OP_READ_RANGE, addr=addr, count=n)
-                out.extend(int.from_bytes(reply.payload[i:i + 4], "big")
-                           for i in range(0, 4 * n, 4))
+                chunks.append((addr, n))
                 addr += 4 * n
                 words -= n
+            if len(chunks) > 1 and self.window > 1:
+                for values in self._read_ranges(chunks):
+                    out.extend(values)
+            else:
+                for a, n in chunks:
+                    reply = self._request(OP_READ_RANGE, addr=a, count=n)
+                    out.extend(_words(reply.payload))
+            for i in range(words):
+                out.append(self.read_reg(addr + 4 * i))
         return out
+
+    def _read_ranges(self, chunks: list[tuple[int, int]]) -> list[list[int]]:
+        """READ_RANGE each ``(addr, count)``, up to :attr:`window` at a time.
+
+        Request *i* has seq ``base + 1 + i``; replies are matched by seq.  The
+        target runs requests strictly in order and refuses one that comes
+        before its predecessor (FUTURE_SEQ), so a loss is repaired by sending
+        again, in order, every request still unanswered: requests the target
+        already ran replay from its reply cache, the others run.  A request is
+        resent at once when a reply shows that one before it was lost, and
+        after the timeout otherwise."""
+        with self._io_lock:
+            sock = self._sock
+            if sock is None:
+                raise RuntimeError("UDP register transport is not connected")
+            session = self._session_id
+            base = self._seq
+            n = len(chunks)
+            datagrams = [encode(OP_READ_RANGE, session=session, seq=base + 1 + i,
+                                addr=a, count=c)
+                         for i, (a, c) in enumerate(chunks)]
+            results: list[list[int] | None] = [None] * n
+            sent_at = [0.0] * n
+            # Send order: a fresh request takes the next number, a resend round
+            # one number for all its requests, so the round's own late
+            # refusals do not start another.  (Not the clock: on some hosts
+            # it ticks too coarsely to order a burst.)
+            order = [0] * n
+            rounds = [0]
+            timeouts = [0] * n
+            low = 0          # requests below low are answered
+            sent = 0         # requests below sent went out at least once
+
+            def send(j: int, number: int) -> None:
+                sent_at[j] = time.monotonic()
+                order[j] = number
+                sock.send(datagrams[j])
+
+            def resend(lo: int, hi: int) -> None:
+                rounds[0] += 1
+                for j in range(lo, hi):
+                    if results[j] is None:
+                        self.stats["retries"] += 1
+                        send(j, rounds[0])
+
+            try:
+                while low < n:
+                    while sent < n and sent < low + self.window:
+                        self.stats["requests"] += 1
+                        rounds[0] += 1
+                        send(sent, rounds[0])
+                        sent += 1
+                    left = sent_at[low] + self.timeout - time.monotonic()
+                    if left <= 0:
+                        timeouts[low] += 1
+                        if timeouts[low] > self.retries:
+                            self._drop_socket()
+                            raise ConnectionError(
+                                f"no UDP reply from {self.host}:{self.port} after "
+                                f"{self.retries + 1} tries")
+                        resend(low, sent)
+                        continue
+                    sock.settimeout(left)
+                    try:
+                        data = sock.recv(2048)
+                    except (TimeoutError, socket.timeout):
+                        continue
+                    try:
+                        pkt = decode(data)
+                    except ProtocolError:
+                        self.stats["stale_replies"] += 1
+                        continue
+                    i = pkt.seq - base - 1
+                    if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
+                            or pkt.opcode != OP_READ_RANGE or pkt.session != session
+                            or not low <= i < sent or results[i] is not None
+                            or (pkt.addr, pkt.count) != chunks[i]):
+                        self.stats["stale_replies"] += 1
+                        continue
+                    status = pkt.status
+                    if status == Status.OK:
+                        if len(pkt.payload) != 4 * chunks[i][1]:
+                            self._drop_socket()
+                            raise ConnectionError(
+                                f"UDP reply of {len(pkt.payload) + HEADER_BYTES} bytes, "
+                                f"expected {HEADER_BYTES + 4 * chunks[i][1]}")
+                        results[i] = _words(pkt.payload)
+                        if i == low:
+                            while low < n and results[low] is not None:
+                                low += 1
+                        elif order[low] < order[i]:
+                            # A later request ran: the replies before it were
+                            # lost (the link does not reorder).
+                            resend(low, i)
+                        continue
+                    if status == Status.FUTURE_SEQ:
+                        # A request before i never reached the target.
+                        if order[low] < order[i]:
+                            resend(low, sent)
+                        continue
+                    self._drop_socket()
+                    if status in (Status.NO_SESSION, Status.NOT_OWNER):
+                        raise UdpStatusError(status,
+                                             f"UDP session lost: {Status(status).name}")
+                    name = (Status(status).name if status in Status._value2member_map_
+                            else hex(status))
+                    raise UdpStatusError(
+                        status, f"target refused READ_RANGE at {chunks[i][0]:#06x}: {name}")
+            except OSError as exc:
+                if self._sock is not sock:
+                    raise ConnectionError("UDP transport closed during a request") from exc
+                self._drop_socket()
+                if isinstance(exc, (ConnectionResetError, ConnectionRefusedError)):
+                    raise ConnectionError(
+                        f"{self.host}:{self.port} is unreachable: nothing listens "
+                        "on that UDP port") from exc
+                raise ConnectionError(f"UDP socket failed: {exc}") from exc
+            self._seq = base + n
+            return results  # type: ignore[return-value]
