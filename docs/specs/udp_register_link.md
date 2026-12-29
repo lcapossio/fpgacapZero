@@ -6,7 +6,7 @@ Status: **version 1 of the wire protocol, implemented in Verilog and tested on
 the Arty A7.** The adapter, the reply framer, the host transport, the software
 responder and the Arty example exist and pass their tests. The CLI, RPC, the
 web GUI and MCP offer the UDP target, and captures are read in `READ_RANGE`
-blocks. Still to come: the VHDL twins.
+blocks with several requests in flight. Still to come: the VHDL twins.
 Names marked *tentative* may still change.
 
 ## Index
@@ -97,7 +97,7 @@ authentication.
 
 | Code | Name | Request | Reply payload |
 |---:|---|---|---|
-| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4, 0 in version 1). |
+| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, other bits 0. |
 | `0x02` | `CLOSE` | `addr`=0, `count`=0, no payload. Ends the session after its reply. | none |
 | `0x10` | `READ` | `count`=1, any 16-bit `addr` (unaligned allowed, see below), no payload. | 4 bytes: the word. |
 | `0x11` | `WRITE` | `count`=1, payload 4 bytes: the word. | none |
@@ -139,9 +139,9 @@ A target never truncates a reply and never runs a prefix of a request.
 | `0x04` | `RANGE` | `count` or `addr` out of range for the opcode. |
 | `0x05` | `NO_SESSION` | No session, or `session` does not match the current one. |
 | `0x06` | `NOT_OWNER` | The session belongs to another endpoint (source IP and port). |
-| `0x07` | `STALE_SEQ` | `seq` older than the last committed request. |
+| `0x07` | `STALE_SEQ` | `seq` older than the reply window. |
 | `0x08` | `FUTURE_SEQ` | `seq` ahead of the expected one. |
-| `0x09` | `SEQ_CONFLICT` | `seq` equals the last committed one but the request differs. |
+| `0x09` | `SEQ_CONFLICT` | `seq` is in the reply window but the request differs. |
 | `0x0A` | `BUSY` | OPEN refused: another endpoint owns an active session. |
 
 An error reply echoes the request's `opcode`, `session`, `seq`, `addr` and
@@ -166,19 +166,29 @@ because their header cannot be trusted. Later failures get an error reply.
 7. Session and sequence rules below.
 8. Opcode-specific range checks.
 
-A datagram that arrives while the target is busy running or sending a reply is
-dropped whole. The drop decision is latched for the datagram's whole length, so
-a target that becomes idle part way through never takes the tail of a datagram
-for a new request.
+Requests that pass steps 1 to 5 wait in a queue of `window` entries and are
+checked and run one at a time, in arrival order; their replies go out in the
+same order. A datagram that starts while the queue is full is dropped whole.
+The drop decision is latched for the datagram's whole length, so a queue that
+frees an entry part way through never takes the tail of a datagram for a new
+request. A host that keeps no more than `window` requests in flight never
+fills the queue.
 
 <a id="udp-sessions"></a>
 
 ## Sessions and exactly-once execution
 
-A host runs one request at a time and waits for its reply. Requests in a
-session are strictly ordered, and the target caches the reply to the last
-request it ran. Together these mean a request runs **at most once**, and a host
-can safely retry any request whose reply it never saw.
+Requests in a session are strictly ordered, and the target caches the replies
+to the last `window` requests it ran. Together these mean a request runs **at
+most once**, and a host can safely retry any request among its last `window`
+whose reply it never saw. A host may keep up to `window` requests in flight:
+request q goes out only after the replies to every request up to q-`window`.
+
+The window is a target property, reported in the OPEN reply's `features`
+field. A target that reports 0 (the original version 1 value) has a window of
+1: one request at a time. `rtl/fcapz_udp_reg_iface.v` has a `WINDOW` parameter
+of 1, 2, 4 or 8 (default 4); the software responder takes any window from 1 to
+255, and the host uses at most 8.
 
 ### Target state
 
@@ -187,9 +197,9 @@ can safely retry any request whose reply it never saw.
   replies go to.
 - `host_nonce`: the nonce of the OPEN that created the session.
 - `expected_seq`: the next sequence number to run; 1 after OPEN.
-- `last_crc`: the `crc` of the last committed request.
-- The reply cache: the full reply to the last committed request. Only a
-  committed `OK` reply is ever written to it.
+- The reply window: for each of the last `window` committed requests, its
+  `crc` and its full reply, in slot `seq` mod `window`. Only a committed `OK`
+  reply is ever written to it.
 - An idle timer since the owner's last valid request.
 
 Reset clears all of it: no session.
@@ -224,10 +234,10 @@ For a request with session S, sequence q and CRC c from endpoint E:
 |---|---|
 | No session, or S differs | `NO_SESSION` |
 | E is not the owner | `NOT_OWNER` |
-| q equals `expected_seq` | Run it, cache the reply, set `last_crc`=c, `expected_seq`=q+1, send the reply. |
-| q equals `expected_seq`-1 and is not 0, c equals `last_crc` | Resend the cached reply without running anything. |
-| q equals `expected_seq`-1 and is not 0, c differs | `SEQ_CONFLICT` |
-| q below `expected_seq`-1, or q is 0 | `STALE_SEQ` |
+| q equals `expected_seq` | Run it, cache the reply and c in its slot, set `expected_seq`=q+1, send the reply. |
+| q is not 0, `expected_seq`-`window` ≤ q < `expected_seq`, c equals the slot's `crc` | Resend the cached reply without running anything. |
+| q is not 0, `expected_seq`-`window` ≤ q < `expected_seq`, c differs | `SEQ_CONFLICT` |
+| q below `expected_seq`-`window`, or q is 0 | `STALE_SEQ` |
 | q above `expected_seq` | `FUTURE_SEQ` |
 
 `CLOSE` follows the same rules. After its reply the session ends, so a retried
@@ -241,6 +251,11 @@ CLOSE gets `NO_SESSION`, which the host treats as success.
 - A sequence number is used up only by an `OK` reply. After an error reply
   (which does not advance the target's `seq`) the next request reuses it.
 - On timeout, resend the same datagram unchanged, up to a retry limit.
+- With several requests in flight, a lost request makes the target refuse
+  every later one with `FUTURE_SEQ`. Resend, in order, every request still
+  unanswered: those the target already ran replay from its window, the rest
+  run. `UdpRegisterTransport` does this as soon as a `FUTURE_SEQ` or a later
+  request's reply shows the loss, and on the timeout otherwise.
 - A `WRITE` whose reply never arrived has an unknown outcome when the retries
   run out, or when a retry gets `NO_SESSION` or `NOT_OWNER`. Raise an error that says so, invalidate any
   cached core state, and require a new connection. Never resend the write in a
@@ -253,7 +268,7 @@ CLOSE gets `NO_SESSION`, which the host treats as success.
 ## RTL: `fcapz_udp_reg_iface`
 
 New file `rtl/fcapz_udp_reg_iface.v`, Verilog-2001 and vendor-agnostic, with a
-VHDL twin in `rtl/vhdl/`. It owns the protocol, sessions and reply cache, and
+VHDL twin in `rtl/vhdl/`. It owns the protocol, sessions and reply window, and
 drives the register bus. It does not build Ethernet, IP or UDP headers
 (`fcapz_udp_tx_frame` does), so it works behind any MAC and IPv4/UDP stack that
 provides the ports below.
@@ -267,6 +282,7 @@ provides the ports below.
 | `MAX_RANGE_WORDS` | 360 | Largest `READ_RANGE`. |
 | `RANGE_LIMIT` | `17'h0F000` | `READ_RANGE` addresses must be below it. `17'h10000` means no limit. |
 | `SESSION_TIMEOUT` | 5 s worth of clocks | Idle time after which another endpoint may OPEN. |
+| `WINDOW` | 4 | Requests a host may keep in flight: 1, 2, 4 or 8. Each costs 512 words of reply RAM and a 16-word request slot. Reported in the OPEN reply. |
 
 ### Ports
 
@@ -280,9 +296,14 @@ provides the ports below.
 
 ### Behaviour
 
-- **Request staging.** Version 1 requests are at most 40 bytes, so the parsed
-  header and payload are held in registers. Nothing reaches the register bus
-  before `rx_last` arrives without `rx_err` and validation passes.
+- **Three stages.** Receive, the request engine and transmit run at once.
+  Receive writes each datagram's first 40 bytes (all a version 1 request can
+  have), its length and its source into a queue of `WINDOW` slots of 16 words
+  in distributed RAM, and commits it only if it passes checks 1 to 5. The
+  engine takes one queued request at a time, checks it, runs it and writes the
+  whole reply into the reply RAM; transmit sends queued replies in order.
+  Nothing reaches the register bus before a whole datagram has arrived and
+  passed every check.
 - **Register timing.** One access at a time on `clk`. A read raises `reg_rd_en`
   for one clock, holds `reg_addr` steady, and samples `reg_rdata` `RD_WAIT`
   clocks later. This is the contract `fcapz_axil_regbus` already uses: control
@@ -294,17 +315,18 @@ provides the ports below.
   `STREAM_RELEASE`, are toggle handshakes; the analyzer already waits on their
   busy bits before issuing the next one. The adapter does not interpret
   registers.
-- **Reply cache.** A synchronous RAM of 512 32-bit words holds the payload of
-  the last committed reply (at most 360 words). Its header is not stored: the
-  committed request's opcode, session, seq, `addr` and `count` are kept in
-  registers, with the reply's CRC, payload sum and length, and the header is
-  rebuilt from them on a replay. Error replies and OPEN replies (first or
-  replayed) are built from registers without touching the RAM, so a stray
-  packet between a lost reply and its retry cannot overwrite the cached reply.
-  The RAM is written only when a request runs. The CRC and the payload's ones'
-  complement sum are accumulated a word at a time while the reply is built, so
-  length, checksum and CRC are known before the first byte goes out. The MAC's
-  TX FIFO is never used as the cache.
+- **Reply RAM.** A synchronous RAM of `WINDOW` × 512 32-bit words. Slot k
+  holds the whole reply (header and payload, at most 368 words) of the
+  committed request whose `seq` mod `WINDOW` is k, followed by its length,
+  payload sum and destination. Error replies and OPEN replies go to a ring of
+  eight 16-word scratch areas in slot 0's unused words, so a stray packet
+  between a lost reply and its retry cannot overwrite a cached reply. A
+  request does not overwrite a slot while that slot's reply waits to be sent
+  or is being sent. A replay runs nothing and builds nothing: it only queues
+  the slot for transmit. The CRC and the payload's ones' complement sum are
+  accumulated a word at a time while the reply is built, so length, checksum
+  and CRC are known before the first byte goes out. The MAC's TX FIFO is never
+  used as the cache.
 - **Back-pressure.** `tx_data`, `tx_valid` and `tx_last` hold until accepted,
   including on the last byte.
 - **Clocking.** The register bus runs on the free-running `clk`. Each core's
@@ -342,11 +364,12 @@ New class in `host/fcapz/udp_transport.py`, modelled on
 
 - `connect()` opens a connected UDP socket to the target (request and reply on
   the same local port), asks for a 4 MiB receive buffer and checks what it got,
-  then runs OPEN with a fresh nonce and reads `max_range_words`.
+  then runs OPEN with a fresh nonce and reads `max_range_words`, `range_limit`
+  and the window (`link_info()` reports all three).
 - `read_reg`, `write_reg`: one `READ` or `WRITE` each.
 - `read_block`, `read_window_block`: split into `READ_RANGE` requests of at most
-  `max_range_words` words, with single `READ`s for any part at or above
-  `range_limit`.
+  `max_range_words` words, up to the window of them in flight, with single
+  `READ`s for any part at or above `range_limit`. Replies are matched by `seq`.
 - One register bus, chain 1. No burst path: `bursts_data_window()` stays false.
 - Retries, reply validation and the "outcome unknown" error follow the
   [host rules](#udp-sessions).
@@ -422,17 +445,31 @@ New directory `examples/arty_a7/eth/`:
 
 ## Throughput
 
-- **Version 1 (one request, one reply):** each full reply carries 360 words in
-  about 123 µs of wire time, plus the host's turnaround. The estimate was
-  **25 to 45 Mbit/s** of register data, depending mainly on host turnaround.
-  Measured on the Arty from a Windows host over a direct cable: **5.25 MB/s
-  (42 Mbit/s)** of `READ_RANGE` data in a burst and 4.9 MB/s sustained over
-  60 s (median round trip 285 µs, p99 410 µs), with no retries.
+- **One request at a time:** each full reply carries 360 words in about
+  123 µs of wire time, plus the host's turnaround. Measured on the Arty from a
+  Windows host over a direct cable: about **5 MB/s (42 Mbit/s)** of
+  `READ_RANGE` data, 4.9 MB/s sustained over 60 s (median round trip 285 µs,
+  p99 410 µs), with no retries.
+- **A window of 4 in flight** (the RTL default): the replies follow each other
+  on the wire, and each `read_block` pays one round trip to drain. On the same
+  setup, with every word checked and no retries:
+
+  | Block | Median | Sustained |
+  |---|---|---|
+  | 8 requests (2880 words) | 1191 µs, 9.7 MB/s | 8.6 MB/s |
+  | 43 requests (15360 words) | 5615 µs, 10.9 MB/s | 9.6 MB/s |
+
+  10.9 MB/s is about 95% of what 100 Mbit/s carries. The gap between median and
+  sustained is the host: about 10% of the time goes to blocks that take more
+  than twice the median, with nothing lost or retried. Decoding a reply's
+  words with `int.from_bytes` per word took 87 µs, most of a reply's wire time;
+  `struct.unpack` takes 8 µs.
 - **Capture:** a 1024-sample capture through RPC (configure, arm, trigger,
   read) takes about 15 ms and 94 requests, the sample readout 3 of them.
-- **Later streamed reads:** about **93.6 Mbit/s** (11.7 MB/s) of register data
-  at full 100 Mbit/s line rate. emacZero has measured 95.16 Mbit/s of UDP from
-  the FPGA on this board.
+- **Line rate:** about **93.6 Mbit/s** (11.7 MB/s) of register data at
+  100 Mbit/s. emacZero has measured 95.16 Mbit/s of UDP from the FPGA on this
+  board. Streamed reads would remove the per-block round trip, which the
+  window already hides for long blocks.
 - A 16-bit sample occupies a whole 32-bit register word, so useful sample data
   is half those figures until a packed read exists.
 - The register bus is not the bottleneck: 360 reads take about 1100 clocks at
@@ -446,11 +483,15 @@ The adapter in the Arty build (Vivado, xc7a100t, 100 MHz system clock):
 
 | Module | LUTs | FFs | Block RAM |
 |---|---|---|---|
-| `fcapz_udp_reg_iface` | 1795 | 1198 | 1 RAMB18 (reply cache) |
-| `fcapz_udp_tx_frame` | 165 | 213 | none |
+| `fcapz_udp_reg_iface`, `WINDOW`=4 | 1916 (80 as LUT RAM) | 1277 | 2 RAMB36 (reply window) |
+| `fcapz_udp_tx_frame` | 166 | 213 | none |
 
-Most of the flip-flops hold the request header and the session state; the
-reply cache keeps a whole reply, so a replay never touches the bus again.
+Most of the flip-flops hold the request being run and the session state. The
+request queue and the per-slot request CRCs are LUT RAM. The reply window
+keeps whole replies, so a replay never touches the bus again; it is
+`WINDOW` × 512 words, so `WINDOW`=1 needs one RAMB18 and `WINDOW`=8 four
+RAMB36. With one request at a time the adapter was 1795 LUTs, 1198 FFs and one
+RAMB18.
 
 <a id="udp-security"></a>
 
@@ -492,11 +533,14 @@ The VHDL twin is checked for equivalence with the Verilog.
 What exists now:
 
 - `tb/fcapz_udp_reg_iface_tb.sv`, with vectors from `tb/gen_udp_reg_vectors.py`
-  (the software responder is the reference model), at `RD_WAIT` 2 and 3:
-  items 1 and 2, a reused `seq`, a second client, a target reset between
-  requests, item 4 except the FCS (the MAC's job), random back-pressure on
-  every byte, busy drops, timeouts, takeover, the range checks and the
-  validation order. The register model presents read data only in the clock
+  (the software responder is the reference model), at `RD_WAIT` 2 and 3 and
+  at `WINDOW` 1, 4 and 8: items 1 and 2, a reused `seq`, a second client, a
+  target reset between requests, item 4 except the FCS (the MAC's job), random
+  back-pressure on every byte, timeouts, takeover, the range checks and the
+  validation order; a full window sent back to back, every reply in the window
+  replayed, `STALE_SEQ` just behind it and `SEQ_CONFLICT` inside it, a request
+  lost in flight (the next refused, both run when resent), and, with transmit
+  stalled, requests queued until the queue is full and the next dropped whole. The register model presents read data only in the clock
   `RD_WAIT` after `reg_rd_en`.
 - `tb/fcapz_udp_eth_tb.sv`, with frames from `tb/gen_udp_eth_vectors.py`:
   Ethernet frames through emacZero's `net_rx`, the adapter, the framer and a
@@ -505,25 +549,30 @@ What exists now:
   to zero.
 - `tests/test_udp_transport.py`: the transport against the responder, with 20%
   loss each way (200 writes run exactly 200 times), outcome-unknown writes,
-  BUSY and takeover, and `read_block` across the range limit.
+  BUSY and takeover, `read_block` across the range limit, the window from the
+  OPEN reply (1 to 16, capped at 8), the window kept full, a lost request in
+  flight resent at once on `FUTURE_SEQ`, and block reads under 15% loss each
+  way that match and run each register read exactly once.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every
   counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and
   takeover, `NO_SESSION`, a bad-CRC drop, and an OPEN to 255.255.255.255
   that gets no reply (the host NIC's counter confirms the broadcast went out).
+  The window reported by OPEN is 4, and a block of eight `READ_RANGE`
+  requests in flight matches the same block read one request at a time.
   With 15% of datagrams lost each way on purpose: 400 writes counted exactly
   once by `MGR_SELECT_COUNT` with 61 replies lost (so replayed from the reply
   cache), EIO write and read-back, and ten full-depth captures with every
-  counter step checked. A sustained run reads full `READ_RANGE` blocks and
-  checks every word: 60 s gave 151486 blocks (54.5 million words) with no
-  error and no retry, 3.6 MB/s, median block latency 391 µs, p99 517 µs.
+  counter step checked, and 50 pipelined eight-request blocks that match a
+  lossless read (266 resends for 411 requests). A sustained run reads
+  eight-request blocks, four in flight, and checks every word: 30 s gave 22285
+  blocks (64 million words) with no error and no retry, 8.6 MB/s, median
+  block latency 1187 µs.
 
 Not yet covered: item 3's reset part way through a request, ARP and ICMP
 competing for the transmitter in simulation, and items 6 to 9 beyond the
 board test above. The Arty top's broadcast detector is tested on the board
-only (the integration testbench ties `rx_bcast` low). Captures are read one
-register at a time (10 full-depth captures took about 11000 requests) until
-the analyzer change above uses `READ_RANGE`.
+only (the integration testbench ties `rx_bcast` low).
 
 <a id="udp-deferred"></a>
 
@@ -533,7 +582,6 @@ the analyzer change above uses `READ_RANGE`.
 |---|---|---|
 | `STREAM_READ` / `STREAM_RECOVER` | Needs transfer IDs, capture identity checks, held segment ownership and host reassembly. Measure version 1 first. | Reserved opcodes and flags. |
 | `BATCH` (mixed operation lists) | Needs request storage and partial-completion rules. | Reserved opcode. |
-| Several requests in flight | Would lift reads from about 42 Mbit/s towards line rate without streaming; needs a reply window on the target. | Sequence numbers. |
 | Packed narrow samples | Doubles useful data rate for 16-bit samples. | New opcode. |
 | More than one simultaneous client | Needs master identity on the register seam. | Single owner per session. |
 | SoC software agent (KV260 and similar) | Same protocol, software target. | Software responder module. |
