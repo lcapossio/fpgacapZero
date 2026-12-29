@@ -777,7 +777,8 @@ out, unless it passes `takeover=True`. A lost request or reply is resent after
 reply instead of running the request again, so a write runs at most once. A
 write whose replies are all lost raises `OutcomeUnknownError` and ends the
 connection: reconnect and re-read what it may have changed. `read_block`
-fetches up to 360 words per datagram. The bus is chain 1, so use
+fetches up to 360 words per datagram, and the analyzer reads captures that
+way. The bus is chain 1, so use
 `EioController(transport, chain=1)`; behind a core manager it finds the EIO
 slot itself. The [Arty A7 Ethernet test](../examples/arty_a7/eth/test_hw_eth.py) runs this
 transport against the adapter.

@@ -141,8 +141,8 @@ instead; the other client's next request then fails. A broker (`--broker`)
 holds its session until it exits, so a run without `--broker` meanwhile gets
 BUSY: stop it with `fcapz broker stop`, or keep to one or the other.
 `--program` does not apply:
-load the bitstream over JTAG first. Captures are read one register per request
-for now, so a deep capture takes many round trips.
+load the bitstream over JTAG first. Captures are read in blocks of up to 360
+words per request.
 
 ## Subcommands at a glance
 

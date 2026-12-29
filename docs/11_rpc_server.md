@@ -151,7 +151,7 @@ readiness wait.
 ```json
 {
   "cmd": "connect",
-  "backend": "hw_server",     // or "openocd" / "usb_blaster" / "ftdi" / "serial"
+  "backend": "hw_server",     // or "openocd" / "usb_blaster" / "ftdi" / "serial" / "udp"
   "host": "127.0.0.1",
   "port": 3121,
   "tap": "xc7a100t",          // hw_server target, openocd TAP, or Quartus device/auto
@@ -191,6 +191,27 @@ chain without an `instance`.  An EIO the session's transport can reach itself
 or on the analyzer's chain — shares that transport and works.
 The chain carrying the burst reader's data DR is also excluded from every core
 sweep: it is a streaming interface, not a register one.
+
+For the [UDP register link](specs/udp_register_link.md), `host` and `port` name
+the board itself, not a probe daemon:
+
+```json
+{
+  "cmd": "connect",
+  "backend": "udp",
+  "host": "192.168.137.200",
+  "port": 64672,              // optional, defaults to 0xFCA0
+  "takeover": false           // optional: take the board from another client
+}
+```
+
+The board serves one session at a time and answers another client's connect
+with BUSY until that session closes or times out; `takeover` takes it. The link
+is one register bus, chain 1: `eio_connect` (chain 1 by default) and
+`eio_discover` share the analyzer's session, while a side connection on its own
+transport, `axi_connect`, `uart_connect` and `program` are refused (the JTAG
+bridges need raw DR scans), and `ejtag_axi_probe` answers `present: false`.
+Captures are read in blocks of up to 360 words per datagram.
 
 Response: `{"ok": true, "schema_version": "1.2", "ir_table": "xilinx7", "transport_kind": "jtag", "link": null, "chain": 1, "instance": null, "device": null, "session_epoch": 1}`
 

@@ -4,9 +4,9 @@
 
 Status: **version 1 of the wire protocol, implemented in Verilog and tested on
 the Arty A7.** The adapter, the reply framer, the host transport, the software
-responder and the Arty example exist and pass their tests. Still to come: the
-VHDL twins, the UDP target in RPC, MCP and the GUI, and the analyzer change
-below. The CLI takes `--udp HOST[:PORT]`.
+responder and the Arty example exist and pass their tests. The CLI, RPC, the
+web GUI and MCP offer the UDP target, and captures are read in `READ_RANGE`
+blocks. Still to come: the VHDL twins.
 Names marked *tentative* may still change.
 
 ## Index
@@ -23,6 +23,7 @@ Names marked *tentative* may still change.
 - [Host: `UdpRegisterTransport`](#udp-host)
 - [Arty A7 example](#udp-arty)
 - [Throughput](#udp-throughput)
+- [Resources](#udp-resources)
 - [Security](#udp-security)
 - [Tests](#udp-tests)
 - [Deferred to later versions](#udp-deferred)
@@ -204,9 +205,11 @@ From endpoint E with nonce N:
 | Otherwise | `BUSY`. |
 
 The new session ID is `cycle_count XOR N`, where `cycle_count` is a free-running
-64-bit counter of the target clock, latched when the OPEN is accepted. An old
-session's packets are only accepted again if a later OPEN lands on exactly the
-value that gives the same ID, which in practice does not happen. This is a
+counter of the target clock, zero-extended to 64 bits and latched when the OPEN
+is accepted (32 bits in `rtl/fcapz_udp_reg_iface.v`). An old session's packets
+are only accepted again if a later OPEN lands on exactly the value that gives
+the same ID, which in practice does not happen: each OPEN carries a new random
+nonce, so the counter's width matters only to a host that reuses one. This is a
 probability argument, not a guarantee. A target with a true entropy source may
 use it instead, behind the same interface.
 
@@ -351,22 +354,34 @@ New class in `host/fcapz/udp_transport.py`, modelled on
 - Keeps `transaction_lock()` and `slot_scope()` working as the other transports
   do. With the broker, one broker owns the board's single session.
 
-### Analyzer change
+### Capture readout
 
 For a narrow (one word per sample) slot without a burst, the analyzer reads the
-DATA window one `read_reg_stable()` per word (`Analyzer._read_window_words`).
-Over UDP that would mean one round trip per sample. Add a transport capability
-(*tentative* name `stable_window_blocks`, default false) that a transport sets
-when its `read_window_block` returns the same words a sequence of
-`read_reg_stable` calls would. When it is set, that path uses
-`read_window_block` instead. Other transports keep their current behaviour.
+DATA window one `read_reg_stable()` per word (`Analyzer._read_window_words`),
+which over UDP would be one round trip per sample. A transport that sets
+`stable_window_blocks` (default false) promises that its `read_window_block`
+returns the words a sequence of `read_reg_stable` calls would; the analyzer
+then reads that window with `read_window_block`. `UdpRegisterTransport` sets
+it, so a 1024-sample capture takes 3 `READ_RANGE` requests instead of 1024
+`READ`s. Other transports keep their per-register reads.
 
 ### Front ends
 
 The CLI takes `--udp HOST[:PORT]` (port 0xFCA0 by default) in place of
 `--backend`, and `--udp-takeover` to take a held session; `eio-*` defaults to
 chain 1 there, `axi-*` and `uart-*` (JTAG bridges driven by raw DR scans) are
-refused, and `--broker` keys the target as `udp:HOST:PORT`. RPC, MCP and the GUI do not offer the UDP target yet.
+refused, and `--broker` keys the target as `udp:HOST:PORT`.
+
+RPC takes `"backend": "udp"` with `host`, `port` (default 64672) and
+`takeover`. `eio_connect` and `eio_discover` share the analyzer's session
+(chain 1 by default); a side connection on its own transport, `axi_connect`,
+`uart_connect` and `program` are refused, and `ejtag_axi_probe` answers
+`present: false`. The web gateway's token rule for serial ports does not cover
+a UDP session, which reaches the board over the network as hw_server and
+OpenOCD sessions do. The web GUI lists `udp` as a backend with a takeover
+checkbox and shows the AXI tab as unavailable. MCP's `fcapz_connect` takes
+`backend="udp"` and `takeover`; the board's address must be allowed with
+`--allow-host`, as for any non-loopback host.
 
 ### Software responder
 
@@ -410,8 +425,11 @@ New directory `examples/arty_a7/eth/`:
 - **Version 1 (one request, one reply):** each full reply carries 360 words in
   about 123 µs of wire time, plus the host's turnaround. The estimate was
   **25 to 45 Mbit/s** of register data, depending mainly on host turnaround.
-  Measured on the Arty from a Windows host over a direct cable: **4.2 MB/s
-  (33 Mbit/s)** of `READ_RANGE` data, with no retries.
+  Measured on the Arty from a Windows host over a direct cable: **5.25 MB/s
+  (42 Mbit/s)** of `READ_RANGE` data in a burst and 4.9 MB/s sustained over
+  60 s (median round trip 285 µs, p99 410 µs), with no retries.
+- **Capture:** a 1024-sample capture through RPC (configure, arm, trigger,
+  read) takes about 15 ms and 94 requests, the sample readout 3 of them.
 - **Later streamed reads:** about **93.6 Mbit/s** (11.7 MB/s) of register data
   at full 100 Mbit/s line rate. emacZero has measured 95.16 Mbit/s of UDP from
   the FPGA on this board.
@@ -419,6 +437,20 @@ New directory `examples/arty_a7/eth/`:
   is half those figures until a packed read exists.
 - The register bus is not the bottleneck: 360 reads take about 1100 clocks at
   100 MHz, against about 12300 clocks of wire time per full frame.
+
+<a id="udp-resources"></a>
+
+## Resources
+
+The adapter in the Arty build (Vivado, xc7a100t, 100 MHz system clock):
+
+| Module | LUTs | FFs | Block RAM |
+|---|---|---|---|
+| `fcapz_udp_reg_iface` | 1795 | 1198 | 1 RAMB18 (reply cache) |
+| `fcapz_udp_tx_frame` | 165 | 213 | none |
+
+Most of the flip-flops hold the request header and the session state; the
+reply cache keeps a whole reply, so a replay never touches the bus again.
 
 <a id="udp-security"></a>
 
@@ -501,6 +533,7 @@ the analyzer change above uses `READ_RANGE`.
 |---|---|---|
 | `STREAM_READ` / `STREAM_RECOVER` | Needs transfer IDs, capture identity checks, held segment ownership and host reassembly. Measure version 1 first. | Reserved opcodes and flags. |
 | `BATCH` (mixed operation lists) | Needs request storage and partial-completion rules. | Reserved opcode. |
+| Several requests in flight | Would lift reads from about 42 Mbit/s towards line rate without streaming; needs a reply window on the target. | Sequence numbers. |
 | Packed narrow samples | Doubles useful data rate for 16-bit samples. | New opcode. |
 | More than one simultaneous client | Needs master identity on the register seam. | Single owner per session. |
 | SoC software agent (KV260 and similar) | Same protocol, software target. | Software responder module. |
