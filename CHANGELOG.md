@@ -144,7 +144,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   path stamps the build.  Yosys reads the copy next to the including file
   first, so the ID stayed 0 with no warning.  The guide now recommends
   `-DFCAPZ_BUILD_ID=<id>` or the `BUILD_ID` parameter, says where the header
-  approach works, and adds `fcapz_build_id.vh` to the minimal file list.
+  approach works, and adds `fcapz_build_id.vh` to the minimal file list.  It
+  also says which modules have `BUILD_ID`: the Verilog vendor wrappers do not,
+  and a managed hub takes only `ELA_BUILD_IDS`.  It notes that a Yosys `-D`
+  has to reach both `fcapz_ela.v` and `fcapz_ela_uart.v`.
 - **Waveform exports and viewers show what was captured.**  A VCD with 30
   or more probes used identifiers past `~` and failed to write.  GTKWave save
   files named offset probes and the timestamp with ranges the dump does not

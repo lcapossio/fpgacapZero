@@ -89,22 +89,38 @@ continue to work without a layout check.
 
 A custom build can run `tools/gen_fcapz_build_id.py --probe-file MAP --output-probes MAP`
 on the map it uses to wire the analyzer. The tool prints the ID as a decimal number.
-Pass it through the `BUILD_ID` generic or parameter (or `ELA_BUILD_IDS` for a managed
-hub, with slot 0 in bits 31:0). Use the parameter per analyzer when an image has
-multiple probe layouts.
+Where the ID goes depends on what you instantiate:
 
-A Verilog build with one layout can define `FCAPZ_BUILD_ID` on the command line
-instead, with the printed number as it is: `read_verilog -DFCAPZ_BUILD_ID=<id>` in
-Yosys, `-DFCAPZ_BUILD_ID=<id>` for iverilog. `rtl/fcapz_build_id.vh` sets it to 0
-only when it is not already defined, and `fcapz_ela` and `fcapz_ela_uart` take
-their `BUILD_ID` default from it.
+- **`fcapz_ela` or `fcapz_ela_uart` (Verilog), or a VHDL vendor ELA wrapper
+  (`fcapz_ela_xilinx7`, `fcapz_ela_intel`, ...):** set the `BUILD_ID` parameter
+  or generic. Set it per analyzer when an image has more
+  than one probe layout.
+- **A managed hub (`fcapz_debug_multi*`):** set `ELA_BUILD_IDS`, with slot 0 in
+  bits 31:0. The hub sets every slot's `BUILD_ID` from it, so it ignores
+  `FCAPZ_BUILD_ID` even with one ELA.
+- **A Verilog vendor ELA wrapper (`fcapz_ela_xilinx7`, `fcapz_ela_intel`, ...):**
+  these have no `BUILD_ID` parameter. Use the define below; the `fcapz_ela`
+  inside takes its default from it. For several layouts, use a managed hub, or a
+  wrapper of your own that passes `BUILD_ID` through. The Verilog AXI wrapper
+  (`fcapz_ela_axi`) is the same; the VHDL one keeps the ID at 0.
+
+A Verilog build with one layout can define `FCAPZ_BUILD_ID` on the command line,
+with the printed number as it is: `read_verilog -DFCAPZ_BUILD_ID=<id>` in Yosys,
+`-DFCAPZ_BUILD_ID=<id>` for iverilog. A sized hex literal such as
+`-DFCAPZ_BUILD_ID=32'hDEADBEEF` also works (quote the `'` for your shell).
+`rtl/fcapz_build_id.vh` sets it to 0 only when it is not already defined, and
+`fcapz_ela` and `fcapz_ela_uart` take their `BUILD_ID` default from it. The
+define has to reach every file that includes the header. In Yosys, a `-D` on
+one `read_verilog` does not carry to the next, and `fcapz_ela_uart` passes its
+own default down to `fcapz_ela`. Read `fcapz_ela.v` and `fcapz_ela_uart.v` with
+the same define, most simply in one `read_verilog` for all the sources.
 
 The tool can also write that header with the ID in it (`--header DIR/fcapz_build_id.vh`).
 That copy only counts if the compiler finds it before the one in `rtl/`. iverilog
 searches the `-I` directories in order, so `-I DIR` ahead of `-I rtl` works.
 Yosys looks in the including file's own directory first, which is `rtl/`: it
 reads the unstamped copy, and the ID stays 0 with no warning. With Yosys, use
-the define or the parameter.
+the define, or the parameter where the module has one.
 
 ## The version header (`fcapz_version.vh`)
 
