@@ -479,6 +479,28 @@ class DeepCapture:
         """Force the trigger on the next sample (refused unless armed)."""
         return self._command(CMD_TRIGGER, "TRIGGER", timeout)
 
+    def force_trigger(self, *, timeout: float = 1.0) -> bool:
+        """Force the trigger unless the run already has one.
+
+        For a forced trigger that races ``trigger_in``: if the run has
+        already triggered, or has ended, the core would refuse TRIGGER,
+        yet the run is good.  Returns ``True`` if this call forced the
+        trigger, ``False`` if the run had already triggered or ended.
+        Raises :class:`DeepCaptureError` if the core refuses TRIGGER for
+        any other reason (no run armed, capture side in reset).
+        """
+        settled = _ST["triggered"] | _ST["done"]
+        if self.status() & settled:
+            return False
+        try:
+            self.trigger(timeout=timeout)
+        except DeepCaptureError:
+            st = self.status()
+            if st & settled and not st & _ST["resetting"]:
+                return False
+            raise
+        return True
+
     def abort(self, *, timeout: float = 1.0) -> int:
         """End the run now; what it recorded is flushed to memory."""
         return self._command(CMD_ABORT, "ABORT", timeout)
@@ -616,7 +638,8 @@ class DeepCapture:
 
         The trigger comes from ``trigger_in`` (arm the ELA separately, after
         this has armed: see :meth:`arm`), or from a forced TRIGGER
-        *force_trigger_after* seconds after the arm.  *window* goes to
+        *force_trigger_after* seconds after the arm; if ``trigger_in`` got
+        there first, the force is skipped (:meth:`force_trigger`).  *window* goes to
         :meth:`read_result`.  Raises :class:`TimeoutError` if the run does
         not end in *timeout* seconds; the run is left going.
         """
@@ -624,7 +647,7 @@ class DeepCapture:
         self.arm(abort_running=abort_running)
         if force_trigger_after is not None:
             time.sleep(force_trigger_after)
-            self.trigger()
+            self.force_trigger()
         if not self.wait_done(timeout=timeout):
             raise TimeoutError(f"run did not end in {timeout} s "
                                f"(STATUS 0x{self.status():X})")

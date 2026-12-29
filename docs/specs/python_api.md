@@ -3744,6 +3744,21 @@ trigger(*, timeout: float = 1.0) -> int
 
 Force the trigger on the next sample (refused unless armed).
 
+#### `DeepCapture.force_trigger`
+
+```python
+force_trigger(*, timeout: float = 1.0) -> bool
+```
+
+Force the trigger unless the run already has one.
+
+For a forced trigger that races `trigger_in`: if the run has
+already triggered, or has ended, the core would refuse TRIGGER,
+yet the run is good.  Returns `True` if this call forced the
+trigger, `False` if the run had already triggered or ended.
+Raises `DeepCaptureError` if the core refuses TRIGGER for
+any other reason (no run armed, capture side in reset).
+
 #### `DeepCapture.abort`
 
 ```python
@@ -3864,7 +3879,8 @@ Configure, arm, wait for the run to end and read it back.
 
 The trigger comes from `trigger_in` (arm the ELA separately, after
 this has armed: see `arm`), or from a forced TRIGGER
-*force_trigger_after* seconds after the arm.  *window* goes to
+*force_trigger_after* seconds after the arm; if `trigger_in` got
+there first, the force is skipped (`force_trigger`).  *window* goes to
 `read_result`.  Raises `TimeoutError` if the run does
 not end in *timeout* seconds; the run is left going.
 

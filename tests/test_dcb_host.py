@@ -263,6 +263,56 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(DeepCaptureError, "TRIGGER refused"):
             self.rec.trigger()
 
+    def test_force_trigger_forces_an_armed_run(self):
+        self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
+        self.rec.arm()
+        self.assertTrue(self.rec.force_trigger())
+        self.assertIn((0x04, 4), self.t.writes)
+
+    def test_force_trigger_skips_a_run_that_already_triggered(self):
+        self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
+        self.rec.arm()
+        self.t.status = ST_BUSY | ST_TRIG          # trigger_in got there first
+        self.assertFalse(self.rec.force_trigger())
+        self.assertNotIn((0x04, 4), self.t.writes)
+        self.t.finish(100, trig_idx=98)
+        self.assertFalse(self.rec.force_trigger())  # the run has ended
+        self.assertNotIn((0x04, 4), self.t.writes)
+
+    def test_force_trigger_losing_the_race_inside_the_command(self):
+        # trigger_in fires between the status read and the TRIGGER write:
+        # the core refuses TRIGGER, and the run is still good.
+        self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
+        self.rec.arm()
+        orig = self.t.write_reg
+
+        def trigger_in_first(addr, value):
+            if addr == 0x04 and value == 4:
+                self.t.status = ST_BUSY | ST_TRIG
+            orig(addr, value)
+        self.t.write_reg = trigger_in_first
+        self.assertFalse(self.rec.force_trigger())
+        self.assertTrue(self.t.status & ST_REJECT)
+
+    def test_force_trigger_still_refuses_without_a_run(self):
+        with self.assertRaisesRegex(DeepCaptureError, "TRIGGER refused"):
+            self.rec.force_trigger()
+
+    def test_capture_survives_trigger_in_winning_the_race(self):
+        rec, t, m = make()
+        orig = t.write_reg
+
+        def arm_then_trigger_in(addr, value):
+            orig(addr, value)
+            if addr == 0x04 and value == 1:        # ARM: trigger_in fires at once
+                m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                t.finish(3000, trig_idx=2989)
+        t.write_reg = arm_then_trigger_in
+        res = rec.capture(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10),
+                          force_trigger_after=0, timeout=1.0)
+        self.assertEqual(res.trig_idx, 2989)
+        self.assertNotIn((0x04, 4), t.writes)
+
     def test_cmd_pending_that_never_clears(self):
         self.t.status = ST_PEND
         orig = self.t.write_reg
@@ -488,6 +538,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(meta["count"], 2048)
         self.assertEqual(meta["berr_first"], "DECERR")
         self.assertIn((0x30, 0), self.t.writes)
+
+    def test_capture_when_trigger_in_beats_the_forced_trigger(self):
+        def arm_then_trigger_in(addr, value, orig=self.t.write_reg):
+            orig(addr, value)
+            if addr == 4 and value == 1:     # ARM: trigger_in fires at once
+                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                self.t.finish(3000, trig_idx=2989)
+        self.t.write_reg = arm_then_trigger_in
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.bin"
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--force-trigger-after", "0", "--all", "--out", str(p))
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(p.exists())
+        self.assertIn("not forced", out)
+        self.assertNotIn((0x04, 4), self.t.writes)
 
     def test_trigger_that_left_the_ring_is_an_error(self):
         self.run_cli("dcb-arm", "--base", "0", "--size", "0x1000",

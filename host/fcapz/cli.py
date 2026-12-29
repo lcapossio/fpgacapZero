@@ -1104,7 +1104,9 @@ def _add_dcb_parsers(sub) -> None:
     settings(dcb_capture)
     window(dcb_capture)
     dcb_capture.add_argument("--force-trigger-after", type=float, default=None,
-                             metavar="SEC", help="Force the trigger SEC seconds after the arm")
+                             metavar="SEC",
+                             help="Force the trigger SEC seconds after the arm, unless "
+                             "trigger_in has fired by then")
     dcb_capture.add_argument("--timeout", type=_positive_float, default=10.0, metavar="SEC",
                              help="Seconds to wait for the run to end (default 10)")
 
@@ -1461,7 +1463,9 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                 return 0
             if args.force_trigger_after is not None:
                 time.sleep(args.force_trigger_after)
-                rec.trigger()
+                if not rec.force_trigger():
+                    print("trigger_in fired before the forced trigger: "
+                          "not forced", flush=True)
         if args.timeout > 0 and not rec.wait_done(timeout=args.timeout):
             print(f"error: the run did not end in {args.timeout} s "
                   f"(STATUS 0x{rec.status():X}); it is still going: "

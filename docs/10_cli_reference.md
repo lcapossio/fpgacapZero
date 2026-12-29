@@ -1168,7 +1168,7 @@ Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigge
 | `--first IDX` | — | First run sample to save, instead of a window around the trigger |
 | `--count N` | — | Samples to save from --first |
 | `--all` | off | Save everything the ring holds (a deep ring is slow) |
-| `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm |
+| `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm, unless trigger_in has fired by then |
 | `--timeout SEC` | `10.0` | Seconds to wait for the run to end (default 10) |
 
 <!-- END GENERATED cli:dcb-capture -->
