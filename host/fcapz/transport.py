@@ -574,6 +574,13 @@ class Transport(ABC):
     #: IR, so an IR-table preset is not merely unused there -- it is meaningless.
     transport_kind: str = "jtag"
 
+    #: True when :meth:`read_window_block` returns the words a sequence of
+    #: :meth:`read_reg_stable` calls on the same addresses would, in one
+    #: request per block (the UDP link's ``READ_RANGE``).  The analyzer then
+    #: reads a narrow slot without a burst in blocks instead of one register
+    #: at a time.  False keeps the per-register reads.
+    stable_window_blocks: bool = False
+
     def link_info(self) -> dict | None:
         """Facts about the link itself, or ``None`` when there are none.
 

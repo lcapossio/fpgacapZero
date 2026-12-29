@@ -2873,10 +2873,12 @@ class Analyzer:
             return self._read_data_block(total_words)
         if has_burst:
             return self._read_data_block(total_words)
-        # Narrow, non-burst slot: per-word reads (avoids a burst the slot lacks).
-        return self._read_window(
-            _ADDR_DATA_BASE, total_words, self._read_window_words, self._read_window_words
-        )
+        # Narrow, non-burst slot: per-word reads (avoids a burst the slot
+        # lacks), or blocks where the transport reads those words the same way.
+        read = self._read_window_words
+        if getattr(self.transport, "stable_window_blocks", False) is True:
+            read = self.transport.read_window_block
+        return self._read_window(_ADDR_DATA_BASE, total_words, read, read)
 
     def _read_window_words(self, addr: int, words: int) -> list[int]:
         """Read window words one register read each."""

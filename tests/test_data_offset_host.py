@@ -191,6 +191,33 @@ class DataOffsetTests(unittest.TestCase):
             capture(t, instance=0)
         self.assertEqual(t.offsets_written, [])
 
+    def test_narrow_slot_reads_blocks_when_the_transport_says_they_are_stable(self):
+        """8 bits x 16384 behind a manager, no burst, on a transport whose
+        window blocks equal per-register reads (UDP READ_RANGE): two pages
+        of block reads, no per-register window reads."""
+        t = ElaWindowTransport(sample_w=8, depth=16384, managed=True)
+        t.stable_window_blocks = True
+        per_register = []
+        read_reg = t.read_reg
+
+        def spy(addr):
+            if 0x0100 <= addr < 0xF000:
+                per_register.append(addr)
+            return read_reg(addr)
+
+        t.read_reg = spy
+        result = capture(t, instance=0)
+        page = (0xF000 - 0x0100) // 4
+        self.assertEqual(result.samples, [(0x1000_0000 + k) & 0xFF for k in range(16384)])
+        self.assertEqual(t.window_reads, [(0x0100, page), (0x0100, 16384 - page)])
+        self.assertEqual(t.offsets_written, [0, 0, page, 0])
+        self.assertEqual(per_register, [])
+
+    def test_narrow_slot_reads_registers_without_the_flag(self):
+        t = ElaWindowTransport(sample_w=8, depth=1024, managed=True)
+        capture(t, instance=0)
+        self.assertEqual(t.window_reads, [])
+
     def test_wide_managed_window_pages_through_the_window_reader(self):
         """256-bit samples read with read_window_block, never read_block(0x0100)."""
         t = ElaWindowTransport(sample_w=256, depth=2048, managed=True)

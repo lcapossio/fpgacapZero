@@ -156,6 +156,10 @@ class UdpRegisterTransport(Transport):
     """
 
     transport_kind = "bytestream"
+    # READ_RANGE runs the same bus read per word as READ, in one round trip.
+    stable_window_blocks = True
+    # One bus, chain 1: nothing else for a chain scan to probe.
+    unprobeable_chains = (2, 3, 4)
 
     def __init__(
         self,

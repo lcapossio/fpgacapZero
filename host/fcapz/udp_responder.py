@@ -34,7 +34,6 @@ from .udp_transport import (
     OP_CLOSE,
     OP_OPEN,
     OP_READ,
-    OP_READ_RANGE,
     OP_WRITE,
     REQUEST_BYTES,
     VERSION,
