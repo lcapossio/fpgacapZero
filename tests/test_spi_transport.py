@@ -4,6 +4,7 @@
 """SPI register frames and the port handling of SpiRegisterTransport."""
 
 import threading
+from array import array
 
 import pytest
 
@@ -93,8 +94,9 @@ def test_reply_that_is_not_bytes(reply):
         transport.read_reg(0)
 
 
-def test_list_reply():
-    transport = FakePort([0] * 7 + [5]).transport()
+@pytest.mark.parametrize("kind", [list, bytearray, memoryview, lambda data: array("B", data)])
+def test_other_byte_replies(kind):
+    transport = FakePort(kind(bytes(7) + b"\x05")).transport()
     transport.connect()
     assert transport.read_reg(0) == 5
 
@@ -221,6 +223,17 @@ def test_connect_waits_until_the_old_port_is_closed():
     connecter.join(10)
     assert result == [None]
     assert port_open == [1]
+
+
+def test_cancel_is_a_link_error_whatever_the_port_raises():
+    def exchange(data):
+        transport.cancel()
+        raise ValueError("port is not open")  # which discovery would skip
+
+    transport = SpiRegisterTransport(exchange)
+    transport.connect()
+    with pytest.raises(ConnectionError, match="closed during the transfer"):
+        discover_cores(transport, bridges=False)
 
 
 def test_cancel_while_the_port_opens():

@@ -177,22 +177,33 @@ class SpiRegisterTransport(Transport):
         request = bytes([opcode]) + addr.to_bytes(2, "big") + tail
         with self._io_lock:
             session = self._current_session()
+            closed = "SPI port closed during the transfer; reconnect"
             try:
                 reply = self._exchange_bytes(request)
-            except OSError as exc:
-                raise ConnectionError(f"SPI port failed: {exc}") from exc
-            if self._session != session or not self._connected:
-                raise ConnectionError("SPI port closed during the transfer; reconnect")
-        if not isinstance(reply, (bytes, bytearray, memoryview, list, tuple)):
+            except Exception as exc:
+                if not self._in_session(session):
+                    raise ConnectionError(closed) from exc
+                if isinstance(exc, OSError):
+                    raise ConnectionError(f"SPI port failed: {exc}") from exc
+                raise
+            if not self._in_session(session):
+                raise ConnectionError(closed)
+        try:
+            len(reply)  # bytes() turns an integer into that many zeros
+            reply = bytes(reply)
+        except TypeError as exc:
             raise TypeError(
                 "the SPI exchange function must return the bytes received, "
-                f"not {type(reply).__name__}")
-        reply = bytes(reply)
+                f"not {type(reply).__name__}") from exc
         if len(reply) != len(request):
             # Not a RuntimeError, which core discovery takes for "no core here".
             raise ConnectionError(
                 f"SPI port returned {len(reply)} of {len(request)} bytes")
         return reply
+
+    def _in_session(self, session: int) -> bool:
+        with self._state_lock:
+            return self._connected and self._session == session
 
     def _current_session(self) -> int:
         expected = getattr(self._thread, "session", None)
