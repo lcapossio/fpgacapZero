@@ -741,8 +741,12 @@ analyzer.connect()
 ```
 
 Pass `cmd_read` and `cmd_write` if the adapter's opcodes are not the defaults,
-and `open` and `close` functions if the transport should manage the port. The
-frames carry no check, so call `analyzer.probe()` to confirm that a core
+and `open` and `close` functions if the transport should manage the port. `close`
+also runs when `open` fails, and `cancel()` calls it from another thread to end
+a blocked transfer. Without a `close` function, a cancelled call ends only when
+its transfer does. A failed or short transfer raises `ConnectionError`.
+
+The frames carry no check, so call `analyzer.probe()` to confirm that a core
 answers. The [Arty A7 SPI test](../examples/arty_a7/spi/README.md) runs this
 transport against the adapter.
 For EIO, use `EioController(transport, chain=1)` on a direct bus, or

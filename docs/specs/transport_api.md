@@ -250,6 +250,8 @@ selected ELA control chain instead of switching to USER2.
 - One 8-byte frame per register access.  `read_block()` reads one word per
   frame: there is no burst path, and `raw_dr_scan()` is not available.
 - The link has one register bus, selected as chain 1.
+- A port error or a short reply raises `ConnectionError`, and so does the rest
+  of a `slot_scope` or `read_block()` after another thread closes or reconnects.
 - The frames carry no check, so a missing target is not detected: identify
   the core with `Analyzer.probe()` first.
 - Hardware-validated on the Arty A7 with the FPGA as its own SPI host

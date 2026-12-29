@@ -2505,7 +2505,10 @@ SpiRegisterTransport(lambda data: bytes(dev.xfer2(list(data))))
 
 *open* and *close*, if given, are called by `connect` and
 `close`.  Without them the caller owns the port, which must be ready
-before `connect`.
+before `connect`.  *close* must accept a port that is partly open,
+since it is also called when *open* fails, and one that is in use, since
+`cancel` calls it from another thread to end an exchange.  An error
+it raises is logged.
 
 *cmd_read* and *cmd_write* must match the adapter's `CMD_READ` and
 `CMD_WRITE`.
@@ -2547,6 +2550,31 @@ close() -> None
 ```
 
 Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `SpiRegisterTransport.cancel`
+
+```python
+cancel() -> None
+```
+
+Abort the call in flight from another thread, by closing the port.
+
+It makes no register access, so a core manager keeps this session's
+`MGR_OWNER`.  Without a *close* function the exchange in flight runs
+to its end, and its call then fails.
+
+#### `SpiRegisterTransport.slot_scope`
+
+```python
+slot_scope(
+    selection: SlotSelection | None,
+    *,
+    chain: int | None = None,
+) -> Iterator[None]
+```
+
+As in the base class.  The body also belongs to one session: after a
+reconnect by another thread its accesses fail with `ConnectionError`.
 
 #### `SpiRegisterTransport.select_chain`
 
