@@ -475,15 +475,21 @@ What exists now:
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every
   counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and
-  takeover, `NO_SESSION`, and a bad-CRC drop.
+  takeover, `NO_SESSION`, a bad-CRC drop, and an OPEN to 255.255.255.255
+  that gets no reply (the host NIC's counter confirms the broadcast went out).
+  With 15% of datagrams lost each way on purpose: 400 writes counted exactly
+  once by `MGR_SELECT_COUNT` with 61 replies lost (so replayed from the reply
+  cache), EIO write and read-back, and ten full-depth captures with every
+  counter step checked. A sustained run reads full `READ_RANGE` blocks and
+  checks every word: 60 s gave 151486 blocks (54.5 million words) with no
+  error and no retry, 3.6 MB/s, median block latency 391 µs, p99 517 µs.
 
 Not yet covered: item 3's reset part way through a request, ARP and ICMP
 competing for the transmitter in simulation, and items 6 to 9 beyond the
-board test above. The Arty top's broadcast detector is not simulated (the
-integration testbench ties `rx_bcast` low); on the board an OPEN sent to
-255.255.255.255 got no reply while unicast ones did, but nothing confirmed
-that the broadcast reached the board. The board run needed no retries, so
-replays from the reply cache are proven in simulation only.
+board test above. The Arty top's broadcast detector is tested on the board
+only (the integration testbench ties `rx_bcast` low). Captures are read one
+register at a time (10 full-depth captures took about 11000 requests) until
+the analyzer change above uses `READ_RANGE`.
 
 <a id="udp-deferred"></a>
 

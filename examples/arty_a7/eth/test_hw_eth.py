@@ -38,6 +38,7 @@ SAMPLE_W = 16
 EIO_XOR = 0xA5A5_5A5A
 MGR_COUNT = 0xF004
 MGR_ACTIVE = 0xF008
+MGR_SELECT_COUNT = 0xF034   # counts writes to MGR_ACTIVE
 EIO_SLOT = 1
 EIO_OUTPUT = 0x0100
 
@@ -123,6 +124,117 @@ class ArtyEthTests(unittest.TestCase):
             expect(self.t.read_reg(EIO_OUTPUT), i, "EIO output")
 
 
+class LossySocket:
+    """Wraps the transport's socket and loses datagrams each way at random."""
+
+    def __init__(self, sock, rate, seed):
+        self._sock = sock
+        self._rate = rate
+        self._rng = random.Random(seed)
+        self.lost = {"tx": 0, "rx": 0}
+
+    def send(self, data):
+        if self._rng.random() < self._rate:
+            self.lost["tx"] += 1
+            return len(data)
+        return self._sock.send(data)
+
+    def recv(self, size):
+        while True:
+            data = self._sock.recv(size)
+            if self._rng.random() >= self._rate:
+                return data
+            self.lost["rx"] += 1   # a lost reply: the timeout resends
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+class ArtyEthLossTests(unittest.TestCase):
+    """Datagrams lost on purpose, so retries and replays from the target's
+    reply cache run on the board."""
+
+    RATE = 0.15
+
+    def setUp(self):
+        self.t = UdpRegisterTransport(HOST, takeover=True, timeout=0.02, retries=30)
+        self.t.connect()
+        self.lossy = LossySocket(self.t._sock, self.RATE, seed=self._testMethodName)
+        self.t._sock = self.lossy
+
+    def tearDown(self):
+        print(f"\n{self._testMethodName}: lost {self.lossy.lost}, stats {self.t.stats}")
+        self.t._sock = self.lossy._sock
+        self.t.close()
+
+    def test_writes_run_exactly_once(self):
+        before = self.t.read_reg(MGR_SELECT_COUNT)
+        count = 400
+        for i in range(count):
+            self.t.write_reg(MGR_ACTIVE, i & 1)
+        after = self.t.read_reg(MGR_SELECT_COUNT)
+        expect((after - before) & 0xFFFF, count, "writes counted by MGR_SELECT_COUNT")
+        self.assertGreater(self.t.stats["retries"], 0)
+        self.assertGreater(self.lossy.lost["rx"], 0)
+
+    def test_eio_under_loss(self):
+        eio = EioController(self.t, chain=1, instance=EIO_SLOT)
+        eio.attach()
+        rng = random.Random(11)
+        for _ in range(200):
+            word = rng.getrandbits(32)
+            eio.write_outputs(word)
+            expect(eio.read_inputs(), word ^ EIO_XOR, "EIO inputs")
+
+    def test_captures_under_loss(self):
+        analyzer = Analyzer(self.t, chain=1, instance=0)
+        analyzer.attach()
+        for index in range(10):
+            value = (0x21 + 53 * index) & 0xFF
+            analyzer.configure(CaptureConfig(
+                pretrigger=500, posttrigger=523,
+                trigger=TriggerConfig("value_match", value, 0xFF),
+                sample_width=SAMPLE_W, depth=DEPTH))
+            analyzer.arm()
+            samples = analyzer.capture(timeout=30.0).samples
+            expect(len(samples), DEPTH, "captured samples")
+            wanted = [(samples[500] - 500 + i) % (1 << SAMPLE_W) for i in range(DEPTH)]
+            expect(samples, wanted, "captured counter")
+            expect(samples[500] & 0xFF, value, "sample at the trigger")
+
+
+class ArtyEthSustainedTests(unittest.TestCase):
+    def test_sustained_reads(self):
+        """Full READ_RANGE blocks for a while, every word checked."""
+        t = UdpRegisterTransport(HOST, takeover=True)
+        t.connect()
+        try:
+            t.write_reg(MGR_ACTIVE, EIO_SLOT)
+            t.write_reg(EIO_OUTPUT, 0x0F1E_2D3C)
+            reference = t.read_block(0x0000, 360)
+            expect(reference[0x0100 // 4], 0x0F1E_2D3C, "EIO output in the block")
+            expect(reference[0x0010 // 4], 0x0F1E_2D3C ^ EIO_XOR, "EIO input in the block")
+            seconds = float(os.environ.get("FPGACAP_ETH_SUSTAIN_S", "20"))
+            latencies = []
+            start = time.perf_counter()
+            while time.perf_counter() - start < seconds:
+                t0 = time.perf_counter()
+                block = t.read_block(0x0000, 360)
+                latencies.append(time.perf_counter() - t0)
+                if block != reference:
+                    bad = next(i for i, (a, b) in enumerate(zip(block, reference)) if a != b)
+                    raise AssertionError(f"block {len(latencies)}: word {bad} differs")
+            elapsed = time.perf_counter() - start
+            latencies.sort()
+            n = len(latencies)
+            print(f"\nsustained: {n} blocks, {n * 1440 / elapsed / 1e6:.2f} MB/s, "
+                  f"latency median {latencies[n // 2] * 1e6:.0f} us, "
+                  f"p99 {latencies[int(n * 0.99)] * 1e6:.0f} us, "
+                  f"max {latencies[-1] * 1e6:.0f} us, stats {t.stats}")
+        finally:
+            t.close()
+
+
 class ArtyEthProtocolTests(unittest.TestCase):
     """Raw datagrams for the cases the transport never sends."""
 
@@ -152,6 +264,22 @@ class ArtyEthProtocolTests(unittest.TestCase):
     def test_no_session(self):
         reply = self.ask(encode(OP_READ, session=0x1234, seq=1, addr=MGR_COUNT, count=1))
         expect(reply.status, Status.NO_SESSION, "READ without a session")
+
+    def test_broadcast_dropped(self):
+        """An OPEN to 255.255.255.255 must get no reply; unicast still works."""
+        local = self.s.getsockname()[0]
+        b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            b.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            b.bind((local, 0))
+            b.settimeout(0.5)
+            b.sendto(encode(OP_OPEN, payload=bytes(8)), ("255.255.255.255", DEFAULT_PORT))
+            with self.assertRaises(socket.timeout):
+                b.recvfrom(2048)
+        finally:
+            b.close()
+        reply = self.ask(encode(OP_READ, session=0x1234, seq=1, addr=MGR_COUNT, count=1))
+        expect(reply.status, Status.NO_SESSION, "unicast READ after the broadcast")
 
     def test_bad_crc_dropped(self):
         data = bytearray(encode(OP_READ, session=1, seq=1, addr=MGR_COUNT, count=1))
