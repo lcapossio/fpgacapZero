@@ -90,6 +90,8 @@ TESTCASES = (
     "arm_if_never_shares_a_clock_with_another_seq_event",
     "no_run_gets_gen_zero",
     "a_refused_arm_never_shows_busy_or_done",
+    "an_arm_in_flight_shows_no_earlier_flags",
+    "cfg_err_is_the_last_arms",
 )
 
 

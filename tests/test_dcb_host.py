@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
@@ -171,16 +175,18 @@ class FakeRecorder:
         if name is None:
             return
         self.cmds.append(name)
-        self.status &= ~(ST_REJECT | ST_CFGERR)
+        self.status &= ~ST_REJECT
         kind = name.split("_")[0]
+        size = self.regs[0x20] | (self.regs[0x24] << 32)
+        base = self.regs[0x18] | (self.regs[0x1C] << 32)
+        good = (size and not size & (size - 1)
+                and size >= self.burst_len * self.axi_data_w // 8
+                and not base & (size - 1))
+        if kind == "ARM" and good:
+            self.status &= ~ST_CFGERR       # cfg_err is the last ARM's
         if not ok:
             self.status |= ST_REJECT
         elif kind == "ARM":
-            size = self.regs[0x20] | (self.regs[0x24] << 32)
-            base = self.regs[0x18] | (self.regs[0x1C] << 32)
-            good = (size and not size & (size - 1)
-                    and size >= self.burst_len * self.axi_data_w // 8
-                    and not base & (size - 1))
             if self.status & ST_BUSY or self.seq == 0xFFFFFFFF:   # busy, or gen 0
                 self.status |= ST_REJECT
             elif not good:
@@ -2084,9 +2090,9 @@ class ExclusivityTests(unittest.TestCase):
         self.assertIn("another run", self.rec.run_state(run))
         self.assertNotIn("still going", self.rec.run_state(run))
 
-    def test_the_result_appends_its_new_field(self):
+    def test_the_result_appends_its_new_fields(self):
         names = [f.name for f in fields(dcb.DeepCaptureResult)]
-        self.assertEqual(names[-2:], ["armed_with", "run"])
+        self.assertEqual(names[-3:], ["armed_with", "run", "session"])
 
 
 class ChainLockTests(unittest.TestCase):
@@ -2507,6 +2513,314 @@ class Round4Tests(unittest.TestCase):
     def test_dcb_read_refuses_an_endless_timeout(self):
         with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["--no-broker", "dcb-read", "--timeout", "inf", "--out", "x.bin"])
+
+
+class Round5Tests(unittest.TestCase):
+    """Astra round 5: identity through each write, settings traffic,
+    the chain lock, RUN_GEN aliasing, deadlines, resets."""
+
+    setUp = PairedTests.setUp
+
+    def free_run(self):
+        """A run nothing triggers but a forced TRIGGER."""
+        return self.rec.start(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10,
+                                                trigger_in=False))
+
+    def test_a_reattach_between_two_trigger_writes_stops_the_second(self):
+        # R5-H1: the first TRIGGER_IF is dropped; while this thread sleeps
+        # before the next, another reloads the bitstream, attaches, and a
+        # run with this gen (another owner) starts.  The check under the
+        # lock, right before the write, must see it.
+        run = self.free_run()
+        orig_before = self.t.before_write
+
+        def drop(addr, value):
+            if addr == 0x90:
+                self.t.before_write = orig_before
+                self.t.status = ST_BUSY             # not armed: refused
+        self.t.before_write = drop
+        real_sleep, state = time.sleep, {"done": False}
+
+        def sleep(sec):
+            if not state["done"]:
+                state["done"] = True
+                self.rec.attach()
+                self.t.run = dict(self.t.run, owner=0x5EED)
+                self.t.status = ST_BUSY | ST_ARMED
+            real_sleep(sec)
+        with mock.patch.object(dcb.time, "sleep", sleep), \
+                self.assertRaisesRegex(DeepCaptureError, "earlier connection"):
+            self.rec.force_trigger(run=run)
+        self.assertTrue(state["done"])
+        self.assertEqual(self.t.cmds.count("TRIGGER_IF"), 1)
+
+    def test_attach_waits_for_a_guarded_write_on_another_thread(self):
+        entered, release, order = threading.Event(), threading.Event(), []
+
+        def hold():
+            with self.rec._mu:
+                entered.set()
+                release.wait(2)
+                order.append("write")
+        self.rec._forget_run = lambda: None    # attach's own lock only
+        th = threading.Thread(target=hold)
+        th.start()
+        entered.wait(2)
+        at = threading.Thread(target=lambda: (self.rec.attach(), order.append("attach")))
+        at.start()
+        time.sleep(0.05)
+        release.set()
+        th.join(2)
+        at.join(2)
+        self.assertEqual(order, ["write", "attach"])
+
+    def finished(self):
+        run = self.rec.start(self.cfg)
+        self.m.fill_ring(0, 0x1000, 2, 100, 0xFFFF)
+        self.t.finish(100, trig_idx=89)
+        return run
+
+    def test_a_reattach_during_readback_is_caught(self):
+        run = self.finished()
+        orig = self.rec.read_samples
+
+        def read(*a, **kw):
+            out = orig(*a, **kw)
+            self.rec.attach()
+            return out
+        self.rec.read_samples = read
+        with self.assertRaisesRegex(DeepCaptureError, "attached again"):
+            self.rec.read_result(run=run)
+
+    def test_a_replacement_with_this_gen_during_readback_is_caught(self):
+        run = self.finished()
+        orig = self.rec.read_samples
+
+        def read(*a, **kw):
+            out = orig(*a, **kw)
+            self.t.run = dict(self.t.run, owner=run.owner ^ 1)   # reloaded, re-run
+            return out
+        self.rec.read_samples = read
+        with self.assertRaisesRegex(DeepCaptureError, "re-armed or reset"):
+            self.rec.read_result(run=run)
+
+    def test_settings_traffic_cannot_strand_a_run(self):
+        # R5-H2: another controller writes settings without pause.
+        run = self.free_run()
+        self.t.after_read = lambda addr: (self.t.other_controller_writes()
+                                          if addr == 0x7C else None)
+        self.assertEqual(self.rec.wait_run(0.05, run=run), (False, None))
+        self.assertIn("aborted", self.rec.abandon(run))
+        self.assertTrue(self.t.status & ST_ABORT)
+
+    def locking(self):
+        t = LockingRecorder()
+        rec = DeepCapture(t, axi=FakeMemory())
+        rec.connect()
+        return rec, t
+
+    def test_an_interrupted_lock_is_released(self):
+        # R5-H3: hw_server granted the lock, then Ctrl-C hit the reply wait.
+        rec, t = self.locking()
+        orig = t.jtag_lock
+
+        def lock(timeout_ms=5000):
+            orig(timeout_ms)
+            raise KeyboardInterrupt
+        t.jtag_lock = lock
+        with self.assertRaises(KeyboardInterrupt):
+            rec.start(self.cfg)
+        self.assertFalse(t.chain_locked)
+        self.assertEqual(t.lock_log[-1], "unlock")
+        self.assertEqual(t.cmds, [])
+
+    def test_an_interrupted_unlock_does_not_hide_the_error(self):
+        rec, t = self.locking()
+        t.other_controller_arms()
+
+        def unlock():
+            t.chain_locked = False
+            raise KeyboardInterrupt
+        t.jtag_unlock = unlock
+        text = raised_with_notes(self, DeepCaptureError, lambda: rec.start(self.cfg))
+        self.assertIn("in progress", text)
+        self.assertIn("KeyboardInterrupt", text)
+
+    def test_no_arm_is_named_like_the_last_run(self):
+        # R5-M1: after a SEQ wrap the next RUN_GEN may equal the last one's.
+        self.rec.configure(self.cfg)
+        s = self.t.seq
+        self.t.run = dict(self.t.run, gen=(s + 2) & 0xFFFFFFFF)
+        self.t.status = ST_DONE
+        run = self.rec.arm()
+        self.assertEqual(run.gen, (s + 3) & 0xFFFFFFFF)
+        self.assertEqual([w for w in self.t.writes if w[0] == 0x88], [(0x88, s + 2)])
+        self.assertEqual(sum(1 for a, _ in self.t.writes if a == 0x80), 2)
+
+    def test_a_trigger_held_up_by_the_transport_lock_is_not_late(self):
+        # R5-M3: another thread holds the transaction lock past the deadline.
+        run = self.free_run()
+        lk = threading.RLock()
+        self.t.transaction_lock = lambda: lk
+        held, done = threading.Event(), threading.Event()
+
+        def hold():
+            with lk:
+                held.set()
+                time.sleep(0.3)
+            done.set()
+        th = threading.Thread(target=hold)
+        th.start()
+        held.wait(2)
+        forced, _ = self.rec._trigger_if(run, time.monotonic() + 0.1, late_ok=True)
+        th.join(2)
+        self.assertIsNone(forced)
+        self.assertNotIn("TRIGGER_IF", self.t.cmds)
+
+    def test_the_force_counts_to_the_capture_deadline(self):
+        # R5-M3: a slow check must not use up a budget of its own.
+        run = self.free_run()
+        seen = {}
+        orig = self.rec._trigger_if
+
+        def trig(r, deadline, **kw):
+            seen.update(deadline=deadline, **kw)
+            out = orig(r, deadline, **kw)
+            self.t.finish(50, trig_idx=40)
+            return out
+        self.rec._trigger_if = trig
+        self.assertEqual(self.rec.wait_run(5.0, run=run, force_trigger_after=0),
+                         (True, True))
+        self.assertEqual(seen, {"deadline": run.arm_time + 5.0, "late_ok": True})
+
+    def test_a_plain_force_is_never_late(self):
+        self.t.other_controller_arms()
+        self.assertIsNone(self.rec._force_plain(time.monotonic() - 1))
+        with self.assertRaisesRegex(DeepCaptureError, "not written"):
+            self.rec.force_trigger(timeout=0)
+        self.assertNotIn("TRIGGER", self.t.cmds)
+        seen = []
+        self.rec._force_plain = lambda deadline: seen.append(deadline) or None
+        t0 = time.monotonic()
+        self.rec.wait_run(0.2, force_trigger_after=0)
+        self.assertAlmostEqual(seen[0], t0 + 0.2, delta=0.05)
+
+    def test_a_reset_while_the_ela_is_armed_fails_the_paired_arm(self):
+        # R5-M4: RUN_GEN survives a capture reset; done and busy do not.
+        def reset():
+            self.t.status = 0
+        with self.assertRaisesRegex(DeepCaptureError, "reset while the ELA was armed"):
+            self.rec.arm_with_ela(self.cfg, FakeEla(self.log, on_arm=reset), self.ecfg)
+
+    def test_a_reset_as_the_run_ends_is_not_a_readable_end(self):
+        run = self.rec.start(self.cfg)
+        self.rec._wait_end = lambda gen, timeout: "done"
+        self.t.status = 0                             # done seen, then a reset
+        with self.assertRaisesRegex(DeepCaptureError, "reset as the run ended"):
+            self.rec._run_ended_early(run, ST_OVF)
+
+    def test_a_run_replaced_as_it_ends_is_not_read_as_its_end(self):
+        run = self.rec.start(self.cfg)
+
+        def ended(gen, timeout):
+            self.t.finish(100, flags=ST_OVF)
+            self.t.other_controller_arms()            # replaced right after
+            return "done"
+        self.rec._wait_end = ended
+        with self.assertRaisesRegex(DeepCaptureError, "another"):
+            self.rec._run_ended_early(run, ST_OVF)
+
+    def test_an_arm_lost_to_a_reset_is_not_called_refused(self):
+        run = self.rec.start(self.cfg)
+        self.t.status = 0                             # no busy, no refusal
+        with self.assertRaisesRegex(DeepCaptureError, "reset around this ARM.*may have"):
+            self.rec._accepted(run, 0)
+        self.t.status = ST_REJECT
+        with self.assertRaisesRegex(DeepCaptureError, "refused.*nothing was armed"):
+            self.rec._accepted(run, ST_REJECT)
+
+    def test_sessions_do_not_repeat_across_processes(self):
+        # R5-M5: a handle passed to another process is no handle there.
+        code = ("from fcapz.dcb import DeepCapture; "
+                "print(DeepCapture(object())._session)")
+        env = dict(os.environ, PYTHONPATH=str(Path(dcb.__file__).resolve().parents[1]))
+        out = {subprocess.run([sys.executable, "-c", code], env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+               for _ in range(2)}
+        self.assertEqual(len(out), 2)
+        self.assertNotIn("0", out)
+
+    def test_abort_running_waits_out_a_run_ending_by_itself(self):
+        # R5-M6: a run flushing its last samples refuses ABORT for 1.5 s.
+        self.free_run()
+        self.t.flushing()
+        end = time.monotonic() + 1.5
+
+        def read(addr):
+            if self.t.flush and time.monotonic() >= end:
+                self.t.finish(100)
+        self.t.after_read = read
+        run = self.rec.start(self.cfg, abort_running=True)
+        self.assertEqual(self.rec.run, run)
+        self.assertTrue(self.t.status & ST_BUSY)
+
+    def test_a_run_replaced_after_ending_by_itself_is_not_called_aborted(self):
+        run = self.free_run()
+        self.rec._abort_if = lambda r, timeout, check=True: ST_DONE
+        self.rec._wait_end = lambda gen, timeout: "replaced"
+        msg = self.rec.abandon(run)
+        self.assertIn("by itself or aborted", msg)
+
+    def test_a_stale_cfg_err_does_not_stop_a_good_arm(self):
+        # R5 low: an earlier bad ARM left cfg_err set; this ARM's first
+        # ARM_IF is refused because SEQ moved.  It is tried again.
+        self.t.write_reg(0x20, 3)                     # a size the core refuses
+        self.t.write_reg(0x04, 1)
+        self.assertTrue(self.t.status & ST_CFGERR)
+        orig = self.t.before_write
+
+        def moved(addr, value):
+            if addr == 0x88:
+                self.t.before_write = orig
+                self.t.seq = (self.t.seq + 1) & 0xFFFFFFFF   # any SEQ event
+        self.t.before_write = moved
+        run = self.rec.start(self.cfg)
+        self.assertEqual(self.t.cmds.count("ARM_IF"), 2)
+        self.assertEqual(self.rec.run, run)
+
+    def run_cli(self, *argv):
+        return Round4Tests.run_cli(self, *argv)
+
+    def test_the_cli_explains_a_late_run_with_its_own_status(self):
+        # R5 low: a run armed since must not supply the explanation.
+        def wait(rec, timeout, **kw):
+            self.t.other_controller_arms()
+            return False, None
+        with mock.patch.object(DeepCapture, "wait_run", wait), \
+                tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--timeout", "0.2", "--out", str(Path(d) / "c.bin"))
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, "did not end in 0.2 s: the recorder holds another run")
+        self.assertNotIn("still going", err)
+
+    def test_the_cli_reads_not_forced_from_its_own_run(self):
+        def wait(rec, timeout, **kw):
+            self.t.other_controller_arms()
+            return True, False
+        with mock.patch.object(DeepCapture, "wait_run", wait), \
+                tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--force-trigger-after", "0", "--timeout", "0.2",
+                "--out", str(Path(d) / "c.bin"))
+        self.assertIn("the run had already triggered or ended: not forced", out)
+
+    def test_run_state_checks_the_owner(self):
+        run = self.free_run()
+        self.t.run = dict(self.t.run, owner=run.owner ^ 1)
+        self.assertIn("another run", self.rec.run_state(run))
 
 
 class BoardSequenceTests(unittest.TestCase):

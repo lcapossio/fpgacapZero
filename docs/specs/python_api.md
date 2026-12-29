@@ -3662,6 +3662,16 @@ The last run this session armed, or `None`.
 chain -> int
 ```
 
+#### `DeepCapture.run_status`
+
+```python
+run_status(run: DeepCaptureRun) -> int
+```
+
+STATUS of *run*: raises `DeepCaptureError` if the
+recorder holds another run, or *run* was armed through an earlier
+connection.
+
 #### `DeepCapture.connect`
 
 ```python
@@ -3692,7 +3702,8 @@ recorder, or one built before SEQ and the conditional commands.
 Forgets the run armed before (a new session may follow another
 tool's), and refuses every `DeepCaptureRun` armed through it
 from then on (the bitstream may have been reloaded, and RUN_GEN
-started over).
+started over).  Waits for a guarded write in progress on another
+thread (each checks the connection under the same lock).
 
 #### `DeepCapture.probe`
 
@@ -3823,7 +3834,8 @@ of the TRIGGER, which one won is read from STATUS.cmd_rejected, a
 hint another controller's command can change).  Acts on *run* (by
 default `run`) only; raises `DeepCaptureError` if the
 recorder holds another run, or the run cannot be triggered (no run
-armed, capture side in reset).
+armed, capture side in reset), or *timeout* seconds pass before the
+TRIGGER could be written (it is never written after them).
 
 #### `DeepCapture.abort`
 
@@ -3887,8 +3899,9 @@ check_unchanged(res: DeepCaptureResult) -> None
 
 After reading *res*'s samples: raise `DeepCaptureError`
 unless the recorder still reports that same completed run (an ARM
-clears STATUS.done and names a new RUN_GEN, so a run started
-meanwhile, which may have overwritten the ring, shows here).
+clears STATUS.done and names a new RUN_GEN and RUN_OWNER, so a run
+started meanwhile, which may have overwritten the ring, shows here,
+as does an attach since the results were read).
 
 #### `DeepCapture.run_state`
 
@@ -4208,6 +4221,7 @@ before the trigger).
 | `run_count` | `int` | `0` |  |
 | `armed_with` | `dict[str, Any]` | `dict()` |  |
 | `run` | `dict[str, int]` | `dict()` |  |
+| `session` | `int` | `0` |  |
 
 #### `DeepCaptureResult.flags`
 

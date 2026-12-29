@@ -1683,3 +1683,64 @@ async def a_refused_arm_never_shows_busy_or_done(dut):
     await b.wr(CTRL, CMD_ABORT)
     await b.wait_done(limit=40000)
     b.check_slave()
+
+
+@cocotb.test()
+async def an_arm_in_flight_shows_no_earlier_flags(dut):
+    """From an ARM's launch until the capture side takes it, STATUS shows
+    none of the earlier run's flags (that run triggered) as the launched
+    run's, with done already cleared; nor after an ARM it refused."""
+    b = await new_bench(dut, periods=(1000.0, 10.0, 6.0))  # slow samples
+    run_flags = ST_TRIG | ST_FULL | ST_OVF | ST_AXIERR | ST_ABORT | ST_LIMIT
+    await b.configure(post=4, align=0, trig_en=0)
+    await arm_until_accepted(b)
+    await b.wr(CTRL, CMD_TRIG)
+    await b.wait_done(limit=40000)
+    assert await b.rd(STATUS) & ST_TRIG
+    s = await b.rd(SEQ)
+    await b.wr(ARM_IF, s)
+    pending = 0
+    for _ in range(4000):
+        st = await b.rd(STATUS)
+        if not st & ST_PEND:
+            break
+        pending += 1
+        assert not st & (ST_DONE | run_flags), f"in flight: {st:#x}"
+    assert pending, "never saw the ARM in flight"
+    assert st & ST_BUSY and not st & run_flags, hex(st)
+    await b.wr(CTRL, CMD_ABORT)
+    await b.wait_done(limit=40000)
+    assert await b.rd(STATUS) & ST_ABORT
+    align_max = (await b.rd(ALIGN)) >> 16 & 0xFF
+    if align_max >= 8:   # an ARM refused for its ALIGN history (see above)
+        await b.configure(post=4, align=align_max, trig_en=0)
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 1
+        await FallingEdge(dut.sample_clk)
+        dut.sample_rst.value = 0
+        await b.wait_ready(limit=4000)
+        st = await command_if(b, ARM_IF, await b.rd(SEQ))
+        assert st & ST_REJECT and not st & (ST_BUSY | ST_DONE | run_flags), hex(st)
+    b.check_slave()
+
+
+@cocotb.test()
+async def cfg_err_is_the_last_arms(dut):
+    """cfg_err tells about the last ARM: an ARM with good settings that is
+    refused for something else (SEQ moved) clears it; one with bad
+    settings refused for something else leaves it; other commands too."""
+    b = await new_bench(dut)
+    await b.configure(post=1, size=6000)                 # not a power of two
+    await b.wr(CTRL, CMD_ARM)
+    assert await b.wait_cmd() & ST_CFGERR
+    s = await b.rd(SEQ)
+    st = await command_if(b, ARM_IF, (s + 5) & 0xFFFF_FFFF)   # bad settings, SEQ off
+    assert st & ST_REJECT and st & ST_CFGERR, hex(st)
+    await b.wr(CTRL, CMD_TRIG)                           # nothing to trigger
+    st = await b.wait_cmd()
+    assert st & ST_REJECT and st & ST_CFGERR, hex(st)
+    await b.configure(post=1)
+    s = await b.rd(SEQ)
+    st = await command_if(b, ARM_IF, (s + 5) & 0xFFFF_FFFF)   # good settings, SEQ off
+    assert st & ST_REJECT and not st & (ST_CFGERR | ST_BUSY), hex(st)
+    b.check_slave()

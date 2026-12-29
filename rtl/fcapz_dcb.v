@@ -118,13 +118,18 @@
 //                       [5] ring_full  at least capacity samples stored
 //                       [6] overflow   [7] axi_err   [8] aborted
 //                       [9] cfg_err    last ARM refused: bad settings
+//                            (an ARM with good settings clears it)
 //                       [10] cmd_rejected  a CTRL write since the last
 //                            accepted one was refused or not carried out
 //                       [11] resetting the capture side is in reset, or
 //                            the seam has not yet seen it come out
 //                       [12] limit     run ended at the sample-count limit
 //                       Bits 2, 5-8, 12 are those of the last run while
-//                       done, and live otherwise.  Any capture reset clears
+//                       done, live once the capture side has taken the
+//                       launched ARM, and 0 from the ARM's launch until then
+//                       (and after an ARM it refused), so they never show
+//                       an earlier run's flags as the launched run's.  Any
+//                       capture reset clears
 //                       done, even one that comes and goes while jtag_clk is
 //                       stopped.
 //   0x0C SAMPLE_W    RO
@@ -523,6 +528,11 @@ module fcapz_dcb #(
     wire rst_new_j  = rst_flag_sync[1] | rst_ack;
     reg  run_out;              // an accepted-or-pending ARM whose results are not in
     initial run_out = 1'b0;
+    // The live run flags are an earlier run's: from an ARM's launch until
+    // the capture side is seen to have taken it (it clears them as it
+    // takes it, a few sample clocks before its answer can reach here).
+    reg  flags_stale;
+    initial flags_stale = 1'b0;
     // cmd_ack_d keeps it up through the clock that records a rejection, so
     // cmd_rejected is final once cmd_pending reads 0.
     wire cmd_pending = cmd_launch | cmd_req | cmd_ack_j | cmd_ack_d;
@@ -630,8 +640,13 @@ module fcapz_dcb #(
                         cfg_err <= 1'b0;
                 end else begin
                     cmd_rejected <= 1'b1;
+                    // cfg_err is the last ARM's: set for one refused for its
+                    // settings, cleared for one refused otherwise with good
+                    // settings (SEQ moved, results not in, capture side busy).
                     if (ctrl_cmd == CMD_ARM && !cfg_ok && can_launch && !run_out)
                         cfg_err <= 1'b1;
+                    else if (ctrl_cmd == CMD_ARM && cfg_ok)
+                        cfg_err <= 1'b0;
                 end
             end
             if (cmd_finished && cmd_nack_j)
@@ -1270,13 +1285,19 @@ module fcapz_dcb #(
         else if (arm_launch)
             j_done <= 1'b0;
         if (arm_launch)
+            flags_stale <= 1'b1;
+        else if (cmd_finished && !cmd_nack_j && cmd_code == CMD_ARM)
+            flags_stale <= 1'b0;
+        if (arm_launch)
             run_out <= 1'b1;
         else if (res_new_j || rst_new_j || !ready_j ||
                  (cmd_finished && cmd_nack_j && cmd_code == CMD_ARM))
             run_out <= 1'b0;
     end
 
-    wire [7:0] lv = live_sync2;   // {axi_err, limit, ring_full, aborted, ovf, triggered, armed, busy}
+    // {axi_err, limit, ring_full, aborted, ovf, triggered, armed, busy}; the
+    // run flags masked while they are an earlier run's.
+    wire [7:0] lv = live_sync2 & (flags_stale ? 8'b0000_0011 : 8'b1111_1111);
     wire [31:0] status_word = {
         19'd0,
         j_done ? j_limit : lv[6],               // 12 limit

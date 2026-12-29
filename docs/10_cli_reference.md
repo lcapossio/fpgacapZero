@@ -1076,17 +1076,31 @@ events and never 0 (an ARM at `SEQ` 0xFFFFFFFF is refused), and the recorder
 keeps it with the ring, settings and `OWNER` the ARM launched (`dcb-status`
 shows them under `run`, read at one `SEQ` value with the status and
 results). A run counts as armed only once the capture side has taken it
-(busy, or ended). The session's abort and forced trigger name `RUN_GEN`
-(`ABORT_IF`, `TRIGGER_IF`), so they never end or trigger a run another
-controller started meanwhile, and a read takes its results at one `SEQ`
-value and checks their `RUN_GEN` and `RUN_OWNER` are the run it armed; a
-run handle from before a reconnect (the bitstream may have been reloaded)
-is refused. `dcb-read` reads the ring the run was launched with, even if the
+(busy, or ended); while an ARM is on its way there, `STATUS` shows none of
+the previous run's flags (triggered, ring full and the rest), so they are
+never taken for the new run's. An ARM never takes the `RUN_GEN` of the run
+before it (after a `SEQ` wrap the host writes `OWNER` again first).
+`cfg_err` describes the last ARM written: an ARM with good settings clears
+it even when refused for another reason. The session's abort and forced
+trigger name `RUN_GEN` (`ABORT_IF`, `TRIGGER_IF`), so they never end or
+trigger a run another controller started meanwhile; before each such write
+the host checks the run's `RUN_GEN` and `RUN_OWNER` again, and that the
+connection has not been attached again since the run was armed (a handle
+from before a reconnect, or from another process, is refused: the
+bitstream may have been reloaded). Those checks tolerate other
+controllers' settings writes, so busy neighbours cannot stop a session from
+aborting its own run. A read takes its results at one `SEQ` value, checks
+their `RUN_GEN` and `RUN_OWNER` are the run it armed, and checks again
+after the samples are read. `dcb-read` reads the ring the run was launched with, even if the
 settings registers were rewritten since. Where the transport can lock the
 scan chain (`hw_server`), it is locked from the settings writes to the
-ARM's confirmation, never during the wait; an abort that a failed ARM calls
-for comes after the unlock. If `dcb-capture` fails between the ARM and the
-run's end (Ctrl-C too), it aborts its run, since nothing would read it.
+ARM's confirmation, never during the wait, and released if Ctrl-C comes
+while the lock is being taken; an abort that a failed ARM calls for comes
+after the unlock. If `dcb-capture` fails between the ARM and the run's end
+(Ctrl-C too), it aborts its run, since nothing would read it. A forced
+trigger is never written once `--timeout` has passed, even if the link or
+another thread holds it up. `--abort-running` waits for a run that is
+already ending (writing its last samples) to finish.
 
 This protects the recorder's runs and memory only from controllers that use
 it the same way. `dcb-trigger` and `dcb-abort` (plain commands) and

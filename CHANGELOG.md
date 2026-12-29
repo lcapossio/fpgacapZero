@@ -23,9 +23,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   only one of two controllers arming at once gets it.  The run's `RUN_GEN`
   (that `SEQ` + 1, never 0) and its controller's random `OWNER` stay with
   the ring it launched; `ABORT_IF` and `TRIGGER_IF` act only on the run they
-  name, so a session aborts, triggers and reads back only its own run.  The
-  plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and the ELA, are
-  not guarded this way.
+  name, so a session aborts, triggers and reads back only its own run, and
+  `STATUS` never shows the last run's flags for one whose ARM is still on
+  its way.  The plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and
+  the ELA, are not guarded this way.
   `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
   reached through `S_AXI_HP0_FPD` (128-bit, 200 MB/s of samples at

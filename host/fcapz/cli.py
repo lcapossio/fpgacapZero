@@ -1720,7 +1720,7 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                 raise
             if forced is False:
                 try:
-                    st = rec.status()
+                    st = rec.run_status(run)   # this run's, or raises
                     why = ("the run had already triggered" if st & _DCB_ST_TRIGGERED
                            else f"the run had already ended (STATUS 0x{st:X})")
                 except Exception:
@@ -1732,10 +1732,12 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
             ended = True
         if not ended:
             tail = "" if ela is None else f"; {DeepCapture.ela_state(ela)}"
-            state = ("it is still going (fcapz dcb-abort ends it)" if run is None
-                     else rec.run_state(run))
-            print(f"error: the run did not end in {args.timeout} s "
-                  f"(STATUS 0x{rec.status():X}): {state}{tail}", file=sys.stderr)
+            # run_state reads STATUS with the run's identity, so a run
+            # armed since cannot supply the explanation.
+            state = (f"STATUS 0x{rec.status():X}: it is still going (fcapz dcb-abort "
+                     "ends it)" if run is None else rec.run_state(run))
+            print(f"error: the run did not end in {args.timeout} s: {state}{tail}",
+                  file=sys.stderr)
             return 1
         # The recorder's run first: nothing the ELA does (a lost link that
         # retires the transport) may cost it.
