@@ -141,6 +141,11 @@ TESTBENCHES = {
         [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
         {"WINDOW": 8},
     ),
+    "fcapz_udp_reg_iface_nopacked": (
+        TB / "fcapz_udp_reg_iface_tb.sv",
+        [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
+        {"PACKED_EN": 0},
+    ),
     "fcapz_udp_eth": (
         TB / "fcapz_udp_eth_tb.sv",
         UDP_ETH_SOURCES,
@@ -381,6 +386,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_udp_reg_iface_rdwait3",
     "fcapz_udp_reg_iface_w1",
     "fcapz_udp_reg_iface_w8",
+    "fcapz_udp_reg_iface_nopacked",
     "fcapz_udp_eth",
     "fcapz_udp_eth_nolink",
     "fcapz_ela_wrapper_ports",
@@ -485,6 +491,7 @@ TB_VECTORS = {
     "fcapz_udp_reg_iface_rdwait3": (TB / "gen_udp_reg_vectors.py",),
     "fcapz_udp_reg_iface_w1": (TB / "gen_udp_reg_vectors.py", "--window", "1"),
     "fcapz_udp_reg_iface_w8": (TB / "gen_udp_reg_vectors.py", "--window", "8"),
+    "fcapz_udp_reg_iface_nopacked": (TB / "gen_udp_reg_vectors.py", "--no-packed"),
     "fcapz_udp_eth": (TB / "gen_udp_eth_vectors.py",),
     "fcapz_udp_eth_nolink": (TB / "gen_udp_eth_vectors.py",),
 }

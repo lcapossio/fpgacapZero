@@ -6,10 +6,11 @@
 // UDP register link: drives the fcapz register bus from UDP packets.
 //
 // Implements version 1 of docs/specs/udp_register_link.md: OPEN, CLOSE, READ,
-// WRITE and READ_RANGE, with sessions, strict request ordering and a cache of
-// the last WINDOW replies, so that each request runs at most once, a host can
-// keep up to WINDOW requests in flight, and it can retry any of them whose
-// reply it lost.
+// WRITE, READ_RANGE and (with PACKED_EN) READ_PACKED, which sends only the
+// bytes of samples narrower than their words.  Sessions, strict request
+// ordering and a cache of the last WINDOW replies make each request run at
+// most once; a host can keep up to WINDOW requests in flight, and retry any
+// of them whose reply it lost.
 //
 // The adapter sits behind an IPv4/UDP receive parser and in front of a frame
 // builder (fcapz_udp_tx_frame); it builds no Ethernet, IP or UDP headers.
@@ -35,7 +36,8 @@
 //     checks 1 to 5.  A datagram that starts while the queue is full is
 //     dropped whole.
 //   - the request engine takes one queued request at a time, checks it, runs
-//     it and writes the whole reply (header, payload, then its length,
+//     it (a READ_PACKED packs the bytes it keeps into whole words as it
+//     reads) and writes the whole reply (header, payload, then its length,
 //     checksum and destination) into the reply RAM.  A run request's reply
 //     goes to reply slot seq mod WINDOW, where it stays as the cached reply;
 //     error and OPEN replies go to a ring of eight small scratch areas.  It
@@ -62,7 +64,9 @@ module fcapz_udp_reg_iface #(
     parameter [31:0] SESSION_TIMEOUT = 32'd500_000_000,
     // Requests a host may have in flight: 1, 2, 4 or 8.  Costs 2 KiB of reply
     // RAM and a 16-word request slot each; reported in the OPEN reply.
-    parameter        WINDOW          = 4
+    parameter        WINDOW          = 4,
+    // 1: run READ_PACKED (OPEN reply features bit 8).  0 refuses it.
+    parameter        PACKED_EN       = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -105,7 +109,7 @@ module fcapz_udp_reg_iface #(
     localparam [31:0] MAGIC = 32'h46435A45;  // "FCZE"
 
     localparam [7:0] OP_OPEN = 8'h01, OP_CLOSE = 8'h02, OP_READ = 8'h10,
-                     OP_WRITE = 8'h11, OP_READ_RANGE = 8'h12;
+                     OP_WRITE = 8'h11, OP_READ_RANGE = 8'h12, OP_READ_PACKED = 8'h14;
 
     localparam [7:0] ST_OK = 8'h00, ST_BAD_VERSION = 8'h01, ST_BAD_OPCODE = 8'h02,
                      ST_BAD_LENGTH = 8'h03, ST_RANGE = 8'h04, ST_NO_SESSION = 8'h05,
@@ -140,7 +144,10 @@ module fcapz_udp_reg_iface #(
                      S_FIN     = 5'd14,  // commit a run request
                      S_META    = 5'd15,  // CRC word, length/sum and destination
                      S_ENQ     = 5'd16,  // queue the reply for transmit
-                     S_REMAC   = 5'd17;  // replay: wait to rewrite the slot's MAC
+                     S_REMAC   = 5'd17,  // replay: wait to rewrite the slot's MAC
+                     S_PK_CHK  = 5'd18,  // READ_PACKED's range check
+                     S_PK_BYTE = 5'd19,  // one byte of a read word into the packer
+                     S_PK_LAST = 5'd20;  // the packer's last, partial word
 
     // ---- CRC-32 (IEEE 802.3, reflected, as zlib.crc32) and checksum ----
     function [31:0] crc32_byte;
@@ -373,16 +380,43 @@ module fcapz_udp_reg_iface #(
     reg [2:0]  enq_idx;
 
     reg [15:0] cur_addr;
-    reg [8:0]  rem, wptr;
+    reg [10:0] rem;                 // words left to read
+    reg [8:0]  wptr;
     reg [3:0]  wcnt;
     reg [31:0] cap;
+
+    // ---- READ_PACKED ----
+    // Payload word: {16'd0, words per sample (1..16), bytes of its last word
+    // (1..4)}.  Each read word sends its low pk_nb bytes, top byte first;
+    // pk_acc holds the bytes of the payload word being filled.
+    wire [7:0]  pk_w8   = rq_payload[47:40];
+    wire [7:0]  pk_l8   = rq_payload[39:32];
+    wire [6:0]  pk_sb   = {pk_w8[4:0] - 5'd1, 2'b00} + {4'd0, pk_l8[2:0]};  // bytes/sample
+    reg  [4:0]  pk_w;               // words per sample
+    reg  [2:0]  pk_l;               // bytes of a sample's last word
+    reg  [4:0]  pk_wi;              // word of the sample being read
+    reg  [2:0]  pk_nb;              // bytes of cap still to pack
+    reg  [1:0]  pk_bc;              // bytes in pk_acc
+    reg  [23:0] pk_acc;
+    reg         pk_bad;
+    reg  [17:0] pk_bytes;           // payload bytes before padding
+    reg  [15:0] pk_words;           // words to read
+    reg  [8:0]  pk_pw;              // payload words
+    wire [7:0]  pk_byte = (pk_nb == 3'd4) ? cap[31:24] :
+                          (pk_nb == 3'd3) ? cap[23:16] :
+                          (pk_nb == 3'd2) ? cap[15:8]  : cap[7:0];
+    wire [31:0] pk_full = {pk_acc, pk_byte};
+    wire [31:0] pk_tail = (pk_bc == 2'd1) ? {pk_acc[7:0], 24'd0} :
+                          (pk_bc == 2'd2) ? {pk_acc[15:0], 16'd0} : {pk_acc, 8'd0};
+    wire [17:0] pk_end  = {2'b00, rq_addr} + {pk_words, 2'b00};
 
     // Where this reply's words go, and its four trailing words.
     wire [11:0] wbase = b_ram ? {slot, 9'd0} : {3'b000, 2'b11, scr_ptr, 4'b0000};
     wire [11:0] wmeta = wbase + (b_ram ? 12'd376 : 12'd12);
     wire [8:0]  nwords = !b_ram ? {5'd0, b_n} :
                          (rq_op == OP_READ) ? 9'd9 :
-                         (rq_op == OP_READ_RANGE) ? 9'd8 + rq_count[8:0] : 9'd8;
+                         (rq_op == OP_READ_RANGE) ? 9'd8 + rq_count[8:0] :
+                         (rq_op == OP_READ_PACKED) ? 9'd8 + pk_pw : 9'd8;
 
     // ---- reply RAM ----
     reg        ram_we;
@@ -423,7 +457,8 @@ module fcapz_udp_reg_iface #(
                 4'd8:  wq = rq_payload[63:32];    // OPEN: nonce echo
                 4'd9:  wq = rq_payload[31:0];
                 4'd10: wq = {MAX_RANGE_W16, RANGE_LIMIT[15:0]};
-                default: wq = {24'd0, WINDOW8};   // features: the window
+                // features: READ_PACKED, the window
+                default: wq = {23'd0, PACKED_EN != 0, WINDOW8};
             endcase
         end
     endfunction
@@ -437,6 +472,10 @@ module fcapz_udp_reg_iface #(
             OP_OPEN:       want_len = 13'd40;
             OP_WRITE:      want_len = 13'd36;
             OP_CLOSE, OP_READ, OP_READ_RANGE: want_len = 13'd32;
+            OP_READ_PACKED: begin
+                want_len = 13'd36;
+                op_known = (PACKED_EN != 0);
+            end
             default: begin want_len = 13'd0; op_known = 1'b0; end
         endcase
     end
@@ -446,7 +485,9 @@ module fcapz_udp_reg_iface #(
                             (rq_addr[1:0] != 2'b00) || (range_end > {1'b0, RANGE_LIMIT});
     // One CRC and checksum step for both feeds: header words in S_BUILD,
     // read data in S_RD_FEED.
-    wire [31:0] feed_word = (state == S_RD_FEED) ? cap : wq(b_idx);
+    wire [31:0] feed_word = (state == S_RD_FEED) ? cap :
+                            (state == S_PK_BYTE) ? pk_full :
+                            (state == S_PK_LAST) ? pk_tail : wq(b_idx);
     wire [31:0] crc_next  = crc32_word(crc, feed_word);
     wire [31:0] sum_next  = sum + {16'd0, feed_word[31:16]} + {16'd0, feed_word[15:0]};
     wire [31:0] crc_final = ~crc;
@@ -587,10 +628,36 @@ module fcapz_udp_reg_iface #(
                         OP_READ, OP_WRITE:
                             if (rq_count != 16'd1) sr_status <= ST_RANGE;
                             else begin b_ram <= 1'b1; state <= S_SLOTW; end
+                        OP_READ_PACKED: begin
+                            // Products of an 11-bit count: a larger one is
+                            // refused anyway (at least a byte per sample).
+                            pk_w     <= pk_w8[4:0];
+                            pk_l     <= pk_l8[2:0];
+                            pk_bad   <= rq_payload[63:48] != 16'd0 ||
+                                        pk_w8 == 8'd0 || pk_w8 > 8'd16 ||
+                                        pk_l8 == 8'd0 || pk_l8 > 8'd4 ||
+                                        rq_count == 16'd0 || rq_count[15:11] != 5'd0 ||
+                                        rq_addr[1:0] != 2'b00;
+                            pk_bytes <= rq_count[10:0] * pk_sb;
+                            pk_words <= rq_count[10:0] * pk_w8[4:0];
+                            state    <= S_PK_CHK;
+                        end
                         default:  // OP_READ_RANGE
                             if (range_bad) sr_status <= ST_RANGE;
                             else begin b_ram <= 1'b1; state <= S_SLOTW; end
                     endcase
+                end
+
+                S_PK_CHK: begin
+                    pk_pw <= pk_bytes[10:2] + {8'd0, pk_bytes[1:0] != 2'b00};
+                    if (pk_bad || pk_end > {1'b0, RANGE_LIMIT} ||
+                        pk_bytes > {MAX_RANGE_W16, 2'b00}) begin
+                        sr_status <= ST_RANGE;
+                        state     <= S_BUILD;
+                    end else begin
+                        b_ram <= 1'b1;
+                        state <= S_SLOTW;
+                    end
                 end
 
                 // Only a replay can still hold the slot: the host sends seq q
@@ -616,8 +683,14 @@ module fcapz_udp_reg_iface #(
                     cur_addr  <= rq_addr;
                     wptr      <= 9'd0;
                     case (rq_op)
-                        OP_READ:       begin rem <= 9'd1;          state <= S_RD_ISS; end
-                        OP_READ_RANGE: begin rem <= rq_count[8:0]; state <= S_RD_ISS; end
+                        OP_READ:       begin rem <= 11'd1;                   state <= S_RD_ISS; end
+                        OP_READ_RANGE: begin rem <= {2'b00, rq_count[8:0]}; state <= S_RD_ISS; end
+                        OP_READ_PACKED: begin
+                            rem   <= pk_words[10:0];
+                            pk_wi <= 5'd0;
+                            pk_bc <= 2'd0;
+                            state <= S_RD_ISS;
+                        end
                         OP_WRITE:      state <= S_WR;
                         default:       state <= S_FIN;   // CLOSE
                     endcase
@@ -634,7 +707,8 @@ module fcapz_udp_reg_iface #(
                 S_RD_WAIT: begin
                     if (wcnt == RD_WAIT) begin
                         cap   <= reg_rdata;
-                        state <= S_RD_FEED;
+                        pk_nb <= (pk_wi == pk_w - 5'd1) ? pk_l : 3'd4;
+                        state <= (rq_op == OP_READ_PACKED) ? S_PK_BYTE : S_RD_FEED;
                     end else begin
                         wcnt <= wcnt + 4'd1;
                     end
@@ -648,8 +722,44 @@ module fcapz_udp_reg_iface #(
                     ram_waddr <= wbase + 12'd8 + {3'd0, wptr};
                     wptr      <= wptr + 9'd1;
                     cur_addr  <= cur_addr + 16'd4;
-                    rem       <= rem - 9'd1;
-                    state     <= (rem == 9'd1) ? S_FIN : S_RD_ISS;
+                    rem       <= rem - 11'd1;
+                    state     <= (rem == 11'd1) ? S_FIN : S_RD_ISS;
+                end
+
+                // One byte of cap, top byte first; a full payload word goes
+                // into the CRC, the sum and the RAM.
+                S_PK_BYTE: begin
+                    pk_acc <= {pk_acc[15:0], pk_byte};
+                    pk_bc  <= pk_bc + 2'd1;
+                    pk_nb  <= pk_nb - 3'd1;
+                    if (pk_bc == 2'd3) begin
+                        crc       <= crc_next;
+                        sum       <= sum_next;
+                        ram_we    <= 1'b1;
+                        ram_wdata <= pk_full;
+                        ram_waddr <= wbase + 12'd8 + {3'd0, wptr};
+                        wptr      <= wptr + 9'd1;
+                    end
+                    if (pk_nb == 3'd1) begin
+                        cur_addr <= cur_addr + 16'd4;
+                        pk_wi    <= (pk_wi == pk_w - 5'd1) ? 5'd0 : pk_wi + 5'd1;
+                        rem      <= rem - 11'd1;
+                        if (rem != 11'd1)
+                            state <= S_RD_ISS;
+                        else
+                            state <= (pk_bc == 2'd3) ? S_FIN : S_PK_LAST;
+                    end
+                end
+
+                // The last payload word, padded with zeros.
+                S_PK_LAST: begin
+                    crc       <= crc_next;
+                    sum       <= sum_next;
+                    ram_we    <= 1'b1;
+                    ram_wdata <= pk_tail;
+                    ram_waddr <= wbase + 12'd8 + {3'd0, wptr};
+                    wptr      <= wptr + 9'd1;
+                    state     <= S_FIN;
                 end
 
                 S_WR: begin

@@ -8,9 +8,10 @@ The expected replies come from the software responder (host/fcapz/udp_responder.
 which is the reference model of the protocol, so the testbench shares no CRC or
 checksum code with the RTL.
 
-    python tb/gen_udp_reg_vectors.py OUT.hex [--window N]
+    python tb/gen_udp_reg_vectors.py OUT.hex [--window N] [--no-packed]
 
-*--window* must match the testbench's WINDOW parameter (default 4).
+*--window* must match the testbench's WINDOW parameter (default 4), and
+*--no-packed* a testbench built with PACKED_EN=0.
 
 Record format, one byte per line in hex (see the testbench):
   01 REQ     ep opts dst_port[2] udp_len[2] len[2] data...
@@ -39,8 +40,8 @@ sys.path.insert(0, str(ROOT / "host"))
 
 from fcapz.udp_responder import UdpRegisterResponder  # noqa: E402
 from fcapz.udp_transport import (  # noqa: E402
-    DEFAULT_PORT, FLAG_TAKEOVER, OP_CLOSE, OP_OPEN, OP_READ, OP_READ_RANGE, OP_WRITE,
-    encode,
+    DEFAULT_PORT, FLAG_TAKEOVER, OP_CLOSE, OP_OPEN, OP_READ, OP_READ_PACKED, OP_READ_RANGE,
+    OP_WRITE, encode,
 )
 
 # Must match the testbench.
@@ -81,8 +82,9 @@ def fold_sum(data: bytes) -> int:
 
 
 class Gen:
-    def __init__(self, window: int = 4) -> None:
+    def __init__(self, window: int = 4, packed: bool = True) -> None:
         self.window = window
+        self.packed_en = packed
         self.out: list[int] = []
         self.clock = 0
         self.regs = TbRegisters()
@@ -96,7 +98,8 @@ class Gen:
         return UdpRegisterResponder(
             self.regs, max_range_words=MAX_RANGE_WORDS, range_limit=RANGE_LIMIT,
             session_timeout=SESSION_TIMEOUT, clock=lambda: self.clock,
-            session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce, window=self.window)
+            session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce, window=self.window,
+            read_packed=self.packed_en)
 
     def u16(self, v: int) -> None:
         self.out += [(v >> 8) & 0xFF, v & 0xFF]
@@ -186,6 +189,14 @@ class Gen:
         sess = self.session.get(ep, 0) if session is None else session
         return encode(opcode, session=sess, seq=s, addr=addr, count=count, payload=payload)
 
+    def preq(self, ep: int, addr: int, count: int, words: int, last: int,
+               param: int | None = None, **kw) -> bytes:
+        """A READ_PACKED request: *count* samples of *words* words, the last
+        sending *last* bytes (or the raw payload word *param*)."""
+        if param is None:
+            param = (words << 8) | last
+        return self.req(ep, OP_READ_PACKED, addr, count, param.to_bytes(4, "big"), **kw)
+
     def run(self, ep: int, pkt: bytes, **kw) -> bytes | None:
         reply = self.send(ep, pkt, **kw)
         if reply and reply[7] == 0 and reply[5] != OP_OPEN:
@@ -196,8 +207,8 @@ class Gen:
         return self.out + [0xFF]
 
 
-def build(window: int = 4) -> list[int]:
-    g = Gen(window)
+def build(window: int = 4, packed: bool = True) -> list[int]:
+    g = Gen(window, packed)
     rnd = random.Random(2026)
     A, B, C = 0, 1, 2
 
@@ -223,6 +234,43 @@ def build(window: int = 4) -> list[int]:
     g.run(A, g.req(A, OP_READ, 0x0100, 2))
     g.run(A, g.req(A, OP_WRITE, 0x0100, 0, bytes(4)))
     g.run(A, g.req(A, OP_CLOSE, 4, 0))
+
+    # READ_PACKED: every last-word length, one to sixteen words per sample,
+    # one sample, odd counts, and replies of exactly 1440 bytes.  (BAD_OPCODE
+    # throughout on a PACKED_EN=0 build.)
+    for words, last, counts in ((1, 1, (1, 3, 1440)), (1, 2, (1, 5, 719, 720)),
+                                (1, 3, (1, 7, 480)), (1, 4, (1, 360)),
+                                (2, 1, (1, 2, 288)), (2, 2, (3,)), (3, 1, (1, 160)),
+                                (3, 3, (101,)), (16, 4, (22,)), (16, 1, (1, 23))):
+        for count in counts:
+            addr = 4 * rnd.randrange(0x0040, 0x3C00 - count * words)
+            g.run(A, g.preq(A, addr, count, words, last))
+    g.run(A, g.preq(A, 0xF000 - 8 * 90, 90, 2, 2))      # ends exactly at the limit
+    for addr, count, words, last, param in (
+            (0x0100, 0, 1, 2, None),            # no samples
+            (0x0102, 4, 1, 2, None),            # unaligned
+            (0x0100, 4, 0, 2, None),            # no words per sample
+            (0x0100, 4, 17, 2, None),           # more than 16
+            (0x0100, 4, 1, 0, None),            # no bytes of the last word
+            (0x0100, 4, 1, 5, None),            # more than 4
+            (0x0100, 4, 1, 2, 0x0001_0102),     # a reserved bit
+            (0x0100, 4, 1, 2, 0x8000_0102),     # the top reserved bit
+            (0x0100, 4, 0x81, 2, None),         # words per sample above 5 bits
+            (0x0100, 4, 1, 0x82, None),         # last-word length above 3 bits
+            (0x0100, 721, 1, 2, None),          # 1442 bytes
+            (0x0100, 0x0800, 1, 1, None),       # a count above 11 bits
+            (0x0100, 0x8001, 1, 1, None),       # its top bit
+            (0x0100, 0x0821, 16, 4, None),      # a product past 16 bits
+            (0xEFF0, 3, 2, 4, None),            # crosses 0xF000
+            (0xFFF8, 1, 16, 4, None),           # past the top of the address space
+    ):
+        g.run(A, g.preq(A, addr, count, words, last, param))
+    g.run(A, encode(OP_READ_PACKED, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
+                    count=4))                   # no payload
+    # A cached READ_PACKED reply replays in full.
+    rp = g.preq(A, 0x0200, 333, 1, 3)
+    g.run(A, rp)
+    g.send(A, rp)
 
     # Header errors.
     pkt = bytearray(g.req(A, OP_READ, 0x0100, 1))
@@ -340,9 +388,12 @@ def build(window: int = 4) -> list[int]:
     g.expect(wr, A)
     g.run(A, g.req(A, OP_READ, 0x0110, 1))
 
-    # A full window sent back to back is answered in order.
+    # A full window sent back to back is answered in order (READ_PACKED and
+    # READ_RANGE in turn, when READ_PACKED runs).
     first = g.seq[A] + 1
-    window_pkts = [g.req(A, OP_READ_RANGE, 0x0300 + 64 * k, 1 + 37 * k, seq=first + k)
+    window_pkts = [g.preq(A, 0x0300 + 64 * k, 1 + 91 * k, 1 + k % 3, 1 + k % 4,
+                            seq=first + k) if k % 2 and g.packed_en else
+                   g.req(A, OP_READ_RANGE, 0x0300 + 64 * k, 1 + 37 * k, seq=first + k)
                    for k in range(g.window)]
     replies = [g.send(A, p, nowait=k > 0, defer=True) for k, p in enumerate(window_pkts)]
     g.seq[A] += g.window
@@ -423,6 +474,12 @@ def build(window: int = 4) -> list[int]:
         g.run(A, g.req(A, OP_READ, 0x0100, 1))              # NO_SESSION
         g.open(A, 0x5252_0000_0000_0000 + i)
         g.run(A, g.req(A, OP_READ_RANGE, 0x0200, 8))
+    # The same while a READ_PACKED packs its bytes (refused at once without it).
+    for i, cycles in enumerate((90, 1500, 5000) if g.packed_en else ()):
+        g.open(A, 0x5353_0000_0000_0000 + i)
+        g.reset_during(A, g.preq(A, 0x0100, 1440, 1, 1), cycles)
+        g.open(A, 0x5454_0000_0000_0000 + i)
+        g.run(A, g.preq(A, 0x0200, 9, 3, 1))
     return g.end()
 
 
@@ -430,9 +487,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=str(ROOT / "sim" / "udp_reg_vectors.hex"))
     ap.add_argument("--window", type=int, default=4, choices=(1, 2, 4, 8))
+    ap.add_argument("--no-packed", action="store_true",
+                    help="vectors for a build with PACKED_EN=0")
     args = ap.parse_args()
     out = Path(args.out)
-    data = build(args.window)
+    data = build(args.window, not args.no_packed)
     out.write_text("".join(f"{b:02x}\n" for b in data))
     print(f"[gen_udp_reg_vectors] {len(data)} bytes -> {out}")
     return 0

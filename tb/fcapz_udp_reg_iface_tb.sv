@@ -15,6 +15,7 @@
 module fcapz_udp_reg_iface_tb;
     parameter RD_WAIT = 2;
     parameter WINDOW = 4;
+    parameter PACKED_EN = 1;
     localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam integer SESSION_TIMEOUT = 50000;
 
@@ -40,7 +41,8 @@ module fcapz_udp_reg_iface_tb;
     wire        session_active, rx_good;
 
     fcapz_udp_reg_iface #(
-        .RD_WAIT(RD_WAIT), .SESSION_TIMEOUT(SESSION_TIMEOUT), .WINDOW(WINDOW)
+        .RD_WAIT(RD_WAIT), .SESSION_TIMEOUT(SESSION_TIMEOUT), .WINDOW(WINDOW),
+        .PACKED_EN(PACKED_EN)
     ) dut (
         .clk(clk), .rst(rst),
         .rx_data(rx_data), .rx_valid(rx_valid), .rx_last(rx_last), .rx_err(rx_err),
@@ -186,8 +188,8 @@ module fcapz_udp_reg_iface_tb;
     end
 
     // ---- vectors ----
-    reg [7:0] vec [0:(1<<17)-1];
-    initial for (i = 0; i < (1<<17); i = i + 1) vec[i] = 8'hFF;
+    reg [7:0] vec [0:(1<<18)-1];
+    initial for (i = 0; i < (1<<18); i = i + 1) vec[i] = 8'hFF;
     integer vp = 0;
     reg [1023:0] vec_path;
 
