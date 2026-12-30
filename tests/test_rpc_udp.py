@@ -11,7 +11,11 @@ import time
 import pytest
 
 from fcapz.rpc import RpcServer, error_envelope
-from fcapz.web.gateway import RpcGateway
+
+try:  # fcapz.web loads fastapi, an optional extra
+    from fcapz.web.gateway import RpcGateway
+except ImportError:  # pragma: no cover - depends on env
+    RpcGateway = None
 
 import udp_fake
 
@@ -159,6 +163,7 @@ def test_same_target_resolves_the_udp_port_default():
     assert RpcServer._resolved_target({**fields, "port": 5000}) == ("udp", "board.local", 5000)
 
 
+@pytest.mark.skipif(RpcGateway is None, reason="needs the [web] extra (fastapi)")
 def test_remote_web_clients_may_use_a_udp_session(board):
     """The serial-port token rule does not cover a UDP session: it reaches the
     board over the network, as hw_server and OpenOCD sessions do."""

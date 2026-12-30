@@ -60,7 +60,8 @@ def test_reads_writes_and_blocks():
             want = [pattern(a) for a in range(0xEF00, 0xF000 + 0x320, 4)]
             # Crosses the range limit: READ_RANGE below it, single reads above.
             assert t.read_block(0xEF00, len(want)) == want
-            assert t.read_block(0x1000, 1000) == [pattern(a) for a in range(0x1000, 0x1000 + 4000, 4)]
+            want = [pattern(a) for a in range(0x1000, 0x1000 + 4000, 4)]
+            assert t.read_block(0x1000, 1000) == want
         finally:
             t.close()
 
