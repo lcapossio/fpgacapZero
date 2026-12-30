@@ -391,11 +391,20 @@ def build(window: int = 4, packed: bool = True) -> list[int]:
     # A full window sent back to back is answered in order (READ_PACKED and
     # READ_RANGE in turn, when READ_PACKED runs).
     first = g.seq[A] + 1
-    window_pkts = [g.preq(A, 0x0300 + 64 * k, 1 + 91 * k, 1 + k % 3, 1 + k % 4,
-                            seq=first + k) if k % 2 and g.packed_en else
+
+    def packed_in_window(k: int) -> bytes:
+        words, last = 1 + k % 3, 1 + k % 4
+        count = min(1 + 91 * k, 1440 // (4 * (words - 1) + last))   # one full reply at most
+        return g.preq(A, 0x0300 + 64 * k, count, words, last, seq=first + k)
+
+    window_pkts = [packed_in_window(k) if k % 2 and g.packed_en else
                    g.req(A, OP_READ_RANGE, 0x0300 + 64 * k, 1 + 37 * k, seq=first + k)
                    for k in range(g.window)]
     replies = [g.send(A, p, nowait=k > 0, defer=True) for k, p in enumerate(window_pkts)]
+    # Every request of the window must run, or what follows (replays, the
+    # stale and conflicting seqs, the lost request) tests error replies.
+    assert all(r is not None and r[7] == 0 for r in replies), \
+        [None if r is None else r[7] for r in replies]
     g.seq[A] += g.window
     for r in replies:
         g.expect(r, A)
