@@ -141,6 +141,8 @@
 //   0x28 POSTTRIG    RW samples after the trigger sample
 //   0x2C ALIGN       RW [7:0] probe delay; RO [23:16] ALIGN_MAX
 //   0x30 TRIG_CFG    RW [0] trigger_in enable (power-up 1)
+//                       [1] wait for a full ring: trigger_in is ignored
+//                           until STATUS.ring_full (power-up 0)
 //   0x34 AXI_ADDR_W  RO
 //   Results of the last completed run (valid while STATUS.done):
 //   0x40 TRIG_IDX_LO RO   0x44 TRIG_IDX_HI RO   (if triggered)
@@ -149,6 +151,7 @@
 //   0x54 BERR_FIRST  RO [1:0] first non-OKAY BRESP
 //   0x58 RUN_COUNT   RO [15:0] runs completed since the last core reset
 //   0x5C FEATURES    RO [1] SEQ, OWNER and the conditional commands
+//                       [2] TRIG_CFG[1] (wait for a full ring)
 //   The last ARM the seam launched (the run in progress, or the one the
 //   results describe while STATUS.done; an ARM the capture side then
 //   refuses also sets these, and leaves done clear).  All read 0 before the
@@ -160,6 +163,7 @@
 //   0x6C RUN_SIZE_LO RO   0x70 RUN_SIZE_HI RO   (bytes)
 //   0x74 RUN_POST    RO
 //   0x78 RUN_CFG     RO [7:0] probe delay  [8] trigger_in enable
+//                       [9] wait for a full ring
 //   0x84 RUN_OWNER   RO the OWNER setting it launched with
 //   Sharing the core between controllers:
 //   0x7C SEQ         RO steps by one in every seam clock with an event: a
@@ -231,7 +235,13 @@ module fcapz_dcb #(
     input  wire [AXI_ID_W-1:0]       m_axi_bid,
     input  wire [1:0]                m_axi_bresp,
     input  wire                      m_axi_bvalid,
-    output wire                      m_axi_bready
+    output wire                      m_axi_bready,
+
+    // ---- Embedding (fcapz_ela_deep); a standalone core ties seq_bump to 0
+    input  wire                      seq_bump,       // jtag_clk: step SEQ as a settings write does
+    output wire                      arm_launch_out, // jtag_clk: the seam launched an ARM
+    output wire                      arm_take_out,   // sample_clk: the capture side started a run
+    output wire                      trig_ready_out  // sample_clk: trigger_in would be taken now
 );
 
     // ---- Derived constants ----------------------------------------------
@@ -440,13 +450,14 @@ module fcapz_dcb #(
     localparam ADDR_ARM_IF      = 16'h0088;
     localparam ADDR_ABORT_IF    = 16'h008C;
     localparam ADDR_TRIGGER_IF  = 16'h0090;
-    localparam [31:0] FEATURES  = 32'h0000_0002;   // [1] SEQ/OWNER/_IF commands
+    localparam [31:0] FEATURES  = 32'h0000_0006;   // [1] SEQ/OWNER/_IF [2] wait-full
 
     // Settings and the command handshake keep their power-up values: no
     // reset can tear them while the capture side is copying them.
     reg  [31:0] r_base_lo, r_base_hi, r_size_lo, r_size_hi, r_post, r_owner;
     reg  [ALIGN_SEL_W-1:0] r_align;
     reg         r_trig_en;
+    reg         r_wait_full;
     reg  [1:0]  cmd_code;      // settles one clock before cmd_req rises
     reg         cmd_launch;
     reg         cmd_req;
@@ -457,6 +468,7 @@ module fcapz_dcb #(
     reg  [31:0]            k_post;
     reg  [ALIGN_SEL_W-1:0] k_align;
     reg                    k_trig_en;
+    reg                    k_wait_full;
     reg  [31:0]            k_gen;      // RUN_GEN, RUN_OWNER: read by the
     reg  [31:0]            k_owner;    // seam only
     reg  [31:0]            seq;        // SEQ: never reset
@@ -471,6 +483,7 @@ module fcapz_dcb #(
         k_post    = 32'd0;
         k_align   = ALIGN_DEFAULT;
         k_trig_en = 1'b1;
+        k_wait_full = 1'b0;
     end
     initial begin
         r_base_lo  = 32'd0;
@@ -481,6 +494,7 @@ module fcapz_dcb #(
         r_owner    = 32'd0;
         r_align    = ALIGN_DEFAULT;
         r_trig_en  = 1'b1;
+        r_wait_full = 1'b0;
         cmd_code   = CMD_NOP;
         cmd_launch = 1'b0;
         cmd_req    = 1'b0;
@@ -581,6 +595,7 @@ module fcapz_dcb #(
                       gen_ok;
     wire cmd_launch_now = cmd_wr && can_launch && ctrl_cmd != CMD_NOP &&
                           (ctrl_cmd != CMD_ARM || (cfg_ok && !run_out && gen_ok));
+    assign arm_launch_out = arm_launch;
 
     // Settings and the handshake
     always @(posedge jtag_clk) begin
@@ -592,13 +607,16 @@ module fcapz_dcb #(
                 ADDR_SIZE_HI:  r_size_hi <= jtag_wdata;
                 ADDR_POSTTRIG: r_post    <= jtag_wdata;
                 ADDR_ALIGN:    r_align   <= jtag_wdata[ALIGN_SEL_W-1:0];
-                ADDR_TRIG_CFG: r_trig_en <= jtag_wdata[0];
+                ADDR_TRIG_CFG: begin
+                    r_trig_en   <= jtag_wdata[0];
+                    r_wait_full <= jtag_wdata[1];
+                end
                 ADDR_OWNER:    r_owner   <= jtag_wdata;
                 default: ;
             endcase
         end
         rst_seen_d <= rst_seen;
-        if (set_wr || cmd_launch_now || seq_other)
+        if (set_wr || seq_bump || cmd_launch_now || seq_other)
             seq <= seq + 32'd1;
         if (cmd_launch_now) begin
             cmd_code   <= ctrl_cmd;
@@ -612,6 +630,7 @@ module fcapz_dcb #(
             k_post    <= r_post;
             k_align   <= r_align;
             k_trig_en <= r_trig_en;
+            k_wait_full <= r_wait_full;
         end
         if (cmd_launch) begin
             cmd_launch <= 1'b0;
@@ -686,6 +705,7 @@ module fcapz_dcb #(
     reg  [31:0]           c_post;         // POSTTRIG, counted down once triggered
     reg  [ALIGN_SEL_W-1:0] c_align;
     reg                   c_trig_en;
+    reg                   c_wait_full;
     reg  [ALIGN_SEL_W-1:0] dly_fill;      // valid clocks in the delay line
     reg  [7:0]            live;
     // Command handshake: no reset, so a capture reset cannot erase an answer
@@ -788,7 +808,10 @@ module fcapz_dcb #(
     wire             ring_last = (idx == cap_m1);
     wire limit_hit = take && (idx == {{(CNT_W-1){1'b1}}, 1'b0});  // last countable sample
     wire cmd_trig  = cmd_new && (cmd_code == CMD_TRIG) && take && !triggered;
-    wire trig_now  = take && !triggered && ((c_trig_en && trigger_in) || cmd_trig);
+    // trigger_in counts from the first take once the ring is full when
+    // TRIG_CFG[1] asks for it (ring_full rises the clock after that take).
+    wire trig_in_ok = c_trig_en && (!c_wait_full || ring_full);
+    wire trig_now  = take && !triggered && ((trig_in_ok && trigger_in) || cmd_trig);
     wire last_now  = (trig_now && c_post == 32'd0) || (take && triggered && c_post == 32'd1) ||
                      limit_hit;
     // ARM is refused from the first clock of a reset until the seam has
@@ -797,6 +820,8 @@ module fcapz_dcb #(
     wire arm_ok    = hs_ok && (s_state == S_IDLE || s_state == S_DONE) && !fifo_wr_busy &&
                      (dly_fill >= k_align);
     wire arm_exec  = cmd_new && (cmd_code == CMD_ARM) && arm_ok;
+    assign arm_take_out   = arm_exec;
+    assign trig_ready_out = armed_out && trig_in_ok;
     wire cmd_ok    = (cmd_code == CMD_ARM)   ? arm_ok :
                      (cmd_code == CMD_ABORT) ? cmd_abort :
                      (cmd_code == CMD_TRIG)  ? cmd_trig : 1'b0;
@@ -872,6 +897,7 @@ module fcapz_dcb #(
             c_post     <= 32'd0;
             c_align    <= ALIGN_DEFAULT;
             c_trig_en  <= 1'b0;
+            c_wait_full <= 1'b0;
             dly_fill   <= {ALIGN_SEL_W{1'b0}};
             live       <= 8'd0;
         end else begin
@@ -892,6 +918,7 @@ module fcapz_dcb #(
                     c_post     <= k_post;
                     c_align    <= k_align;
                     c_trig_en  <= k_trig_en;
+                    c_wait_full <= k_wait_full;
             end
 
             case (s_state)
@@ -1347,7 +1374,7 @@ module fcapz_dcb #(
                 ADDR_SIZE_HI:     jtag_rdata <= r_size_hi;
                 ADDR_POSTTRIG:    jtag_rdata <= r_post;
                 ADDR_ALIGN:       jtag_rdata <= {8'd0, ALIGN_MAX_8, 8'd0, r_align};
-                ADDR_TRIG_CFG:    jtag_rdata <= {31'd0, r_trig_en};
+                ADDR_TRIG_CFG:    jtag_rdata <= {30'd0, r_wait_full, r_trig_en};
                 ADDR_AXI_ADDR_W:  jtag_rdata <= AXI_ADDR_W;
                 ADDR_TRIG_IDX_LO: jtag_rdata <= trig_idx64[31:0];
                 ADDR_TRIG_IDX_HI: jtag_rdata <= trig_idx64[63:32];
@@ -1364,7 +1391,7 @@ module fcapz_dcb #(
                 ADDR_RUN_SIZE_HI: jtag_rdata <= run_size64[63:32];
                 ADDR_RUN_POST:    jtag_rdata <= k_post;
                 ADDR_RUN_CFG:     jtag_rdata <= (k_gen == 32'd0) ? 32'd0 :
-                                                {23'd0, k_trig_en, k_align};
+                                                {22'd0, k_wait_full, k_trig_en, k_align};
                 ADDR_SEQ:         jtag_rdata <= seq;
                 ADDR_OWNER:       jtag_rdata <= r_owner;
                 ADDR_RUN_OWNER:   jtag_rdata <= k_owner;

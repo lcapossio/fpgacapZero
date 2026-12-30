@@ -26,6 +26,7 @@ from fcapz import dcb
 from fcapz.analyzer import CaptureConfig, TriggerConfig
 from fcapz.capture_profile import write_capture_profile_file
 from fcapz.dcb import (
+    DEEP_ELA_REG_BASE,
     DeepCapture,
     DeepCaptureConfig,
     DeepCaptureError,
@@ -199,7 +200,7 @@ class FakeRecorder:
                 self.armed_with = {"base": base, "size": size}
                 self.run = {"gen": self.seq, "owner": self.regs[0x80], "base": base,
                             "size": size, "post": self.regs[0x28],
-                            "align": self.regs[0x2C] & 0xFF, "trig": self.regs[0x30] & 1}
+                            "align": self.regs[0x2C] & 0xFF, "trig": self.regs[0x30] & 3}
                 self.seq = (self.seq + 1) & 0xFFFFFFFF                                   # answered
                 if self.nack_next_arm:     # named, then refused by the capture side
                     self.nack_next_arm = False
@@ -469,7 +470,7 @@ class ConfigTests(unittest.TestCase):
                                              align=2, trigger_in=False))
         self.assertEqual(self.rec.settings(), {
             "base": 0x4000, "size": 0x4000, "posttrigger": 777, "align": 2,
-            "trigger_in": 0})
+            "trigger_in": 0, "wait_full": 0})
 
     def test_align_none_keeps_the_core_value(self):
         self.rec.configure(DeepCaptureConfig(base=0, size=0x1000, posttrigger=1))
@@ -705,6 +706,340 @@ class ResultTests(unittest.TestCase):
             res.write_json(d / "r.json")
             self.assertEqual(json.loads((d / "r.json").read_text())["samples"],
                              list(range(50)))
+
+
+class DeepElaFake(FakeRecorder):
+    """An fcapz_ela_deep chain: the recorder's registers at 0x7F00 +
+    offset; below, the ELA, whose writes step the recorder's SEQ and whose
+    CTRL writes the wrapper drops.  *raw* logs every address used."""
+
+    def __init__(self, *, deep=True, **kw):
+        super().__init__(**kw)
+        self.features = 6
+        self.deep = deep
+        self.raw: list[tuple[str, int]] = []
+        self.ela_writes: list[tuple[int, int]] = []
+
+    def read_reg(self, addr):
+        self.raw.append(("r", addr))
+        if addr >= DEEP_ELA_REG_BASE:
+            return super().read_reg(addr - DEEP_ELA_REG_BASE)
+        if addr == 0x00E0:
+            return 0x0040_01FF | ((1 << 24) if self.deep else 0)
+        return 0
+
+    def write_reg(self, addr, value):
+        self.raw.append(("w", addr))
+        if addr >= DEEP_ELA_REG_BASE:
+            return super().write_reg(addr - DEEP_ELA_REG_BASE, value)
+        self.ela_writes.append((addr, value))
+        self.seq = (self.seq + 1) & 0xFFFFFFFF
+
+
+class EmbeddedEla(FakeEla):
+    """An Analyzer on the deep ELA's chain: configure writes a register,
+    as the real one does (stepping the recorder's SEQ)."""
+
+    def __init__(self, log, t, **kw):
+        super().__init__(log, depth=16, **kw)
+        self.t = t
+
+    def configure(self, cfg):
+        super().configure(cfg)
+        self.t.write_reg(0x0024, cfg.trigger.value)
+
+
+class DeepElaTests(unittest.TestCase):
+    """DeepCapture with reg_base on an fcapz_ela_deep chain."""
+
+    def setUp(self):
+        self.t = DeepElaFake()
+        self.m = FakeMemory(1 << 20)
+        self.rec = DeepCapture(self.t, chain=1, axi=self.m, reg_base=DEEP_ELA_REG_BASE)
+        self.rec.connect()
+        self.log: list[str] = []
+        self.cfg = DeepCaptureConfig(base=0, size=0x1000, posttrigger=10)
+        self.ecfg = CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=16,
+                                  trigger=TriggerConfig("value_match", 0x1234, 0xFFFF))
+
+    def test_every_recorder_access_is_on_the_page(self):
+        self.assertEqual(self.rec.probe()["reg_base"], 0x7F00)
+        self.assertEqual(self.rec.probe()["has_wait_full"], 1)
+        self.rec.start(self.cfg)
+        self.assertTrue(self.t.raw)
+        self.assertTrue(all(a >= 0x7F00 for _, a in self.t.raw), self.t.raw)
+        self.assertEqual(self.t.chains, [1] * len(self.t.chains))
+
+    def test_wait_full_is_trig_cfg_bit_1_and_read_back(self):
+        cfg = replace(self.cfg, wait_full=True)
+        self.rec.start(cfg)
+        self.assertEqual(self.t.regs[0x30], 3)
+        self.assertEqual(self.rec.settings()["wait_full"], 1)
+        self.assertEqual(self.rec.run_settings()["wait_full"], 1)
+        self.rec.configure(self.cfg)
+        self.assertEqual(self.t.regs[0x30], 1)
+
+    def test_wait_full_needs_the_feature(self):
+        rec, t, _ = make()
+        n = len(t.writes)
+        with self.assertRaisesRegex(ValueError, "full ring"):
+            rec.start(replace(self.cfg, wait_full=True))
+        self.assertEqual(len(t.writes), n)
+
+    def test_arm_embedded_writes_the_ela_then_arms_the_recorder(self):
+        ela = EmbeddedEla(self.log, self.t)
+        run = self.rec.arm_embedded(replace(self.cfg, wait_full=True), ela, self.ecfg)
+        self.assertEqual(self.t.ela_writes, [(0x0024, 0x1234)])
+        self.assertEqual(arm_cmds(self.t), ["ARM_IF"])
+        self.assertIs(ela.config, self.ecfg)
+        self.assertNotIn("ela arm", self.log)        # the recorder arms it
+        self.assertNotIn("ela force_idle", self.log)
+        self.assertTrue(run.armed_with["ela"]["embedded"])
+        self.assertEqual(self.rec.run_settings()["wait_full"], 1)
+        # No ELA register is written after the ARM_IF.
+        last_arm = max(i for i, (k, a) in enumerate(self.t.raw)
+                       if k == "w" and a == 0x7F88)
+        self.assertFalse([a for k, a in self.t.raw[last_arm:] if k == "w" and a < 0x7F00])
+
+    def test_a_write_between_settings_and_arm_refuses_it(self):
+        ela = EmbeddedEla(self.log, self.t)
+        orig = self.t.write_reg
+
+        def other(addr, value):
+            if addr == 0x7F88:                    # just before ARM_IF
+                self.t.seq = (self.t.seq + 1) & 0xFFFFFFFF
+            orig(addr, value)
+        self.t.write_reg = other
+        with self.assertRaises(DeepCaptureError):
+            self.rec.arm_embedded(self.cfg, ela, self.ecfg)
+        self.assertFalse(self.t.status & ST_BUSY)
+
+    def test_refusals_touch_nothing(self):
+        cases = [
+            ("trigger_in", self.rec, replace(self.cfg, trigger_in=False), self.ecfg, {}),
+            ("startup_arm", self.rec, self.cfg, replace(self.ecfg, startup_arm=True), {}),
+            ("chain 2", self.rec, self.cfg, self.ecfg, {"bscan_chain": 2}),
+        ]
+        for why, rec, cfg, ecfg, attrs in cases:
+            ela = EmbeddedEla(self.log, self.t)
+            for k, v in attrs.items():
+                setattr(ela, k, v)
+            n = len([r for r in self.t.raw if r[0] == "w"])
+            with self.subTest(why), self.assertRaisesRegex(DeepCaptureError, why):
+                rec.arm_embedded(cfg, ela, ecfg)
+            self.assertEqual(len([r for r in self.t.raw if r[0] == "w"]), n)
+        self.assertEqual(self.log, [])
+
+    def test_no_deep_ela_is_refused(self):
+        for t, base in ((DeepElaFake(deep=False), DEEP_ELA_REG_BASE),
+                        (DeepElaFake(), 0)):
+            with self.subTest(base=base):
+                rec = DeepCapture(t, chain=1, axi=self.m, reg_base=base)
+                if base:
+                    rec.connect()
+                else:
+                    rec._t.connect()
+                with self.assertRaisesRegex(DeepCaptureError, "no fcapz_ela_deep"):
+                    rec.arm_embedded(self.cfg, EmbeddedEla(self.log, t), self.ecfg)
+                self.assertFalse(t.ela_writes)
+                self.assertNotIn("ARM_IF", t.cmds)
+
+    def test_capture_embedded(self):
+        orig = self.t.read_reg
+
+        def read(addr):
+            if (addr == 0x7F08 and self.t.status & ST_ARMED and arm_cmds(self.t)):
+                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                self.t.finish(3000, trig_idx=2989)
+            return orig(addr)
+        self.t.read_reg = read
+        res = self.rec.capture_embedded(self.cfg, EmbeddedEla(self.log, self.t),
+                                        self.ecfg, pre=5, post=3)
+        self.assertEqual(res.trig_idx, 2989)
+        self.assertEqual(res.samples, list(range(2984, 2993)))
+        self.assertTrue(res.armed_with["ela"]["embedded"])
+
+    def test_capture_embedded_that_never_triggers(self):
+        with self.assertRaisesRegex(TimeoutError, "did not end"):
+            self.rec.capture_embedded(self.cfg, EmbeddedEla(self.log, self.t),
+                                      self.ecfg, timeout=0.05)
+
+
+class RealAnalyzerDeepElaTests(unittest.TestCase):
+    """The real Analyzer and DeepCapture on a register model of an
+    fcapz_ela_deep chain: ELA registers below 0x7F00 (depth 16, no DATA
+    window, no core manager, CTRL writes dropped, each write stepping the
+    recorder's SEQ), the recorder above."""
+
+    CAPS = (0x1FF | 1 << 16 | 1 << 17 | 1 << 19 | 1 << 21 | 1 << 22 | 1 << 24)
+
+    def make(self):
+        from test_host_stack import FakeTransport
+
+        rec_model = FakeRecorder()
+        rec_model.features = 6
+        ctrl_writes = []
+
+        class DeepTransport(FakeTransport):
+            def __init__(self):
+                super().__init__()
+                self._manager_regs = {}
+                self.regs.update({0x000C: 16, 0x0010: 16, 0x003C: 0x0000_0001,
+                                  0x00E0: RealAnalyzerDeepElaTests.CAPS, 0x0008: 0})
+
+            def read_reg(self, addr):
+                if addr >= DEEP_ELA_REG_BASE:
+                    return rec_model.read_reg(addr - DEEP_ELA_REG_BASE)
+                return super().read_reg(addr)
+
+            def write_reg(self, addr, value):
+                if addr >= DEEP_ELA_REG_BASE:
+                    return rec_model.write_reg(addr - DEEP_ELA_REG_BASE, value)
+                rec_model.seq = (rec_model.seq + 1) & 0xFFFFFFFF
+                if addr == 0x0004:
+                    ctrl_writes.append(value)          # dropped by the wrapper
+                    return
+                super().write_reg(addr, value)
+
+        return DeepTransport(), rec_model, ctrl_writes
+
+    def test_attach_configure_and_arm(self):
+        from fcapz.analyzer import Analyzer
+
+        t, rec_model, ctrl = self.make()
+        rec = DeepCapture(t, chain=1, axi=FakeMemory(1 << 20), reg_base=DEEP_ELA_REG_BASE)
+        rec.connect()
+        ela = Analyzer(t, chain=1)
+        ela.attach()
+        info = ela.probe()
+        self.assertEqual((info["sample_width"], info["depth"]), (16, 16))
+        self.assertTrue(rec.is_deep_ela())
+        ecfg = CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=16,
+                             trigger=TriggerConfig("value_match", 0x1234, 0xFFFF),
+                             trigger_delay=7)
+        run = rec.arm_embedded(DeepCaptureConfig(base=0, size=0x1000, posttrigger=10,
+                                                 wait_full=True), ela, ecfg)
+        self.assertEqual(arm_cmds(rec_model), ["ARM_IF"])
+        self.assertEqual(rec_model.run["trig"], 3)
+        self.assertEqual(ctrl, [], "configure wrote the ELA's CTRL")
+        self.assertEqual(run.gen, rec_model.run["gen"])
+        self.assertIn(0x1234, t.regs.values())
+
+    def test_cli_capture_with_the_real_analyzer(self):
+        t, rec_model, ctrl = self.make()
+        m = FakeMemory(0x20000)
+        orig = t.read_reg
+
+        def read(addr):
+            if (addr == 0x7F08 and rec_model.status & ST_ARMED and arm_cmds(rec_model)):
+                m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                rec_model.finish(3000, trig_idx=2989)
+            return orig(addr)
+        t.read_reg = read
+        with mock.patch.object(cli, "_make_transport", return_value=t), \
+                mock.patch.object(cli, "EjtagAxiController", return_value=m), \
+                tempfile.TemporaryDirectory() as d:
+            rc, out, err = CliTests.run_cli(
+                self, "dcb-capture", "--deep-ela", "--base", "0", "--size", "0x1000",
+                "--posttrigger", "10", "--ela-trigger-value", "0x1234", "--wait-full",
+                "--pre", "5", "--post", "3", "--out", str(Path(d) / "w.csv"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("armed by the recorder once the ring is full", out)
+        self.assertEqual(ctrl, [])
+
+
+class DeepElaCliTests(unittest.TestCase):
+    """dcb-* --deep-ela, through cli.main."""
+
+    def setUp(self):
+        self.t = DeepElaFake()
+        self.m = FakeMemory(0x20000)
+        self.log: list[str] = []
+        self.elas: list[tuple[int, EmbeddedEla]] = []
+
+        def analyzer(transport, chain, instance=None):
+            ela = EmbeddedEla(self.log, self.t)
+            self.elas.append((chain, ela))
+            return ela
+        patches = [
+            mock.patch.object(cli, "_make_transport", return_value=self.t),
+            mock.patch.object(cli, "EjtagAxiController", return_value=self.m),
+            mock.patch.object(cli, "Analyzer", side_effect=analyzer),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_cli(self, *argv):
+        return CliTests.run_cli(self, *argv)
+
+    def finish_when_armed(self):
+        orig = self.t.read_reg
+
+        def read(addr):
+            if addr == 0x7F08 and self.t.status & ST_ARMED and arm_cmds(self.t):
+                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                self.t.finish(3000, trig_idx=2989)
+            return orig(addr)
+        self.t.read_reg = read
+
+    def test_capture_sets_the_elas_trigger_and_arms_only_the_recorder(self):
+        self.finish_when_armed()
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "w.csv"
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--deep-ela", "--base", "0", "--size", "0x1000",
+                "--posttrigger", "10", "--ela-trigger-value", "0x1234", "--wait-full",
+                "--pre", "5", "--post", "3", "--out", str(p))
+            self.assertEqual(rc, 0, err)
+            rows = p.read_text().splitlines()[1:]
+        self.assertEqual([int(r.split(",")[0]) for r in rows], list(range(2984, 2993)))
+        self.assertIn("armed by the recorder once the ring is full", out)
+        self.assertEqual([c for c, _ in self.elas], [1])
+        self.assertEqual(self.elas[0][1].config.trigger.value, 0x1234)
+        self.assertEqual(self.elas[0][1].config.depth, 16)
+        self.assertIn((0x30, 3), self.t.writes)
+        self.assertNotIn("ela arm", self.log)
+        self.assertTrue(all(a >= 0x7F00 or a == 0xE0 or k == "w"
+                            for k, a in self.t.raw))
+        self.assertEqual(set(self.t.chains), {1})
+
+    def test_option_errors(self):
+        base = ["dcb-capture", "--deep-ela", "--base", "0", "--size", "0x1000",
+                "--posttrigger", "10", "--ela-trigger-value", "1", "--out", "x.csv"]
+        for extra, why in ((["--ela-chain", "2"], "not --ela-chain 2"),
+                           (["--ela-out", "e.json"], "no capture of its own")):
+            with self.subTest(why):
+                rc, _, err = self.run_cli(*base, *extra)
+                self.assertEqual(rc, 2)
+                self.assertIn(why, err)
+        self.assertEqual(self.t.writes, [])
+
+    def test_wait_full_without_an_ela_trigger(self):
+        rc, out, err = self.run_cli("dcb-arm", "--deep-ela", "--base", "0", "--size",
+                                    "0x1000", "--posttrigger", "10", "--wait-full")
+        self.assertEqual(rc, 0, err)
+        self.assertIn((0x30, 3), self.t.writes)
+        self.assertEqual(self.elas, [])
+        rc, _, err = CliTests.run_cli(self, "dcb-arm", "--base", "0", "--size", "0x1000",
+                                      "--posttrigger", "10", "--wait-full")
+        self.assertEqual(rc, 2)
+        self.assertIn("--wait-full need", err)
+
+    def test_probe_reads_the_page(self):
+        rc, out, err = self.run_cli("dcb-probe", "--deep-ela")
+        self.assertEqual(rc, 0, err)
+        info = json.loads(out)
+        self.assertEqual((info["chain"], info["reg_base"]), (1, 0x7F00))
+        self.assertEqual(info["settings"]["wait_full"], 0)
+
+    def test_not_a_deep_ela(self):
+        self.t.deep = False
+        rc, _, err = self.run_cli("dcb-arm", "--deep-ela", "--base", "0", "--size",
+                                  "0x1000", "--posttrigger", "10")
+        self.assertEqual(rc, 1)
+        self.assertIn("no fcapz_ela_deep", err)
+        self.assertNotIn("ARM_IF", self.t.cmds)
 
 
 class PairedTests(unittest.TestCase):

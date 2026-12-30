@@ -236,6 +236,7 @@ class Bench:
         cocotb.start_soon(Clock(d.jtag_clk, j, unit="ns").start())
         d.probe_in.value = 0
         d.trigger_in.value = 0
+        d.seq_bump.value = 0
         d.jtag_wr_en.value = 0
         d.jtag_rd_en.value = 0
         d.jtag_addr.value = 0
@@ -1417,7 +1418,7 @@ async def seq_counts_every_event_and_never_resets(dut):
     command answer, result and reset edge; not on reads, refused writes to
     read-only registers or a jtag reset."""
     b = await new_bench(dut)
-    assert await b.rd(FEATURES) == 2
+    assert await b.rd(FEATURES) == 6
     before = await run_settings(b)
     s0 = await b.rd(SEQ)
     for _ in range(3):
@@ -1750,3 +1751,37 @@ async def cfg_err_is_the_last_arms(dut):
     st = await command_if(b, ARM_IF, (s + 5) & 0xFFFF_FFFF)   # good settings, SEQ off
     assert st & ST_REJECT and not st & (ST_CFGERR | ST_BUSY), hex(st)
     b.check_slave()
+
+
+@cocotb.test()
+async def wait_full_ignores_trigger_in_until_the_ring_is_full(dut):
+    """TRIG_CFG[1]: trigger_in held from the ARM on is taken only once the
+    ring has filled, and trig_ready_out rises with ring_full, not before."""
+    b = await new_bench(dut)
+    cap = b.slave.size // SB
+    await b.configure(post=5, trig_en=3)
+    assert await b.rd(TRIG_CFG) == 3
+    st = await b.arm()
+    assert st & ST_ARMED, f"{st:#x}"
+    assert (await b.rd(RUN_CFG) >> 8) & 3 == 3
+    early = []
+
+    async def watch() -> None:
+        while True:
+            await RisingEdge(dut.sample_clk)
+            if int(dut.trig_ready_out.value) and not int(dut.ring_full.value):
+                early.append(b.cycle)
+
+    w = cocotb.start_soon(watch())
+    b.trig_hold = True
+    await b.wait_done()
+    b.trig_hold = False
+    w.kill()
+    r = await b.results()
+    assert not early, f"trig_ready_out before ring_full at {early[:3]}"
+    assert r["status"] & ST_TRIG and r["status"] & ST_FULL, f"{r['status']:#x}"
+    assert cap - 1 <= r["trig_idx"] <= cap + 1, (r["trig_idx"], cap)
+    assert r["end_idx"] == r["trig_idx"] + 6
+    b.check_window(r["end_idx"])
+    await b.configure(post=5, trig_en=1)
+    assert await b.rd(TRIG_CFG) == 1

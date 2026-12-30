@@ -359,6 +359,8 @@ LINT_TARGETS = [
     RTL / "jtag_pipe_iface.v",
     RTL / "fcapz_async_fifo.v",
     RTL / "fcapz_ela.v",
+    RTL / "fcapz_dcb.v",
+    RTL / "fcapz_ela_deep.v",
     RTL / "fcapz_ela_xilinx7.v",
     RTL / "fcapz_core_manager.v",
     RTL / "fcapz_axi_interconnect.v",

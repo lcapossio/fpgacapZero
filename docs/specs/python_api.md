@@ -3622,6 +3622,7 @@ DeepCapture(
     *,
     axi: Any = None,
     axi_offset: int = 0,
+    reg_base: int = 0,
 ) -> None
 ```
 
@@ -3633,7 +3634,9 @@ attached `fcapz.ejtagaxi.EjtagAxiController` (or anything with
 lives in.  It is needed only by `read_samples` and
 `read_result`.  The bridge must see the ring at the addresses the
 recorder writes; *axi_offset* is added to every ring address when the
-two masters see the memory at different addresses.
+two masters see the memory at different addresses.  *reg_base* is
+added to every register address: `DEEP_ELA_REG_BASE` for the
+recorder inside an `fcapz_ela_deep` (on the ELA's chain).
 
 Other controllers (other processes, other hosts) may drive the same
 recorder: this class arms only with settings it has read back at the
@@ -3660,6 +3663,13 @@ The last run this session armed, or `None`.
 ```python
 @property
 chain -> int
+```
+
+#### `DeepCapture.reg_base`
+
+```python
+@property
+reg_base -> int
 ```
 
 #### `DeepCapture.run_status`
@@ -4057,6 +4067,77 @@ re-armed by another controller before its run was read back, and
 ELA's capture could not be read.  *window* goes to
 `read_result`.
 
+#### `DeepCapture.is_deep_ela`
+
+```python
+is_deep_ela() -> bool
+```
+
+Whether the chain holds an `fcapz_ela_deep` (its ELA's
+COMPARE_CAPS has bit 24).
+
+#### `DeepCapture.arm_embedded`
+
+```python
+arm_embedded(
+    cfg: DeepCaptureConfig,
+    ela: Any,
+    ela_config: Any,
+    *,
+    abort_running: bool = False,
+) -> DeepCaptureRun
+```
+
+Arm an `fcapz_ela_deep`: write *ela_config* (its trigger) to the
+ELA, then start the recorder's run with *cfg*; returns the run.
+
+The recorder owns the run: its ARM arms the ELA too, with the
+settings the ELA holds at that ARM, once the run can take a trigger
+(at once, or with `cfg.wait_full` once the ring is full), and
+only a trigger of the ELA that run armed reaches it.  ELA writes
+step the recorder's SEQ, so another controller's write to either
+core after the recorder's settings are read back refuses the ARM.
+The ELA settings are written before that point and are not read
+back: another controller's ELA write during this call, before the
+recorder's settings, goes unnoticed.  The wrapper drops writes to
+the ELA's CTRL, so nothing arms the ELA but the recorder.
+
+This controller must be built with `reg_base=DEEP_ELA_REG_BASE`
+on the ELA's chain; *ela* is an attached
+`fcapz.analyzer.Analyzer` on that chain and *ela_config*
+a `fcapz.analyzer.CaptureConfig` for its 16-sample stub
+window (`depth=16`; `pretrigger` and `posttrigger` 0 are
+best: a pretrigger count delays the first trigger the ELA takes).
+The recorder marks the sample the ELA's trigger fired on (after
+`trigger_delay`).  Raises `DeepCaptureError` if the chain
+holds no `fcapz_ela_deep`, if *cfg* ignores `trigger_in`, if
+*ela_config* asks for `startup_arm`, or if a run is in progress
+(unless *abort_running*).
+
+#### `DeepCapture.capture_embedded`
+
+```python
+capture_embedded(
+    cfg: DeepCaptureConfig,
+    ela: Any,
+    ela_config: Any,
+    *,
+    timeout: float = 10.0,
+    force_trigger_after: float | None = None,
+    abort_running: bool = False,
+    **window: int,
+) -> DeepCaptureResult
+```
+
+`arm_embedded`, wait for the run to end, and read it back.
+
+*timeout* bounds the ring fill (with `cfg.wait_full`) and the run
+together, from the ARM; *force_trigger_after* forces the trigger
+that many seconds after the ARM, as a fallback for a condition that
+never comes.  Raises `TimeoutError` if the run does not end
+in time: the run is left going.  *window* goes to
+`read_result`.
+
 #### `DeepCapture.iter_raw`
 
 ```python
@@ -4187,6 +4268,7 @@ whose reset value matches an fcapz_ela on the same probes).
 | `posttrigger` | `int` | required |  |
 | `align` | <code>int &#124; None</code> | `None` |  |
 | `trigger_in` | `bool` | `True` |  |
+| `wait_full` | `bool` | `False` |  |
 
 ### `DeepCaptureError`
 

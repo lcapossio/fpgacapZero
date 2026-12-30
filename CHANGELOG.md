@@ -37,6 +37,21 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   100 MHz); `board/dcb_buffer.py` holds that memory from a Linux CMA heap
   without a reboot, and `board/dcb_check.py` lets the test check the ring
   from the Linux side.  Verilog only for now.
+- **Deep ELA: `fcapz_ela_deep`.** An ELA whose samples go only to a built-in
+  `fcapz_dcb` recorder: the ELA's trigger engine (delay, holdoff,
+  sequencer, external trigger) with a 16-sample stub window and no
+  readout path, so it holds no samples of its own.  One register seam:
+  the recorder answers at `0x7F00` + offset, `COMPARE_CAPS` bit 24 marks
+  the core, the recorder's ARM arms the ELA, writes to the ELA's `CTRL`
+  are dropped, every ELA write steps the recorder's `SEQ`, and only the
+  ELA arm a run made can trigger it.  New in `fcapz_dcb`: `TRIG_CFG[1]`
+  (`FEATURES` bit 2) takes the trigger only once the ring is full, and
+  `fcapz_ela_deep` arms the ELA only then.  Host side:
+  `DeepCapture(reg_base=DEEP_ELA_REG_BASE)`, `arm_embedded()`,
+  `capture_embedded()`, `DeepCaptureConfig.wait_full` and `--deep-ela`
+  on the `dcb-*` commands.  `examples/kv260_dcb` builds a PS-DDR variant
+  (`-tclargs deep`).  Verilog only: the VHDL `fcapz_ela` has no deep
+  capture hooks yet.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
   one segment.  The default of 1 builds the same core as before.  Contributed

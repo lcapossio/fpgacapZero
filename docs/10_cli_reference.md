@@ -1152,11 +1152,12 @@ sample-count limit only warn.
 
 <!-- BEGIN GENERATED cli:dcb-probe (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] dcb-probe [--chain N]`
+Usage: `fcapz [global options] dcb-probe [--chain N] [--deep-ela]`
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 
 <!-- END GENERATED cli:dcb-probe -->
 
@@ -1164,11 +1165,12 @@ Usage: `fcapz [global options] dcb-probe [--chain N]`
 
 <!-- BEGIN GENERATED cli:dcb-status (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] dcb-status [--chain N]`
+Usage: `fcapz [global options] dcb-status [--chain N] [--deep-ela]`
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 
 <!-- END GENERATED cli:dcb-status -->
 
@@ -1183,7 +1185,8 @@ Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N 
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 | `--base ADDR` | required | Ring base address (aligned to --size) |
 | `--size BYTES` | required | Ring size in bytes: a power of two of at least one burst |
 | `--posttrigger N` | required | Samples to record after the trigger sample |
@@ -1194,8 +1197,8 @@ Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N 
 | `--ela-trigger-value V` | — | ELA trigger compare value (overrides the profile's) |
 | `--ela-trigger-mask M` | — | ELA trigger mask (default: the profile's, else every probe bit) |
 | `--ela-trigger-mode {value_match,edge_detect,both}` | — | ELA trigger mode (default: the profile's, else value_match) |
-| `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
-| `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
+| `--ela-chain N` | — | ELA register chain (default 1; with --deep-ela, --chain); the global --ela-instance picks its core-manager slot |
+| `--wait-full` | off | Take the trigger only once the ring has filled, so a whole ring of history precedes it (the ELA is armed then) |
 | `--timeout SEC` | `10.0` | Seconds --wait-full waits for the ring to fill (default 10) |
 
 <!-- END GENERATED cli:dcb-arm -->
@@ -1204,11 +1207,12 @@ Usage: `fcapz [global options] dcb-arm --base ADDR --size BYTES --posttrigger N 
 
 <!-- BEGIN GENERATED cli:dcb-trigger (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] dcb-trigger [--chain N]`
+Usage: `fcapz [global options] dcb-trigger [--chain N] [--deep-ela]`
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 
 <!-- END GENERATED cli:dcb-trigger -->
 
@@ -1216,11 +1220,12 @@ Usage: `fcapz [global options] dcb-trigger [--chain N]`
 
 <!-- BEGIN GENERATED cli:dcb-abort (tools/gen_docs.py from fcapz/cli.py; do not edit) -->
 
-Usage: `fcapz [global options] dcb-abort [--chain N]`
+Usage: `fcapz [global options] dcb-abort [--chain N] [--deep-ela]`
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 
 <!-- END GENERATED cli:dcb-abort -->
 
@@ -1232,7 +1237,8 @@ Usage: `fcapz [global options] dcb-read --out FILE [options]`
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 | `--axi-chain N` | `4` | EJTAG-AXI bridge chain that reads the ring (default 4) |
 | `--axi-offset ADDR` | `0` | Added to ring addresses when the bridge sees the memory at another address than the recorder (default 0) |
 | `--out FILE` | required | Output file |
@@ -1254,7 +1260,8 @@ Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigge
 
 | Option | Default | Description |
 |---|---|---|
-| `--chain N` | `2` | Recorder register chain (BSCAN USER chain, default 2) |
+| `--chain N` | — | Recorder register chain (BSCAN USER chain; default 2, or 1 with --deep-ela) |
+| `--deep-ela` | off | The recorder is the one inside an fcapz_ela_deep on --chain (its registers at 0x7F00, the ELA beside it on the same chain) |
 | `--axi-chain N` | `4` | EJTAG-AXI bridge chain that reads the ring (default 4) |
 | `--axi-offset ADDR` | `0` | Added to ring addresses when the bridge sees the memory at another address than the recorder (default 0) |
 | `--base ADDR` | required | Ring base address (aligned to --size) |
@@ -1274,8 +1281,8 @@ Usage: `fcapz [global options] dcb-capture --base ADDR --size BYTES --posttrigge
 | `--ela-trigger-value V` | — | ELA trigger compare value (overrides the profile's) |
 | `--ela-trigger-mask M` | — | ELA trigger mask (default: the profile's, else every probe bit) |
 | `--ela-trigger-mode {value_match,edge_detect,both}` | — | ELA trigger mode (default: the profile's, else value_match) |
-| `--ela-chain N` | `1` | ELA register chain (default 1); the global --ela-instance picks its core-manager slot |
-| `--wait-full` | off | Arm the ELA only once the ring has filled, so a whole ring of history precedes the trigger |
+| `--ela-chain N` | — | ELA register chain (default 1; with --deep-ela, --chain); the global --ela-instance picks its core-manager slot |
+| `--wait-full` | off | Take the trigger only once the ring has filled, so a whole ring of history precedes it (the ELA is armed then) |
 | `--ela-out FILE` | — | Also save the ELA's own capture (json, csv or vcd, from the extension; default json) |
 | `--force-trigger-after SEC` | — | Force the trigger SEC seconds after the arm, unless the run has triggered by then (less than --timeout) |
 | `--timeout SEC` | `10.0` | Seconds to wait for the run to end, from the arm; with --wait-full, for the ring to fill too (default 10) |

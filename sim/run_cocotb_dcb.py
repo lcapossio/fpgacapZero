@@ -84,6 +84,7 @@ TESTCASES = (
     "fifo_reset_waits_for_capture_stop",
     "axi_reset_between_axi_edges",
     "seq_counts_every_event_and_never_resets",
+    "wait_full_ignores_trigger_in_until_the_ring_is_full",
     "arm_if_launches_only_the_settings_read_back",
     "conditional_commands_reach_only_their_run",
     "reset_near_publish_never_shows_old_results_under_a_new_gen",

@@ -31,6 +31,8 @@ stored sample can be checked.
 | `test_hw_dcb.py` | Hardware test |
 | `kv260_dcb_ps_top.v` | PS-DDR variant: the ring in the PS DDR, through HP0 |
 | `create_ps_hp_bd.tcl` | PS block design of the PS-DDR variant |
+| `kv260_ela_deep_ps_top.v` | Deep-ELA variant: one `fcapz_ela_deep` recording into the PS DDR |
+| `test_hw_ela_deep.py` | Hardware test of the deep-ELA variant |
 | `board/dcb_buffer.py` | Runs on the board: holds a CMA buffer for the ring |
 | `board/dcb_check.py` | Runs on the board: checks the ring from the Linux side |
 
@@ -178,3 +180,54 @@ width registers and stops if they say otherwise.
 
 Loading this bitstream replaces the PL image of whatever the board was
 running. Stop anything that uses the PL, and its DMA, first.
+
+## Deep-ELA variant
+
+Status: hardware-tested on a KV260 (Vivado 2025.2, WNS +0.791 ns at
+100 MHz): `test_hw_ela_deep.py` with `--board-cmd` and a `dcb-capture
+--deep-ela --wait-full` from the CLI both passed.
+
+`kv260_ela_deep_ps_top.v` is the PS-DDR design with one core where that
+has two: [`fcapz_ela_deep`](../../docs/05_ela_core.md#deep-capture-fcapz_ela_deep),
+an ELA trigger engine whose samples go only to its built-in recorder.
+Both answer on USER1, the ELA at its usual registers and the recorder at
+`0x7F00`; the recorder's ARM arms the ELA, and the recorder marks the
+sample the ELA's trigger fired on.
+
+| Chain | Core |
+| --- | --- |
+| USER1 | `fcapz_ela_deep` (16-bit samples, 128-bit AXI, XPM FIFO) |
+| USER4 | `fcapz_ejtagaxi`, reading the DDR |
+
+Routed, the whole core takes 1530 LUTs, 2429 FFs and 2 RAMB36 (the
+recorder's FIFO). Its ELA part takes 287 LUTs and 603 FFs, and no block
+RAM or LUTRAM. None of those flops holds a sample: most are the trigger
+settings, their clock-crossing copies and the delay and holdoff
+counters, and about 60 are the stub window's pointers and counts.
+
+```bash
+vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs deep
+PYTHONPATH=host python examples/kv260_dcb/test_hw_ela_deep.py \
+    --board-cmd "ssh root@<board> python3 /tmp/dcb_check.py --json /tmp/dcb.json"
+```
+
+With the same CMA helper running as for the PS-DDR variant, the test
+checks the following. The ELA has no window of its own to compare with,
+so each check is against the trigger condition:
+
+- a value-match trigger taken only once the ring is full
+  (`--wait-full`) marks the trigger value after a whole ring of history,
+  and Linux checks every sample;
+- a trigger delay marks the value plus the delay;
+- an edge trigger marks a sample where the bit changed;
+- back-to-back runs each mark their own trigger value;
+- an ELA write after a controller read `SEQ` refuses its `ARM_IF`, and
+  ELA `CTRL` writes are dropped.
+
+From the CLI:
+
+```bash
+fcapz --tap xck26 dcb-capture --deep-ela --base <base> --size <size> \
+    --posttrigger 100000 --ela-trigger-value 0x1234 --wait-full \
+    --out deep.vcd --pre 1000 --post 1000
+```

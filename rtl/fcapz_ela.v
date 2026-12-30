@@ -69,7 +69,9 @@ module fcapz_ela #(
     // New parameters and ports go last, so that positional instantiations of
     // earlier releases keep their meaning.
     parameter SEAM_RD_PIPE = 0,     // 1=DATA window reads answer one seam cycle later
-    parameter SPLIT_DATA_PORT = 0   // 1=route DATA window reads to the separate seam
+    parameter SPLIT_DATA_PORT = 0,  // 1=route DATA window reads to the separate seam
+    parameter EXT_ARM_EN = 0        // 1=ext_snapshot/ext_stage/ext_arm arm the core
+                                    // (fcapz_ela_deep); 0=they are ignored
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -108,7 +110,22 @@ module fcapz_ela #(
     // the host writes CTRL arm/reset. Already synchronized to the seam clock, so
     // in the AXI wrapper (jtag_clk = axi_clk) it is a ready-made level IRQ. Left
     // open by the JTAG wrapper (no interface change for existing users).
-    output wire                 done_out
+    output wire                 done_out,
+
+    // Deep capture hooks, for fcapz_ela_deep.  The inputs are ignored unless
+    // EXT_ARM_EN; other instantiations tie them to 0.  They arm the core as a
+    // CTRL ARM does, in three steps owned by the embedding wrapper:
+    // ext_snapshot takes the settings into *_hold (as the CTRL write would),
+    // ext_stage copies them into *_stage, and ext_arm, one sample clock after
+    // ext_stage, arms with them.  *_hold must not change from ext_snapshot to
+    // ext_arm (the wrapper drops CTRL writes, the only other snapshot).
+    input  wire                 ext_snapshot,  // jtag_clk
+    input  wire                 ext_stage,     // sample_clk
+    input  wire                 ext_arm,       // sample_clk
+    // The sample the trigger decision of this clock describes (the one the
+    // RAM would store), and the clock that commits the trigger on it.
+    output wire [SAMPLE_W-1:0]  tap_sample,
+    output wire                 tap_trigger
 );
 
     // ---- Address map -------------------------------------------------------
@@ -931,7 +948,9 @@ module fcapz_ela #(
     // ---- Trigger logic (combinational) -------------------------------------
     wire cmd_taken   = (arm_toggle_sync3 ^ arm_toggle_sync4) |
                        (reset_toggle_sync3 ^ reset_toggle_sync4);
-    wire arm_pulse   = (arm_toggle_sync3 ^ arm_toggle_sync4) & !cmd_drop;
+    // An embedding wrapper's arm (EXT_ARM_EN) is dropped like a toggled one.
+    wire ext_arm_i   = (EXT_ARM_EN != 0) && ext_arm;
+    wire arm_pulse   = ((arm_toggle_sync3 ^ arm_toggle_sync4) | ext_arm_i) & !cmd_drop;
     wire startup_arm_pulse = startup_arm_pending;
     wire any_arm_pulse = arm_pulse | startup_arm_pulse;
     wire reset_pulse = (reset_toggle_sync3 ^ reset_toggle_sync4) & !cmd_drop;
@@ -1692,10 +1711,12 @@ module fcapz_ela #(
     // since that write, into *_stage (sample_clk) one clock before the arm /
     // reset pulse latches it: an ARM or RESET uses exactly the settings
     // written before it, however slow sample_clk is.
-    wire cfg_snapshot = jtag_wr_en && !jtag_rst && jtag_addr == ADDR_CTRL &&
-                        (jtag_wdata[0] || jtag_wdata[1]);
+    wire ext_snapshot_i = (EXT_ARM_EN != 0) && ext_snapshot && !jtag_rst;
+    wire cfg_snapshot = (jtag_wr_en && !jtag_rst && jtag_addr == ADDR_CTRL &&
+                         (jtag_wdata[0] || jtag_wdata[1])) || ext_snapshot_i;
     wire cfg_stage_en = (arm_toggle_sync2 ^ arm_toggle_sync3) |
-                        (reset_toggle_sync2 ^ reset_toggle_sync3);
+                        (reset_toggle_sync2 ^ reset_toggle_sync3) |
+                        ((EXT_ARM_EN != 0) && ext_stage);
     integer hi;
     always @(posedge jtag_clk or posedge hold_rst) begin
         if (hold_rst) begin
@@ -1735,7 +1756,8 @@ module fcapz_ela #(
             probe_sel_hold   <= HAS_PROBE_MUX ? jtag_probe_sel : 8'h0;
             decim_hold       <= HAS_DECIM ? jtag_decim : 24'h0;
             trig_ext_hold    <= HAS_EXT_TRIG ? jtag_trig_ext : 2'd0;
-            startup_arm_hold <= jtag_startup_arm || (jtag_wdata[0] && jtag_wdata[1]);
+            startup_arm_hold <= jtag_startup_arm ||
+                                (!ext_snapshot_i && jtag_wdata[0] && jtag_wdata[1]);
             trig_holdoff_hold <= jtag_trig_holdoff;
             trig_delay_hold  <= jtag_trig_delay;
             rle_en_hold      <= HAS_RLE && jtag_rle_ctrl[0];
@@ -2088,6 +2110,8 @@ module fcapz_ela #(
         pretrigger_ready && trigger_holdoff_done && !sel_flush_active &&
         ((trig_delay_pending && (trig_delay_count == 16'h0)) ||
          (!trig_delay_pending && trigger_hit && (trig_delay == 16'h0)));
+    assign tap_sample  = rle_sample;
+    assign tap_trigger = trigger_commit_now;
     wire post_store_now = armed && !done && triggered && store_enable &&
                           !post_left_zero;
     // RLE clock limit: this clock is the last the post-trigger window covers.

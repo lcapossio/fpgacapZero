@@ -515,7 +515,9 @@ module fcapz_debug_multi_axi_core #(
                 .burst_start(slot_burst_start[i]),
                 .burst_timestamp(slot_burst_timestamp[i]),
                 .burst_start_ptr(ela_burst_start_ptr),
-                .done_out()
+                .done_out(),
+                .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+                .tap_sample(), .tap_trigger()
             );
 
             if (ELA_SAMPLE_W < SAMPLE_W) begin : g_data_pad

@@ -51,7 +51,9 @@ module dcb_demo_sim (
         .burst_rd_data(), .burst_rd_ts_data(),
         .burst_start(), .burst_timestamp(), .burst_start_ptr(),
         .data_rd_en(1'b0), .data_addr(16'd0), .data_rdata(),
-        .done_out()
+        .done_out(),
+        .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+        .tap_sample(), .tap_trigger()
     );
 
     dcb_demo_core #(.SAMPLE_W(16), .BUF_WORDS(4096)) u_core (

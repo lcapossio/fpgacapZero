@@ -1257,6 +1257,58 @@ compared, or taken as the previous sample of an edge.  A single-segment
 core also drops its pre-arm history and refills the pre-trigger window from
 the new selection.  An arm that keeps the selection starts at once.
 
+## Deep capture (`fcapz_ela_deep`)
+
+`fcapz_ela_deep` is an ELA whose samples go to memory instead of block
+RAM: the ELA's trigger engine (simple trigger, sequencer, delay,
+holdoff, external trigger) in front of an `fcapz_dcb` recorder, which
+streams every sample into a ring buffer in AXI memory (PL block RAM or
+DDR) through its own AXI4 write master.  The ring is read back with the
+EJTAG-AXI bridge, or from Linux.  The ELA is built with a 16-sample stub
+buffer and no readout path, so it stores nothing of its own.
+
+Both cores share one register seam: the ELA's registers where they always
+are, the recorder's at `0x7F00` + offset.  The recorder owns the run:
+
+- its ARM (`ARM_IF`) arms the ELA as well, with the ELA settings in place
+  at that ARM; writes to the ELA's `CTRL` are dropped;
+- every ELA register write steps the recorder's `SEQ`, so another
+  controller's write to either core between a host's `SEQ` read and its
+  `ARM_IF` refuses the ARM (the host reads `SEQ` after writing the ELA,
+  so the ELA settings themselves are not covered);
+- the recorder marks the sample the ELA's trigger fired on (after
+  `TRIG_DELAY`) at `TRIG_IDX`, and takes the trigger only from the ELA
+  arm its own run made, so an aborted run's ELA cannot trigger the next;
+- with `TRIG_CFG[1]` (wait for full) the recorder ignores the trigger
+  until the ring has filled, and arms the ELA only then.
+
+Tested in simulation with a one-stage trigger; the sequencer
+(`TRIG_STAGES > 1`) and a reset while the recorder is arming the ELA
+are not yet covered by a test.
+
+`COMPARE_CAPS` bit 24 tells a host it is talking to one.  From Python:
+
+```python
+from fcapz.dcb import DEEP_ELA_REG_BASE, DeepCapture, DeepCaptureConfig
+
+rec = DeepCapture(transport, chain=1, axi=EjtagAxiController(transport, chain=4),
+                  reg_base=DEEP_ELA_REG_BASE)
+rec.connect()
+ela = Analyzer(transport, chain=1)
+ela.attach()                       # shares the transport
+res = rec.capture_embedded(
+    DeepCaptureConfig(base=ring_base, size=4 << 20, posttrigger=100_000,
+                      wait_full=True),
+    ela, CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=16,
+                       trigger=TriggerConfig("value_match", 0x1234, 0xFFFF)),
+    pre=1000, post=1000)
+```
+
+or `fcapz dcb-capture --deep-ela ... --ela-trigger-value 0x1234 --wait-full`.
+The Verilog core only: the VHDL `fcapz_ela` has no deep capture hooks
+yet.  See [`examples/kv260_dcb`](../examples/kv260_dcb/README.md) for a
+KV260 design that records into the PS DDR.
+
 ## Reading the FEATURES register
 
 When you call `Analyzer.probe()`, the host queries the `FEATURES`

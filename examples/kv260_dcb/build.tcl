@@ -6,10 +6,13 @@
 # Usage (from the project root):
 #   vivado -mode batch -source examples/kv260_dcb/build.tcl
 #   vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs ddr
+#   vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs deep
 #
 # The default builds the block-RAM ring (kv260_dcb_top.bit); "ddr"
 # builds the PS-DDR variant, whose ring sits in the PS DDR behind
-# S_AXI_HP0_FPD (kv260_dcb_ps_top.bit).
+# S_AXI_HP0_FPD (kv260_dcb_ps_top.bit); "deep" the PS-DDR variant with
+# one fcapz_ela_deep in place of the ELA and the recorder
+# (kv260_ela_deep_ps_top.bit).
 #
 # Needs the KV260 SOM board files (Vivado's board store: "kv260_som").
 # Fails if timing is not met.
@@ -24,7 +27,11 @@ switch -- $variant {
         set project_name fpgacapZero_kv260_dcb_ps
         set top          kv260_dcb_ps_top
     }
-    default { error "unknown variant '$variant': use bram or ddr" }
+    deep {
+        set project_name fpgacapZero_kv260_ela_deep
+        set top          kv260_ela_deep_ps_top
+    }
+    default { error "unknown variant '$variant': use bram, ddr or deep" }
 }
 set part         xck26-sfvc784-2LV-c
 set example_dir  [file normalize [file dirname [info script]]]
@@ -65,6 +72,7 @@ add_files [list \
     $root/rtl/fcapz_ejtagaxi_xilinx7.v \
     $root/rtl/fcapz_ejtagaxi_xilinxus.v \
     $root/rtl/fcapz_dcb.v \
+    $root/rtl/fcapz_ela_deep.v \
     $example_dir/$top.v \
 ]
 if {$variant eq "bram"} {
@@ -112,6 +120,8 @@ if {$wns < 0} {
     error "timing not met (WNS $wns ns)"
 }
 report_utilization -file $project_dir/utilization.rpt
+report_utilization -hierarchical -hierarchical_depth 4 \
+    -file $project_dir/utilization_hier.rpt
 
 file copy -force \
     $project_dir/${project_name}.runs/impl_1/$top.bit \

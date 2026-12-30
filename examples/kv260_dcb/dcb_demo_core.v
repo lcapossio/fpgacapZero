@@ -92,7 +92,8 @@ module dcb_demo_core #(
         .m_axi_wdata(r_wdata), .m_axi_wstrb(r_wstrb), .m_axi_wlast(r_wlast),
         .m_axi_wvalid(r_wvalid), .m_axi_wready(r_wready),
         .m_axi_bid(r_bid), .m_axi_bresp(r_bresp),
-        .m_axi_bvalid(r_bvalid), .m_axi_bready(r_bready)
+        .m_axi_bvalid(r_bvalid), .m_axi_bready(r_bready),
+        .seq_bump(1'b0), .arm_launch_out(), .arm_take_out(), .trig_ready_out()
     );
 
     // ---- Interconnect -> block RAM ----

@@ -33,6 +33,7 @@ from .capture_profile import (
 )
 from .dcb import STATUS_BITS as _DCB_STATUS_BITS
 from .dcb import (
+    DEEP_ELA_REG_BASE,
     DeepCapture,
     DeepCaptureConfig,
     DeepCaptureError,
@@ -1041,8 +1042,14 @@ def _add_dcb_parsers(sub) -> None:
     """``dcb-*``: the fcapz_dcb deep capture buffer."""
     def common(sp, *, reads: bool = False) -> None:
         sp.add_argument(
-            "--chain", type=int, default=2, metavar="N",
-            help="Recorder register chain (BSCAN USER chain, default 2)",
+            "--chain", type=int, default=None, metavar="N",
+            help="Recorder register chain (BSCAN USER chain; default 2, or 1 "
+            "with --deep-ela)",
+        )
+        sp.add_argument(
+            "--deep-ela", action="store_true",
+            help="The recorder is the one inside an fcapz_ela_deep on --chain "
+            "(its registers at 0x7F00, the ELA beside it on the same chain)",
         )
         if reads:
             sp.add_argument(
@@ -1076,7 +1083,9 @@ def _add_dcb_parsers(sub) -> None:
             "Arm an fcapz_ela (built with EXT_TRIG_EN=1, its trigger_out driving "
             "the recorder's trigger_in) together with the recorder: configured "
             "and idled first, armed once the recorder is.  --ela-profile or "
-            "--ela-trigger-value turns this on.")
+            "--ela-trigger-value turns this on.  With --deep-ela the ELA is the "
+            "one beside the recorder: these set its trigger, and the recorder's "
+            "ARM arms it.")
         g.add_argument("--ela-profile", default=None, metavar="NAME|FILE",
                        help="ELA settings from a capture profile (gui.toml "
                        "[capture_profiles.NAME] or a .json file): trigger, "
@@ -1089,12 +1098,12 @@ def _add_dcb_parsers(sub) -> None:
         g.add_argument("--ela-trigger-mode", default=None,
                        choices=["value_match", "edge_detect", "both"],
                        help="ELA trigger mode (default: the profile's, else value_match)")
-        g.add_argument("--ela-chain", type=int, default=1, metavar="N",
-                       help="ELA register chain (default 1); the global --ela-instance picks "
-                       "its core-manager slot")
+        g.add_argument("--ela-chain", type=int, default=None, metavar="N",
+                       help="ELA register chain (default 1; with --deep-ela, "
+                       "--chain); the global --ela-instance picks its core-manager slot")
         g.add_argument("--wait-full", action="store_true",
-                       help="Arm the ELA only once the ring has filled, so a "
-                       "whole ring of history precedes the trigger")
+                       help="Take the trigger only once the ring has filled, so a "
+                       "whole ring of history precedes it (the ELA is armed then)")
 
     def window(sp) -> None:
         sp.add_argument("--out", required=True, metavar="FILE",
@@ -1600,14 +1609,23 @@ def _dcb_check_paired_args(args: argparse.Namespace, paired: bool
     if not paired:
         given = [o for o, v in (("--ela-trigger-mask", args.ela_trigger_mask),
                                 ("--ela-trigger-mode", args.ela_trigger_mode),
-                                ("--ela-out", getattr(args, "ela_out", None)))
-                 if v is not None] + (["--wait-full"] if args.wait_full else [])
+                                ("--ela-out", getattr(args, "ela_out", None)),
+                                ("--ela-chain", args.ela_chain))
+                 if v is not None]
+        if args.wait_full and not args.deep_ela:
+            given.append("--wait-full")
         if given:
             return (f"{', '.join(given)} need --ela-profile or --ela-trigger-value",
                     None)
         return None, None
     if args.no_trigger_in:
         return "an ELA trigger needs trigger_in: drop --no-trigger-in", None
+    if args.deep_ela:
+        if args.ela_chain is not None and args.ela_chain != args.chain:
+            return (f"--deep-ela: the ELA is on the recorder's chain {args.chain}, "
+                    f"not --ela-chain {args.ela_chain}"), None
+        if getattr(args, "ela_out", None):
+            return "--deep-ela: the ELA keeps no capture of its own (drop --ela-out)", None
     clash = _dcb_out_clash(args)
     if clash:
         return clash, None
@@ -1634,6 +1652,8 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
     arms = args.cmd in ("dcb-arm", "dcb-capture")
     paired = arms and _dcb_ela_wanted(args)
     profile = None
+    if args.chain is None:
+        args.chain = 1 if args.deep_ela else 2
     if arms:
         err, profile = _dcb_check_paired_args(args, paired)
         if (err is None and args.cmd == "dcb-capture"
@@ -1646,7 +1666,8 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
             return 2
     axi = EjtagAxiController(transport, chain=args.axi_chain) if reads else None
     rec = DeepCapture(transport, chain=args.chain, axi=axi,
-                      axi_offset=getattr(args, "axi_offset", 0))
+                      axi_offset=getattr(args, "axi_offset", 0),
+                      reg_base=DEEP_ELA_REG_BASE if args.deep_ela else 0)
     try:
         rec.connect()
     except Exception as exc:
@@ -1673,9 +1694,15 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
         if args.cmd in ("dcb-arm", "dcb-capture"):
             cfg = DeepCaptureConfig(
                 base=args.base, size=args.size, posttrigger=args.posttrigger,
-                align=args.align, trigger_in=not args.no_trigger_in)
+                align=args.align, trigger_in=not args.no_trigger_in,
+                wait_full=bool(args.deep_ela and args.wait_full))
+            if args.deep_ela and not rec.is_deep_ela():
+                print(f"error: no fcapz_ela_deep on chain {args.chain}", file=sys.stderr)
+                return 1
+            ela_chain = args.chain if args.deep_ela else (
+                1 if args.ela_chain is None else args.ela_chain)
             if paired:
-                ela = Analyzer(transport, chain=args.ela_chain, instance=args.ela_instance)
+                ela = Analyzer(transport, chain=ela_chain, instance=args.ela_instance)
                 ela.attach()  # the transport is the recorder's: never close it here
                 try:
                     ela_cfg = _dcb_ela_config(args, ela.probe(), profile)
@@ -1683,9 +1710,13 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                     print(f"error: {exc}", file=sys.stderr)
                     return 2
                 try:
-                    run = rec.arm_with_ela(cfg, ela, ela_cfg, wait_full=args.wait_full,
-                                           timeout=args.timeout,
-                                           abort_running=args.abort_running)
+                    if args.deep_ela:
+                        run = rec.arm_embedded(cfg, ela, ela_cfg,
+                                               abort_running=args.abort_running)
+                    else:
+                        run = rec.arm_with_ela(cfg, ela, ela_cfg, wait_full=args.wait_full,
+                                               timeout=args.timeout,
+                                               abort_running=args.abort_running)
                 except RunEndedError as exc:
                     print(f"error: {exc}: fcapz dcb-read saves it", file=sys.stderr)
                     return 1
@@ -1702,8 +1733,10 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                     t = ela_cfg.trigger
                     trig = (f"{len(ela_cfg.sequence)}-stage sequence" if ela_cfg.sequence
                             else f"{t.mode} 0x{t.value:X}/0x{t.mask:X}")
-                    print(f"ELA on chain {args.ela_chain} armed after it: {trig}",
-                          flush=True)
+                    how = ("armed by the recorder" + (" once the ring is full"
+                                                      if cfg.wait_full else "")
+                           if args.deep_ela else "armed after it")
+                    print(f"ELA on chain {ela_chain} {how}: {trig}", flush=True)
                 if args.cmd == "dcb-arm":
                     return 0   # the run stays armed: that is the command
                 ended, forced = rec.wait_run(args.timeout, run=run,

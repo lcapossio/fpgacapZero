@@ -15,12 +15,14 @@ Register map (byte addresses, see rtl/fcapz_dcb.v for the contract):
   0x08 STATUS                         0x0C SAMPLE_W
   0x10 GEOMETRY [15:0] AXI_DATA_W [24:16] BURST_LEN [31:28] MAX_OUTSTANDING
   0x14 FIFO_DEPTH  0x18/0x1C BUF_BASE  0x20/0x24 BUF_SIZE  0x28 POSTTRIG
-  0x2C ALIGN [7:0] delay, [23:16] ALIGN_MAX   0x30 TRIG_CFG [0] trigger_in
+  0x2C ALIGN [7:0] delay, [23:16] ALIGN_MAX
+  0x30 TRIG_CFG [0] trigger_in [1] take trigger_in only once the ring is full
   0x34 AXI_ADDR_W
   0x40/0x44 TRIG_IDX  0x48/0x4C END_IDX  0x50 BERR_COUNT  0x54 BERR_FIRST
-  0x58 RUN_COUNT  0x5C FEATURES [1] SEQ and conditional commands
+  0x58 RUN_COUNT  0x5C FEATURES [1] SEQ and conditional commands [2] TRIG_CFG[1]
   The last ARM launched: 0x60 RUN_GEN  0x64/0x68 RUN_BASE  0x6C/0x70 RUN_SIZE
-  0x74 RUN_POST  0x78 RUN_CFG [7:0] align [8] trigger_in  0x84 RUN_OWNER
+  0x74 RUN_POST  0x78 RUN_CFG [7:0] align [8] trigger_in [9] wait for full
+  0x84 RUN_OWNER
   0x7C SEQ  0x80 OWNER  0x88 ARM_IF  0x8C ABORT_IF  0x90 TRIGGER_IF
 
 SEQ is a 32-bit count of events (a settings or OWNER write, a launched
@@ -33,6 +35,11 @@ with the settings it read back, acts only on its own run, and takes
 results as its run's only while RUN_GEN names it, whatever other
 controllers do.  Registers read between two equal SEQ values describe one
 state.
+
+In ``fcapz_ela_deep`` (an ELA whose samples go only to the recorder) the
+same registers sit at 0x7F00 + offset on the ELA's chain: build the
+controller with ``reg_base=DEEP_ELA_REG_BASE`` and use
+:meth:`DeepCapture.capture_embedded`.
 
 Sample ``k`` of a run is stored at byte offset ``(k * SAMPLE_W/8) mod
 RUN_SIZE`` from ``RUN_BASE``, little-endian; when a run is done the ring
@@ -109,6 +116,12 @@ CMD_ABORT = 1 << 1
 CMD_TRIGGER = 1 << 2
 
 FEATURE_SEQ = 1 << 1      # SEQ, OWNER, RUN_GEN and the conditional commands
+FEATURE_WAIT_FULL = 1 << 2  # TRIG_CFG[1]: trigger_in waits for a full ring
+
+# Where fcapz_ela_deep puts the recorder's registers on the ELA's chain.
+DEEP_ELA_REG_BASE = 0x7F00
+# COMPARE_CAPS bit 24 of an ELA: it is an fcapz_ela_deep.
+ELA_CAPS_DEEP = 1 << 24
 
 _SNAPSHOT_TRIES = 8       # reads of a register group while SEQ keeps moving
 _ARM_TRIES = 4            # ARM_IF refused while SEQ moved for other reasons
@@ -125,6 +138,11 @@ STATUS_BITS = (
 _ST = {name: 1 << i for i, name in enumerate(STATUS_BITS)}
 
 _BRESP = {0: "OKAY", 1: "EXOKAY", 2: "SLVERR", 3: "DECERR"}
+
+
+def _trig_cfg(bits: int) -> dict[str, int]:
+    """TRIG_CFG (or RUN_CFG >> 8) as settings."""
+    return {"trigger_in": bits & 1, "wait_full": (bits >> 1) & 1}
 
 
 class DeepCaptureError(RuntimeError):
@@ -171,6 +189,11 @@ class DeepCaptureConfig:
     posttrigger: int
     align: int | None = None
     trigger_in: bool = True
+    wait_full: bool = False
+    """Ignore ``trigger_in`` until the ring has filled, so the trigger has a
+    whole ring of history before it (TRIG_CFG[1], FEATURES bit 2).  In an
+    ``fcapz_ela_deep`` the ELA is armed only then, so its sequencer and
+    holdoff start after the fill too."""
 
 
 @dataclass
@@ -198,7 +221,7 @@ class DeepCaptureResult:
     run: dict[str, int] = field(default_factory=dict)
     """The run's name and the settings it was launched with
     (:meth:`DeepCapture.run_settings`: ``gen``, ``owner``, ``base``,
-    ``size``, ``posttrigger``, ``align``, ``trigger_in``)."""
+    ``size``, ``posttrigger``, ``align``, ``trigger_in``, ``wait_full``)."""
     session: int = field(default=0, repr=False, compare=False)
     """The connection these results were read through."""
 
@@ -440,7 +463,9 @@ class DeepCapture:
     lives in.  It is needed only by :meth:`read_samples` and
     :meth:`read_result`.  The bridge must see the ring at the addresses the
     recorder writes; *axi_offset* is added to every ring address when the
-    two masters see the memory at different addresses.
+    two masters see the memory at different addresses.  *reg_base* is
+    added to every register address: :data:`DEEP_ELA_REG_BASE` for the
+    recorder inside an ``fcapz_ela_deep`` (on the ELA's chain).
 
     Other controllers (other processes, other hosts) may drive the same
     recorder: this class arms only with settings it has read back at the
@@ -455,9 +480,11 @@ class DeepCapture:
     """
 
     def __init__(self, transport: Transport, chain: int = 2, *,
-                 axi: Any = None, axi_offset: int = 0) -> None:
+                 axi: Any = None, axi_offset: int = 0, reg_base: int = 0) -> None:
         self._t = transport
         self._chain = int(chain)
+        self._reg_base = int(reg_base)
+        self.features = 0
         self.axi = axi
         self.axi_offset = int(axi_offset)
         self.version_major = 0
@@ -498,13 +525,21 @@ class DeepCapture:
     def chain(self) -> int:
         return self._chain
 
+    @property
+    def reg_base(self) -> int:
+        return self._reg_base
+
+    def _where(self) -> str:
+        return (f"chain {self._chain}" if not self._reg_base
+                else f"chain {self._chain} at 0x{self._reg_base:04X}")
+
     def _rd(self, addr: int) -> int:
         with self._t.slot_scope(None, chain=self._chain):
-            return int(self._t.read_reg(addr)) & 0xFFFF_FFFF
+            return int(self._t.read_reg(self._reg_base + addr)) & 0xFFFF_FFFF
 
     def _wr(self, addr: int, value: int) -> None:
         with self._t.slot_scope(None, chain=self._chain):
-            self._t.write_reg(addr, int(value) & 0xFFFF_FFFF)
+            self._t.write_reg(self._reg_base + addr, int(value) & 0xFFFF_FFFF)
 
     def _rd64(self, lo: int) -> int:
         return self._rd(lo) | (self._rd(lo + 4) << 32)
@@ -690,14 +725,15 @@ class DeepCapture:
         ver = self._rd(_ADDR_VERSION)
         if ver & 0xFFFF != DCB_CORE_ID:
             raise RuntimeError(
-                f"no fcapz_dcb on chain {self._chain}: VERSION reads "
+                f"no fcapz_dcb on {self._where()}: VERSION reads "
                 f"0x{ver:08X} (expected core id 0x{DCB_CORE_ID:04X} 'DC')")
         features = self._rd(_ADDR_FEATURES)
         if not features & FEATURE_SEQ:
             raise RuntimeError(
-                f"the fcapz_dcb on chain {self._chain} has no SEQ and conditional "
+                f"the fcapz_dcb on {self._where()} has no SEQ and conditional "
                 f"commands (FEATURES 0x{features:08X}): rebuild its bitstream "
                 "from this release")
+        self.features = features
         self.version_major = (ver >> 24) & 0xFF
         self.version_minor = (ver >> 16) & 0xFF
         self.sample_width = self._rd(_ADDR_SAMPLE_W)
@@ -726,7 +762,9 @@ class DeepCapture:
             "max_outstanding": self.max_outstanding,
             "fifo_depth": self.fifo_depth,
             "align_max": self.align_max,
+            "has_wait_full": int(bool(self.features & FEATURE_WAIT_FULL)),
             "chain": self._chain,
+            "reg_base": self._reg_base,
         }
 
     @property
@@ -743,7 +781,7 @@ class DeepCapture:
             "size": self._rd64(_ADDR_SIZE_LO),
             "posttrigger": self._rd(_ADDR_POSTTRIG),
             "align": self._rd(_ADDR_ALIGN) & 0xFF,
-            "trigger_in": self._rd(_ADDR_TRIG_CFG) & 1,
+            **_trig_cfg(self._rd(_ADDR_TRIG_CFG)),
         }
 
     def settings(self) -> dict[str, int]:
@@ -760,7 +798,7 @@ class DeepCapture:
             "size": self._rd64(_ADDR_RUN_SIZE_LO),
             "posttrigger": self._rd(_ADDR_RUN_POST),
             "align": cfg & 0xFF,
-            "trigger_in": (cfg >> 8) & 1,
+            **_trig_cfg(cfg >> 8),
         }
 
     def run_settings(self) -> dict[str, int]:
@@ -790,6 +828,10 @@ class DeepCapture:
             raise ValueError(f"posttrigger {cfg.posttrigger} is not a 32-bit count")
         if cfg.align is not None and not 0 <= int(cfg.align) <= self.align_max:
             raise ValueError(f"align {cfg.align} is outside 0..{self.align_max}")
+        if cfg.wait_full and not self.features & FEATURE_WAIT_FULL:
+            raise ValueError("this recorder cannot wait for a full ring (FEATURES "
+                             f"0x{self.features:08X} lacks bit 2): rebuild its "
+                             "bitstream from this release")
 
     def configure(self, cfg: DeepCaptureConfig) -> None:
         """Write *cfg*; it takes effect at the next :meth:`arm`."""
@@ -801,7 +843,8 @@ class DeepCapture:
         self._wr(_ADDR_POSTTRIG, cfg.posttrigger)
         if cfg.align is not None:
             self._wr(_ADDR_ALIGN, cfg.align)
-        self._wr(_ADDR_TRIG_CFG, 1 if cfg.trigger_in else 0)
+        self._wr(_ADDR_TRIG_CFG, (1 if cfg.trigger_in else 0)
+                 | (2 if cfg.wait_full else 0))
 
     def _answer(self, name: str, timeout: float) -> int:
         """Wait for the command just written to be answered; STATUS."""
@@ -916,7 +959,8 @@ class DeepCapture:
     def _wanted(cfg: DeepCaptureConfig) -> dict[str, int]:
         want = {"base": int(cfg.base), "size": int(cfg.size),
                 "posttrigger": int(cfg.posttrigger),
-                "trigger_in": int(bool(cfg.trigger_in))}
+                "trigger_in": int(bool(cfg.trigger_in)),
+                "wait_full": int(bool(cfg.wait_full))}
         if cfg.align is not None:
             want["align"] = int(cfg.align)
         return want
@@ -1608,6 +1652,9 @@ class DeepCapture:
         if not (math.isfinite(timeout) and timeout > 0):
             raise ValueError(f"timeout {timeout} is not a positive number of seconds")
         self.check_config(cfg)
+        # A recorder that ignores trigger_in until the ring is full would
+        # drop an ELA trigger that came before: arm the ELA after the fill.
+        wait_full = wait_full or cfg.wait_full
         from .capture_profile import capture_profile_from_config
         profile = capture_profile_from_config(ela_config)
         with self._guard():
@@ -1776,6 +1823,91 @@ class DeepCapture:
                     f"the recorder's run was read back, but the ELA's capture could "
                     f"not be ({type(exc).__name__}: {exc})", res) from exc
         return res, ela_res
+
+    # ---- fcapz_ela_deep ----------------------------------------------------
+    def is_deep_ela(self) -> bool:
+        """Whether the chain holds an ``fcapz_ela_deep`` (its ELA's
+        COMPARE_CAPS has bit 24)."""
+        with self._t.slot_scope(None, chain=self._chain):
+            return bool(int(self._t.read_reg(0x00E0)) & ELA_CAPS_DEEP)
+
+    def arm_embedded(self, cfg: DeepCaptureConfig, ela: Any, ela_config: Any, *,
+                     abort_running: bool = False) -> DeepCaptureRun:
+        """Arm an ``fcapz_ela_deep``: write *ela_config* (its trigger) to the
+        ELA, then start the recorder's run with *cfg*; returns the run.
+
+        The recorder owns the run: its ARM arms the ELA too, with the
+        settings the ELA holds at that ARM, once the run can take a trigger
+        (at once, or with ``cfg.wait_full`` once the ring is full), and
+        only a trigger of the ELA that run armed reaches it.  ELA writes
+        step the recorder's SEQ, so another controller's write to either
+        core after the recorder's settings are read back refuses the ARM.
+        The ELA settings are written before that point and are not read
+        back: another controller's ELA write during this call, before the
+        recorder's settings, goes unnoticed.  The wrapper drops writes to
+        the ELA's CTRL, so nothing arms the ELA but the recorder.
+
+        This controller must be built with ``reg_base=DEEP_ELA_REG_BASE``
+        on the ELA's chain; *ela* is an attached
+        :class:`~fcapz.analyzer.Analyzer` on that chain and *ela_config*
+        a :class:`~fcapz.analyzer.CaptureConfig` for its 16-sample stub
+        window (``depth=16``; ``pretrigger`` and ``posttrigger`` 0 are
+        best: a pretrigger count delays the first trigger the ELA takes).
+        The recorder marks the sample the ELA's trigger fired on (after
+        ``trigger_delay``).  Raises :class:`DeepCaptureError` if the chain
+        holds no ``fcapz_ela_deep``, if *cfg* ignores ``trigger_in``, if
+        *ela_config* asks for ``startup_arm``, or if a run is in progress
+        (unless *abort_running*).
+        """
+        if not cfg.trigger_in:
+            raise DeepCaptureError("an ELA trigger needs trigger_in enabled")
+        if getattr(ela_config, "startup_arm", False):
+            raise DeepCaptureError("an fcapz_ela_deep arms its ELA only from the "
+                                   "recorder: startup_arm does not apply")
+        ela_chain = getattr(ela, "bscan_chain", None)
+        if ela_chain is not None and int(ela_chain) != self._chain:
+            raise DeepCaptureError(f"the ELA is on chain {ela_chain}, the "
+                                   f"recorder on chain {self._chain}")
+        self.check_config(cfg)
+        from .capture_profile import capture_profile_from_config
+        profile = capture_profile_from_config(ela_config)
+        with self._guard():
+            if self._reg_base != DEEP_ELA_REG_BASE or not self.is_deep_ela():
+                raise DeepCaptureError(
+                    f"no fcapz_ela_deep on {self._where()}: build the controller "
+                    "with reg_base=DEEP_ELA_REG_BASE on the deep ELA's chain")
+            self._make_room(abort_running, check_only=True)
+            ela.configure(ela_config)   # validates before it writes
+            run = self._arm_run(cfg, abort_running=abort_running, timeout=1.0)
+            meta = {"chain": self._chain, "instance": getattr(ela, "instance", None),
+                    "config": profile, "embedded": True}
+            run = replace(run, armed_with={"ela": meta})
+            if self._run is not None and self._run.gen == run.gen:
+                self._run = run
+            return run
+
+    def capture_embedded(self, cfg: DeepCaptureConfig, ela: Any, ela_config: Any, *,
+                         timeout: float = 10.0,
+                         force_trigger_after: float | None = None,
+                         abort_running: bool = False, **window: int
+                         ) -> DeepCaptureResult:
+        """:meth:`arm_embedded`, wait for the run to end, and read it back.
+
+        *timeout* bounds the ring fill (with ``cfg.wait_full``) and the run
+        together, from the ARM; *force_trigger_after* forces the trigger
+        that many seconds after the ARM, as a fallback for a condition that
+        never comes.  Raises :class:`TimeoutError` if the run does not end
+        in time: the run is left going.  *window* goes to
+        :meth:`read_result`.
+        """
+        self._check_waits(timeout, force_trigger_after)
+        run = self.arm_embedded(cfg, ela, ela_config, abort_running=abort_running)
+        ended, _ = self.wait_run(timeout, run=run,
+                                 force_trigger_after=force_trigger_after)
+        if not ended:
+            raise TimeoutError(f"run did not end in {timeout} s "
+                               f"(STATUS 0x{self.status():X}); {self.run_state(run)}")
+        return self.read_result(run=run, **window)
 
     # ---- Readback --------------------------------------------------------
     def iter_raw(self, first: int, count: int, *,

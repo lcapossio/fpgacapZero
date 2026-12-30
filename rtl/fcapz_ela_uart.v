@@ -200,7 +200,9 @@ module fcapz_ela_uart #(
         .burst_rd_ts_data(burst_rd_ts_data),
         .burst_start(burst_start), .burst_timestamp(burst_timestamp),
         .burst_start_ptr(burst_start_ptr),
-        .done_out()
+        .done_out(),
+        .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+        .tap_sample(), .tap_trigger()
     );
 
     // ---- Chain 2: burst read engine ----

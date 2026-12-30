@@ -16,7 +16,8 @@ RTL = Path(__file__).resolve().parents[1] / "rtl"
 
 # Core parameters that fcapz_ela_axi keeps at their default (listed in
 # docs/specs/axi_slave_attach.md) or sets itself.
-ELA_NOT_EXPOSED = {"RLE_W", "WIDE_TRIG", "READBACK_RAM", "BUILD_ID"}
+# EXT_ARM_EN: the deep capture hook, for fcapz_ela_deep only.
+ELA_NOT_EXPOSED = {"RLE_W", "WIDE_TRIG", "READBACK_RAM", "BUILD_ID", "EXT_ARM_EN"}
 ELA_FIXED = {"SEAM_RD_PIPE": "1", "SPLIT_DATA_PORT": "1"}
 
 

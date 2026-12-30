@@ -230,7 +230,9 @@ module fcapz_ela_polarfire #(
                 .burst_rd_ts_data(burst_rd_ts_data),
                 .burst_start(burst_start), .burst_timestamp(burst_timestamp),
                 .burst_start_ptr(burst_start_ptr),
-                .done_out()
+                .done_out(),
+                .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+                .tap_sample(), .tap_trigger()
             );
 
             fcapz_eio #(.IN_W(EIO_IN_W), .OUT_W(EIO_OUT_W)) u_eio (
@@ -265,7 +267,9 @@ module fcapz_ela_polarfire #(
                 .burst_rd_ts_data(burst_rd_ts_data),
                 .burst_start(burst_start), .burst_timestamp(burst_timestamp),
                 .burst_start_ptr(burst_start_ptr),
-                .done_out()
+                .done_out(),
+                .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+                .tap_sample(), .tap_trigger()
             );
 
             assign eio_probe_out = {EIO_OUT_W{1'b0}};

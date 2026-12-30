@@ -32,15 +32,19 @@ burst_rd_data burst_rd_ts_data burst_start burst_timestamp burst_start_ptr
 """.split()
 NEW_PARAMS = ["SEAM_RD_PIPE", "SPLIT_DATA_PORT"]
 NEW_PORTS = ["data_rd_en", "data_addr", "data_rdata", "done_out"]
+# The deep capture hooks (fcapz_ela_deep) exist only in the Verilog core.
+VERILOG_PARAMS = ["EXT_ARM_EN"]
+VERILOG_PORTS = ["ext_snapshot", "ext_stage", "ext_arm", "tap_sample", "tap_trigger"]
 
 
 def test_verilog_order() -> None:
     text = re.sub(r"//.*", "", (ROOT / "rtl/fcapz_ela.v").read_text(encoding="utf-8"))
     head = text[text.index("module fcapz_ela") :]
     head = head[: head.index(");")]
-    assert re.findall(r"\bparameter\s+(?:\w+\s+)*?(\w+)\s*=", head) == PARAMS + NEW_PARAMS
+    assert (re.findall(r"\bparameter\s+(?:\w+\s+)*?(\w+)\s*=", head)
+            == PARAMS + NEW_PARAMS + VERILOG_PARAMS)
     ports = re.findall(r"^\s*(?:input|output)\b.*?(\w+)\s*,?\s*$", head, re.M)
-    assert ports == PORTS + NEW_PORTS
+    assert ports == PORTS + NEW_PORTS + VERILOG_PORTS
 
 
 def test_vhdl_order() -> None:

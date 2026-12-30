@@ -266,6 +266,8 @@ module fcapz_ela_axi #(
         .probe_in(probe_in),
         .trigger_in(trigger_in), .trigger_out(trigger_out), .armed_out(armed_out),
         .done_out(irq_out),
+        .ext_snapshot(1'b0), .ext_stage(1'b0), .ext_arm(1'b0),
+        .tap_sample(), .tap_trigger(),
         .jtag_clk(axi_clk), .jtag_rst(seam_rst),
         .jtag_wr_en(core_wr_en), .jtag_rd_en(core_rd_en),
         .jtag_addr(core_addr), .jtag_wdata(core_wdata), .jtag_rdata(core_rdata),
