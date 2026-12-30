@@ -706,7 +706,7 @@ module fcapz_dcb #(
     end
     wire a_err_live_w;                    // axi_clk, below
     // Shared with the AXI side (reset by s_core_rst only)
-    reg  [CNT_W-1:0]      beats;          // beats pushed this run
+    reg  [PC_W-1:0]       beats;          // beats pushed this run, modulo
     reg                   end_req;
     reg  [AXI_ADDR_W-1:0] c_base, c_mask;
     reg  [PC_W-1:0]       push_bin, push_gray;
@@ -961,7 +961,7 @@ module fcapz_dcb #(
     // Shared state: survives sample_rst until the AXI side has drained.
     always @(posedge sample_clk or posedge s_core_rst) begin
         if (s_core_rst) begin
-            beats     <= {CNT_W{1'b0}};
+            beats     <= {PC_W{1'b0}};
             end_req   <= 1'b0;
             c_base    <= {AXI_ADDR_W{1'b0}};
             c_mask    <= {AXI_ADDR_W{1'b0}};
@@ -970,7 +970,7 @@ module fcapz_dcb #(
             run_count <= 16'd0;
         end else begin
             if (arm_exec) begin
-                beats  <= {CNT_W{1'b0}};
+                beats  <= {PC_W{1'b0}};
                 c_base <= k_base;
                 c_mask <= k_mask;
             end else if (fifo_wr_en) begin
@@ -1062,10 +1062,14 @@ module fcapz_dcb #(
     reg  [1:0]            a_state;
     reg                   a_done_ack;
     reg                   end_seen;
-    reg  [CNT_W-1:0]      end_beats;
-    reg  [CNT_W-1:0]      res_beats;      // beats of bursts started this run
-    reg  [PC_W-1:0]       res_total;      // the same, modulo, since core reset
-    reg  [CNT_W-1:0]      w_beats;        // W beats sent this run
+    // Beat counts of this run, modulo 2^PC_W.  Within a run, W beats sent <=
+    // beats reserved <= beats pushed, and pushed - sent is what the FIFO
+    // holds (fifo_rd_en is w_hs), less than 2^PC_W; so every difference and
+    // equality between them below is exact.
+    reg  [PC_W-1:0]       end_beats;      // beats pushed, final once end_seen
+    reg  [PC_W-1:0]       res_beats;      // beats of bursts started this run
+    reg  [PC_W-1:0]       res_total;      // the same, since core reset
+    reg  [PC_W-1:0]       w_beats;        // W beats sent this run
     reg  [7:0]            w_in_burst;
     reg                   last_short;     // the last burst started is short
     reg  [3:0]            outstanding;    // bursts started, BRESP not yet in
@@ -1094,15 +1098,16 @@ module fcapz_dcb #(
     // Beats written to the FIFO and not yet given to a burst.  push_a lags
     // the writer, so this never overstates what is there.
     wire [PC_W-1:0]  avail     = push_a - res_total;
-    wire [CNT_W-1:0] remaining = end_beats - res_beats;
+    wire [PC_W-1:0]  remaining = end_beats - res_beats;
+    wire [8:0]       rem9      = remaining;   // < BURST_LEN when it is used
     wire full_burst_ready = (avail >= BURST_LEN) &&
                             (!end_seen || remaining >= BURST_LEN);
     wire last_burst_ready = end_seen && (remaining != 0) &&
-                            ({{(CNT_W-PC_W){1'b0}}, avail} >= remaining);
+                            (avail >= remaining);
     wire may_issue = (a_state == A_RUN) && !drain_q && !srst_req && !a_rst_q && !awvalid_q &&
                      (outstanding < MAX_OUTSTANDING) &&
                      (full_burst_ready || last_burst_ready);
-    wire [8:0] issue_len = full_burst_ready ? BURST_LEN_9 : remaining[8:0];
+    wire [8:0] issue_len = full_burst_ready ? BURST_LEN_9 : rem9;
 
     // A burst's W beats may go as soon as it is started, before or after
     // its AW is accepted (AXI4 A3.3.1).
@@ -1148,10 +1153,10 @@ module fcapz_dcb #(
             a_state     <= A_IDLE;
             a_done_ack  <= 1'b0;
             end_seen    <= 1'b0;
-            end_beats   <= {CNT_W{1'b0}};
-            res_beats   <= {CNT_W{1'b0}};
+            end_beats   <= {PC_W{1'b0}};
+            res_beats   <= {PC_W{1'b0}};
             res_total   <= {PC_W{1'b0}};
-            w_beats     <= {CNT_W{1'b0}};
+            w_beats     <= {PC_W{1'b0}};
             w_in_burst  <= 8'd0;
             last_short  <= 1'b0;
             outstanding <= 4'd0;
@@ -1170,9 +1175,9 @@ module fcapz_dcb #(
             a_state     <= A_IDLE;
             a_done_ack  <= 1'b0;
             end_seen    <= 1'b0;
-            res_beats   <= {CNT_W{1'b0}};
+            res_beats   <= {PC_W{1'b0}};
             res_total   <= {PC_W{1'b0}};
-            w_beats     <= {CNT_W{1'b0}};
+            w_beats     <= {PC_W{1'b0}};
             w_in_burst  <= 8'd0;
             last_short  <= 1'b0;
             outstanding <= 4'd0;
@@ -1224,8 +1229,8 @@ module fcapz_dcb #(
                     a_base     <= c_base;
                     a_mask     <= c_mask;
                     aw_off     <= {AXI_ADDR_W{1'b0}};
-                    res_beats  <= {CNT_W{1'b0}};
-                    w_beats    <= {CNT_W{1'b0}};
+                    res_beats  <= {PC_W{1'b0}};
+                    w_beats    <= {PC_W{1'b0}};
                     w_in_burst <= 8'd0;
                     last_short <= 1'b0;
                     end_seen   <= 1'b0;
