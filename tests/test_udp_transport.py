@@ -14,8 +14,10 @@ import pytest
 
 from fcapz.udp_responder import DictRegisters, UdpRegisterResponder, UdpResponderServer
 from fcapz.udp_transport import (
-    FLAG_RESPONSE, OP_OPEN, OP_READ, OP_READ_RANGE, OP_WRITE, OutcomeUnknownError,
-    ProtocolError, Status, UdpRegisterTransport, UdpStatusError, decode, encode,
+    FEATURE_READ_PACKED, FLAG_RESPONSE, OP_OPEN, OP_READ, OP_READ_PACKED, OP_READ_RANGE,
+    OP_WRITE, OutcomeUnknownError, ProtocolError, Status, UdpRegisterTransport,
+    UdpStatusError, decode, encode, pack_words, packed_layout, packed_payload_bytes,
+    unpack_words,
 )
 
 
@@ -158,7 +160,8 @@ def test_responder_replays_any_reply_in_its_window():
         return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
 
     opened = ask(encode(OP_OPEN, payload=bytes(8)))
-    assert int.from_bytes(opened.payload[12:16], "big") == 4   # features: the window
+    features = int.from_bytes(opened.payload[12:16], "big")
+    assert features == 4 | FEATURE_READ_PACKED   # the window, and READ_PACKED
     reqs = [encode(OP_READ, session=42, seq=s, addr=4 * s, count=1) for s in range(1, 7)]
     first = [ask(p) for p in reqs]
     assert all(p.status == Status.OK for p in first)
@@ -594,7 +597,8 @@ def test_a_fast_resend_gets_a_fresh_drain_allowance():
         return [_reply(pkt)]
 
     t = _scripted_transport(_Scripted(script, delay=0.02), timeout=0.01, retries=0)
-    assert t._read_ranges([(0, 1), (4, 1), (8, 1)]) == [[0], [0], [0]]
+    ranges = [(OP_READ_RANGE, a, 1, b"", 4) for a in (0, 4, 8)]
+    assert t._read_ranges(ranges) == [bytes(4)] * 3
     assert [p.seq for p in t._sock.sent] == [1, 2, 1, 3]
 
 
@@ -615,7 +619,8 @@ def test_a_future_seq_resend_gets_a_fresh_drain_allowance():
         return [_reply(pkt)]
 
     t = _scripted_transport(_Scripted(script, delay=0.02), timeout=0.01, retries=0)
-    assert t._read_ranges([(0, 1), (4, 1), (8, 1)]) == [[0], [0], [0]]
+    ranges = [(OP_READ_RANGE, a, 1, b"", 4) for a in (0, 4, 8)]
+    assert t._read_ranges(ranges) == [bytes(4)] * 3
     assert [p.seq for p in t._sock.sent] == [1, 2, 1, 2, 3]
 
 
@@ -735,3 +740,189 @@ def test_a_write_that_never_went_out_is_not_outcome_unknown():
     with pytest.raises(ConnectionError) as info:
         t.write_reg(0x0100, 1)
     assert not isinstance(info.value, OutcomeUnknownError)
+
+
+# ---- READ_PACKED ----
+
+def cut(words, width):
+    """*words* of whole *width*-bit samples, each sample's last word cut to
+    the bytes READ_PACKED sends."""
+    per, last = packed_layout(width)
+    mask = (1 << (8 * last)) - 1
+    return [w & mask if i % per == per - 1 else w for i, w in enumerate(words)]
+
+
+@pytest.mark.parametrize("width, layout", [
+    (1, (1, 1)), (8, (1, 1)), (9, (1, 2)), (16, (1, 2)), (24, (1, 3)), (32, (1, 4)),
+    (33, (2, 1)), (48, (2, 2)), (72, (3, 1)), (512, (16, 4)),
+])
+def test_packed_layout(width, layout):
+    assert packed_layout(width) == layout
+
+
+def test_pack_and_unpack_round_trip():
+    rng = random.Random(3)
+    for width in list(range(1, 97)) + [128, 200, 512]:
+        per, last = packed_layout(width)
+        count = rng.randint(1, 40)
+        words = [rng.getrandbits(32) for _ in range(count * per)]
+        payload = pack_words(words, per, last)
+        assert len(payload) == packed_payload_bytes(count, per, last)
+        assert unpack_words(payload, count, per, last) == cut(words, width)
+
+
+def test_pack_order_is_word_by_word_top_byte_first():
+    # 72-bit samples: two whole words, then the third word's low byte.
+    assert pack_words([0x11223344, 0x55667788, 0xAABBCCDD], 3, 1) == bytes(
+        [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xDD, 0, 0, 0])
+
+
+def _packed_request(seq, addr, count, words, last, param=None):
+    if param is None:
+        param = (words << 8) | last
+    return encode(OP_READ_PACKED, session=42, seq=seq, addr=addr, count=count,
+                  payload=param.to_bytes(4, "big"))
+
+
+def _open_responder(**kw):
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42, **kw)
+    ep = ("10.0.0.1", 1000)
+
+    def ask(pkt):
+        return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
+
+    assert ask(encode(OP_OPEN, payload=bytes(8))).status == Status.OK
+    return ask
+
+
+def test_responder_read_packed():
+    ask = _open_responder()
+    reply = ask(_packed_request(1, 0x100, 5, 3, 1))
+    assert reply.status == Status.OK
+    words = [pattern(0x100 + 4 * i) for i in range(15)]
+    assert reply.payload == pack_words(words, 3, 1)
+    assert len(reply.payload) == 48    # 5 samples of 9 bytes, padded to a word
+
+
+@pytest.mark.parametrize("addr, count, words, last, param", [
+    (0x100, 0, 1, 2, None),            # no samples
+    (0x102, 4, 1, 2, None),            # unaligned
+    (0x100, 4, 0, 2, None),            # no words per sample
+    (0x100, 4, 17, 2, None),           # more than 16
+    (0x100, 4, 1, 0, None),            # no bytes of the last word
+    (0x100, 4, 1, 5, None),            # more than 4
+    (0x100, 4, 1, 2, 0x0001_0102),     # a reserved bit
+    (0x100, 721, 1, 2, None),          # 1442 bytes: more than 360 words
+    (0xEFF0, 3, 2, 4, None),           # 0xEFF0 + 24 crosses 0xF000
+])
+def test_responder_read_packed_range_checks(addr, count, words, last, param):
+    ask = _open_responder()
+    reply = ask(_packed_request(1, addr, count, words, last, param))
+    assert reply.status == Status.RANGE and reply.payload == b""
+
+
+def test_responder_read_packed_limits_that_pass():
+    ask = _open_responder()
+    assert ask(_packed_request(1, 0x100, 720, 1, 2)).status == Status.OK  # 1440 bytes
+    assert ask(_packed_request(2, 0x100, 1440, 1, 1)).status == Status.OK
+    assert ask(_packed_request(3, 0xEFE8, 3, 2, 4)).status == Status.OK   # ends at 0xF000
+
+
+def test_responder_without_read_packed():
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42,
+                             read_packed=False)
+    ep = ("10.0.0.1", 1000)
+
+    def ask(pkt):
+        return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
+
+    opened = ask(encode(OP_OPEN, payload=bytes(8)))
+    assert int.from_bytes(opened.payload[12:16], "big") == 4
+    assert ask(_packed_request(1, 0x100, 4, 1, 2)).status == Status.BAD_OPCODE
+
+
+@pytest.mark.parametrize("width", [1, 8, 12, 16, 24, 32, 33, 48, 72, 100, 512])
+def test_read_window_packed_matches_whole_words(width):
+    regs, server = make_server()
+    per, _ = packed_layout(width)
+    with server:
+        t = connect(server)
+        try:
+            assert t.read_packed and t.link_info()["read_packed"]
+            # Through the range limit: the last samples go one READ per word.
+            samples = (0xF000 + 0x40 - 0x100) // (4 * per)
+            want = cut([pattern(0x100 + 4 * i) for i in range(samples * per)], width)
+            assert t.read_window_packed(0x100, samples * per, width) == want
+        finally:
+            t.close()
+
+
+def test_read_window_packed_sends_fewer_bytes():
+    sizes = []
+
+    def drop(direction, data):
+        if direction == "tx":
+            sizes.append(len(data))
+        return False
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server)
+        try:
+            want = cut([pattern(0x100 + 4 * i) for i in range(2048)], 16)
+            sizes.clear()
+            assert t.read_window_packed(0x100, 2048, 16) == want
+            packed = sum(sizes)
+            sizes.clear()
+            assert t.read_block(0x100, 2048)[:4] == [pattern(0x100 + 4 * i) for i in range(4)]
+            assert packed < 0.55 * sum(sizes)
+            # 2048 16-bit samples: 3 replies of up to 720 samples.
+            assert t.stats["requests"] >= 3
+        finally:
+            t.close()
+
+
+def test_read_window_packed_without_target_support():
+    regs, server = make_server(read_packed=False)
+    with server:
+        t = connect(server)
+        try:
+            assert not t.read_packed
+            want = cut([pattern(0x100 + 4 * i) for i in range(300)], 72)
+            assert t.read_window_packed(0x100, 300, 72) == want
+        finally:
+            t.close()
+
+
+def test_read_window_packed_refuses_partial_samples():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            with pytest.raises(ValueError, match="whole number"):
+                t.read_window_packed(0x100, 5, 72)
+        finally:
+            t.close()
+
+
+def test_read_window_packed_under_loss_runs_each_read_once():
+    rng = random.Random(7)
+    lock = threading.Lock()
+
+    def drop(direction, data):
+        with lock:
+            return rng.random() < 0.15
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server, retries=30)
+        try:
+            for width in (8, 16, 48):
+                per, _ = packed_layout(width)
+                words = 4096 // per * per
+                before = regs.reads
+                want = cut([pattern(0x200 + 4 * i) for i in range(words)], width)
+                assert t.read_window_packed(0x200, words, width) == want
+                assert regs.reads - before == words
+        finally:
+            t.close()

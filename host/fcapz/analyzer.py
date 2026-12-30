@@ -2071,7 +2071,7 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
-        window_read = self.transport.read_window_block
+        window_read = self._packed_window_reader(self._hw_timestamp_w)
 
         # Read the timestamps the way the samples were (see _read_data_words):
         # whole, for a core with wide samples, and on the control chain for one
@@ -2098,7 +2098,9 @@ class Analyzer:
                     )
                     return [v & mask for v in raw]
             # No such burst: read the timestamp words directly (just slower).
-            raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
+            raw = self._read_window(
+                ts_base, ts_word_count, window_read, window_read, align=ts_words_per
+            )
             return _join_timestamp_words(raw, ts_words_per, mask)
 
         # read_timestamp_block returns whole timestamps.  Wider than one word
@@ -2126,11 +2128,14 @@ class Analyzer:
                 timestamp_burst, ts_base, total, self._hw_timestamp_w
             )
             return [v & mask for v in raw]
-        raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
+        raw = self._read_window(
+            ts_base, ts_word_count, window_read, window_read, align=ts_words_per
+        )
         return _join_timestamp_words(raw, ts_words_per, mask)
 
     def _read_window(
-        self, addr: int, words: int, read, page_read, *, counts: bool = False
+        self, addr: int, words: int, read, page_read, *, counts: bool = False,
+        align: int = 1,
     ) -> list[int]:
         """Read *words* DATA / timestamp window words from window address *addr*.
 
@@ -2141,7 +2146,8 @@ class Analyzer:
         *page_read*, a reader that never bursts (``read_block(0x0100)`` may),
         and DATA_OFFSET goes back to 0 after.  A core without it is left to
         *read*, which raises :class:`DataWindowError`.  *counts* says that
-        these are run counts (:meth:`_run_counts_in_window`).
+        these are run counts (:meth:`_run_counts_in_window`).  Pages hold a
+        multiple of *align* words, so each starts on a sample of that many.
 
         Before and after each read the registers that move the window are
         read back (:meth:`_check_window_held`): another client's page may
@@ -2166,6 +2172,7 @@ class Analyzer:
             self._check_window_held(0, addr, counts)
             return out
         page = (end - _ADDR_DATA_BASE) // 4
+        page -= page % align
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
         # Once another client has moved DATA_OFFSET or armed the core, it is
@@ -2868,8 +2875,11 @@ class Analyzer:
             # The pipelined word path (fast on hw_server; slow per-word on
             # quartus_stp).
             if not has_burst or on_control:
-                window_block = self.transport.read_window_block
-                return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
+                window_block = self._packed_window_reader(sw)
+                return self._read_window(
+                    _ADDR_DATA_BASE, total_words, window_block, window_block,
+                    align=(sw + 31) // 32,
+                )
             return self._read_data_block(total_words)
         if has_burst:
             return self._read_data_block(total_words)
@@ -2877,8 +2887,17 @@ class Analyzer:
         # lacks), or blocks where the transport reads those words the same way.
         read = self._read_window_words
         if getattr(self.transport, "stable_window_blocks", False) is True:
-            read = self.transport.read_window_block
+            read = self._packed_window_reader(sw)
         return self._read_window(_ADDR_DATA_BASE, total_words, read, read)
+
+    def _packed_window_reader(self, width: int):
+        """A ``read(addr, words)`` of window words holding whole *width*-bit
+        values: the transport's ``read_window_packed``, which may send only
+        the values' bytes (the UDP link's ``READ_PACKED``)."""
+        if getattr(self.transport, "packed_window_reads", False) is not True:
+            return self.transport.read_window_block
+        packed = self.transport.read_window_packed
+        return lambda addr, words: packed(addr, words, width)
 
     def _read_window_words(self, addr: int, words: int) -> list[int]:
         """Read window words one register read each."""

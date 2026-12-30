@@ -581,6 +581,11 @@ class Transport(ABC):
     #: at a time.  False keeps the per-register reads.
     stable_window_blocks: bool = False
 
+    #: True when :meth:`read_window_packed` sends less than whole words for
+    #: narrow values (the UDP link's ``READ_PACKED``).  The analyzer then
+    #: reads sample and timestamp windows with it.
+    packed_window_reads: bool = False
+
     def link_info(self) -> dict | None:
         """Facts about the link itself, or ``None`` when there are none.
 
@@ -1171,6 +1176,15 @@ class Transport(ABC):
         burst reads return zeros.  Transports whose ``read_block`` never
         bursts need not override it."""
         return self.read_block(addr, words)
+
+    def read_window_packed(self, addr: int, words: int, sample_width: int) -> List[int]:
+        """Like :meth:`read_window_block`, for whole samples of
+        *sample_width* bits from *addr* on, ``ceil(sample_width / 32)`` words
+        each; each sample's last word may come back cut to its low
+        ``ceil(width / 8)`` bytes, which hold all of the sample's bits.  A
+        transport that can send only those bytes (the UDP link's
+        ``READ_PACKED``) overrides it."""
+        return self.read_window_block(addr, words)
 
     def bursts_data_window(self, *, timestamp: bool = False) -> bool:
         """Whether ``read_block(0x0100, ...)`` (with *timestamp*,

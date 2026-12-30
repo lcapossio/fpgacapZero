@@ -31,15 +31,21 @@ from .udp_transport import (
     HEADER_BYTES,
     MAGIC,
     MAX_DATAGRAM,
+    FEATURE_READ_PACKED,
+    MAX_PACKED_WORDS,
     MAX_RANGE_WORDS,
     OP_CLOSE,
     OP_OPEN,
     OP_READ,
+    OP_READ_PACKED,
+    OP_READ_RANGE,
     OP_WRITE,
     REQUEST_BYTES,
     VERSION,
     Status,
     encode,
+    pack_words,
+    packed_payload_bytes,
     packet_crc,
 )
 
@@ -78,7 +84,8 @@ class UdpRegisterResponder:
     default mixes in a free-running nanosecond count, as the RTL mixes in its
     cycle counter.  *window* is how many requests a host may keep in flight:
     the responder keeps that many replies for retries and reports it in the
-    OPEN reply.
+    OPEN reply.  *read_packed* runs ``READ_PACKED`` and says so in the OPEN
+    reply; without it the opcode is refused, as by a target built without it.
     """
 
     def __init__(
@@ -92,6 +99,7 @@ class UdpRegisterResponder:
         clock: Callable[[], float] = time.monotonic,
         session_id: Callable[[int], int] | None = None,
         window: int = DEFAULT_WINDOW,
+        read_packed: bool = True,
     ) -> None:
         if not 1 <= max_range_words <= MAX_RANGE_WORDS:
             raise ValueError(f"max_range_words must be 1..{MAX_RANGE_WORDS}")
@@ -104,6 +112,7 @@ class UdpRegisterResponder:
         self.max_range_words = max_range_words
         self.range_limit = range_limit
         self.window = window
+        self.read_packed = bool(read_packed)
         self.session_timeout = session_timeout
         self.clock = clock
         self.session_id = session_id or (
@@ -145,7 +154,8 @@ class UdpRegisterResponder:
             return error(Status.BAD_VERSION)
         if flags & ~FLAG_TAKEOVER or (flags & FLAG_TAKEOVER and opcode != OP_OPEN):
             return error(Status.BAD_OPCODE)
-        if opcode not in REQUEST_BYTES:
+        if opcode not in REQUEST_BYTES or (opcode == OP_READ_PACKED
+                                           and not self.read_packed):
             return error(Status.BAD_OPCODE)
         if len(data) != REQUEST_BYTES[opcode]:
             return error(Status.BAD_LENGTH)
@@ -170,7 +180,8 @@ class UdpRegisterResponder:
             payload = (nonce.to_bytes(8, "big")
                        + self.max_range_words.to_bytes(2, "big")
                        + (self.range_limit & 0xFFFF).to_bytes(2, "big")
-                       + self.window.to_bytes(4, "big"))
+                       + (self.window | (FEATURE_READ_PACKED if self.read_packed else 0)
+                          ).to_bytes(4, "big"))
             return encode(OP_OPEN, flags=FLAG_RESPONSE, session=self.session, seq=seq,
                           addr=addr, count=count, payload=payload)
 
@@ -202,13 +213,23 @@ class UdpRegisterResponder:
             else:
                 self.backend.write(addr, int.from_bytes(data[HEADER_BYTES:], "big"))
                 payload = b""
-        else:  # OP_READ_RANGE
+        elif opcode == OP_READ_RANGE:
             if (count == 0 or count > self.max_range_words or addr % 4
                     or addr + 4 * count > self.range_limit):
                 return error(Status.RANGE)
             payload = b"".join(
                 (self.backend.read(addr + 4 * i) & 0xFFFF_FFFF).to_bytes(4, "big")
                 for i in range(count))
+        else:  # OP_READ_PACKED
+            param = int.from_bytes(data[HEADER_BYTES:], "big")
+            words, last = (param >> 8) & 0xFF, param & 0xFF
+            if (param >> 16 or not 1 <= words <= MAX_PACKED_WORDS or not 1 <= last <= 4
+                    or count == 0 or addr % 4
+                    or addr + 4 * count * words > self.range_limit
+                    or packed_payload_bytes(count, words, last) > 4 * self.max_range_words):
+                return error(Status.RANGE)
+            payload = pack_words(
+                [self.backend.read(addr + 4 * i) for i in range(count * words)], words, last)
         reply = encode(opcode, flags=FLAG_RESPONSE, session=session, seq=seq, addr=addr,
                        count=count, payload=payload)
         self.cached[seq] = (crc, reply)

@@ -47,6 +47,7 @@ OP_CLOSE = 0x02
 OP_READ = 0x10
 OP_WRITE = 0x11
 OP_READ_RANGE = 0x12
+OP_READ_PACKED = 0x14
 
 #: Exact request length of each version 1 opcode.
 REQUEST_BYTES = {
@@ -55,9 +56,71 @@ REQUEST_BYTES = {
     OP_READ: HEADER_BYTES,
     OP_WRITE: HEADER_BYTES + 4,
     OP_READ_RANGE: HEADER_BYTES,
+    OP_READ_PACKED: HEADER_BYTES + 4,
 }
 
 OPEN_REPLY_BYTES = HEADER_BYTES + 16
+
+#: OPEN reply ``features`` bit: the target runs ``READ_PACKED``.
+FEATURE_READ_PACKED = 1 << 8
+#: Most words per sample a ``READ_PACKED`` takes (512-bit samples).
+MAX_PACKED_WORDS = 16
+
+
+def packed_layout(sample_width: int) -> tuple[int, int]:
+    """``(words per sample, bytes sent of its last word)`` for *sample_width*
+    bits: the ``READ_PACKED`` parameters that send only a sample's bytes."""
+    if sample_width < 1:
+        raise ValueError(f"sample width must be >= 1, not {sample_width}")
+    words = (sample_width + 31) // 32
+    return words, (sample_width - 32 * (words - 1) + 7) // 8
+
+
+def packed_sample_bytes(words: int, last: int) -> int:
+    """Bytes one sample takes in a ``READ_PACKED`` reply."""
+    return 4 * (words - 1) + last
+
+
+def packed_payload_bytes(count: int, words: int, last: int) -> int:
+    """``READ_PACKED`` reply payload length: *count* samples, padded with
+    zeros to a whole number of 32-bit words."""
+    return (count * packed_sample_bytes(words, last) + 3) & ~3
+
+
+def pack_words(values: list[int], words: int, last: int) -> bytes:
+    """``READ_PACKED`` reply payload from the words read, in address order
+    (a whole number of samples): every word of a sample sends 4 bytes but the
+    last, which sends its low *last* bytes, each word top byte first."""
+    out = bytearray()
+    for i, value in enumerate(values):
+        n = last if i % words == words - 1 else 4
+        out += (value & 0xFFFF_FFFF).to_bytes(4, "big")[4 - n:]
+    out += bytes(-len(out) % 4)
+    return bytes(out)
+
+
+def unpack_words(payload: bytes, count: int, words: int, last: int) -> list[int]:
+    """The words of *count* samples from a ``READ_PACKED`` payload, as a
+    ``READ_RANGE`` of the same addresses would return them, with each
+    sample's last word cut to its low *last* bytes."""
+    if words == 1:
+        # struct for the common widths: a reply is decoded in a fraction of
+        # its wire time.
+        if last == 1:
+            return list(payload[:count])
+        if last == 2:
+            return list(struct.unpack_from(f">{count}H", payload))
+        if last == 4:
+            return list(struct.unpack_from(f">{count}I", payload))
+    out: list[int] = []
+    pos = 0
+    for _ in range(count):
+        if words > 1:
+            out.extend(struct.unpack_from(f">{words - 1}I", payload, pos))
+            pos += 4 * (words - 1)
+        out.append(int.from_bytes(payload[pos:pos + last], "big"))
+        pos += last
+    return out
 
 
 class Status(enum.IntEnum):
@@ -157,7 +220,9 @@ class UdpRegisterTransport(Transport):
     request and one reply.  Lost packets are retried: the target runs each
     request at most once and replays its cached reply to a retry.  A block
     read keeps up to :attr:`window` READ_RANGE requests in flight, as many as
-    the target's OPEN reply allows.  A write
+    the target's OPEN reply allows.  :meth:`read_window_packed` reads samples
+    narrower than their words with ``READ_PACKED`` when the target has it
+    (:attr:`read_packed`), so only their bytes cross the wire.  A write
     whose reply never arrives raises :class:`OutcomeUnknownError` and ends the
     connection; reconnect, and re-read whatever state the write may have
     changed.
@@ -170,6 +235,8 @@ class UdpRegisterTransport(Transport):
     transport_kind = "bytestream"
     # READ_RANGE runs the same bus read per word as READ, in one round trip.
     stable_window_blocks = True
+    # read_window_packed uses READ_PACKED when the target has it.
+    packed_window_reads = True
     # One bus, chain 1: nothing else for a chain scan to probe.
     unprobeable_chains = (2, 3, 4)
 
@@ -202,6 +269,9 @@ class UdpRegisterTransport(Transport):
         self.range_limit = 0
         #: Requests a block read keeps in flight (from the OPEN reply).
         self.window = 1
+        #: The target runs READ_PACKED (from the OPEN reply).  Set it False to
+        #: read every word whole.
+        self.read_packed = False
         #: Counters for diagnostics.
         self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
         # Held for each request and while the socket opens or closes.
@@ -256,6 +326,7 @@ class UdpRegisterTransport(Transport):
             # Version 1 targets send features = 0: one request at a time.
             features = int.from_bytes(reply.payload[12:16], "big")
             self.window = min(MAX_WINDOW, max(1, features & 0xFF))
+            self.read_packed = bool(features & FEATURE_READ_PACKED)
 
     def close(self) -> None:
         with self._io_lock:
@@ -306,7 +377,8 @@ class UdpRegisterTransport(Transport):
             return None
         return {"link": "udp", "host": self.host, "port": self.port,
                 "protocol_version": VERSION, "max_range_words": self.max_range_words,
-                "range_limit": self.range_limit, "window": self.window}
+                "range_limit": self.range_limit, "window": self.window,
+                "read_packed": self.read_packed}
 
     def select_chain(self, chain: int) -> None:
         if chain != 1:
@@ -318,7 +390,8 @@ class UdpRegisterTransport(Transport):
     # ---- one request ----
 
     def _request(self, opcode: int, *, addr: int = 0, count: int = 0,
-                 payload: bytes = b"", flags: int = 0, nonce: int | None = None) -> Packet:
+                 payload: bytes = b"", flags: int = 0, nonce: int | None = None,
+                 reply_bytes: int | None = None) -> Packet:
         with self._io_lock:
             sock = self._sock
             if sock is None:
@@ -328,7 +401,9 @@ class UdpRegisterTransport(Transport):
             seq = 0 if is_open else self._seq + 1
             datagram = encode(opcode, flags=flags, session=session, seq=seq,
                               addr=addr, count=count, payload=payload)
-            if opcode in (OP_READ, OP_READ_RANGE):
+            if reply_bytes is not None:
+                pass
+            elif opcode in (OP_READ, OP_READ_RANGE):
                 reply_bytes = HEADER_BYTES + 4 * count
             elif is_open:
                 reply_bytes = OPEN_REPLY_BYTES
@@ -487,19 +562,82 @@ class UdpRegisterTransport(Transport):
                 chunks.append((addr, n))
                 addr += 4 * n
                 words -= n
-            if len(chunks) > 1 and self.window > 1:
-                for values in self._read_ranges(chunks):
-                    out.extend(values)
-            else:
-                for a, n in chunks:
-                    reply = self._request(OP_READ_RANGE, addr=a, count=n)
-                    out.extend(_words(reply.payload))
+            requests = [(OP_READ_RANGE, a, n, b"", 4 * n) for a, n in chunks]
+            for payload in self._run_reads(requests):
+                out.extend(_words(payload))
             for i in range(words):
                 out.append(self.read_reg(addr + 4 * i))
         return out
 
-    def _read_ranges(self, chunks: list[tuple[int, int]]) -> list[list[int]]:
-        """READ_RANGE each ``(addr, count)``, up to :attr:`window` at a time.
+    def read_window_packed(self, addr: int, words: int, sample_width: int) -> List[int]:
+        """Like :meth:`read_window_block`, for whole samples of
+        *sample_width* bits from *addr* on, ``ceil(sample_width / 32)`` words
+        each; but each sample's last word comes back cut to its low
+        ``ceil(width / 8)`` bytes (the bits above the sample's).  With
+        :attr:`read_packed`, ``READ_PACKED`` sends only those bytes; without
+        it, or when the samples fill their words, this is
+        :meth:`read_window_block`, with the same cut."""
+        per, last = packed_layout(sample_width)
+        if words % per:
+            raise ValueError(f"{words} words is not a whole number of "
+                             f"{sample_width}-bit samples")
+        if per > MAX_PACKED_WORDS or not self.read_packed or last == 4:
+            values = self.read_window_block(addr, words)
+            if last < 4:
+                mask = (1 << (8 * last)) - 1
+                for i in range(per - 1, len(values), per):
+                    values[i] &= mask
+            return values
+        if words <= 0:
+            return []
+        if not 0 <= addr <= addr + 4 * (words - 1) <= 0xFFFF:
+            raise ValueError(f"register block out of range: {words} words at {addr:#x}")
+        param = ((per << 8) | last).to_bytes(4, "big")
+        per_reply = (4 * self.max_range_words) // packed_sample_bytes(per, last)
+        out: List[int] = []
+        with self.transaction_lock(), self._io_lock:
+            requests = []
+            samples = words // per
+            while samples and addr % 4 == 0:
+                n = min(samples, per_reply, (self.range_limit - addr) // (4 * per))
+                if n <= 0:
+                    break
+                requests.append((OP_READ_PACKED, addr, n, param,
+                                 packed_payload_bytes(n, per, last)))
+                addr += 4 * per * n
+                samples -= n
+            for (_, _, n, _, _), payload in zip(requests, self._run_reads(requests)):
+                out.extend(unpack_words(payload, n, per, last))
+            if samples:
+                # Past range_limit: whole words, cut like the rest.
+                out.extend(self._read_packed_tail(addr, samples, per, last))
+        return out
+
+    def _read_packed_tail(self, addr: int, samples: int, per: int,
+                                last: int) -> List[int]:
+        """*samples* samples from *addr*, one READ per word, each sample's
+        last word cut to *last* bytes (the part of a packed read that
+        ``READ_PACKED`` cannot reach)."""
+        mask = (1 << (8 * last)) - 1
+        out = []
+        for i in range(samples * per):
+            value = self.read_reg(addr + 4 * i)
+            out.append(value & mask if i % per == per - 1 else value)
+        return out
+
+    def _run_reads(self, requests: list[tuple[int, int, int, bytes, int]]) -> list[bytes]:
+        """The reply payloads of *requests*, ``(opcode, addr, count, payload,
+        reply payload bytes)`` each: in flight up to :attr:`window` at a time
+        when there are several, else one after another."""
+        if len(requests) > 1 and self.window > 1:
+            return self._read_ranges(requests)
+        return [self._request(op, addr=a, count=n, payload=p,
+                              reply_bytes=HEADER_BYTES + b).payload
+                for op, a, n, p, b in requests]
+
+    def _read_ranges(self, requests: list[tuple[int, int, int, bytes, int]]) -> list[bytes]:
+        """Run each read of *requests* (as :meth:`_run_reads` takes them), up
+        to :attr:`window` at a time, and return their reply payloads.
 
         Request *i* has seq ``base + 1 + i``; replies are matched by seq.  The
         target runs requests strictly in order and refuses one that comes
@@ -514,11 +652,11 @@ class UdpRegisterTransport(Transport):
                 raise RuntimeError("UDP register transport is not connected")
             session = self._session_id
             base = self._seq
-            n = len(chunks)
-            datagrams = [encode(OP_READ_RANGE, session=session, seq=base + 1 + i,
-                                addr=a, count=c)
-                         for i, (a, c) in enumerate(chunks)]
-            results: list[list[int] | None] = [None] * n
+            n = len(requests)
+            datagrams = [encode(op, session=session, seq=base + 1 + i,
+                                addr=a, count=c, payload=p)
+                         for i, (op, a, c, p, _) in enumerate(requests)]
+            results: list[bytes | None] = [None] * n
             sent_at = [0.0] * n
             # Send order: a fresh request takes the next number, a resend round
             # one number for all its requests, so the round's own late
@@ -598,20 +736,20 @@ class UdpRegisterTransport(Transport):
                         continue
                     i = pkt.seq - base - 1
                     if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
-                            or pkt.opcode != OP_READ_RANGE or pkt.session != session
+                            or pkt.session != session
                             or not low <= i < sent or results[i] is not None
-                            or (pkt.addr, pkt.count) != chunks[i]
+                            or (pkt.opcode, pkt.addr, pkt.count) != requests[i][:3]
                             or (pkt.status != Status.OK and pkt.payload)):
                         self.stats["stale_replies"] += 1
                         continue
                     status = pkt.status
                     if status == Status.OK:
-                        if len(pkt.payload) != 4 * chunks[i][1]:
+                        if len(pkt.payload) != requests[i][4]:
                             self._drop_socket()
                             raise ConnectionError(
                                 f"UDP reply of {len(pkt.payload) + HEADER_BYTES} bytes, "
-                                f"expected {HEADER_BYTES + 4 * chunks[i][1]}")
-                        results[i] = _words(pkt.payload)
+                                f"expected {HEADER_BYTES + requests[i][4]}")
+                        results[i] = pkt.payload
                         if i == low:
                             while low < n and results[low] is not None:
                                 low += 1
@@ -631,8 +769,9 @@ class UdpRegisterTransport(Transport):
                                              f"UDP session lost: {Status(status).name}")
                     name = (Status(status).name if status in Status._value2member_map_
                             else hex(status))
+                    op_name = "READ_PACKED" if requests[i][0] == OP_READ_PACKED else "READ_RANGE"
                     raise UdpStatusError(
-                        status, f"target refused READ_RANGE at {chunks[i][0]:#06x}: {name}")
+                        status, f"target refused {op_name} at {requests[i][1]:#06x}: {name}")
                 self._seq = base + n
             except BaseException:
                 # Requests past base went out and the target may have run

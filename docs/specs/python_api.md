@@ -1138,6 +1138,19 @@ never a burst.  For a core-manager slot with no burst wiring, whose
 burst reads return zeros.  Transports whose `read_block` never
 bursts need not override it.
 
+#### `Transport.read_window_packed`
+
+```python
+read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
+```
+
+Like `read_window_block`, for whole samples of
+*sample_width* bits from *addr* on, `ceil(sample_width / 32)` words
+each; each sample's last word may come back cut to its low
+`ceil(width / 8)` bytes, which hold all of the sample's bits.  A
+transport that can send only those bytes (the UDP link's
+`READ_PACKED`) overrides it.
+
 #### `Transport.bursts_data_window`
 
 ```python
@@ -2666,7 +2679,9 @@ Reach a register bus behind `rtl/fcapz_udp_reg_iface.v` over UDP.
 request and one reply.  Lost packets are retried: the target runs each
 request at most once and replays its cached reply to a retry.  A block
 read keeps up to `window` READ_RANGE requests in flight, as many as
-the target's OPEN reply allows.  A write
+the target's OPEN reply allows.  `read_window_packed` reads samples
+narrower than their words with `READ_PACKED` when the target has it
+(`read_packed`), so only their bytes cross the wire.  A write
 whose reply never arrives raises `OutcomeUnknownError` and ends the
 connection; reconnect, and re-read whatever state the write may have
 changed.
@@ -2785,6 +2800,20 @@ Read *words* consecutive 32-bit registers starting at *addr*.
 
 Returns a list of *words* unsigned 32-bit integers.  Raises
 `RuntimeError` if not connected or on I/O failure.
+
+#### `UdpRegisterTransport.read_window_packed`
+
+```python
+read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
+```
+
+Like `read_window_block`, for whole samples of
+*sample_width* bits from *addr* on, `ceil(sample_width / 32)` words
+each; but each sample's last word comes back cut to its low
+`ceil(width / 8)` bytes (the bits above the sample's).  With
+`read_packed`, `READ_PACKED` sends only those bytes; without
+it, or when the samples fill their words, this is
+`read_window_block`, with the same cut.
 
 ### `OutcomeUnknownError`
 
