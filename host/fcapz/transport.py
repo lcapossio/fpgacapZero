@@ -1179,9 +1179,10 @@ class Transport(ABC):
 
     def read_window_packed(self, addr: int, words: int, sample_width: int) -> List[int]:
         """Like :meth:`read_window_block`, for whole samples of
-        *sample_width* bits from *addr* on, ``ceil(sample_width / 32)`` words
-        each; each sample's last word may come back cut to its low
-        ``ceil(width / 8)`` bytes, which hold all of the sample's bits.  A
+        *sample_width* bits from *addr* on, ``W = ceil(sample_width / 32)``
+        words each; each sample's last word may come back cut to its low
+        ``ceil((sample_width - 32 * (W - 1)) / 8)`` bytes, which hold all of
+        the sample's bits.  A
         transport that can send only those bytes (the UDP link's
         ``READ_PACKED``) overrides it."""
         return self.read_window_block(addr, words)

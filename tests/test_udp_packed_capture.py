@@ -114,11 +114,18 @@ def test_capture_without_read_packed_reads_whole_words():
     assert OP_READ_PACKED not in opcodes and OP_READ_RANGE in opcodes
 
 
-@pytest.mark.parametrize("sample_w", [16, 72])
-def test_capture_on_a_burst_slot_reads_packed(sample_w):
+@pytest.mark.parametrize("sample_w, depth, pages", [
+    (16, 2048, []),
+    # 24576 words: past the managed window's 15296, so DATA_OFFSET pages it,
+    # at a whole 3-word sample (15294), not at the window's end.
+    (72, 8192, [15294]),
+])
+def test_capture_on_a_burst_slot_reads_packed(sample_w, depth, pages):
     """A slot with burst wiring, which the link does not burst, still reads
-    its window packed."""
-    model = ElaWindowTransport(sample_w=sample_w, depth=2048, managed=True, burst=True)
+    its window packed, paged at whole samples."""
+    model = ElaWindowTransport(sample_w=sample_w, depth=depth, managed=True, burst=True)
     result, opcodes = run_capture(model)
     assert result.samples == expected_samples(model)
     assert OP_READ_PACKED in opcodes and OP_READ_RANGE not in opcodes
+    assert [o for o in model.offsets_written if o] == pages
+    assert model.offset == 0

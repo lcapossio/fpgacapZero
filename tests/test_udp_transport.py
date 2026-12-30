@@ -894,44 +894,78 @@ def test_read_window_packed_without_target_support():
             t.close()
 
 
-def test_read_window_packed_reads_capabilities_under_the_locks():
-    """A read waiting for the transaction lock while another thread
-    reconnects to a target without READ_PACKED must not send READ_PACKED
-    on the new session (the capabilities are read once the locks are held)."""
-    regs, server = make_server()
+class _GatedLock:
+    """Stands in for one of the transport's RLocks: says when a thread
+    reaches it, then takes the real lock."""
+
+    def __init__(self, real):
+        self.real = real
+        self.reached = threading.Event()
+
+    def __enter__(self):
+        self.reached.set()
+        self.real.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.real.release()
+
+    def acquire(self, *args, **kw):
+        return self.real.acquire(*args, **kw)
+
+    def release(self):
+        self.real.release()
+
+
+@pytest.mark.parametrize("gate", ["transaction", "io"])
+@pytest.mark.parametrize("change", ["no_packing", "smaller_replies"])
+def test_read_window_packed_reads_capabilities_under_the_locks(gate, change):
+    """A read waiting for either lock while another thread reconnects to a
+    target without READ_PACKED, or with a smaller max_range_words, must build
+    its requests for the new target: the capabilities are read once both
+    locks are held."""
+    sent = []
+
+    def tap(direction, data):
+        if direction == "rx":
+            pkt = decode(data)
+            sent.append((pkt.opcode, pkt.count))
+        return False
+
+    regs, server = make_server(drop=tap)
     with server:
         t = connect(server)
         try:
-            assert t.read_packed
-            real = t.transaction_lock()
-            entered = threading.Event()
-
-            class Gate:
-                def __enter__(self):
-                    entered.set()
-                    real.acquire()
-                    return self
-
-                def __exit__(self, *exc):
-                    real.release()
-
-            t.transaction_lock = lambda: Gate()
-            whole = []
-            block = t.read_window_block
-            t.read_window_block = lambda addr, words: whole.append(words) or block(addr, words)
+            assert t.read_packed and t.max_range_words == 360
+            real = t.transaction_lock() if gate == "transaction" else t._io_lock
+            gated = _GatedLock(real)
+            if gate == "transaction":
+                t.transaction_lock = lambda: gated
+            else:
+                t._io_lock = gated
             got = []
             real.acquire()
             try:
                 worker = threading.Thread(
-                    target=lambda: got.append(t.read_window_packed(0x100, 40, 16)))
+                    target=lambda: got.append(t.read_window_packed(0x100, 200, 16)))
                 worker.start()
-                assert entered.wait(2.0)
-                t.read_packed = False       # as a reconnect to such a target leaves it
+                assert gated.reached.wait(2.0)
+                sent.clear()
+                # As a reconnect to such a target leaves them:
+                if change == "no_packing":
+                    t.read_packed = False
+                else:
+                    t.max_range_words = 16
             finally:
                 real.release()
             worker.join(5.0)
-            assert got == [cut([pattern(0x100 + 4 * i) for i in range(40)], 16)]
-            assert whole == [40]
+            assert got == [cut([pattern(0x100 + 4 * i) for i in range(200)], 16)]
+            if change == "no_packing":
+                assert sent and all(op == OP_READ_RANGE for op, _ in sent)
+            else:
+                # 16 words = 64 bytes a reply: 32 two-byte samples.
+                counts = [n for op, n in sent if op == OP_READ_PACKED]
+                assert counts == [32] * 6 + [8]
         finally:
             t.close()
 

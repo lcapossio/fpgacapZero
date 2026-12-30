@@ -1145,9 +1145,10 @@ read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
 ```
 
 Like `read_window_block`, for whole samples of
-*sample_width* bits from *addr* on, `ceil(sample_width / 32)` words
-each; each sample's last word may come back cut to its low
-`ceil(width / 8)` bytes, which hold all of the sample's bits.  A
+*sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
+words each; each sample's last word may come back cut to its low
+`ceil((sample_width - 32 * (W - 1)) / 8)` bytes, which hold all of
+the sample's bits.  A
 transport that can send only those bytes (the UDP link's
 `READ_PACKED`) overrides it.
 
@@ -2810,8 +2811,9 @@ read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
 Like `read_window_block`, for whole samples of
 *sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
 words each; but each sample's last word comes back cut to its low
-`L = ceil((sample_width - 32 * (W - 1)) / 8)` bytes (the bits above
-the sample's are zero).  With `read_packed`, `READ_PACKED`
+`L = ceil((sample_width - 32 * (W - 1)) / 8)` bytes: the bits above
+those `8 * L` are zero, while bits above the sample within its last
+byte come back as read (an ELA reads them as 0).  With `read_packed`, `READ_PACKED`
 sends only those bytes, at most `4 * max_range_words` of them per
 request; without it, when `L` is 4 or when `W` is above 16, this
 is `read_window_block`, with the same cut.

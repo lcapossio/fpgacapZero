@@ -573,8 +573,9 @@ class UdpRegisterTransport(Transport):
         """Like :meth:`read_window_block`, for whole samples of
         *sample_width* bits from *addr* on, ``W = ceil(sample_width / 32)``
         words each; but each sample's last word comes back cut to its low
-        ``L = ceil((sample_width - 32 * (W - 1)) / 8)`` bytes (the bits above
-        the sample's are zero).  With :attr:`read_packed`, ``READ_PACKED``
+        ``L = ceil((sample_width - 32 * (W - 1)) / 8)`` bytes: the bits above
+        those ``8 * L`` are zero, while bits above the sample within its last
+        byte come back as read (an ELA reads them as 0).  With :attr:`read_packed`, ``READ_PACKED``
         sends only those bytes, at most ``4 * max_range_words`` of them per
         request; without it, when ``L`` is 4 or when ``W`` is above 16, this
         is :meth:`read_window_block`, with the same cut."""
