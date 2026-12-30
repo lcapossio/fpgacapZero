@@ -1309,6 +1309,40 @@ The Verilog core only: the VHDL `fcapz_ela` has no deep capture hooks
 yet.  See [`examples/kv260_dcb`](../examples/kv260_dcb/README.md) for a
 KV260 design that records into the PS DDR.
 
+### Adding a deep ELA to a design
+
+There is no `fcapz_ela_deep_<vendor>` wrapper.  The deep ELA's register
+bus (`jtag_clk`, `jtag_rst`, `jtag_wr_en`, `jtag_rd_en`, `jtag_addr`,
+`jtag_wdata`, `jtag_rdata`) is the same bus every fcapz front end
+already drives, so you connect one of those front ends to it:
+
+| Control link | Front end |
+| --- | --- |
+| JTAG, AMD and Intel | `jtag_tap_xilinx7`, `jtag_tap_xilinxus` or `jtag_tap_intel`, then `jtag_reg_iface` |
+| JTAG, Lattice ECP5 | `jtag_tap_ecp5`, then `jtag_reg_iface` with its `tdo_next` output |
+| JTAG, Gowin | `jtag_tap_gowin`, then `jtag_reg_iface_gowin` |
+| CPU (AXI4-Lite) | `fcapz_axil_regbus` with `ADDR_W=16` and **`REJECT_DATA_READS=0`** |
+
+The AXI4 write master goes to the memory that holds the ring.  Any other
+AXI master on that memory reads the ring back: `fcapz_ejtagaxi` on
+another JTAG chain, or a CPU.
+
+Copy a template from [`examples/ela_deep`](../examples/ela_deep/README.md)
+to start.  There is one per row of the table, and each one elaborates in
+a test from the sources in `core.json`.  The templates' README covers the
+bus timing rules, the memory side and the gotchas.  Two to know before
+you start:
+
+- Keep `REJECT_DATA_READS` at 0 on the AXI-Lite adapter.  `fcapz_ela_axi`
+  sets it to 1, and with 1 the adapter refuses reads from `0x0100` up,
+  which includes the recorder's registers at `0x7F00`.
+- PolarFire is not supported yet: `fcapz_dcb` relies on register
+  power-up values, which Libero ignores.
+
+Host tools list a deep ELA as an ordinary ELA.  Run captures with the
+`dcb-*` commands and `--deep-ela`, or with `DeepCapture`.  The ordinary
+ELA capture commands do not work on it.
+
 ## Reading the FEATURES register
 
 When you call `Analyzer.probe()`, the host queries the `FEATURES`

@@ -51,7 +51,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `capture_embedded()`, `DeepCaptureConfig.wait_full` and `--deep-ela`
   on the `dcb-*` commands.  `examples/kv260_dcb` builds a PS-DDR variant
   (`-tclargs deep`).  Verilog only: the VHDL `fcapz_ela` has no deep
-  capture hooks yet.
+  capture hooks yet.  There is no per-vendor wrapper: you connect an
+  existing front end (`jtag_reg_iface`, `jtag_reg_iface_gowin` or
+  `fcapz_axil_regbus` with `REJECT_DATA_READS=0`) to the core's register
+  bus.  `examples/ela_deep` has templates for AMD/Intel JTAG, ECP5, Gowin
+  and AXI-Lite, and `core.json` now lists `fcapz_ela_deep`, `fcapz_dcb`
+  and `fcapz_async_fifo`.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
   one segment.  The default of 1 builds the same core as before.  Contributed

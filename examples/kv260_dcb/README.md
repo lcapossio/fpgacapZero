@@ -192,7 +192,8 @@ has two: [`fcapz_ela_deep`](../../docs/05_ela_core.md#deep-capture-fcapz_ela_dee
 an ELA trigger engine whose samples go only to its built-in recorder.
 Both answer on USER1, the ELA at its usual registers and the recorder at
 `0x7F00`; the recorder's ARM arms the ELA, and the recorder marks the
-sample the ELA's trigger fired on.
+sample the ELA's trigger fired on.  To put a deep ELA in your own design,
+start from the templates in [`examples/ela_deep`](../ela_deep/README.md).
 
 | Chain | Core |
 | --- | --- |

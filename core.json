@@ -107,7 +107,10 @@
     "rtl/gowin/gw_jtag.v",
     "rtl/fcapz_ejtagaxi.v",
     "rtl/fcapz_ejtagaxi_xilinx7.v",
-    "rtl/fcapz_ejtagaxi_intel.v"
+    "rtl/fcapz_ejtagaxi_intel.v",
+    "rtl/fcapz_async_fifo.v",
+    "rtl/fcapz_dcb.v",
+    "rtl/fcapz_ela_deep.v"
   ],
   "files_vhdl": [
     "rtl/vhdl/pkg/fcapz_pkg.vhd",
@@ -122,6 +125,90 @@
     "rtl/vhdl/fcapz_eio_axil.vhd"
   ],
   "cores": {
+    "ela_deep": {
+      "description": "Deep ELA: the fcapz_ela trigger engine recording every sample into a ring buffer in external memory through its own AXI4 write master (fcapz_dcb inside). No vendor wrapper: drive its register bus from any front end (jtag_tap_<vendor> + jtag_reg_iface, jtag_reg_iface_gowin, fcapz_axil_regbus with REJECT_DATA_READS=0, fcapz_uart_tap, fcapz_spi_reg_iface) and read the ring back with any AXI master. Templates in examples/ela_deep. Verilog only.",
+      "top": "fcapz_ela_deep",
+      "parameters": {
+        "SAMPLE_W": {
+          "type": "integer",
+          "default": 32,
+          "description": "Probe width in bits, a power of two from 8 to AXI_DATA_W"
+        },
+        "TRIG_STAGES": {
+          "type": "integer",
+          "default": 1,
+          "description": "Trigger sequencer stages (1 to 4)"
+        },
+        "AXI_DATA_W": {
+          "type": "integer",
+          "default": 128,
+          "description": "AXI4 write data width"
+        },
+        "AXI_ADDR_W": {
+          "type": "integer",
+          "default": 32,
+          "description": "AXI4 address width"
+        },
+        "BURST_LEN": {
+          "type": "integer",
+          "default": 16,
+          "description": "Beats per AXI4 write burst, a power of two"
+        },
+        "FIFO_DEPTH": {
+          "type": "integer",
+          "default": 512,
+          "description": "Sample-to-AXI clock crossing FIFO depth in beats, a power of two"
+        },
+        "ASYNC_FIFO_IMPL": {
+          "type": "integer",
+          "default": 0,
+          "description": "0 = portable behavioral FIFO, 1 = AMD XPM FIFO"
+        }
+      },
+      "files": [
+        "rtl/fcapz_version.vh",
+        "rtl/fcapz_build_id.vh",
+        "rtl/reset_sync.v",
+        "rtl/dpram.v",
+        "rtl/trig_compare.v",
+        "rtl/fcapz_ela.v",
+        "rtl/fcapz_async_fifo.v",
+        "rtl/fcapz_dcb.v",
+        "rtl/fcapz_ela_deep.v"
+      ]
+    },
+    "dcb": {
+      "description": "Deep capture buffer: records a sample stream into a ring buffer in external memory through an AXI4 write master, with trigger input, post-trigger count, overflow detection and guarded arming. Same register-bus front ends as ela_deep; its registers start at 0x0000 when used on its own.",
+      "top": "fcapz_dcb",
+      "parameters": {
+        "SAMPLE_W": {
+          "type": "integer",
+          "default": 32,
+          "description": "Sample width in bits, a power of two from 8 to AXI_DATA_W"
+        },
+        "AXI_DATA_W": {
+          "type": "integer",
+          "default": 128,
+          "description": "AXI4 write data width"
+        },
+        "AXI_ADDR_W": {
+          "type": "integer",
+          "default": 32,
+          "description": "AXI4 address width"
+        },
+        "ASYNC_FIFO_IMPL": {
+          "type": "integer",
+          "default": 0,
+          "description": "0 = portable behavioral FIFO, 1 = AMD XPM FIFO"
+        }
+      },
+      "files": [
+        "rtl/fcapz_version.vh",
+        "rtl/reset_sync.v",
+        "rtl/fcapz_async_fifo.v",
+        "rtl/fcapz_dcb.v"
+      ]
+    },
     "ela_tiny": {
       "description": "Cut-down ELA with the same register map: one comparator, pre/post-trigger windows, startup arm, DATA window and burst-read ports. Vendor wrappers fcapz_ela_tiny_<vendor> and the UART wrapper fcapz_ela_tiny_uart.",
       "top": "fcapz_ela_tiny",
