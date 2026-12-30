@@ -470,7 +470,7 @@ class DeepCapture:
         self.axi_addr_w = 0
         self.align_max = 0
         self._mu = threading.RLock()
-        self._connecting = False   # connect() between its open and attach
+        self._connecting = 0       # connect() calls between open and attach
         self._run: DeepCaptureRun | None = None
         # Unique per instance and per attach, across processes too; a
         # handle's default (0) is no instance's.
@@ -622,8 +622,10 @@ class DeepCapture:
         with self._guard():
             self._t.connect()
             # Until attach: no run is armed or acted on through the old
-            # session on the new link (attach would strand it).
-            self._connecting = True
+            # session on the new link (attach would strand it).  A count:
+            # with two connect() calls at once, the first to return must
+            # not reopen the gap while the other has yet to attach.
+            self._connecting += 1
         try:
             if self.axi is not None:
                 if self._axi_independent():
@@ -637,7 +639,8 @@ class DeepCapture:
             self.close()
             raise
         finally:
-            self._connecting = False
+            with self._mu:
+                self._connecting -= 1
 
     def close(self) -> None:
         """Close the transport, through the AXI reader when there is one
@@ -655,17 +658,19 @@ class DeepCapture:
     def _axi_independent(self) -> bool:
         """Whether the AXI reader is on a transport of its own: only when it
         names a transaction lock that is not this transport's.  A reader
-        that names none may wrap this transport, so it is treated as
-        sharing it (its close then waits for a guarded write)."""
+        that names none, or whose lock is ``None``, may wrap this
+        transport, so it is treated as sharing it (its close then waits for
+        a guarded write)."""
         if getattr(self.axi, "_transport", None) is self._t:
             return False
         get = getattr(self.axi, "transaction_lock", None)
         if get is None:
             return False
         try:
-            return get() is not self._lock()
+            lock = get()
         except Exception:  # noqa: BLE001 - unknown reader: assume shared
             return False
+        return lock is not None and lock is not self._lock()
 
     def attach(self) -> dict[str, int]:
         """Check the recorder's identity on an open transport and read its
@@ -1372,7 +1377,11 @@ class DeepCapture:
         unless the recorder still reports that same completed run (an ARM
         clears STATUS.done and names a new RUN_GEN and RUN_OWNER, so a run
         started meanwhile, which may have overwritten the ring, shows here,
-        as does an attach since the results were read)."""
+        as does an attach since the results were read, and refuses while
+        :meth:`connect` is attaching).  RUN_COUNT must not have moved
+        either: no other run has ended since, even one that, after SEQ came
+        all the way round, took this run's RUN_GEN."""
+        self._check_open()
         if res.session != self._session:
             raise DeepCaptureError(
                 "the recorder was attached again while the run was read back (maybe "
@@ -1389,17 +1398,21 @@ class DeepCapture:
                 lambda: (self.status(), self._gen_now(), self._rd(_ADDR_RUN_OWNER),
                          self._rd(_ADDR_RUN_COUNT) & 0xFFFF), "the run's identity")
             came_round = gen == gen0 and (seq - gen0) & 0xFFFF_FFFF >= 1 << 31
-        if came_round and count != res.run_count:
-            raise DeepCaptureError(
-                "another run has ended since this one, and SEQ has come round to "
-                "its RUN_GEN, so it cannot be told from this one: the samples "
-                "read may be another run's")
+        else:
+            # Read after the identity: a run that ended before the identity
+            # was read has stepped it by now.
+            count = self._rd(_ADDR_RUN_COUNT) & 0xFFFF
         if (not st & _ST["done"] or gen != res.run.get("gen")
                 or owner != res.run.get("owner")):
             raise DeepCaptureError(
                 f"the recorder was re-armed or reset while the run was read back "
                 f"(STATUS 0x{st:X}, RUN_GEN 0x{gen:08X}): the samples read may be "
                 "another run's")
+        if count != res.run_count:
+            raise DeepCaptureError(
+                f"another run has ended since this one (RUN_COUNT {res.run_count} -> "
+                f"{count}) and, SEQ having come round, took its RUN_GEN: the "
+                "samples read may be another run's")
 
     def run_state(self, run: DeepCaptureRun) -> str:
         """What became of *run*, for a message; never raises."""

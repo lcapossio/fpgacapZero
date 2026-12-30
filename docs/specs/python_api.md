@@ -3902,7 +3902,10 @@ After reading *res*'s samples: raise `DeepCaptureError`
 unless the recorder still reports that same completed run (an ARM
 clears STATUS.done and names a new RUN_GEN and RUN_OWNER, so a run
 started meanwhile, which may have overwritten the ring, shows here,
-as does an attach since the results were read).
+as does an attach since the results were read, and refuses while
+`connect` is attaching).  RUN_COUNT must not have moved
+either: no other run has ended since, even one that, after SEQ came
+all the way round, took this run's RUN_GEN.
 
 #### `DeepCapture.run_state`
 

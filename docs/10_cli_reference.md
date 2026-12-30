@@ -1097,9 +1097,9 @@ checks tolerate other
 controllers' settings writes, so busy neighbours cannot stop a session from
 aborting its own run. A read takes its results at one `SEQ` value, checks
 their `RUN_GEN` and `RUN_OWNER` are the run it armed, and checks again
-after the samples are read (long after the run, when `SEQ` has come
-round to its `RUN_GEN`, `RUN_COUNT` shows whether another run has ended
-since). `dcb-read` reads the ring the run was launched with, even if the
+after the samples are read, including that `RUN_COUNT` has not moved (once
+`SEQ` has come round to its `RUN_GEN`, only that shows whether another run
+of that name has ended since). `dcb-read` reads the ring the run was launched with, even if the
 settings registers were rewritten since. Where the transport can lock the
 scan chain (`hw_server`), it is locked from the settings writes to the
 ARM's confirmation, never during the wait, and released if Ctrl-C comes

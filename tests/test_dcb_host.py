@@ -3149,6 +3149,72 @@ class Round8Tests(unittest.TestCase):
         self.assertEqual(order, ["write", "close"])
 
 
+class Round9Tests(unittest.TestCase):
+    """Astra round 9 (from its probes: its review was cut off)."""
+
+    setUp = PairedTests.setUp
+
+    def test_a_namesake_after_seq_came_all_the_way_round_is_refused(self):
+        # SEQ comes all the way round, then a run with this run's RUN_GEN and
+        # owner ends: SEQ is just past the name again, so only RUN_COUNT tells.
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        res = self.rec.results(run=run)
+        self.t.seq = (run.gen - 1) & 0xFFFFFFFF
+        self.t.other_controller_arms(base=0, size=0x1000, owner=run.owner)
+        self.t.finish(300, trig_idx=289)
+        self.assertEqual((self.t.run["gen"], self.t.run["owner"]), (run.gen, run.owner))
+        with self.assertRaisesRegex(DeepCaptureError,
+                                    r"another run has ended since this one \(RUN_COUNT"):
+            self.rec.check_unchanged(res)
+
+    def test_two_connects_at_once_refuse_arming_until_both_attach(self):
+        other = threading.RLock()
+        self.m.transaction_lock = lambda: other       # a reader on its own link
+        entered, release = threading.Event(), threading.Event()
+
+        def attach():
+            if threading.current_thread().name == "slow":
+                entered.set()
+                release.wait(5)
+        self.m.attach = attach
+        slow = threading.Thread(name="slow", target=self.rec.connect)
+        slow.start()
+        self.assertTrue(entered.wait(2))
+        try:
+            self.rec.connect()
+            with self.assertRaisesRegex(DeepCaptureError, "being connected again"):
+                self.rec.start(self.cfg)
+        finally:
+            release.set()
+            slow.join(5)
+        self.assertEqual(self.rec._connecting, 0)
+        run = self.rec.start(self.cfg)               # usable once both returned
+        self.assertEqual(self.rec.run, run)
+
+    def test_a_result_is_not_checked_while_connect_attaches(self):
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        res = self.rec.results(run=run)
+        errors = []
+
+        def attach():
+            try:
+                self.rec.check_unchanged(res)
+            except DeepCaptureError as exc:
+                errors.append(str(exc))
+        self.m.attach = attach
+        self.rec.connect()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("being connected again", errors[0])
+
+    def test_a_reader_whose_lock_is_none_counts_as_sharing(self):
+        self.m.transaction_lock = lambda: None
+        self.assertFalse(self.rec._axi_independent())
+        own = threading.RLock()
+        self.m.transaction_lock = lambda: own
+        self.assertTrue(self.rec._axi_independent())
+
 class BoardSequenceTests(unittest.TestCase):
     """The exact sequences examples/kv260_dcb/test_hw_dcb.py runs."""
 
