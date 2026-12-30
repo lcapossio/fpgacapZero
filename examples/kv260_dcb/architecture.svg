@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="720" viewBox="0 0 1240 720"
      role="img" aria-labelledby="kv260-dcb-title" aria-describedby="kv260-dcb-description" font-family="Segoe UI, Arial, sans-serif">
   <title id="kv260-dcb-title">KV260 deep capture design</title>
-  <desc id="kv260-dcb-description">kv260_ela_deep_ps_top on the Kria KV260. The host reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus through jtag_reg_iface: the ELA at 0x0000 and the recorder at 0x7F00. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect to S_AXI_HP0_FPD and the PS DDR. USER4 carries fcapz_ejtagaxi, a 32-bit AXI4 master on the same SmartConnect, which reads the ring back. On the PS, Linux holds the ring's memory from a CMA heap with dcb_buffer.py, and dcb_check.py can check the ring. Everything in the PL runs on pl_clk0 at 100 MHz. Two other builds use a separate ELA and fcapz_dcb, with the ring in the PS DDR or in a 256 KB PL block RAM.</desc>
+  <desc id="kv260-dcb-description">kv260_ela_deep_ps_top on the Kria KV260. The host reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus through jtag_reg_iface: the ELA at 0x0000 and the recorder at 0x7F00. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect to S_AXI_HP0_FPD and the PS DDR. USER4 carries fcapz_ejtagaxi, a 32-bit AXI4 master on the same SmartConnect, which reads the ring back. On the PS, Linux holds the ring's memory from a CMA heap with dcb_buffer.py, and dcb_check.py can check the ring. The probe, the capture side and the AXI side run on pl_clk0, 100 MHz in the test (the build is constrained for 200 MHz); the register buses run on TCK. Two other builds use a separate ELA and fcapz_dcb, with the ring in the PS DDR or in a 256 KB PL block RAM.</desc>
   <defs>
     <linearGradient id="kv260-dcb-background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -74,13 +74,14 @@
   <text x="512" y="435" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">fcapz_ejtagaxi</text>
   <text x="512" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USER4, 32-bit AXI4 master</text>
   <rect x="718" y="150" width="120" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
-  <text x="732" y="175" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">16-bit counter</text>
+  <text x="732" y="175" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">16-bit counter</text>
   <text x="732" y="196" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the probe</text>
   <rect x="718" y="410" width="120" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="732" y="435" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">SmartConnect</text>
   <text x="732" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">AXI4</text>
-  <text x="318" y="520" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">Every PL clock is pl_clk0, 100 MHz; the probe, the recorder</text>
-  <text x="318" y="538" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">and the bridge all run on it.</text>
+  <text x="318" y="520" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">pl_clk0 clocks the probe, the capture side and the AXI side:</text>
+  <text x="318" y="538" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">100 MHz in the test, 200 MHz in the timing constraint.</text>
+  <text x="318" y="556" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">The register buses (USER1, USER4) run on TCK.</text>
   <rect x="898" y="410" width="284" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="912" y="435" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">S_AXI_HP0_FPD</text>
   <text x="912" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">high-performance port into the PS</text>

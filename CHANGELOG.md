@@ -45,8 +45,9 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the core, the recorder's ARM arms the ELA, writes to the ELA's `CTRL`
   are dropped, every ELA write steps the recorder's `SEQ`, and only the
   ELA arm a run made can trigger it.  New in `fcapz_dcb`: `TRIG_CFG[1]`
-  (`FEATURES` bit 2) takes the trigger only once the ring is full, and
-  `fcapz_ela_deep` arms the ELA only then.  Host side:
+  (`FEATURES` bit 2) takes the trigger only once the ring is full (a
+  forced trigger is taken at once), and `fcapz_ela_deep` arms the ELA
+  only then.  Host side:
   `DeepCapture(reg_base=DEEP_ELA_REG_BASE)`, `arm_embedded()`,
   `capture_embedded()`, `DeepCaptureConfig.wait_full` and `--deep-ela`
   on the `dcb-*` commands.  `examples/kv260_dcb` builds a PS-DDR variant

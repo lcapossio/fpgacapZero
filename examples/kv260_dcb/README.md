@@ -183,9 +183,12 @@ running. Stop anything that uses the PL, and its DMA, first.
 
 ## Deep-ELA variant
 
-Status: hardware-tested on a KV260 (Vivado 2025.2, WNS +0.791 ns at
-100 MHz): `test_hw_ela_deep.py` with `--board-cmd` and a `dcb-capture
---deep-ela --wait-full` from the CLI both passed.
+Status: hardware-tested on a KV260, with `pl_clk0` at 100 MHz:
+`test_hw_ela_deep.py` with `--board-cmd` and a `dcb-capture --deep-ela
+--wait-full` from the CLI both passed. The build (Vivado 2025.2) meets
+timing with WNS +0.791 ns against its 200 MHz `pl_clk0` constraint; on
+the board the clock runs at whatever the boot firmware set, 100 MHz in
+the test.
 
 `kv260_ela_deep_ps_top.v` is the PS-DDR design with one core where that
 has two: [`fcapz_ela_deep`](../../docs/05_ela_core.md#deep-capture-fcapz_ela_deep),
@@ -195,7 +198,7 @@ Both answer on USER1, the ELA at its usual registers and the recorder at
 sample the ELA's trigger fired on.  To put a deep ELA in your own design,
 start from the templates in [`examples/ela_deep`](../ela_deep/README.md).
 
-![KV260 deep capture design. hw_server reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus, and USER4 the fcapz_ejtagaxi bridge. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect and S_AXI_HP0_FPD into the PS DDR, where Linux holds the ring from a CMA heap; the bridge reads it back over the same path. Everything runs on pl_clk0 at 100 MHz.](architecture.svg)
+![KV260 deep capture design. hw_server reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus, and USER4 the fcapz_ejtagaxi bridge. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect and S_AXI_HP0_FPD into the PS DDR, where Linux holds the ring from a CMA heap; the bridge reads it back over the same path. The probe, the capture side and the AXI side run on pl_clk0, 100 MHz in the test; the register buses run on TCK.](architecture.svg)
 
 The box at the bottom of the diagram lists the other two builds.
 
@@ -206,9 +209,10 @@ The box at the bottom of the diagram lists the other two builds.
 
 Routed, the whole core takes 1530 LUTs, 2429 FFs and 2 RAMB36 (the
 recorder's FIFO). Its ELA part takes 287 LUTs and 603 FFs, and no block
-RAM or LUTRAM. None of those flops holds a sample: most are the trigger
-settings, their clock-crossing copies and the delay and holdoff
-counters, and about 60 are the stub window's pointers and counts.
+RAM or LUTRAM, and nothing in it is readable sample storage. Most of
+those flops are the trigger settings, their clock-crossing copies and the
+delay and holdoff counters, and about 60 are the stub window's pointers
+and counts. The edge trigger keeps the previous sample to compare with.
 
 ```bash
 vivado -mode batch -source examples/kv260_dcb/build.tcl -tclargs deep

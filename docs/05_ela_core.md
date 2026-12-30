@@ -1272,17 +1272,51 @@ are, the recorder's at `0x7F00` + offset.  The recorder owns the run:
 
 - its ARM (`ARM_IF`) arms the ELA as well, with the ELA settings in place
   at that ARM; writes to the ELA's `CTRL` are dropped;
-- every ELA register write steps the recorder's `SEQ`, so another
-  controller's write to either core between a host's `SEQ` read and its
-  `ARM_IF` refuses the ARM (the host reads `SEQ` after writing the ELA,
-  so the ELA settings themselves are not covered);
+- every ELA register write (a dropped `CTRL` write too) steps the
+  recorder's `SEQ`, as do the recorder's settings writes and commands, so
+  another controller's write between a host's `SEQ` read and its `ARM_IF`
+  refuses the ARM.  The guard starts at the `SEQ` read: the host writes
+  the ELA first, so a write that lands between the host's ELA settings
+  and its `SEQ` read is not caught.  An ARM with the right `SEQ` is still
+  refused if the settings are bad or the recorder is busy
+  (`STATUS.cmd_rejected`, and `cfg_err` for bad settings);
 - the recorder marks the sample the ELA's trigger fired on (after
   `TRIG_DELAY`) at `TRIG_IDX`, and takes the trigger only from the ELA
   arm its own run made, so an aborted run's ELA cannot trigger the next;
-- with `TRIG_CFG[1]` (wait for full) the recorder ignores the trigger
-  until the ring has filled, and arms the ELA only then.
+- with `TRIG_CFG[1]` (wait for full) the recorder ignores the ELA's
+  trigger until the ring has filled, and arms the ELA only then.  A
+  forced trigger (`CTRL` TRIGGER or `TRIGGER_IF`) is taken at once either
+  way.  With `TRIG_CFG[0]` clear the recorder never arms the ELA, and the
+  run ends only on a forced trigger, an ABORT, an overflow or the sample
+  limit.
 
-![The host writes the trigger settings, each write stepping SEQ, then writes ARM_IF with the SEQ it read. A changed SEQ refuses the ARM. Otherwise the run starts, fills the ring once if TRIG_CFG[1] asks, arms the ELA, marks the ELA's trigger sample at TRIG_IDX, records POSTTRIG more samples and ends at END_IDX, and an AXI master reads the ring. ABORT_IF ends a run early, and that run's late ELA trigger is ignored.](assets/diagrams/deep-ela-run-flow.svg)
+What a finished run leaves:
+
+- `TRIG_IDX` is the trigger sample's index in the run, counting from 0
+  at the run's first sample, and is valid when `STATUS.triggered` is set.
+  `END_IDX` is the number of samples the run stored, one past the last.
+- Sample k is at byte offset (k × `SAMPLE_W`/8) mod `SIZE` from the
+  ring's base.  The ring holds samples max(0, `END_IDX` − capacity) to
+  `END_IDX` − 1, where capacity = `SIZE` / (`SAMPLE_W`/8): a short run
+  fills only part of it, and a `POSTTRIG` of at least capacity overwrites
+  the trigger sample itself.
+- The results are valid once `STATUS.done` is set, after the last AXI
+  write response.
+
+The ring's `SIZE` must be a power of two of at least one burst
+(`BURST_LEN` × `AXI_DATA_W`/8 bytes), and its base aligned to `SIZE`,
+inside the AXI master's address space; an ARM with other settings is
+refused (`STATUS.cfg_err`).  Keep the memory reserved until the run is
+over.  When `capture_embedded()` times out it raises and leaves the run
+going, so ABORT it (`fcapz dcb-abort --deep-ela`) and wait for
+`STATUS.done` before freeing the memory.
+
+v1 limits: one channel and one segment; no storage qualification,
+decimation, timestamps, RLE, probe mux or startup arm.  `SAMPLE_W` is a
+power of two from 8 to the smaller of 256 (the ELA's limit) and
+`AXI_DATA_W`, and `FIFO_DEPTH` must hold at least two bursts.
+
+![The host writes the trigger settings, each write stepping SEQ, then writes ARM_IF with the SEQ it read. A changed SEQ, bad settings or a busy recorder refuses the ARM. Otherwise the run starts, fills the ring once if TRIG_CFG[1] asks, arms the ELA, marks the ELA's trigger sample at TRIG_IDX, records POSTTRIG more samples and ends at END_IDX, and an AXI master reads up to SIZE bytes of samples from the ring. ABORT_IF ends a run early, and that run's late ELA trigger is ignored.](assets/diagrams/deep-ela-run-flow.svg)
 
 Tested in simulation with a one-stage trigger; the sequencer
 (`TRIG_STAGES > 1`) and a reset while the recorder is arming the ELA
@@ -1291,7 +1325,11 @@ are not yet covered by a test.
 `COMPARE_CAPS` bit 24 tells a host it is talking to one.  From Python:
 
 ```python
+from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.dcb import DEEP_ELA_REG_BASE, DeepCapture, DeepCaptureConfig
+from fcapz.ejtagaxi import EjtagAxiController
+
+# KV260 deep design: the deep ELA on chain 1, the EJTAG-AXI bridge on 4
 
 rec = DeepCapture(transport, chain=1, axi=EjtagAxiController(transport, chain=4),
                   reg_base=DEEP_ELA_REG_BASE)
@@ -1301,12 +1339,18 @@ ela.attach()                       # shares the transport
 res = rec.capture_embedded(
     DeepCaptureConfig(base=ring_base, size=4 << 20, posttrigger=100_000,
                       wait_full=True),
-    ela, CaptureConfig(pretrigger=0, posttrigger=0, sample_width=16, depth=16,
+    ela, CaptureConfig(pretrigger=0, posttrigger=0,
+                       sample_width=ela.probe()["sample_width"], depth=16,
                        trigger=TriggerConfig("value_match", 0x1234, 0xFFFF)),
     pre=1000, post=1000)
 ```
 
 or `fcapz dcb-capture --deep-ela ... --ela-trigger-value 0x1234 --wait-full`.
+`dcb-read` and `dcb-capture` read the ring through an `fcapz_ejtagaxi`
+bridge on another chain (`--axi-chain`, default 4) that reaches the same
+memory.  Bridge wrappers exist for AMD and Intel only; elsewhere, read the
+ring with a CPU or another AXI master and use the register-only `dcb-*`
+commands.
 The Verilog core only: the VHDL `fcapz_ela` has no deep capture hooks
 yet.  See [`examples/kv260_dcb`](../examples/kv260_dcb/README.md) for a
 KV260 design that records into the PS DDR.
@@ -1338,12 +1382,13 @@ bus timing rules, the memory side and the gotchas.  Two to know before
 you start:
 
 - Keep `REJECT_DATA_READS` at 0 on the AXI-Lite adapter.  `fcapz_ela_axi`
-  sets it to 1, and with 1 the adapter refuses reads from `0x0100` up,
-  which includes the recorder's registers at `0x7F00`.
+  sets it to 1, and with 1 the adapter refuses reads from `0x0100` to
+  `0xFFF3`, which includes the recorder's registers at `0x7F00`.
 - PolarFire is not supported yet: `fcapz_dcb` relies on register
   power-up values, which Libero ignores.
 
-Host tools list a deep ELA as an ordinary ELA.  Run captures with the
+`fcapz discover` and `fcapz probe` list a deep ELA as an ordinary ELA.
+Run captures with the
 `dcb-*` commands and `--deep-ela`, or with `DeepCapture`.  The ordinary
 ELA capture commands do not work on it.
 

@@ -89,7 +89,7 @@
   <text x="421" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">USB-Blaster via Quartus</text>
   <rect x="667" y="153" width="132" height="70" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="681" y="179" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">UART virtual TAP</text>
-  <text x="681" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Serial access to ELA</text>
+  <text x="681" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Serial ELA access</text>
   <rect x="667" y="324" width="132" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
   <text x="681" y="350" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Vendor user TAP</text>
   <text x="681" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Direct JTAG</text>
@@ -126,7 +126,7 @@
   <text x="1044" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">TX and RX</text>
   <rect x="842" y="548" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="856" y="574" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Deep ELA</text>
-  <text x="856" y="596" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">ELA trigger, DDR ring</text>
+  <text x="856" y="596" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Trigger + DDR ring</text>
   <rect x="1030" y="548" width="153" height="66" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
   <text x="1044" y="574" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">External memory</text>
   <text x="1044" y="596" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">DDR ring buffer</text>

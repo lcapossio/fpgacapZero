@@ -126,13 +126,13 @@
   ],
   "cores": {
     "ela_deep": {
-      "description": "Deep ELA: the fcapz_ela trigger engine recording every sample into a ring buffer in external memory through its own AXI4 write master (fcapz_dcb inside). No vendor wrapper: drive its register bus from any front end (jtag_tap_<vendor> + jtag_reg_iface, jtag_reg_iface_gowin, fcapz_axil_regbus with REJECT_DATA_READS=0, fcapz_uart_tap, fcapz_spi_reg_iface) and read the ring back with any AXI master. Templates in examples/ela_deep. Verilog only.",
+      "description": "Deep ELA: the fcapz_ela trigger engine recording every sample into a ring buffer in external memory through its own AXI4 write master (fcapz_dcb inside). No vendor wrapper: drive its register bus from any front end (jtag_tap_<vendor> + jtag_reg_iface, jtag_reg_iface_gowin, fcapz_axil_regbus with REJECT_DATA_READS=0, fcapz_uart_tap + jtag_reg_iface, fcapz_spi_reg_iface) and read the ring back with any AXI master. Templates in examples/ela_deep. Verilog only.",
       "top": "fcapz_ela_deep",
       "parameters": {
         "SAMPLE_W": {
           "type": "integer",
           "default": 32,
-          "description": "Probe width in bits, a power of two from 8 to AXI_DATA_W"
+          "description": "Probe width in bits, a power of two from 8 to the smaller of 256 (the ELA's limit) and AXI_DATA_W"
         },
         "TRIG_STAGES": {
           "type": "integer",

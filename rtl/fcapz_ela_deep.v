@@ -35,7 +35,8 @@
 //
 // v1 restrictions: one channel, one segment, no probe mux, storage
 // qualification, decimation, timestamps, RLE or startup arm; SAMPLE_W is a
-// power of two from 8 to AXI_DATA_W (the recorder's rule).
+// power of two from 8 to AXI_DATA_W (the recorder's rule) and at most 256
+// (the ELA's).
 
 module fcapz_ela_deep #(
     // Trigger engine (fcapz_ela)
