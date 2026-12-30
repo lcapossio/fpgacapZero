@@ -231,7 +231,10 @@ class UdpRegisterTransport(Transport):
                     flags=FLAG_TAKEOVER if self.takeover else 0, nonce=nonce)
             except BaseException:
                 self._sock = None
-                sock.close()
+                try:
+                    sock.close()
+                except OSError as exc:
+                    _log.debug("closing the UDP socket failed: %s", exc)
                 raise
             self._session_id = reply.session
             self._seq = 0
@@ -260,9 +263,7 @@ class UdpRegisterTransport(Transport):
 
     def cancel(self) -> None:
         """Abort the request in flight from another thread by closing the socket."""
-        sock, self._sock = self._sock, None
-        if sock is not None:
-            sock.close()
+        self._drop_socket()
 
     def _drop_socket(self) -> None:
         """End this host's use of the session: the socket, and the core state
@@ -339,17 +340,26 @@ class UdpRegisterTransport(Transport):
                        seq: int, addr: int, count: int, datagram: bytes, reply_bytes: int,
                        nonce: int | None) -> Packet:
         is_open = opcode == OP_OPEN
+        went_out = False
         for attempt in range(self.retries + 1):
             if attempt:
                 self.stats["retries"] += 1
             try:
+                # The last recv left its remaining time as the timeout.
+                sock.settimeout(self.timeout)
                 sock.send(datagram)
+                went_out = True
                 reply = self._await_reply(sock, opcode, session, seq, addr, count,
                                           nonce)
             except OSError as exc:
                 if self._sock is sock and isinstance(exc, (TimeoutError, socket.timeout)):
                     continue
-                raise self._socket_failed(sock, exc) from exc
+                error = self._socket_failed(sock, exc)
+                if opcode == OP_WRITE and went_out:
+                    raise OutcomeUnknownError(
+                        f"write to {addr:#06x}: {error}; the write may or may not "
+                        "have run") from exc
+                raise error from exc
             status = reply.status
             if status == Status.OK:
                 if len(reply.payload) + HEADER_BYTES != reply_bytes:
@@ -416,6 +426,10 @@ class UdpRegisterTransport(Transport):
                         or int.from_bytes(pkt.payload[:8], "big") != nonce):
                     self.stats["stale_replies"] += 1
                     continue
+                if pkt.status != Status.OK and pkt.session != 0:
+                    # An OPEN's error reply echoes its session, 0.
+                    self.stats["stale_replies"] += 1
+                    continue
             elif pkt.session != session:
                 self.stats["stale_replies"] += 1
                 continue
@@ -445,7 +459,9 @@ class UdpRegisterTransport(Transport):
         if not 0 <= addr <= addr + 4 * (words - 1) <= 0xFFFF:
             raise ValueError(f"register block out of range: {words} words at {addr:#x}")
         out: List[int] = []
-        with self.transaction_lock():
+        # _io_lock too: a reconnect from another thread between two chunks
+        # would put one block's words on two sessions.
+        with self.transaction_lock(), self._io_lock:
             # READ_RANGE needs word alignment and stays below range_limit;
             # the rest goes one READ at a time.
             chunks = []
@@ -502,11 +518,15 @@ class UdpRegisterTransport(Transport):
                 sent_at[j] = time.monotonic()
                 order[j] = number
                 try:
+                    # The last recv left its remaining time (or 0) as the timeout.
+                    sock.settimeout(self.timeout)
                     sock.send(datagrams[j])
                 except OSError as exc:
                     raise self._socket_failed(sock, exc) from exc
 
             def resend(lo: int, hi: int) -> None:
+                nonlocal late
+                late = 0     # a new deadline for low
                 rounds[0] += 1
                 for j in range(lo, hi):
                     if results[j] is None:
@@ -541,9 +561,6 @@ class UdpRegisterTransport(Transport):
                             pass
                         except OSError as exc:
                             raise self._socket_failed(sock, exc) from exc
-                        finally:
-                            if left <= 0 and self._sock is sock:
-                                sock.settimeout(self.timeout)  # sends block again
                     if data is None:
                         if sent_at[low] + self.timeout > time.monotonic():
                             continue
@@ -553,7 +570,6 @@ class UdpRegisterTransport(Transport):
                             raise ConnectionError(
                                 f"no UDP reply from {self.host}:{self.port} after "
                                 f"{self.retries + 1} tries") from None
-                        late = 0
                         resend(low, sent)
                         continue
                     if left <= 0:

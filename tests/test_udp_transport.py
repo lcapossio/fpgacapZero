@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import random
+import socket
 import threading
 import time
 
@@ -336,8 +337,10 @@ class _SlowSend:
     def __init__(self, sock, delay):
         self._sock = sock
         self.delay = delay
+        self.send_timeouts = set()
 
     def send(self, data):
+        self.send_timeouts.add(self._sock.gettimeout())
         if decode(data).opcode == OP_READ_RANGE:
             time.sleep(self.delay)
         return self._sock.send(data)
@@ -357,10 +360,11 @@ def test_replies_that_arrived_while_filling_the_window_count():
             t._sock = _SlowSend(t._sock, 0.06)
             want = [pattern(a) for a in range(0, 4 * 1440, 4)]
             assert t.read_block(0, 1440) == want
+            t.read_reg(0)
+            # Every send blocks for the configured timeout: not the time a
+            # recv left over, nor 0 after a late poll (BlockingIOError).
+            assert t._sock.send_timeouts == {0.05}
             t._sock = t._sock._sock
-            # The poll at timeout 0 must not leave the socket non-blocking:
-            # a later send could then fail with BlockingIOError.
-            assert t._sock.gettimeout() and t._sock.getblocking()
         finally:
             t.close()
 
@@ -530,3 +534,145 @@ def test_dropping_the_session_forgets_core_state_and_keeps_the_error():
                 second.close()
         finally:
             first.close()
+
+
+class _Scripted:
+    """A socket whose replies a script makes from what is sent."""
+
+    def __init__(self, script, delay=0.0):
+        self.script = script
+        self.delay = delay
+        self.queue = []
+        self.sent = []
+
+    def send(self, data):
+        pkt = decode(data)
+        self.sent.append(pkt)
+        self.queue.extend(self.script(pkt, self.sent))
+        time.sleep(self.delay)
+        return len(data)
+
+    def recv(self, size):
+        if not self.queue:
+            raise socket.timeout("timed out")
+        return self.queue.pop(0)
+
+    def settimeout(self, value):
+        pass
+
+    def close(self):
+        pass
+
+
+def _reply(pkt, status=Status.OK, session=5, payload=None):
+    if payload is None:
+        payload = bytes(4 * pkt.count) if status == Status.OK else b""
+    return encode(pkt.opcode, flags=FLAG_RESPONSE, status=status, session=session,
+                  seq=pkt.seq, addr=pkt.addr, count=pkt.count, payload=payload)
+
+
+def _scripted_transport(sock, **kw):
+    t = UdpRegisterTransport("127.0.0.1", port=1, **kw)
+    t._sock, t._session_id, t._seq, t.window = sock, 5, 0, 2
+    return t
+
+
+def test_a_fast_resend_gets_a_fresh_drain_allowance():
+    # Every poll comes late (each send outlasts the timeout), so each
+    # deadline may take 2 * window = 4 datagrams.  Request 1 is lost; the
+    # reply to 2 resends it at once, a new deadline that must not inherit
+    # the four datagrams already taken.
+    stale = encode(OP_READ_RANGE, flags=FLAG_RESPONSE, session=5, seq=999, addr=0,
+                   count=1, payload=bytes(4))
+
+    def script(pkt, sent):
+        if pkt.seq == 1 and sum(p.seq == 1 for p in sent) == 1:
+            return []
+        if pkt.seq in (1, 2):
+            return [stale] * 3 + [_reply(pkt)]
+        return [_reply(pkt)]
+
+    t = _scripted_transport(_Scripted(script, delay=0.02), timeout=0.01, retries=0)
+    assert t._read_ranges([(0, 1), (4, 1), (8, 1)]) == [[0], [0], [0]]
+    assert [p.seq for p in t._sock.sent] == [1, 2, 1, 3]
+
+
+def test_a_write_whose_retry_fails_on_the_socket_is_outcome_unknown():
+    class FailSecondSend(_Scripted):
+        def send(self, data):
+            if self.sent:
+                raise OSError("network is down")
+            return super().send(data)
+
+    t = _scripted_transport(FailSecondSend(lambda pkt, sent: []), timeout=0.01, retries=1)
+    with pytest.raises(OutcomeUnknownError, match="may or may not"):
+        t.write_reg(0x0100, 1)
+
+
+def test_an_open_error_for_another_session_is_ignored():
+    def script(pkt, sent):
+        return [_reply(pkt, Status.BUSY, session=15), _reply(pkt, Status.BUSY, session=0)]
+
+    sock = _Scripted(script)
+    t = _scripted_transport(sock, timeout=0.05)
+    sock.send(encode(OP_OPEN, session=0, seq=0, payload=bytes(8)))
+    reply = t._await_reply(sock, OP_OPEN, 0, 0, 0, 0, 0)
+    assert (reply.status, reply.session) == (Status.BUSY, 0)
+    assert t.stats["stale_replies"] == 1
+
+
+def test_cancel_forgets_cached_core_state():
+    t = _scripted_transport(_Scripted(lambda pkt, sent: []))
+    forgotten = []
+    t._forget_hub_state = lambda: forgotten.append(True)
+    t.cancel()
+    assert forgotten and t._sock is None
+
+
+def test_a_block_holds_the_session_against_a_reconnect():
+    # A reconnect from another thread between a block's chunks would mix
+    # two sessions' words in one block: it must wait for the block.
+    _, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            got = []
+            plain = t.read_reg
+
+            def read_reg(addr):
+                if not got:
+                    def try_lock():
+                        got.append(t._io_lock.acquire(blocking=False))
+                        if got[-1]:
+                            t._io_lock.release()
+                    th = threading.Thread(target=try_lock)
+                    th.start()
+                    th.join()
+                return plain(addr)
+
+            t.read_reg = read_reg
+            limit = t.range_limit
+            t.read_block(limit - 8, 4)        # two words in range, two above
+            assert got == [False]
+        finally:
+            t.close()
+
+
+def test_a_close_failure_does_not_hide_busy(monkeypatch):
+    import fcapz.udp_transport as udp
+
+    class BadClose(socket.socket):
+        def close(self):
+            super().close()
+            raise OSError("close failed")
+
+    _, server = make_server()
+    with server:
+        owner = connect(server)
+        try:
+            monkeypatch.setattr(udp.socket, "socket", BadClose)
+            with pytest.raises(UdpStatusError, match="BUSY"):
+                connect(server)
+        finally:
+            monkeypatch.undo()
+            owner.close()
