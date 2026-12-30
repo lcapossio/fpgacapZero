@@ -1722,7 +1722,7 @@ def _run_dcb(transport, args: argparse.Namespace) -> int:
                 try:
                     st = rec.run_status(run)   # this run's, or raises
                     why = ("the run had already triggered" if st & _DCB_ST_TRIGGERED
-                           else f"the run had already ended (STATUS 0x{st:X})")
+                           else f"the run ended without a trigger (STATUS 0x{st:X})")
                 except Exception:
                     why = "the run had already triggered or ended"
                 print(f"{why}: not forced", flush=True)

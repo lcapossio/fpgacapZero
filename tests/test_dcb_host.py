@@ -1112,6 +1112,25 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("not forced", out)
         self.assertEqual(trig_cmds(self.t), [])
 
+    def test_a_lost_force_and_an_overflow_end_say_so(self):
+        # The TRIGGER_IF is lost and the run ends by overflow, untriggered:
+        # not forced, saved, with the overflow warned about.
+        def lose_then_overflow(addr, value, orig=self.t.write_reg):
+            if addr == 0x90:
+                self.m.fill_ring(0, 0x1000, 2, 3000, 0xFFFF)
+                self.t.finish(3000, flags=ST_OVF)
+                return
+            orig(addr, value)
+        self.t.write_reg = lose_then_overflow
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_cli(
+                "dcb-capture", "--base", "0", "--size", "0x1000", "--posttrigger", "10",
+                "--no-trigger-in", "--force-trigger-after", "0", "--all",
+                "--out", str(Path(d) / "c.bin"))
+        self.assertIn("the run ended without a trigger", out)
+        self.assertIn("not forced", out)
+        self.assertIn("overflow", err)
+
     def test_trigger_that_left_the_ring_is_an_error(self):
         self.run_cli("dcb-arm", "--base", "0", "--size", "0x1000",
                      "--posttrigger", "5000")
@@ -3059,6 +3078,75 @@ class Round6Tests(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             dcb._note(NoNotes(), "unlocking failed too")   # no exception
+
+
+class Round8Tests(unittest.TestCase):
+    """Astra round 8."""
+
+    setUp = PairedTests.setUp
+    free_run = Round5Tests.free_run
+
+    def test_a_reset_and_a_namesake_are_not_read_half_each(self):
+        # After the read-back: a reset, then another controller's run of the
+        # same RUN_GEN ends with the same RUN_COUNT.  Its owner differs; the
+        # first owner read still shows the old one.
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        res = self.rec.results(run=run)
+        self.t.seq = (run.gen - 6) & 0xFFFFFFFF
+        self.t.run["owner"] ^= 0x5A5A5A5A            # the namesake's owner
+        orig = self.t.read_reg
+        stale = {"left": 1}
+
+        def read(addr):
+            if addr == 0x84 and stale["left"]:
+                stale["left"] -= 1
+                return run.owner                     # read before it changed
+            return orig(addr)
+        self.t.read_reg = read
+        with self.assertRaisesRegex(DeepCaptureError, "re-armed or reset"):
+            self.rec.check_unchanged(res)
+
+    def test_nothing_is_armed_or_aborted_while_connect_attaches(self):
+        old = self.free_run()
+        self.t.cmds.clear()
+        errors = []
+
+        def attach():
+            for act in (lambda: self.rec.start(self.cfg),
+                        lambda: self.rec.abort(run=old)):
+                try:
+                    act()
+                except DeepCaptureError as exc:
+                    errors.append(str(exc))
+        self.m.attach = attach
+        self.rec.connect()
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all("being connected again" in e for e in errors))
+        self.assertNotIn("ARM_IF", self.t.cmds)
+        self.assertNotIn("ABORT_IF", self.t.cmds)
+        self.rec.start(self.cfg, abort_running=True)  # usable once it returns
+
+    def test_a_reader_naming_no_lock_closes_after_a_guarded_write(self):
+        # It may wrap this transport: its close must wait.
+        entered, release, order = threading.Event(), threading.Event(), []
+        self.m.close = lambda: order.append("close")
+
+        def hold():
+            with self.rec._guard():
+                entered.set()
+                release.wait(2)
+                order.append("write")
+        th = threading.Thread(target=hold)
+        th.start()
+        entered.wait(2)
+        ct = threading.Thread(target=self.rec.close)
+        ct.start()
+        time.sleep(0.05)
+        release.set()
+        th.join(2)
+        ct.join(2)
+        self.assertEqual(order, ["write", "close"])
 
 
 class BoardSequenceTests(unittest.TestCase):

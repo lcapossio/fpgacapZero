@@ -470,6 +470,7 @@ class DeepCapture:
         self.axi_addr_w = 0
         self.align_max = 0
         self._mu = threading.RLock()
+        self._connecting = False   # connect() between its open and attach
         self._run: DeepCaptureRun | None = None
         # Unique per instance and per attach, across processes too; a
         # handle's default (0) is no instance's.
@@ -526,8 +527,17 @@ class DeepCapture:
     def _gen_now(self) -> int:
         return self._rd(_ADDR_RUN_GEN)
 
+    def _check_open(self) -> None:
+        """Refuse while :meth:`connect` is between opening the transport and
+        attaching: a run armed or acted on then would belong to the
+        connection that attach is about to end."""
+        if self._connecting:
+            raise DeepCaptureError("the recorder is being connected again: try "
+                                   "once connect() has returned")
+
     def _own(self, run: DeepCaptureRun) -> None:
         """Refuse a run armed through an earlier connection."""
+        self._check_open()
         if run.session != self._session:
             raise DeepCaptureError(
                 "this run was armed through an earlier connection to the recorder "
@@ -611,15 +621,23 @@ class DeepCapture:
         write in progress on another thread."""
         with self._guard():
             self._t.connect()
+            # Until attach: no run is armed or acted on through the old
+            # session on the new link (attach would strand it).
+            self._connecting = True
         try:
-            # Outside our lock: an AXI reader on another transport takes
-            # that transport's lock (never under ours: no lock-order cycle).
             if self.axi is not None:
-                self.axi.attach()
+                if self._axi_independent():
+                    # Its own transport's lock, never taken under ours.
+                    self.axi.attach()
+                else:
+                    with self._guard():
+                        self.axi.attach()
             return self.attach()
         except BaseException:
             self.close()
             raise
+        finally:
+            self._connecting = False
 
     def close(self) -> None:
         """Close the transport, through the AXI reader when there is one
@@ -627,21 +645,26 @@ class DeepCapture:
         if self.axi is None or not hasattr(self.axi, "close"):
             with self._guard():
                 self._t.close()
-        elif self._axi_shares_lock():
-            with self._guard():
-                self.axi.close()
-        else:
+        elif self._axi_independent():
             # Its own lock, never taken under ours (no lock-order cycle).
             self.axi.close()
+        else:
+            with self._guard():
+                self.axi.close()
 
-    def _axi_shares_lock(self) -> bool:
-        """Whether the AXI reader's transaction lock is this transport's."""
+    def _axi_independent(self) -> bool:
+        """Whether the AXI reader is on a transport of its own: only when it
+        names a transaction lock that is not this transport's.  A reader
+        that names none may wrap this transport, so it is treated as
+        sharing it (its close then waits for a guarded write)."""
+        if getattr(self.axi, "_transport", None) is self._t:
+            return False
         get = getattr(self.axi, "transaction_lock", None)
         if get is None:
             return False
         try:
-            return get() is self._lock()
-        except Exception:  # noqa: BLE001 - unknown reader: treat as separate
+            return get() is not self._lock()
+        except Exception:  # noqa: BLE001 - unknown reader: assume shared
             return False
 
     def attach(self) -> dict[str, int]:
@@ -911,6 +934,7 @@ class DeepCapture:
         want = None if cfg is None else self._wanted(cfg)
         mask = 0xFFFF_FFFF
         with self._guard():
+            self._check_open()
             # The abort's wait (up to seconds) runs before the chain is
             # locked; under the lock a run armed since is refused, not aborted.
             if abort_running:
@@ -1353,11 +1377,19 @@ class DeepCapture:
             raise DeepCaptureError(
                 "the recorder was attached again while the run was read back (maybe "
                 "to a reloaded bitstream): the samples read may be another run's")
-        st, gen, owner, came_round = self._ident_of(res.run.get("gen", -1))
-        # Long after the run, SEQ may near its RUN_GEN again; then RUN_COUNT
-        # (latched as each run ends) tells whether another run of that name
-        # has ended since, and a run going now clears done.
-        if came_round and self._rd(_ADDR_RUN_COUNT) & 0xFFFF != res.run_count:
+        gen0 = res.run.get("gen", -1)
+        st, gen, owner, came_round = self._ident_of(gen0)
+        if came_round:
+            # Long after the run, SEQ may near its RUN_GEN again; then
+            # RUN_COUNT (latched as each run ends) tells whether another run
+            # of that name has ended since.  Read with STATUS and the run's
+            # identity at one SEQ value: one state, so a reset and a later
+            # namesake cannot be read half each.
+            seq, (st, gen, owner, count) = self._snapshot(
+                lambda: (self.status(), self._gen_now(), self._rd(_ADDR_RUN_OWNER),
+                         self._rd(_ADDR_RUN_COUNT) & 0xFFFF), "the run's identity")
+            came_round = gen == gen0 and (seq - gen0) & 0xFFFF_FFFF >= 1 << 31
+        if came_round and count != res.run_count:
             raise DeepCaptureError(
                 "another run has ended since this one, and SEQ has come round to "
                 "its RUN_GEN, so it cannot be told from this one: the samples "

@@ -1109,9 +1109,10 @@ after the unlock. If `dcb-capture` fails between the ARM and the run's end
 trigger is never issued once `--timeout` has passed, even if the link or
 another thread of this process holds it up (see below for other clients on
 the same cable), and a forced trigger whose write is lost on
-the way is an error, never reported as forced, and so is a run that ends
-untriggered (an overflow, another controller's abort) after a force was
-written. A capture-side reset counts
+the way is an error, never reported as forced. A run that ends untriggered
+(an overflow, another controller's abort) after a force was written is not
+reported as forced either: `dcb-capture` says it ended without a trigger,
+saves what it recorded and warns about the overflow. A capture-side reset counts
 over busy and done (busy can outlast its start by a sample clock), so a
 reset is never taken for a run. `--abort-running` waits for a run that is
 already ending (writing its last samples) to finish.
