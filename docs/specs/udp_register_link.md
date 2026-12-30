@@ -277,8 +277,9 @@ success.
   `KeyboardInterrupt`), stop using the session: its reply could still arrive
   and match the next request, which reuses the seq. The host only drops its
   socket; the target keeps the session until a CLOSE, a reset, or an OPEN
-  that replaces it. An idle session is not ended, but any OPEN may replace
-  it; before that, an OPEN needs `takeover`.
+  that replaces it. An idle session is not ended, but any fresh OPEN (not a
+  replay of the owner's own) may replace it; before that, an OPEN needs
+  `takeover`.
 - Accept a reply only if its source, `RESPONSE` flag, version, session, seq,
   opcode, `addr`, `count`, exact length and `crc` all match. An error reply
   is the bare 32-byte header; anything longer is ignored, not acted on.
@@ -461,8 +462,13 @@ New directory `examples/arty_a7/eth/`:
   user to run
   `git submodule update --init --checkout third_party/emaczero`
   (no `--recursive`: emacZero's own `fcapz` submodule is not needed).
+- `program_eth.tcl` programs the bitstream with Vivado alone (the design has
+  no JTAG register interface). Cable the board before programming it:
+  emacZero's PHY setup sequencer checks for a link for 3 s at start-up and,
+  without one, keeps the transmitter until BTN0 resets it.
 - An opt-in hardware test (`test_hw_eth.py`) that needs the board and a host
   NIC on its subnet.
+- `README.md` in that directory: build, program, connect and test.
 
 <a id="udp-throughput"></a>
 
@@ -558,7 +564,9 @@ What exists now:
 - `tb/fcapz_udp_reg_iface_tb.sv`, with vectors from `tb/gen_udp_reg_vectors.py`
   (the software responder is the reference model), at `RD_WAIT` 2 and 3 and
   at `WINDOW` 1, 4 and 8: items 1 and 2, a reused `seq`, a second client, a
-  target reset between requests, item 4 except the FCS (the MAC's job), random
+  target reset between requests and part way through one (while it arrives,
+  while its reads run and while its reply waits to go out: nothing of it comes
+  out afterwards, and the session is gone), item 4 except the FCS (the MAC's job), random
   back-pressure on every byte, timeouts, takeover, the range checks and the
   validation order; a full window sent back to back, every reply in the window
   replayed, `STALE_SEQ` just behind it and `SEQ_CONFLICT` inside it, a request
@@ -572,9 +580,15 @@ What exists now:
   data only in the clock `RD_WAIT` after `reg_rd_en`.
 - `tb/fcapz_udp_eth_tb.sv`, with frames from `tb/gen_udp_eth_vectors.py`:
   Ethernet frames through emacZero's `net_rx`, the adapter, the framer and a
-  real `fcapz_debug_multi_core`, with every reply frame compared byte for byte
-  against an independent IPv4/UDP encoder, including a UDP sum that computes
-  to zero.
+  real `fcapz_debug_multi_core`, with emacZero's ARP responder and ping
+  sharing the transmitter through the Arty example's arbiter, and every reply
+  frame compared byte for byte against an independent IPv4/UDP/ICMP/ARP
+  encoder, including a UDP sum that computes to zero. Register, ARP and ping
+  replies, to three different requesters, wait together behind a held
+  transmitter and then go out whole, one after another; with a slow
+  transmitter, ARP and ping requests arrive while a reply is going out.
+  Back-pressure is random and usually holds a frame's last byte while
+  another source waits, and a beat not taken must stay as it was (item 5).
 - `tests/test_udp_transport.py`: the transport against the responder, with 20%
   loss each way (200 writes run exactly 200 times), outcome-unknown writes,
   BUSY and takeover, `read_block` across the range limit, the window from the
@@ -587,7 +601,10 @@ What exists now:
   allowance after a fast resend, an error reply with a payload ignored, an
   OPEN error reply for another session ignored, cached core state dropped
   with the session (also on cancel), a WRITE whose retry fails on the socket
-  reported as unknown, a block kept on one session across a reconnect, and
+  reported as unknown, a block kept on one session across a reconnect, a
+  fresh drain allowance after a `FUTURE_SEQ` resend too, a late cancel that
+  keeps a newer session's state, a malformed `WRITE` reply reported as
+  unknown, a `WRITE` that never went out reported as a plain failure, and
   block reads under 15% loss each
   way that match and run each register read exactly once.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
@@ -602,14 +619,13 @@ What exists now:
   cache), EIO write and read-back, and ten full-depth captures with every
   counter step checked, and 50 pipelined eight-request blocks that match a
   lossless read (266 resends for 411 requests). A sustained run reads
-  eight-request blocks, four in flight, and checks every word: 30 s gave 22285
-  blocks (64 million words) with no error and no retry, 8.6 MB/s, median
-  block latency 1187 µs.
+  eight-request blocks, four in flight, and checks every word: 30 s gave 25959
+  blocks (75 million words) with no error and no retry, 9.97 MB/s, median
+  block latency 1144 µs.
 
-Not yet covered: item 3's reset part way through a request, ARP and ICMP
-competing for the transmitter in simulation, and items 6 to 9 beyond the
-board test above. The Arty top's broadcast detector is tested on the board
-only (the integration testbench ties `rx_bcast` low).
+Not yet covered: items 6 to 9 beyond the board test above. The Arty top's
+broadcast detector is tested on the board only (the integration testbench
+ties `rx_bcast` low).
 
 <a id="udp-deferred"></a>
 

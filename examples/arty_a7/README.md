@@ -301,3 +301,4 @@ FPGACAP_SKIP_HW=1 python -m pytest examples/arty_a7/test_hw_integration.py -v
 - Main README quick start: [`../../README.md`](../../README.md)
 - First capture walkthrough: [`../../docs/03_first_capture.md`](../../docs/03_first_capture.md)
 - Transport notes: [`../../docs/14_transports.md`](../../docs/14_transports.md)
+- The same cores over the board's Ethernet port: [`eth/README.md`](eth/README.md)
