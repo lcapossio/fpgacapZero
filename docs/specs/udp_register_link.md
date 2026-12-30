@@ -98,7 +98,7 @@ authentication.
 | Code | Name | Request | Reply payload |
 |---:|---|---|---|
 | `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, other bits 0. |
-| `0x02` | `CLOSE` | `addr`=0, `count`=0, no payload. Ends the session after its reply. | none |
+| `0x02` | `CLOSE` | `addr`=0, `count`=0, no payload. Ends the session when it runs; its reply still goes out. | none |
 | `0x10` | `READ` | `count`=1, any 16-bit `addr` (unaligned allowed, see below), no payload. | 4 bytes: the word. |
 | `0x11` | `WRITE` | `count`=1, payload 4 bytes: the word. | none |
 | `0x12` | `READ_RANGE` | `addr` 4-byte aligned, `count` 1..`max_range_words`, no payload. Reads `addr`, `addr+4`, ... | `4*count` bytes, words in address order. |
@@ -171,8 +171,11 @@ checked and run one at a time, in arrival order; their replies go out in the
 same order. A datagram that starts while the queue is full is dropped whole.
 The drop decision is latched for the datagram's whole length, so a queue that
 frees an entry part way through never takes the tail of a datagram for a new
-request. A host that keeps no more than `window` requests in flight never
-fills the queue.
+request. A datagram that fails steps 1 to 5 takes no entry, even for the clock
+it is checked in. Keeping no more than `window` sequence numbers in flight does
+not bound the datagrams: with transmit stalled, retries and network duplicates
+take entries too, and once the queue is full they are dropped like any other
+datagram (the host retries them).
 
 <a id="udp-sessions"></a>
 
@@ -235,13 +238,15 @@ For a request with session S, sequence q and CRC c from endpoint E:
 | No session, or S differs | `NO_SESSION` |
 | E is not the owner | `NOT_OWNER` |
 | q equals `expected_seq` | Run it, cache the reply and c in its slot, set `expected_seq`=q+1, send the reply. |
-| q is not 0, `expected_seq`-`window` ≤ q < `expected_seq`, c equals the slot's `crc` | Resend the cached reply without running anything. |
+| q is not 0, `expected_seq`-`window` ≤ q < `expected_seq`, c equals the slot's `crc` | Resend the cached reply without running anything, to the MAC the retry came from. |
 | q is not 0, `expected_seq`-`window` ≤ q < `expected_seq`, c differs | `SEQ_CONFLICT` |
 | q below `expected_seq`-`window`, or q is 0 | `STALE_SEQ` |
 | q above `expected_seq` | `FUTURE_SEQ` |
 
-`CLOSE` follows the same rules. After its reply the session ends, so a retried
-CLOSE gets `NO_SESSION`, which the host treats as success.
+`CLOSE` follows the same rules. The session ends when CLOSE runs, so another
+host can OPEN before the CLOSE reply has gone out (it still goes to the old
+owner), and a retried CLOSE gets `NO_SESSION`, which the host treats as
+success.
 
 ### Host rules
 
@@ -254,12 +259,19 @@ CLOSE gets `NO_SESSION`, which the host treats as success.
 - With several requests in flight, a lost request makes the target refuse
   every later one with `FUTURE_SEQ`. Resend, in order, every request still
   unanswered: those the target already ran replay from its window, the rest
-  run. `UdpRegisterTransport` does this as soon as a `FUTURE_SEQ` or a later
-  request's reply shows the loss, and on the timeout otherwise.
-- A `WRITE` whose reply never arrived has an unknown outcome when the retries
-  run out, or when a retry gets `NO_SESSION` or `NOT_OWNER`. Raise an error that says so, invalidate any
-  cached core state, and require a new connection. Never resend the write in a
-  new session automatically.
+  run. `UdpRegisterTransport` does this as soon as a reply (`OK` or
+  `FUTURE_SEQ`) arrives for a request while one sent before it is still
+  unanswered, and on the timeout otherwise. A reply that was already waiting
+  when a timeout comes due still counts.
+- A `WRITE` without an `OK` reply has an unknown outcome when the retries run
+  out, or when it gets `NO_SESSION` or `NOT_OWNER`, even on the first try (a
+  copy of it, duplicated by the network, may have run before the session
+  ended). Raise an error that says so, invalidate any cached core state, and
+  require a new connection. Never resend the write in a new session
+  automatically.
+- If a request is interrupted after it was sent (for example by
+  `KeyboardInterrupt`), end the session: its reply could still arrive and
+  match the next request, which reuses the seq.
 - Accept a reply only if its source, `RESPONSE` flag, version, session, seq,
   opcode, `addr`, `count`, exact length and `crc` all match.
 
@@ -322,8 +334,11 @@ provides the ports below.
   eight 16-word scratch areas in slot 0's unused words, so a stray packet
   between a lost reply and its retry cannot overwrite a cached reply. A
   request does not overwrite a slot while that slot's reply waits to be sent
-  or is being sent. A replay runs nothing and builds nothing: it only queues
-  the slot for transmit. The CRC and the payload's ones' complement sum are
+  or is being sent. A replay runs nothing and builds nothing: it rewrites the
+  slot's two MAC words with the retry's source MAC and queues the slot for
+  transmit (a copy of that reply still queued goes to the new MAC too). The
+  rewrite waits while the transmitter is reading a destination, and the
+  transmitter starts no reply during it. The CRC and the payload's ones' complement sum are
   accumulated a word at a time while the reply is built, so length, checksum
   and CRC are known before the first byte goes out. The MAC's TX FIFO is never
   used as the cache.
@@ -483,7 +498,7 @@ The adapter in the Arty build (Vivado, xc7a100t, 100 MHz system clock):
 
 | Module | LUTs | FFs | Block RAM |
 |---|---|---|---|
-| `fcapz_udp_reg_iface`, `WINDOW`=4 | 1916 (80 as LUT RAM) | 1277 | 2 RAMB36 (reply window) |
+| `fcapz_udp_reg_iface`, `WINDOW`=4 | 1955 (80 as LUT RAM) | 1278 | 2 RAMB36 (reply window) |
 | `fcapz_udp_tx_frame` | 166 | 213 | none |
 
 Most of the flip-flops hold the request being run and the session state. The
@@ -540,8 +555,13 @@ What exists now:
   validation order; a full window sent back to back, every reply in the window
   replayed, `STALE_SEQ` just behind it and `SEQ_CONFLICT` inside it, a request
   lost in flight (the next refused, both run when resent), and, with transmit
-  stalled, requests queued until the queue is full and the next dropped whole. The register model presents read data only in the clock
-  `RD_WAIT` after `reg_rd_en`.
+  stalled, requests queued until the queue is full and the next dropped whole;
+  a valid datagram right behind a bad-CRC one, retries from another MAC
+  replayed to that MAC, a takeover queued behind the old owner's read, and a
+  sweep of replays timed against the transmitter reading a destination. Each
+  expected reply names its destination, and the testbench fails if a
+  destination is rewritten while being read. The register model presents read
+  data only in the clock `RD_WAIT` after `reg_rd_en`.
 - `tb/fcapz_udp_eth_tb.sv`, with frames from `tb/gen_udp_eth_vectors.py`:
   Ethernet frames through emacZero's `net_rx`, the adapter, the framer and a
   real `fcapz_debug_multi_core`, with every reply frame compared byte for byte
@@ -551,7 +571,10 @@ What exists now:
   loss each way (200 writes run exactly 200 times), outcome-unknown writes,
   BUSY and takeover, `read_block` across the range limit, the window from the
   OPEN reply (1 to 16, capped at 8), the window kept full, a lost request in
-  flight resent at once on `FUTURE_SEQ`, and block reads under 15% loss each
+  flight resent at once on `FUTURE_SEQ`, a lost reply and a lost request in
+  one window both resent at once, replies that arrived while the window was
+  being filled, errors that keep their type, interrupted requests that end
+  the session, an unaligned range limit, and block reads under 15% loss each
   way that match and run each register read exactly once.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every
