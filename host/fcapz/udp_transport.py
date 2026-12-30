@@ -226,7 +226,10 @@ class UdpRegisterTransport(Transport):
                 got = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
                 if got < self.rcvbuf // 2:
                     _log.debug("UDP receive buffer is %d bytes", got)
-                sock.bind(self.local_addr or ("", 0))
+                # Without a local address, connect() binds to the interface
+                # that routes to the board, with a free port.
+                if self.local_addr is not None:
+                    sock.bind(self.local_addr)
                 sock.connect((self.host, self.port))
                 with self._state_lock:
                     self._sock = sock
