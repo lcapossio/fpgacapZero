@@ -73,10 +73,6 @@ entity fcapz_debug_multi_core is
         READBACK_RAM     : natural := 1;  -- fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
         ELA_BUILD_IDS : std_logic_vector(ELA_PORT_COUNT*32-1 downto 0) := (others => '0');
         SYNC_SAMPLE_RST  : natural := 0;  -- synchronize board reset release in this slot
-        -- fcapz_ela SEAM_RD_PIPE for every ELA: DATA window reads answer one
-        -- register-bus cycle later.  For a fast register bus that can wait
-        -- (fcapz_udp_reg_iface with RD_WAIT=3), never for a JTAG front end.
-        SEAM_RD_PIPE     : natural := 0;
         AXI_MON_EN             : natural  := 0;
         AXI_ADDR_W             : positive := 32;
         AXI_DATA_W             : positive := 32;
@@ -85,7 +81,12 @@ entity fcapz_debug_multi_core is
         AXI_MON_NUM_SEGMENTS   : positive := NUM_SEGMENTS;
         AXI_MON_TRIG_STAGES    : positive := TRIG_STAGES;
         AXI_MON_DECODE_EN      : natural  := 0;
-        AXI_MON_USER1_DATA_EN  : natural  := 1
+        AXI_MON_USER1_DATA_EN  : natural  := 1;
+        -- fcapz_ela SEAM_RD_PIPE for every ELA: DATA window reads answer one
+        -- register-bus cycle later.  For a fast register bus that can wait
+        -- (fcapz_udp_reg_iface with RD_WAIT=3), never for a JTAG front end.
+        -- Last, so positional maps of the others stay as they were.
+        SEAM_RD_PIPE           : natural  := 0
     );
     port (
         ela_sample_clk  : in  std_logic_vector(ELA_PORT_COUNT - 1 downto 0);

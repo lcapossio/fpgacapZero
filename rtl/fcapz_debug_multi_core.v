@@ -212,7 +212,6 @@ module fcapz_debug_multi_axi_core #(
     parameter READBACK_RAM = 1,  // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
     parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
     parameter SYNC_SAMPLE_RST = 0,
-    parameter SEAM_RD_PIPE = 0,     // fcapz_ela SEAM_RD_PIPE for every ELA
     parameter AXI_MON_EN = 0,
     parameter AXI_ADDR_W = 32,
     parameter AXI_DATA_W = 32,
@@ -221,7 +220,9 @@ module fcapz_debug_multi_axi_core #(
     parameter AXI_MON_NUM_SEGMENTS = NUM_SEGMENTS,
     parameter AXI_MON_TRIG_STAGES = TRIG_STAGES,
     parameter AXI_MON_DECODE_EN = 0,
-    parameter AXI_MON_USER1_DATA_EN = 1
+    parameter AXI_MON_USER1_DATA_EN = 1,
+    parameter SEAM_RD_PIPE = 0      // fcapz_ela SEAM_RD_PIPE for every ELA (last: keeps
+                                    // positional overrides of the others as they were)
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_rst,
