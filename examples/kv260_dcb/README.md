@@ -74,6 +74,21 @@ reading each ring back over JTAG:
 Loading this bitstream replaces the PL image of whatever the board was
 running.
 
+## Resource use
+
+`fcapz_dcb` itself, from the routed builds (Vivado 2025.2), including its
+async FIFO but not its register seam (`jtag_reg_iface`, about 215 LUTs):
+
+| Image | Samples | AXI port | LUTs | FFs | Block RAM |
+|---|---|---|---|---|---|
+| PL BRAM ring | 16-bit, 100 MHz | 32-bit | 1049 | 1547 | 1 RAMB18 |
+| PS DDR (HP0) | 16-bit, 100 MHz | 128-bit | 1247 | 1825 | 2 RAMB36 |
+
+The PS-DDR image also carries Vivado's SmartConnect to the HP port, about
+3500 LUTs, which is bigger than the recorder. Capture uses about an eighth
+of the 128-bit port at these settings; reading the ring back over JTAG
+(about 0.9 MB/s) is the slow part.
+
 ## PS-DDR variant
 
 Status: hardware-tested on a KV260 (Linux 6.12, `pl_clk0` at 100 MHz): a
