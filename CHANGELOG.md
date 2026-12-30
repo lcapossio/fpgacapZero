@@ -9,6 +9,21 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Debug link over Ethernet (UDP).** `fcapz_udp_reg_iface` answers UDP
+  datagrams on port 0xFCA0 and drives an ELA, EIO or managed register bus,
+  behind any MAC and IPv4/UDP stack. `fcapz_udp_tx_frame` builds its reply
+  frames. Sessions, sequence numbers and a reply cache run every request
+  exactly once, however many datagrams are lost. Several requests can be in
+  flight. `READ_PACKED` sends only the bytes a sample or timestamp uses. The
+  CLI (`--udp`), RPC, web GUI and MCP reach a board through
+  `UdpRegisterTransport`, for captures (narrow, wide, timestamped and
+  continuous) and EIO alike. `examples/arty_a7/eth/` runs it on the Arty A7
+  with the emacZero MAC, a git submodule. The protocol is in
+  `docs/specs/udp_register_link.md`.
+- **`fcapz_debug_multi_core` takes `SEAM_RD_PIPE`**, in Verilog and VHDL, and
+  passes it to every ELA it holds, so a fast register bus (the UDP adapter
+  with `RD_WAIT=3`) can read a wide core's DATA window at 100 MHz.  The
+  default of 0 builds the same core as before.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
   one segment.  The default of 1 builds the same core as before.  Contributed

@@ -6,7 +6,8 @@ Status: **version 1 of the wire protocol, implemented in Verilog and tested on
 the Arty A7.** The adapter, the reply framer, the host transport, the software
 responder and the Arty example exist and pass their tests. The CLI, RPC, the
 web GUI and MCP offer the UDP target, and captures are read in `READ_RANGE`
-blocks with several requests in flight. Still to come: the VHDL twins.
+blocks with several requests in flight, or with `READ_PACKED`, which sends only
+the bytes a sample uses. Still to come: the VHDL twins.
 Names marked *tentative* may still change.
 
 ## Index
@@ -97,12 +98,13 @@ authentication.
 
 | Code | Name | Request | Reply payload |
 |---:|---|---|---|
-| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, other bits 0. |
+| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, bit 8 `READ_PACKED` runs, other bits 0. |
 | `0x02` | `CLOSE` | `addr`=0, `count`=0, no payload. Ends the session when it runs; its reply still goes out. | none |
 | `0x10` | `READ` | `count`=1, any 16-bit `addr` (unaligned allowed, see below), no payload. | 4 bytes: the word. |
 | `0x11` | `WRITE` | `count`=1, payload 4 bytes: the word. | none |
 | `0x12` | `READ_RANGE` | `addr` 4-byte aligned, `count` 1..`max_range_words`, no payload. Reads `addr`, `addr+4`, ... | `4*count` bytes, words in address order. |
 | `0x13` | `BATCH` | Reserved for mixed operation lists. | |
+| `0x14` | `READ_PACKED` | `addr` 4-byte aligned, `count` samples (at least 1), payload 4 bytes: `{16'd0, W, L}`, W words per sample (1..16), L bytes of each sample's last word (1..4). Reads `count`×W words from `addr` up. | Each sample's bytes in address order: 4 from each of its first W-1 words, the low L of its last, each word's bytes top first. `count`×(4(W-1)+L) bytes, padded with zeros to a multiple of 4. |
 | `0x20` | `STREAM_READ` | Reserved for multi-packet reads. | |
 | `0x21` | `STREAM_RECOVER` | Reserved for re-reading lost stream packets. | |
 
@@ -118,6 +120,16 @@ wrap past `0xFFFC`. The target never runs part of a rejected request.
 `max_range_words` is at most 360, the most that fits in one 1472-byte reply.
 Both limits are reported in the OPEN reply; `range_limit` is sent as its value
 modulo `0x10000`, so 0 means no limit.
+
+`READ_PACKED` is `READ_RANGE` for samples narrower than their words: a 16-bit
+sample sends 2 bytes instead of 4, a 72-bit one (three words) 9 instead of 12.
+The target reads every word, so register side effects are those of the same
+`READ_RANGE`. It is rejected with `RANGE` if the reserved payload bits are not
+0, W or L is out of range, `count` is 0, `addr` is unaligned, any word read is
+at or above `range_limit`, or the padded reply payload is over
+4×`max_range_words` bytes. A target that does not run it (features bit 8 clear)
+answers `BAD_OPCODE`. The opcode keeps the protocol at version 1: a host checks
+bit 8 before it sends one.
 
 `READ_RANGE` exists for the ELA DATA and timestamp windows, which the analyzer
 already keeps below `0xF000`. A host that wants a block at or above
@@ -304,6 +316,7 @@ provides the ports below.
 | `RANGE_LIMIT` | `17'h0F000` | `READ_RANGE` addresses must be below it. `17'h10000` means no limit. |
 | `SESSION_TIMEOUT` | 5 s worth of clocks | Idle time after which another endpoint may OPEN. |
 | `WINDOW` | 4 | Requests a host may keep in flight: 1, 2, 4 or 8. Each costs 512 words of reply RAM and a 16-word request slot. Reported in the OPEN reply. |
+| `PACKED_EN` | 1 | Run `READ_PACKED` (OPEN features bit 8). 0 answers it with `BAD_OPCODE`. |
 
 ### Ports
 
@@ -322,7 +335,10 @@ provides the ports below.
   have), its length and its source into a queue of `WINDOW` slots of 16 words
   in distributed RAM, and commits it only if it passes checks 1 to 5. The
   engine takes one queued request at a time, checks it, runs it and writes the
-  whole reply into the reply RAM; transmit sends queued replies in order.
+  whole reply into the reply RAM; transmit sends queued replies in order. A
+  `READ_PACKED` feeds each word it reads into a packer, one kept byte a clock,
+  which writes whole payload words; the range check multiplies an 11-bit
+  `count` (a larger one cannot fit a reply) by W and by the sample's bytes.
   Nothing reaches the register bus before a whole datagram has arrived and
   passed every check.
 - **Register timing.** One access at a time on `clk`. A read raises `reg_rd_en`
@@ -332,6 +348,16 @@ provides the ports below.
   with `SEAM_RD_PIPE=1`), and the core manager and EIO read paths are
   combinational on the held address. A write raises `reg_wr_en` for one clock
   with `reg_addr` and `reg_wdata` valid.
+- **Wide ELAs on a fast clock.** An ELA with more than one word per sample
+  turns a DATA window address into a sample index within one register read.
+  At 100 MHz that does not fit in one cycle (the Arty build missed by 6.7 ns
+  with a 3-word sample). Build such an ELA with `SEAM_RD_PIPE=1`, which
+  `fcapz_debug_multi_core` passes to every ELA it holds, and set `RD_WAIT` to
+  3. That is enough when the words per sample and per timestamp are powers of
+  two (2, 4, 8, 16: the divide is a shift). With 3, 5, 6 or 7 words the
+  divide is a multiply, and its second half still missed 100 MHz by 0.8 ns
+  on the Arty: give such a core a slower register clock, or widen its probe
+  to the next power of two.
 - **Commands with handshakes are the host's job.** ELA ARM and RESET, and
   `STREAM_RELEASE`, are toggle handshakes; the analyzer already waits on their
   busy bits before issuing the next one. The adapter does not interpret
@@ -394,6 +420,11 @@ New class in `host/fcapz/udp_transport.py`, modelled on
 - `read_block`, `read_window_block`: split into `READ_RANGE` requests of at most
   `max_range_words` words, up to the window of them in flight, with single
   `READ`s for any part at or above `range_limit`. Replies are matched by `seq`.
+- `read_window_packed(addr, words, sample_width)`: the same words, sent with
+  `READ_PACKED` as whole samples of `sample_width` bits (as many per request as
+  fit 1440 bytes), with the cut bits zero. It falls back to
+  `read_window_block` when the target lacks features bit 8, the width is a
+  multiple of 32 (nothing to cut) or over 512 bits.
 - One register bus, chain 1. No burst path: `bursts_data_window()` stays false.
 - Retries, reply validation and the "outcome unknown" error follow the
   [host rules](#udp-sessions).
@@ -411,6 +442,14 @@ returns the words a sequence of `read_reg_stable` calls would; the analyzer
 then reads that window with `read_window_block`. `UdpRegisterTransport` sets
 it, so a 1024-sample capture takes 3 `READ_RANGE` requests instead of 1024
 `READ`s. Other transports keep their per-register reads.
+
+A transport that also sets `packed_window_reads` (default false) offers
+`read_window_packed`; the analyzer then reads sample and timestamp windows by
+their bit width, for narrow and wide slots alike, and pages the DATA window
+at whole samples. A 16-bit capture moves half the bytes of a whole-word read,
+a 72-bit one three quarters, and a 48-bit timestamp three quarters.
+Continuous capture (`Analyzer.stream_segments`) uses the same readout and
+registers only, so it works over the link unchanged.
 
 ### Front ends
 
@@ -446,9 +485,13 @@ New directory `examples/arty_a7/eth/`:
 - `arty_a7_eth_top.v`: emacZero's `eth_mac_sys` (MII, 100 Mbit/s), `net_rx`,
   `arp_responder` and `arty_tx_arbiter` from `third_party/emaczero`, plus
   `fcapz_udp_reg_iface` and `fcapz_udp_tx_frame` on the 100 MHz system clock,
-  plus `fcapz_core_manager` with an ELA in slot 0 (a counter on an unrelated
-  125 MHz clock) and an EIO in slot 1 (inputs equal outputs XOR a constant),
-  as in the SPI example, and emacZero's ping responder. emacZero's PHY setup
+  plus `fcapz_core_manager` with two ELAs sampling a 32-bit counter on an
+  unrelated 125 MHz clock (slot 0: its low 16 bits, 16384 deep; slot 1: a
+  100-bit word made from it, 4096 deep with 48-bit timestamps and decimation,
+  in 4 segments for continuous capture) and an EIO in slot 2 (inputs equal
+  outputs XOR a constant), and emacZero's ping responder. The cores are built
+  with `SEAM_RD_PIPE=1` and the adapter with `RD_WAIT=3`, for the wide
+  slot's timing. emacZero's PHY setup
   sequencer stays: it sets the MAC address and the PHY, sends a gratuitous ARP
   and reports over the UART.
 - `arty_a7_eth.xdc` adds the sample-clock crossings to emacZero's Arty
@@ -500,8 +543,18 @@ New directory `examples/arty_a7/eth/`:
   100 Mbit/s. emacZero has measured 95.16 Mbit/s of UDP from the FPGA on this
   board. Streamed reads would remove the per-block round trip, which the
   window already hides for long blocks.
-- A 16-bit sample occupies a whole 32-bit register word, so useful sample data
-  is half those figures until a packed read exists.
+- **Packed samples:** `READ_PACKED` sends only a sample's bytes. The Arty's
+  16384 x 16-bit capture reads in about 9 ms packed against 13 ms in whole
+  words (the rest of each figure is the requests around the readout); a
+  100-bit sample sends 13 bytes of 16.
+- **Continuous capture** (the Arty's 100-bit slot, 48-bit timestamps, 4
+  segments of 1024): a window's data reads in about 3.5 ms, but the analyzer
+  spends about 12 ms a window in all, most of it single-register round trips
+  (about 94 µs each) for the segment handshake and the multi-client checks.
+  With every clock stored the ring outruns the link, and windows come out at
+  about 90 k samples/s (1.7 MB/s of samples and timestamps); 1024-sample
+  windows every 33 ms arrive with no gap. Each lost datagram costs a 20 ms
+  retry timeout: at 5% loss each way a window spends about 0.4 s in retries.
 - The register bus is not the bottleneck: 360 reads take about 1100 clocks at
   100 MHz, against about 12300 clocks of wire time per full frame.
 
@@ -513,8 +566,12 @@ The adapter in the Arty build (Vivado, xc7a100t, 100 MHz system clock):
 
 | Module | LUTs | FFs | Block RAM |
 |---|---|---|---|
-| `fcapz_udp_reg_iface`, `WINDOW`=4 | 1955 (80 as LUT RAM) | 1278 | 2 RAMB36 (reply window) |
+| `fcapz_udp_reg_iface`, `WINDOW`=4 | 2451 (80 as LUT RAM) | 1338 | 2 RAMB36 (reply window), 2 DSP48 |
 | `fcapz_udp_tx_frame` | 166 | 213 | none |
+
+`READ_PACKED` costs about 500 LUTs, 60 FFs and the two DSP48s, which multiply
+the sample count by the bytes and words a sample takes: the same build before
+it was 1955 LUTs, 1278 FFs and no DSP. `PACKED_EN`=0 leaves it out.
 
 Most of the flip-flops hold the request being run and the session state. The
 request queue and the per-slot request CRCs are LUT RAM. The reply window
@@ -563,8 +620,11 @@ The VHDL twin is checked for equivalence with the Verilog.
 What exists now:
 
 - `tb/fcapz_udp_reg_iface_tb.sv`, with vectors from `tb/gen_udp_reg_vectors.py`
-  (the software responder is the reference model), at `RD_WAIT` 2 and 3 and
-  at `WINDOW` 1, 4 and 8: items 1 and 2, a reused `seq`, a second client, a
+  (the software responder is the reference model), at `RD_WAIT` 2 and 3, at
+  `WINDOW` 1, 4 and 8, and with `PACKED_EN`=0: `READ_PACKED` over many sample
+  widths and counts (up to full replies, and ending exactly at the range
+  limit), its range errors, a packed reply replayed, and resets while it
+  packs; items 1 and 2, a reused `seq`, a second client, a
   target reset between requests and part way through one (while it arrives,
   while its reads run and while its reply waits to go out: nothing of it comes
   out afterwards, and the session is gone), item 4 except the FCS (the MAC's job), random
@@ -620,6 +680,10 @@ What exists now:
   counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and
   takeover, `NO_SESSION`, a bad-CRC drop, and an OPEN to 255.255.255.255
   that gets no reply (the host NIC's counter confirms the broadcast went out).
+  A 16384-sample capture read packed and in whole words; 100-bit captures
+  with 48-bit timestamps, every sample and timestamp step checked;
+  continuous capture with 60 consecutive raw windows and no gap, 200 windows
+  with every clock stored (the rate), and 8 windows under 5% loss each way.
   The window reported by OPEN is 4, and a block of eight `READ_RANGE`
   requests in flight matches the same block read one request at a time.
   With 15% of datagrams lost each way on purpose: 400 writes counted exactly
@@ -643,7 +707,6 @@ ties `rx_bcast` low).
 |---|---|---|
 | `STREAM_READ` / `STREAM_RECOVER` | Needs transfer IDs, capture identity checks, held segment ownership and host reassembly. Measure version 1 first. | Reserved opcodes and flags. |
 | `BATCH` (mixed operation lists) | Needs request storage and partial-completion rules. | Reserved opcode. |
-| Packed narrow samples | Doubles useful data rate for 16-bit samples. | New opcode. |
 | More than one simultaneous client | Needs master identity on the register seam. | Single owner per session. |
 | SoC software agent (KV260 and similar) | Same protocol, software target. | Software responder module. |
 | Exporting the IPv4 destination from emacZero's `net_rx` | Belongs in emacZero. | `rx_bcast` input. |

@@ -778,8 +778,12 @@ reply instead of running the request again, so a write runs at most once. A
 write whose replies are all lost raises `OutcomeUnknownError` and ends the
 connection: reconnect and re-read what it may have changed. `read_block`
 fetches up to 360 words per datagram, with as many requests in flight as the
-target allows (4 for the RTL default; `link_info()["window"]`), and the
-analyzer reads captures that way. The bus is chain 1, so use
+target allows (4 for the RTL default; `link_info()["window"]`). The analyzer
+reads captures with `READ_PACKED` when the target offers it
+(`link_info()["read_packed"]`): each sample and timestamp sends only the bytes
+its width needs, so a 16-bit capture moves half the data of whole words.
+Wide, timestamped and continuous (`stream_segments`) captures work the same
+way. The bus is chain 1, so use
 `EioController(transport, chain=1)`; behind a core manager it finds the EIO
 slot itself. The [Arty A7 Ethernet test](../examples/arty_a7/eth/test_hw_eth.py) runs this
 transport against the adapter.
