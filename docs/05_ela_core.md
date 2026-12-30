@@ -1282,6 +1282,8 @@ are, the recorder's at `0x7F00` + offset.  The recorder owns the run:
 - with `TRIG_CFG[1]` (wait for full) the recorder ignores the trigger
   until the ring has filled, and arms the ELA only then.
 
+![The host writes the trigger settings, each write stepping SEQ, then writes ARM_IF with the SEQ it read. A changed SEQ refuses the ARM. Otherwise the run starts, fills the ring once if TRIG_CFG[1] asks, arms the ELA, marks the ELA's trigger sample at TRIG_IDX, records POSTTRIG more samples and ends at END_IDX, and an AXI master reads the ring. ABORT_IF ends a run early, and that run's late ELA trigger is ignored.](assets/diagrams/deep-ela-run-flow.svg)
+
 Tested in simulation with a one-stage trigger; the sequencer
 (`TRIG_STAGES > 1`) and a reset while the recorder is arming the ELA
 are not yet covered by a test.
@@ -1322,6 +1324,8 @@ already drives, so you connect one of those front ends to it:
 | JTAG, Lattice ECP5 | `jtag_tap_ecp5`, then `jtag_reg_iface` with its `tdo_next` output |
 | JTAG, Gowin | `jtag_tap_gowin`, then `jtag_reg_iface_gowin` |
 | CPU (AXI4-Lite) | `fcapz_axil_regbus` with `ADDR_W=16` and **`REJECT_DATA_READS=0`** |
+
+![A vendor JTAG TAP with jtag_reg_iface, the Gowin TAP with jtag_reg_iface_gowin, or fcapz_axil_regbus with REJECT_DATA_READS=0 drives the deep ELA's register bus. Inside fcapz_ela_deep the ELA trigger engine answers at 0x0000 and the fcapz_dcb recorder at 0x7F00; the recorder arms the ELA and writes the samples over AXI4 into a ring in DDR, HBM or block RAM, which another AXI master reads back.](assets/diagrams/deep-ela-integration.svg)
 
 The AXI4 write master goes to the memory that holds the ring.  Any other
 AXI master on that memory reads the ring back: `fcapz_ejtagaxi` on

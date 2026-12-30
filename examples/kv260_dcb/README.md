@@ -195,6 +195,10 @@ Both answer on USER1, the ELA at its usual registers and the recorder at
 sample the ELA's trigger fired on.  To put a deep ELA in your own design,
 start from the templates in [`examples/ela_deep`](../ela_deep/README.md).
 
+![KV260 deep capture design. hw_server reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus, and USER4 the fcapz_ejtagaxi bridge. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect and S_AXI_HP0_FPD into the PS DDR, where Linux holds the ring from a CMA heap; the bridge reads it back over the same path. Everything runs on pl_clk0 at 100 MHz.](architecture.svg)
+
+The box at the bottom of the diagram lists the other two builds.
+
 | Chain | Core |
 | --- | --- |
 | USER1 | `fcapz_ela_deep` (16-bit samples, 128-bit AXI, XPM FIFO) |

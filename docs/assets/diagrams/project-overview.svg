@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="593" viewBox="0 0 1240 593"
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="672" viewBox="0 0 1240 672"
      role="img" aria-labelledby="project-overview-title" aria-describedby="project-overview-description" font-family="Segoe UI, Arial, sans-serif">
   <title id="project-overview-title">fpgacapZero system overview</title>
-  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export.</desc>
+  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. A deep ELA records samples into a ring buffer in external memory such as DDR over AXI4. Captured samples return to the host for Surfer and VCD, CSV or JSON export.</desc>
   <defs>
     <linearGradient id="project-overview-background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -16,10 +16,10 @@
       <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
     </marker>
   </defs>
-  <rect x=".5" y=".5" width="1239" height="592" rx="20" fill="url(#project-overview-background)" stroke="#33465d"/>
-  <rect x="38" y="106" width="330" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
-  <rect x="389" y="106" width="240" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
-  <rect x="650" y="106" width="552" height="450" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x=".5" y=".5" width="1239" height="671" rx="20" fill="url(#project-overview-background)" stroke="#33465d"/>
+  <rect x="38" y="106" width="330" height="529" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="389" y="106" width="240" height="529" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="650" y="106" width="552" height="529" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
   <path d="M1092 45 L1119 45" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round"/>
   <path d="M962 45 L989 45" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round"/>
   <path d="M774 45 L801 45" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
@@ -49,6 +49,9 @@
   <circle cx="821" cy="423" r="2.5" fill="#bdabff"/>
   <path d="M996 423 L1030 423" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
   <path d="M821 502 L842 502" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="502" r="2.5" fill="#bdabff"/>
+  <path d="M821 502 L821 581 L842 581" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M996 581 L1030 581" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#project-overview-axi-arrow)"/>
   <path d="M996 497 L1030 497" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
   <path d="M1030 508 L996 508" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
   <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">fpgacapZero system overview</text>
@@ -121,4 +124,10 @@
   <rect x="1030" y="469" width="153" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
   <text x="1044" y="495" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Design UART</text>
   <text x="1044" y="517" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">TX and RX</text>
+  <rect x="842" y="548" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="856" y="574" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Deep ELA</text>
+  <text x="856" y="596" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">ELA trigger, DDR ring</text>
+  <rect x="1030" y="548" width="153" height="66" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="1044" y="574" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">External memory</text>
+  <text x="1044" y="596" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">DDR ring buffer</text>
 </svg>

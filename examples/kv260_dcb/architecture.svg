@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="720" viewBox="0 0 1240 720"
+     role="img" aria-labelledby="kv260-dcb-title" aria-describedby="kv260-dcb-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="kv260-dcb-title">KV260 deep capture design</title>
+  <desc id="kv260-dcb-description">kv260_ela_deep_ps_top on the Kria KV260. The host reaches the PL TAP over the carrier's USB-JTAG. USER1 carries the fcapz_ela_deep register bus through jtag_reg_iface: the ELA at 0x0000 and the recorder at 0x7F00. The deep ELA records a 16-bit counter and writes 128-bit bursts through a SmartConnect to S_AXI_HP0_FPD and the PS DDR. USER4 carries fcapz_ejtagaxi, a 32-bit AXI4 master on the same SmartConnect, which reads the ring back. On the PS, Linux holds the ring's memory from a CMA heap with dcb_buffer.py, and dcb_check.py can check the ring. Everything in the PL runs on pl_clk0 at 100 MHz. Two other builds use a separate ELA and fcapz_dcb, with the ring in the PS DDR or in a 256 KB PL block RAM.</desc>
+  <defs>
+    <linearGradient id="kv260-dcb-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="kv260-dcb-reg-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="kv260-dcb-axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="kv260-dcb-sig-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="kv260-dcb-bad-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#e08a9a"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="719" rx="20" fill="url(#kv260-dcb-background)" stroke="#33465d"/>
+  <path d="M1044.6 45 L1071.6 45" fill="none" stroke="#91afca" stroke-width="1.8"/>
+  <path d="M976.1999999999999 45 L1003.1999999999999 45" fill="none" stroke="#6ee5d5" stroke-width="2.3"/>
+  <path d="M775.8 45 L802.8 45" fill="none" stroke="#bdabff" stroke-width="1.8"/>
+  <rect x="38" y="106" width="240" height="470" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="298" y="106" width="560" height="470" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="878" y="106" width="324" height="470" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M158 246 L158 288" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-reg-arrow)"/>
+  <path d="M259 332 L316 332" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-reg-arrow)"/>
+  <path d="M458 330 L478 330 L478 185 L496 185" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-reg-arrow)"/>
+  <path d="M603 220 L603 248" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-reg-arrow)"/>
+  <path d="M458 348 L478 348 L478 445 L496 445" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-reg-arrow)"/>
+  <path d="M778 220 L778 248" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-sig-arrow)"/>
+  <path d="M778 380 L778 408" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#kv260-dcb-axi-arrow)"/>
+  <path d="M698 445 L716 445" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#kv260-dcb-axi-arrow)"/>
+  <path d="M838 445 L896 445" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#kv260-dcb-axi-arrow)"/>
+  <path d="M1040 410 L1040 372" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#kv260-dcb-axi-arrow)"/>
+  <path d="M1040 234 L1040 268" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#kv260-dcb-sig-arrow)"/>
+  <path d="M898 528 L858 528" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#kv260-dcb-sig-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">KV260 deep capture design</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">kv260_ela_deep_ps_top: a deep ELA recording into the PS DDR, read back over JTAG</text>
+  <text x="1079.6" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Probe, clock, Linux</text>
+  <text x="1011.1999999999999" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4</text>
+  <text x="810.8" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">JTAG and register access</text>
+  <rect x="634.8" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="669.8" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <text x="54" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Host</text>
+  <text x="314" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Programmable logic</text>
+  <text x="894" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Processing system</text>
+  <rect x="57" y="150" width="202" height="96" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="71" y="175" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">fcapz host</text>
+  <text x="71" y="196" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">dcb-capture --deep-ela</text>
+  <text x="71" y="214" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Python DeepCapture</text>
+  <rect x="57" y="290" width="202" height="84" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="71" y="315" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">hw_server</text>
+  <text x="71" y="336" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USB-JTAG on the</text>
+  <text x="71" y="354" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">KV260 carrier</text>
+  <rect x="318" y="270" width="140" height="124" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="332" y="295" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">PL TAP</text>
+  <text x="332" y="316" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">BSCANE2</text>
+  <text x="332" y="334" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USER1</text>
+  <text x="332" y="352" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USER4</text>
+  <rect x="498" y="150" width="200" height="70" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="512" y="175" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">jtag_reg_iface</text>
+  <text x="512" y="196" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USER1 register bus</text>
+  <rect x="498" y="250" width="340" height="130" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="512" y="275" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">fcapz_ela_deep</text>
+  <text x="512" y="296" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ELA at 0x0000, recorder at 0x7F00</text>
+  <text x="512" y="314" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">16-bit samples</text>
+  <text x="512" y="332" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">128-bit AXI4 writes, 16-beat bursts</text>
+  <text x="512" y="350" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">XPM clock-crossing FIFO</text>
+  <rect x="498" y="410" width="200" height="70" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="512" y="435" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">fcapz_ejtagaxi</text>
+  <text x="512" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">USER4, 32-bit AXI4 master</text>
+  <rect x="718" y="150" width="120" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="732" y="175" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">16-bit counter</text>
+  <text x="732" y="196" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the probe</text>
+  <rect x="718" y="410" width="120" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="732" y="435" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">SmartConnect</text>
+  <text x="732" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">AXI4</text>
+  <text x="318" y="520" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">Every PL clock is pl_clk0, 100 MHz; the probe, the recorder</text>
+  <text x="318" y="538" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">and the bridge all run on it.</text>
+  <rect x="898" y="410" width="284" height="70" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="912" y="435" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">S_AXI_HP0_FPD</text>
+  <text x="912" y="456" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">high-performance port into the PS</text>
+  <rect x="898" y="270" width="284" height="100" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="912" y="295" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">PS DDR</text>
+  <text x="912" y="316" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the ring buffer: 4 MB in the test</text>
+  <text x="912" y="334" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">reserved by Linux from a CMA heap</text>
+  <text x="912" y="352" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">only the recorder writes it</text>
+  <rect x="898" y="150" width="284" height="84" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="912" y="175" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Linux</text>
+  <text x="912" y="196" fill="#b9c9dc" font-size="11.5" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">dcb_buffer.py holds the ring (CMA)</text>
+  <text x="912" y="214" fill="#b9c9dc" font-size="11.5" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">dcb_check.py checks it</text>
+  <rect x="898" y="500" width="284" height="56" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="912" y="525" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">pl_clk0</text>
+  <text x="912" y="546" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">from the PS to the PL</text>
+  <rect x="38" y="596" width="1164" height="104" rx="10" fill="#141f32" stroke="#4d6480" stroke-width="1.2"/>
+  <text x="52" y="621" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">Other builds in this example</text>
+  <text x="52" y="642" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">kv260_dcb_ps_top: fcapz_ela on USER1 triggers a separate fcapz_dcb on USER2 (jtag_reg_iface); same SmartConnect, HP0 and PS DDR path.</text>
+  <text x="52" y="660" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">kv260_dcb_top: the same two cores with the ring in a 256 KB PL block RAM behind fcapz_axi_interconnect; the PS DDR is never touched.</text>
+  <text x="52" y="678" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">All three read the ring back with fcapz_ejtagaxi on USER4.</text>
+</svg>

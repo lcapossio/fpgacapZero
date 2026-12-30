@@ -18,18 +18,7 @@ Every fcapz core is controlled through the same small register bus. The
 JTAG, UART, SPI and AXI-Lite front ends that already exist all drive that
 bus, and the deep ELA takes it directly:
 
-```
- front end (pick one)               core                     memory side
- ───────────────────────            ──────────────           ────────────────────
- jtag_tap_<vendor>                                            AXI4 write master
-   + jtag_reg_iface        ─┐                                (write channels only)
- jtag_tap_gowin             │      ┌────────────────┐               │
-   + jtag_reg_iface_gowin  ─┼─────►│ fcapz_ela_deep │ ──────────────┼──► DDR / HBM / BRAM
- fcapz_axil_regbus (CPU)   ─┤ reg  │  ELA  @0x0000  │                       ▲
- fcapz_uart_tap / SPI ...  ─┘ bus  │  DCB  @0x7F00  │                       │
-                                   └────────────────┘     readback: any AXI master
-                                                          (fcapz_ejtagaxi, a CPU, Linux)
-```
+![A vendor JTAG TAP with jtag_reg_iface, the Gowin TAP with jtag_reg_iface_gowin, or fcapz_axil_regbus with REJECT_DATA_READS=0 drives the deep ELA's register bus. Inside fcapz_ela_deep the ELA trigger engine answers at 0x0000 and the fcapz_dcb recorder at 0x7F00; the recorder arms the ELA and writes the samples over AXI4 into a ring in DDR, HBM or block RAM, which another AXI master reads back.](../../docs/assets/diagrams/deep-ela-integration.svg)
 
 A wrapper per vendor and per core would multiply as cores and links are
 added. Keeping the register bus as the boundary means a new link works with

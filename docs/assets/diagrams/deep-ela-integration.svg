@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="660" viewBox="0 0 1240 660"
+     role="img" aria-labelledby="deep-ela-integration-title" aria-describedby="deep-ela-integration-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="deep-ela-integration-title">Adding a deep ELA to a design</title>
+  <desc id="deep-ela-integration-description">Any existing fpgacapZero front end drives the deep ELA's register bus: a vendor JTAG TAP with jtag_reg_iface (AMD, Intel, ECP5 with tdo_next), the Gowin TAP with jtag_reg_iface_gowin, or fcapz_axil_regbus for a CPU, which needs REJECT_DATA_READS=0. Inside fcapz_ela_deep, the ELA trigger engine answers at 0x0000 and the fcapz_dcb recorder at 0x7F00; the recorder arms the ELA and records the signals it samples. Its AXI4 write master fills a ring buffer in DDR, HBM or block RAM through an interconnect, and any other AXI master, such as fcapz_ejtagaxi or a CPU, reads the ring back.</desc>
+  <defs>
+    <linearGradient id="deep-ela-integration-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="deep-ela-integration-reg-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="deep-ela-integration-axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="deep-ela-integration-sig-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="deep-ela-integration-bad-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#e08a9a"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="659" rx="20" fill="url(#deep-ela-integration-background)" stroke="#33465d"/>
+  <path d="M1044.6 45 L1071.6 45" fill="none" stroke="#91afca" stroke-width="1.8"/>
+  <path d="M976.1999999999999 45 L1003.1999999999999 45" fill="none" stroke="#6ee5d5" stroke-width="2.3"/>
+  <path d="M835.1999999999999 45 L862.1999999999999 45" fill="none" stroke="#bdabff" stroke-width="1.8"/>
+  <rect x="38" y="106" width="330" height="504" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="389" y="106" width="451" height="504" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <rect x="860" y="106" width="342" height="504" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
+  <path d="M348 198 L372 198" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M348 308 L372 308" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M348 418 L372 418" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M348 528 L372 528" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M372 198 L372 528" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="372" cy="198" r="3" fill="#bdabff"/>
+  <circle cx="372" cy="308" r="3" fill="#bdabff"/>
+  <circle cx="372" cy="418" r="3" fill="#bdabff"/>
+  <circle cx="372" cy="528" r="3" fill="#bdabff"/>
+  <path d="M372 380 L478 380" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-integration-reg-arrow)"/>
+  <path d="M1031 346 L1031 384" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#deep-ela-integration-axi-arrow)"/>
+  <path d="M1031 452 L1031 490" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#deep-ela-integration-axi-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Adding a deep ELA to a design</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">Any existing front end drives the core's register bus; the core writes samples to memory over AXI4</text>
+  <text x="1079.6" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Samples and control</text>
+  <text x="1011.1999999999999" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4</text>
+  <text x="870.1999999999999" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Register access</text>
+  <rect x="694.1999999999999" y="39" width="26" height="12" rx="3" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="729.1999999999999" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">fpgacapZero RTL</text>
+  <text x="54" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Control link (pick one)</text>
+  <text x="405" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">The core</text>
+  <text x="876" y="131" fill="#f3f7ff" font-size="17" font-weight="700" text-anchor="start">Design and memory</text>
+  <rect x="57" y="150" width="291" height="96" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="71" y="175" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">AMD and Intel JTAG</text>
+  <text x="71" y="196" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">jtag_tap_xilinx7 / _xilinxus / _intel</text>
+  <text x="71" y="214" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">+ jtag_reg_iface</text>
+  <rect x="57" y="260" width="291" height="96" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="71" y="285" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Lattice ECP5 JTAG</text>
+  <text x="71" y="306" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">jtag_tap_ecp5</text>
+  <text x="71" y="324" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">+ jtag_reg_iface, using tdo_next</text>
+  <rect x="57" y="370" width="291" height="96" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="71" y="395" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Gowin JTAG</text>
+  <text x="71" y="416" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">jtag_tap_gowin</text>
+  <text x="71" y="434" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">+ jtag_reg_iface_gowin</text>
+  <rect x="57" y="480" width="291" height="96" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="71" y="505" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">CPU over AXI4-Lite</text>
+  <text x="71" y="526" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">fcapz_axil_regbus</text>
+  <text x="71" y="544" fill="#ffcf6e" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">REJECT_DATA_READS = 0</text>
+  <text x="398" y="366" fill="#bdabff" font-size="12" font-weight="400" text-anchor="start">register bus</text>
+  <text x="398" y="400" fill="#bdabff" font-size="12" font-weight="400" text-anchor="start">32-bit words</text>
+  <rect x="480" y="150" width="340" height="440" rx="10" fill="#142a48" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="494" y="175" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">fcapz_ela_deep</text>
+  <text x="494" y="196" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">one core, one register bus</text>
+  <path d="M480 380 L490 380 L490 262 L500 262" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M490 380 L490 486 L500 486" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="490" cy="380" r="3" fill="#bdabff"/>
+  <rect x="500" y="210" width="300" height="122" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="514" y="235" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">ELA trigger engine</text>
+  <text x="514" y="256" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">registers at 0x0000</text>
+  <text x="514" y="274" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">comparators, sequencer, delay</text>
+  <text x="514" y="292" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">no sample RAM (16-sample stub)</text>
+  <rect x="500" y="430" width="300" height="140" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="514" y="455" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">fcapz_dcb recorder</text>
+  <text x="514" y="476" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">registers at 0x7F00</text>
+  <text x="514" y="494" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">owns the run: its ARM arms the ELA</text>
+  <text x="514" y="512" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">packer, clock-crossing FIFO</text>
+  <text x="514" y="530" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">AXI4 write master</text>
+  <path d="M600 332 L600 428" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-integration-sig-arrow)"/>
+  <text x="610" y="376" fill="#91afca" font-size="12" font-weight="400" text-anchor="start">samples,</text>
+  <text x="610" y="392" fill="#91afca" font-size="12" font-weight="400" text-anchor="start">trigger</text>
+  <path d="M730 430 L730 334" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-integration-sig-arrow)"/>
+  <text x="740" y="384" fill="#91afca" font-size="12" font-weight="400" text-anchor="start">arm</text>
+  <rect x="880" y="150" width="302" height="72" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="894" y="175" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Signals to record</text>
+  <text x="894" y="196" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">probe_in, on its own clock</text>
+  <path d="M880 186 L850 186 L850 250 L802 250" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-integration-sig-arrow)"/>
+  <rect x="880" y="262" width="302" height="84" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="894" y="287" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Readback master</text>
+  <text x="894" y="308" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">fcapz_ejtagaxi, a CPU or Linux</text>
+  <text x="894" y="326" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">reads the ring back</text>
+  <rect x="880" y="386" width="302" height="66" rx="10" fill="#162337" stroke="#3a506a" stroke-width="1.2"/>
+  <text x="894" y="411" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">AXI interconnect</text>
+  <text x="894" y="432" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">or a PS high-performance port</text>
+  <rect x="880" y="492" width="302" height="98" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="894" y="517" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">DDR, HBM or block RAM</text>
+  <text x="894" y="538" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ring buffer: base and size</text>
+  <text x="894" y="556" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">set by the host for each run</text>
+  <path d="M800 520 L850 520 L850 419 L878 419" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#deep-ela-integration-axi-arrow)"/>
+  <text x="884" y="477" fill="#6ee5d5" font-size="12" font-weight="400" text-anchor="start">AXI4 writes</text>
+  <text x="38" y="638" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Templates for each row: examples/ela_deep.  No vendor wrapper; the existing fcapz_ela_* wrappers are unchanged.</text>
+</svg>

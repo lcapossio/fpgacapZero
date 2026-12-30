@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="700" viewBox="0 0 1240 700"
+     role="img" aria-labelledby="deep-ela-run-flow-title" aria-describedby="deep-ela-run-flow-description" font-family="Segoe UI, Arial, sans-serif">
+  <title id="deep-ela-run-flow-title">Deep ELA capture run</title>
+  <desc id="deep-ela-run-flow-description">The host writes the ELA trigger settings and the ring's base, size and post-trigger count; every write steps SEQ. It reads SEQ and writes it to ARM_IF. If SEQ has changed, the ARM is refused and nothing is armed. Otherwise the run starts with those settings and RUN_GEN = SEQ + 1. With TRIG_CFG[1] the recorder first fills the ring once, ignoring triggers. Then it arms the ELA, takes the ELA's trigger and marks that sample at TRIG_IDX, records POSTTRIG more samples and finishes with END_IDX; any AXI master then reads the ring. ABORT_IF with RUN_GEN ends a run early, and a late trigger from that run's ELA is ignored. Writes to the ELA's CTRL are dropped because the recorder owns the run.</desc>
+  <defs>
+    <linearGradient id="deep-ela-run-flow-background" x2="1" y2="1">
+      <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="deep-ela-run-flow-reg-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#bdabff"/>
+    </marker>
+    <marker id="deep-ela-run-flow-axi-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#6ee5d5"/>
+    </marker>
+    <marker id="deep-ela-run-flow-sig-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#91afca"/>
+    </marker>
+    <marker id="deep-ela-run-flow-bad-arrow" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0 0L8 4.5L0 9Z" fill="#e08a9a"/>
+    </marker>
+  </defs>
+  <rect x=".5" y=".5" width="1239" height="699" rx="20" fill="url(#deep-ela-run-flow-background)" stroke="#33465d"/>
+  <path d="M1084.2 45 L1111.2 45" fill="none" stroke="#6ee5d5" stroke-width="2.3"/>
+  <path d="M897.0 45 L924.0 45" fill="none" stroke="#e08a9a" stroke-width="1.6"/>
+  <path d="M802.2 45 L829.2 45" fill="none" stroke="#91afca" stroke-width="1.8"/>
+  <path d="M628.2 45 L655.2 45" fill="none" stroke="#bdabff" stroke-width="1.8"/>
+  <path d="M300 215 L338 215" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-reg-arrow)"/>
+  <path d="M550 215 L578 215" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-reg-arrow)"/>
+  <path d="M750 215 L798 215" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-reg-arrow)"/>
+  <path d="M665 270 L665 306" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-bad-arrow)"/>
+  <path d="M920 270 L920 398 L150 398 L150 436" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <circle cx="395" cy="398" r="3" fill="#91afca"/>
+  <path d="M395 398 L395 436" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <path d="M250 493 L288 493" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <path d="M490 493 L528 493" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <path d="M730 493 L768 493" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <path d="M960 493 L998 493" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-sig-arrow)"/>
+  <path d="M1095 548 L1095 598" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-axi-arrow)"/>
+  <path d="M150 548 L150 574" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M390 548 L390 574" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M630 548 L630 574" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M865 548 L865 574" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M150 574 L865 574" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M508 574 L508 598" fill="none" stroke="#e08a9a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#deep-ela-run-flow-bad-arrow)"/>
+  <text x="34" y="49" fill="#f3f7ff" font-size="30" font-weight="700" text-anchor="start">Deep ELA capture run</text>
+  <text x="35" y="72" fill="#b9c9dc" font-size="14" font-weight="400" text-anchor="start">One guarded ARM on the recorder runs the whole capture; the ELA only decides the trigger</text>
+  <text x="1119.2" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">AXI4 readback</text>
+  <text x="932.0" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Refused or ended early</text>
+  <text x="837.2" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Recorder</text>
+  <text x="663.2" y="49" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Host register access</text>
+  <text x="50" y="140" fill="#f3f7ff" font-size="15" font-weight="700" text-anchor="start">Host, over the register bus</text>
+  <rect x="50" y="160" width="250" height="110" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="64" y="185" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Configure</text>
+  <text x="64" y="206" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ELA trigger settings</text>
+  <text x="64" y="224" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">BASE, SIZE, POSTTRIG, TRIG_CFG</text>
+  <text x="64" y="242" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">every write steps SEQ</text>
+  <rect x="340" y="160" width="210" height="110" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="354" y="185" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Arm</text>
+  <text x="354" y="206" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">read SEQ</text>
+  <text x="354" y="224" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">write ARM_IF = SEQ</text>
+  <path d="M665 160.0 L750.0 215 L665 270.0 L580.0 215 Z" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="665" y="210" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="middle">SEQ still</text>
+  <text x="665" y="228" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="middle">the same?</text>
+  <rect x="800" y="160" width="240" height="110" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="814" y="185" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Run started</text>
+  <text x="814" y="206" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">settings latched</text>
+  <text x="814" y="224" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">RUN_GEN = SEQ + 1</text>
+  <text x="814" y="242" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ring base and size taken</text>
+  <text x="762" y="205" fill="#bdabff" font-size="12" font-weight="400" text-anchor="start">yes</text>
+  <text x="675" y="292" fill="#e08a9a" font-size="12" font-weight="400" text-anchor="start">no</text>
+  <rect x="560" y="308" width="210" height="62" rx="10" fill="#3a1f2a" stroke="#c06a7a" stroke-width="1.2"/>
+  <text x="574" y="333" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">Refused</text>
+  <text x="574" y="354" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">cmd_rejected; nothing armed</text>
+  <rect x="50" y="296" width="440" height="78" rx="10" fill="#141f32" stroke="#4d6480" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="64" y="318" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">The recorder owns the run: writes to the ELA's CTRL (ARM, RESET)</text>
+  <text x="64" y="336" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">are dropped, and every ELA register write steps SEQ, so an</text>
+  <text x="64" y="354" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ARM_IF also covers the trigger settings it was read after.</text>
+  <text x="160" y="426" fill="#91afca" font-size="12" font-weight="400" text-anchor="start">TRIG_CFG[1] set</text>
+  <text x="405" y="426" fill="#91afca" font-size="12" font-weight="400" text-anchor="start">otherwise</text>
+  <text x="50" y="392" fill="#f3f7ff" font-size="15" font-weight="700" text-anchor="start">Recorder</text>
+  <rect x="50" y="438" width="200" height="110" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="64" y="463" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Filling</text>
+  <text x="64" y="484" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">ring wraps once</text>
+  <text x="64" y="502" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">trigger ignored</text>
+  <rect x="290" y="438" width="200" height="110" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="304" y="463" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">ELA armed</text>
+  <text x="304" y="484" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">waiting for the trigger</text>
+  <text x="304" y="502" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start" font-family="Consolas, Menlo, monospace">STATUS.armed</text>
+  <rect x="530" y="438" width="200" height="110" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="544" y="463" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Triggered</text>
+  <text x="544" y="484" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the ELA's trigger sample</text>
+  <text x="544" y="502" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">is marked at TRIG_IDX</text>
+  <rect x="770" y="438" width="190" height="110" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="784" y="463" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Post-trigger</text>
+  <text x="784" y="484" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">POSTTRIG more</text>
+  <text x="784" y="502" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">samples</text>
+  <rect x="1000" y="438" width="190" height="110" rx="10" fill="#12343b" stroke="#4a8990" stroke-width="1.2"/>
+  <text x="1014" y="463" fill="#f3f7ff" font-size="16" font-weight="600" text-anchor="start">Done</text>
+  <text x="1014" y="484" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">END_IDX set</text>
+  <text x="1014" y="502" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the ring holds the last</text>
+  <text x="1014" y="520" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">SIZE bytes of samples</text>
+  <rect x="1000" y="600" width="190" height="72" rx="10" fill="#1b2a3e" stroke="#425974" stroke-width="1.2"/>
+  <text x="1014" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">Read back</text>
+  <text x="1014" y="646" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">any AXI master reads</text>
+  <text x="1014" y="664" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the ring</text>
+  <text x="160" y="590" fill="#e08a9a" font-size="12" font-weight="400" text-anchor="start">ABORT_IF = RUN_GEN</text>
+  <rect x="290" y="600" width="440" height="72" rx="10" fill="#3a1f2a" stroke="#c06a7a" stroke-width="1.2"/>
+  <text x="304" y="625" fill="#f3f7ff" font-size="15" font-weight="600" text-anchor="start">Aborted</text>
+  <text x="304" y="646" fill="#b9c9dc" font-size="12.5" font-weight="400" text-anchor="start">the run ends; a late trigger from that run's ELA is ignored</text>
+</svg>
