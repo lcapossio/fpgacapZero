@@ -6,9 +6,10 @@
 
 The testbench runs Ethernet frames through emacZero's net_rx, the UDP
 register adapter, the reply framer and a real fcapz_debug_multi_core (one ELA,
-one EIO).  This script builds the request frames and the exact reply frames
-expected, with an IPv4/UDP encoder of its own, so the framer's headers and
-checksums are checked against independent code.
+one EIO), with emacZero's ARP responder and ping sharing the transmitter
+through the Arty example's arbiter.  This script builds the request frames and
+the exact reply frames expected, with an IPv4/UDP/ICMP/ARP encoder of its own,
+so the headers and checksums are checked against independent code.
 
     python tb/gen_udp_eth_vectors.py OUT.hex
 
@@ -16,6 +17,10 @@ Records, one byte per line in hex:
   01 FRAME   len[2] data...     a frame into net_rx
   02 EXPECT  len[2] data...     the next frame out of the framer
   03 NONE                       no frame within a while
+  04 SET     n, n x (len[2] data)  the next n frames out, in any order
+  05 HOLD    mode               1: the transmitter takes nothing; 2: about one
+                                byte in 16; 0: random again (after the held
+                                replies are ready)
   FF END
 """
 
@@ -40,6 +45,12 @@ BOARD_IP = bytes([192, 168, 137, 200])
 HOST_MAC = bytes.fromhex("0200000010aa")
 HOST_IP = bytes([192, 168, 137, 1])
 HOST_PORT = 50123
+# ARP and ping come from other hosts, so a reply sent to the wrong requester
+# (say, the source of the latest frame) shows.
+ARP_HOST_MAC = bytes.fromhex("0200000020bb")
+ARP_HOST_IP = bytes([192, 168, 137, 2])
+PING_HOST_MAC = bytes.fromhex("0200000030cc")
+PING_HOST_IP = bytes([192, 168, 137, 3])
 
 
 class CoreModel:
@@ -99,18 +110,42 @@ def frame(dst_mac: bytes, src_mac: bytes, src_ip: bytes, dst_ip: bytes,
     return dst_mac + src_mac + b"\x08\x00" + bytes(ip) + bytes(udp)
 
 
+def arp_request(src_mac: bytes, src_ip: bytes, target_ip: bytes) -> bytes:
+    arp = struct.pack(">HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 1, src_mac, src_ip,
+                      bytes(6), target_ip)
+    return (b"\xff" * 6 + src_mac + b"\x08\x06" + arp).ljust(60, b"\0")
+
+
+def arp_reply(our_mac: bytes, our_ip: bytes, to_mac: bytes, to_ip: bytes) -> bytes:
+    arp = struct.pack(">HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 2, our_mac, our_ip, to_mac, to_ip)
+    return to_mac + our_mac + b"\x08\x06" + arp       # 42 bytes; the MAC pads
+
+
+def ping(dst_mac: bytes, src_mac: bytes, src_ip: bytes, dst_ip: bytes, icmp_type: int,
+         ident: int, seq: int, data: bytes, ip_id: int) -> bytes:
+    icmp = bytearray(struct.pack(">BBHHH", icmp_type, 0, 0, ident, seq) + data)
+    struct.pack_into(">H", icmp, 2, csum(bytes(icmp)))
+    ip = bytearray(struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp), ip_id, 0x4000,
+                               64, 1, 0, src_ip, dst_ip))
+    struct.pack_into(">H", ip, 10, csum(bytes(ip)))
+    return dst_mac + src_mac + b"\x08\x00" + bytes(ip) + bytes(icmp)
+
+
 def build() -> list[int]:
     out: list[int] = []
     core = CoreModel()
     resp = UdpRegisterResponder(core, max_range_words=360, range_limit=0xF000,
                                 session_id=lambda n: FORCED_CYCLE_COUNT ^ n)
-    state = {"seq": 0, "session": 0, "reply_id": 0, "req_id": 0x100}
+    state = {"seq": 0, "session": 0, "reply_id": 0, "req_id": 0x100,
+             "ping_id": 1001}   # icmp_echo numbers its replies from 1001
 
     def record(tag: int, data: bytes) -> None:
         out.extend([tag, len(data) >> 8, len(data) & 0xFF])
         out.extend(data)
 
-    def send(payload: bytes) -> bytes | None:
+    def send(payload: bytes, held: list | None = None) -> bytes | None:
+        """Send a request; expect its reply now, or with *held* add the
+        reply frame to that list for a SET."""
         record(0x01, frame(BOARD_MAC, HOST_MAC, HOST_IP, BOARD_IP, HOST_PORT,
                            DEFAULT_PORT, payload, state["req_id"]))
         state["req_id"] += 1
@@ -119,10 +154,38 @@ def build() -> list[int]:
         if reply is None:
             out.append(0x03)
             return None
-        record(0x02, frame(HOST_MAC, BOARD_MAC, BOARD_IP, HOST_IP, DEFAULT_PORT,
-                           HOST_PORT, reply, state["reply_id"]))
+        reply_frame = frame(HOST_MAC, BOARD_MAC, BOARD_IP, HOST_IP, DEFAULT_PORT,
+                            HOST_PORT, reply, state["reply_id"])
         state["reply_id"] += 1
+        if held is None:
+            record(0x02, reply_frame)
+        else:
+            held.append(reply_frame)
         return reply
+
+    def send_arp(held: list | None = None) -> None:
+        record(0x01, arp_request(ARP_HOST_MAC, ARP_HOST_IP, BOARD_IP))
+        reply_frame = arp_reply(BOARD_MAC, BOARD_IP, ARP_HOST_MAC, ARP_HOST_IP)
+        held.append(reply_frame) if held is not None else record(0x02, reply_frame)
+
+    def send_ping(seq: int, size: int, held: list | None = None) -> None:
+        data = bytes((seq * 7 + i) & 0xFF for i in range(size))
+        record(0x01, ping(BOARD_MAC, PING_HOST_MAC, PING_HOST_IP, BOARD_IP, 8, 0x4321, seq,
+                          data, state["req_id"]))
+        state["req_id"] += 1
+        reply_frame = ping(PING_HOST_MAC, BOARD_MAC, BOARD_IP, PING_HOST_IP, 0, 0x4321, seq,
+                           data, state["ping_id"])
+        state["ping_id"] += 1
+        held.append(reply_frame) if held is not None else record(0x02, reply_frame)
+
+    def expect_set(frames: list) -> None:
+        out.extend([0x04, len(frames)])
+        for f in frames:
+            out.extend([len(f) >> 8, len(f) & 0xFF])
+            out.extend(f)
+
+    def hold(mode: int) -> None:
+        out.extend([0x05, mode])
 
     def req(opcode: int, addr: int = 0, count: int = 0, payload: bytes = b"") -> None:
         reply = send(encode(opcode, session=state["session"], seq=state["seq"] + 1,
@@ -153,6 +216,31 @@ def build() -> list[int]:
     else:
         raise AssertionError("no value gives a zero UDP sum")
     req(OP_WRITE, 0x0100, 1, value.to_bytes(4, "big"))
+    req(OP_READ, 0x0010, 1)
+
+    # ARP and ping share the transmitter with the register replies: alone
+    # first, then all waiting at once behind a held transmitter (mode 1), so
+    # the arbiter must hand it over frame by frame, and then arriving while
+    # a slow transmitter is still sending (mode 2).
+    send_arp()
+    send_ping(1, 32)
+    for mode, order in ((1, ("udp", "arp", "ping")), (1, ("ping", "udp", "arp")),
+                        (1, ("arp", "ping", "udp")), (2, ("udp", "arp", "ping")),
+                        (2, ("ping", "udp", "arp"))):
+        held: list = []
+        hold(mode)
+        for kind in order:
+            if kind == "udp":
+                reply = send(encode(OP_READ_RANGE, session=state["session"],
+                                    seq=state["seq"] + 1, addr=0x0004, count=2), held)
+                assert reply is not None and reply[7] == 0, reply
+                state["seq"] += 1
+            elif kind == "arp":
+                send_arp(held)
+            else:
+                send_ping(10 + len(out) % 50, 200, held)
+        hold(0)
+        expect_set(held)
     req(OP_READ, 0x0010, 1)
     req(OP_CLOSE)
     # Garbage: a frame to another port gets no reply.

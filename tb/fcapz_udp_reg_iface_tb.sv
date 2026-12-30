@@ -128,9 +128,9 @@ module fcapz_udp_reg_iface_tb;
 
     always @(posedge clk) begin
         tx_ready <= tx_hold ? 1'b0 : tx_backpressure ? (lfsr[3:2] != 2'b00) : 1'b1;
-        if (held && (!tx_valid || tx_data !== held_data || tx_last !== held_last))
+        if (held && !rst && (!tx_valid || tx_data !== held_data || tx_last !== held_last))
             fail("reply byte changed while waiting for tx_ready");
-        held      <= tx_valid && !tx_ready;
+        held      <= tx_valid && !tx_ready && !rst;
         held_data <= tx_data;
         held_last <= tx_last;
         if (tx_valid && in_rep &&
@@ -154,6 +154,33 @@ module fcapz_udp_reg_iface_tb;
                 in_rep <= 1'b0;
                 rq_n[qs] = rep_n;
                 rep_done = rep_done + 1;
+            end
+        end
+        if (rst) in_rep <= 1'b0;    // a reset cuts a reply short: forget it
+    end
+
+    // ---- RESET_DURING: a reset that lands part way through a request ----
+    // Armed by its record, it fires rst_in clocks after the next datagram's
+    // first byte, while the next records run.  What the interrupted request
+    // did on the register bus is unknown, so the counts start again when the
+    // reset ends.
+    reg        rst_armed = 1'b0, rst_counting = 1'b0;
+    integer    rst_in = 0, mid_resets = 0;
+    initial forever begin
+        @(posedge clk);
+        if (rst_armed && rx_valid) rst_counting = 1'b1;
+        if (rst_counting) begin
+            if (rst_in == 0) begin
+                rst_armed = 1'b0;
+                rst_counting = 1'b0;
+                #1 rst = 1'b1;
+                repeat (3) @(posedge clk);
+                #1 rst = 1'b0;
+                wr_count = 0;
+                rd_count = 0;
+                mid_resets = mid_resets + 1;
+            end else begin
+                rst_in = rst_in - 1;
             end
         end
     end
@@ -311,6 +338,11 @@ module fcapz_udp_reg_iface_tb;
                     tx_hold = vec[vp+1][0];
                     vp = vp + 2;
                 end
+                8'h08: begin
+                    rst_in = {vec[vp+1], vec[vp+2], vec[vp+3], vec[vp+4]};
+                    rst_armed = 1'b1;
+                    vp = vp + 5;
+                end
                 8'h06: begin
                     @(posedge clk) #1 rst = 1'b1;
                     repeat (3) @(posedge clk);
@@ -325,9 +357,10 @@ module fcapz_udp_reg_iface_tb;
             if (errors != last_errors) $display("  (at step %0d, record offset %0d)", step, vp);
             last_errors = errors;
         end
+        if (rst_armed) fail("a RESET_DURING never fired");
         if (errors == 0)
-            $display("PASS: fcapz_udp_reg_iface RD_WAIT=%0d WINDOW=%0d, %0d requests, %0d replies",
-                     RD_WAIT, WINDOW, nreq, nrep);
+            $display("PASS: fcapz_udp_reg_iface RD_WAIT=%0d WINDOW=%0d, %0d requests, %0d replies, %0d mid-request resets",
+                     RD_WAIT, WINDOW, nreq, nrep, mid_resets);
         else
             $fatal(1, "FAIL: %0d errors", errors);
         $finish;

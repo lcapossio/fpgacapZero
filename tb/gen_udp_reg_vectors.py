@@ -156,6 +156,19 @@ class Gen:
         self.out.append(0x06)
         self.resp = self.new_responder()
 
+    def reset_during(self, ep: int, pkt: bytes, cycles: int) -> None:
+        """Send *pkt* with a reset *cycles* clocks after its first byte.  It must
+        leave no reply and no register activity after the reset, and no
+        session (pkt must not write: whether it ran is unknown)."""
+        self.out.append(0x08)
+        self.out += list(cycles.to_bytes(4, "big"))
+        self.stall(True)                 # a reply may wait, not escape
+        self.send(ep, pkt, dropped=True, defer=True)
+        self.wait(cycles + 1000)
+        self.stall(False)
+        self.expect(None)
+        self.resp = self.new_responder()
+
     # ---- protocol helpers ----
 
     def open(self, ep: int, nonce: int, *, takeover: bool = False) -> bytes | None:
@@ -400,6 +413,16 @@ def build(window: int = 4) -> list[int]:
     g.run(A, g.req(A, OP_READ, 0x0100, 1))                  # NO_SESSION
     g.open(A, 0x4343_4343_4343_4343)
     g.run(A, g.req(A, OP_READ_RANGE, 0x0100, 360))
+
+    # A reset part way through a request: while it arrives (the rest comes
+    # after the reset), while its 360 reads run, and while its reply waits
+    # for the transmitter.  Nothing of it may come out afterwards.
+    for i, cycles in enumerate((0, 3, 40, 110, 400, 1200, 3000)):
+        g.open(A, 0x5151_0000_0000_0000 + i)
+        g.reset_during(A, g.req(A, OP_READ_RANGE, 0x0100, 360), cycles)
+        g.run(A, g.req(A, OP_READ, 0x0100, 1))              # NO_SESSION
+        g.open(A, 0x5252_0000_0000_0000 + i)
+        g.run(A, g.req(A, OP_READ_RANGE, 0x0200, 8))
     return g.end()
 
 

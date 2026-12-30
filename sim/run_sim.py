@@ -132,6 +132,9 @@ TESTBENCHES = {
     "fcapz_udp_eth": (
         TB / "fcapz_udp_eth_tb.sv",
         [EMACZERO / "rtl" / "net" / "net_rx.v",
+         EMACZERO / "rtl" / "net" / "icmp_echo.v",
+         EMACZERO / "fpga" / "arty_a7" / "rtl" / "arp_responder.v",
+         EMACZERO / "fpga" / "arty_a7" / "rtl" / "arty_tx_arbiter.v",
          RTL / "fcapz_udp_reg_iface.v", RTL / "fcapz_udp_tx_frame.v", RTL / "dpram.v",
          RTL / "reset_sync.v", RTL / "fcapz_hub_reset.v",
          RTL / "fcapz_debug_multi_core.v", RTL / "fcapz_ela.v", RTL / "fcapz_eio.v",
