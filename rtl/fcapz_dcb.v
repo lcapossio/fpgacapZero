@@ -243,8 +243,8 @@ module fcapz_dcb #(
     localparam SB_LOG2     = $clog2(SB);
     localparam BEAT_LOG2   = $clog2(BEAT_BYTES);
     localparam FIFO_W      = AXI_DATA_W + SLOT_W;       // data + valid-sample count
-    localparam PC_W        = $clog2(FIFO_DEPTH) + 2;    // FIFO beat counters
-    localparam CNT_W       = 48;                        // sample / beat counters
+    localparam PC_W        = $clog2(FIFO_DEPTH) + 2;    // beat counters (FIFO and run)
+    localparam CNT_W       = 48;                        // sample counters
     localparam ALIGN_SEL_W = 8;
     // Sized copies for register fields
     localparam [8:0]       BURST_LEN_9 = BURST_LEN;
@@ -780,7 +780,7 @@ module fcapz_dcb #(
     wire cmd_abort = cmd_new && running && (cmd_code == CMD_ABORT);
     wire ovf_now   = beat_full && fifo_full;
     wire take      = running && !cmd_abort && !ovf_now;
-    // The ring holds a power of two of samples, c_mask >> SB_LOG2 + 1, and idx
+    // The ring holds a power of two of samples, (c_mask >> SB_LOG2) + 1, and idx
     // steps by one per take from 0, so the first take where idx + 1 reaches
     // the capacity is the one where idx equals capacity - 1.
     // (AXI_ADDR_W is at most 40, so the widening is never zero bits.)
