@@ -353,10 +353,14 @@ def test_replies_that_arrived_while_filling_the_window_count():
     with server:
         t = connect(server, timeout=0.05, retries=1)
         try:
-            t._sock = _SlowSend(t._sock, 0.03)
+            # Each send outlasts the timeout, so every poll comes late.
+            t._sock = _SlowSend(t._sock, 0.06)
             want = [pattern(a) for a in range(0, 4 * 1440, 4)]
             assert t.read_block(0, 1440) == want
             t._sock = t._sock._sock
+            # The poll at timeout 0 must not leave the socket non-blocking:
+            # a later send could then fail with BlockingIOError.
+            assert t._sock.gettimeout() and t._sock.getblocking()
         finally:
             t.close()
 
@@ -424,6 +428,104 @@ def test_write_refused_for_a_lost_session_is_outcome_unknown():
             try:
                 with pytest.raises(OutcomeUnknownError):
                     first.write_reg(0x0100, 1)
+            finally:
+                second.close()
+        finally:
+            first.close()
+
+
+class _StaleFlood:
+    """Wraps the transport's socket: recv always has a stale reply ready."""
+
+    def __init__(self, sock):
+        self._sock = sock
+        self.calls = 0
+        self.stale = encode(OP_READ, flags=FLAG_RESPONSE, session=1, seq=999, addr=0,
+                            count=1, payload=bytes(4))
+
+    def recv(self, size):
+        self.calls += 1
+        assert self.calls < 200_000, "stale replies held off the retries"
+        return self.stale
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_a_flood_of_stale_replies_does_not_hold_off_the_retries():
+    _, server = make_server(drop=lambda direction, data: decode(data).opcode == OP_READ_RANGE)
+    with server:
+        t = connect(server, timeout=0.02, retries=1)
+        try:
+            t._sock = _StaleFlood(t._sock)
+            with pytest.raises(ConnectionError, match="no UDP reply"):
+                t.read_block(0, 1440)
+        finally:
+            t.close()
+
+
+class _Forged:
+    """Wraps the transport's socket: the first recv returns a forged packet."""
+
+    def __init__(self, sock, forged):
+        self._sock = sock
+        self.forged = forged
+
+    def recv(self, size):
+        if self.forged is not None:
+            data, self.forged = self.forged, None
+            return data
+        return self._sock.recv(size)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_an_error_reply_with_a_payload_is_not_accepted():
+    # Error replies are the bare header.  Acting on a malformed one would
+    # leave the real reply in the socket to answer the next request.
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            forged = encode(OP_WRITE, flags=FLAG_RESPONSE, status=Status.RANGE,
+                            session=t._session_id, seq=t._seq + 1, addr=0x0100, count=1,
+                            payload=bytes(4))
+            t._sock = _Forged(t._sock, forged)
+            stale = t.stats["stale_replies"]
+            t.write_reg(0x0100, 0x22)
+            assert t.stats["stale_replies"] == stale + 1
+            t._sock = t._sock._sock
+            assert t.read_reg(0x0100) == 0x22
+        finally:
+            t.close()
+
+
+class _BadClose:
+    def __init__(self, sock):
+        self._sock = sock
+
+    def close(self):
+        self._sock.close()
+        raise OSError("close failed")
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_dropping_the_session_forgets_core_state_and_keeps_the_error():
+    _, server = make_server()
+    with server:
+        first = connect(server)
+        try:
+            forgotten = []
+            first._forget_hub_state = lambda: forgotten.append(True)
+            first._sock = _BadClose(first._sock)
+            second = connect(server, takeover=True)
+            try:
+                with pytest.raises(OutcomeUnknownError):
+                    first.write_reg(0x0100, 1)
+                assert forgotten
             finally:
                 second.close()
         finally:

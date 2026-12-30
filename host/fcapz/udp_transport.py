@@ -265,9 +265,17 @@ class UdpRegisterTransport(Transport):
             sock.close()
 
     def _drop_socket(self) -> None:
+        """End this host's use of the session: the socket, and the core state
+        cached under it (a write of unknown outcome may have changed it).
+        Called while an error is being raised, so a close failure is only
+        logged, never raised in its place."""
         sock, self._sock = self._sock, None
         if sock is not None:
-            sock.close()
+            self._forget_hub_state()
+            try:
+                sock.close()
+            except OSError as exc:
+                _log.debug("closing the UDP socket failed: %s", exc)
 
     def _socket_failed(self, sock: socket.socket, exc: OSError) -> ConnectionError:
         """The error for a socket call on *sock* that failed with *exc*."""
@@ -411,6 +419,10 @@ class UdpRegisterTransport(Transport):
             elif pkt.session != session:
                 self.stats["stale_replies"] += 1
                 continue
+            if pkt.status != Status.OK and pkt.payload:
+                # Error replies are the bare header: this is not one.
+                self.stats["stale_replies"] += 1
+                continue
             return pkt
 
     # ---- register access ----
@@ -484,6 +496,7 @@ class UdpRegisterTransport(Transport):
             timeouts = [0] * n
             low = 0          # requests below low are answered
             sent = 0         # requests below sent went out at least once
+            late = 0         # datagrams taken since low's deadline passed
 
             def send(j: int, number: int) -> None:
                 sent_at[j] = time.monotonic()
@@ -515,12 +528,23 @@ class UdpRegisterTransport(Transport):
                         send(sent, rounds[0])
                         sent += 1
                     # A deadline that passed while the window was being filled
-                    # still takes what has already arrived (timeout 0: no wait).
+                    # still takes what has already arrived (timeout 0: no
+                    # wait), but only a window's worth or so: a stream of
+                    # stale datagrams must not hold off the resend forever.
                     left = sent_at[low] + self.timeout - time.monotonic()
-                    try:
-                        sock.settimeout(max(left, 0.0))
-                        data = sock.recv(2048)
-                    except (TimeoutError, socket.timeout, BlockingIOError):
+                    data = None
+                    if left > 0 or late <= 2 * self.window:
+                        try:
+                            sock.settimeout(max(left, 0.0))
+                            data = sock.recv(2048)
+                        except (TimeoutError, socket.timeout, BlockingIOError):
+                            pass
+                        except OSError as exc:
+                            raise self._socket_failed(sock, exc) from exc
+                        finally:
+                            if left <= 0 and self._sock is sock:
+                                sock.settimeout(self.timeout)  # sends block again
+                    if data is None:
                         if sent_at[low] + self.timeout > time.monotonic():
                             continue
                         timeouts[low] += 1
@@ -529,10 +553,11 @@ class UdpRegisterTransport(Transport):
                             raise ConnectionError(
                                 f"no UDP reply from {self.host}:{self.port} after "
                                 f"{self.retries + 1} tries") from None
+                        late = 0
                         resend(low, sent)
                         continue
-                    except OSError as exc:
-                        raise self._socket_failed(sock, exc) from exc
+                    if left <= 0:
+                        late += 1
                     try:
                         pkt = decode(data)
                     except ProtocolError:
@@ -542,7 +567,8 @@ class UdpRegisterTransport(Transport):
                     if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
                             or pkt.opcode != OP_READ_RANGE or pkt.session != session
                             or not low <= i < sent or results[i] is not None
-                            or (pkt.addr, pkt.count) != chunks[i]):
+                            or (pkt.addr, pkt.count) != chunks[i]
+                            or (pkt.status != Status.OK and pkt.payload)):
                         self.stats["stale_replies"] += 1
                         continue
                     status = pkt.status
@@ -556,6 +582,7 @@ class UdpRegisterTransport(Transport):
                         if i == low:
                             while low < n and results[low] is not None:
                                 low += 1
+                            late = 0
                         elif lost_before(i):
                             resend(low, i)
                         continue
@@ -573,6 +600,7 @@ class UdpRegisterTransport(Transport):
                             else hex(status))
                     raise UdpStatusError(
                         status, f"target refused READ_RANGE at {chunks[i][0]:#06x}: {name}")
+                self._seq = base + n
             except BaseException:
                 # Requests past base went out and the target may have run
                 # them, so base is no longer the seq to continue from, and
@@ -580,5 +608,4 @@ class UdpRegisterTransport(Transport):
                 if self._sock is sock:
                     self._drop_socket()
                 raise
-            self._seq = base + n
             return results  # type: ignore[return-value]
