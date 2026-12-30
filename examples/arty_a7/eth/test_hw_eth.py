@@ -13,6 +13,10 @@ Environment:
 
 FPGACAP_SKIP_HW=1            skip the module
 FPGACAP_ETH_HOST=<address>   the board's address (default 192.168.137.200)
+
+The board's cores (see arty_a7_eth_top.v): slot 0 a 16-bit ELA, 16384 deep;
+slot 1 a 100-bit ELA, 4096 deep with 48-bit timestamps, in 4 segments; slot 2
+a 32-bit EIO.  Both ELAs sample one 125 MHz 32-bit counter.
 """
 
 from __future__ import annotations
@@ -33,13 +37,19 @@ from fcapz.udp_transport import (
 )
 
 HOST = os.environ.get("FPGACAP_ETH_HOST", "192.168.137.200")
-DEPTH = 1024
+DEPTH = 16384
 SAMPLE_W = 16
+WIDE_SLOT = 1
+WIDE_W = 100
+WIDE_DEPTH = 4096
+WIDE_SEGMENTS = 4
+SEG_DEPTH = WIDE_DEPTH // WIDE_SEGMENTS
+TS_MASK = (1 << 48) - 1
 EIO_XOR = 0xA5A5_5A5A
 MGR_COUNT = 0xF004
 MGR_ACTIVE = 0xF008
 MGR_SELECT_COUNT = 0xF034   # counts writes to MGR_ACTIVE
-EIO_SLOT = 1
+EIO_SLOT = 2
 EIO_OUTPUT = 0x0100
 # A block of eight full READ_RANGE requests, kept in flight a window at a time.
 BLOCK_WORDS = 8 * 360
@@ -49,6 +59,30 @@ def expect(actual, wanted, what):
     if actual != wanted:
         show = (lambda v: f"{v:#x}") if isinstance(wanted, int) else repr
         raise AssertionError(f"{what}: got {show(actual)}, expected {show(wanted)}")
+
+
+def check_wide(test, samples, step=1):
+    """Every 100-bit sample is {count[3:0] ^ 0xA, count ^ 0x5A5AA5A5, ~count,
+    count}, the counts *step* apart."""
+    counts = []
+    for i, s in enumerate(samples):
+        count = s & 0xFFFF_FFFF
+        if ((s >> 32) & 0xFFFF_FFFF != count ^ 0xFFFF_FFFF
+                or (s >> 64) & 0xFFFF_FFFF != count ^ 0x5A5A_A5A5
+                or s >> 96 != (count & 0xF) ^ 0xA):
+            raise AssertionError(f"sample {i}: {s:#027x} is not a counter word")
+        counts.append(count)
+    expect({(b - a) & 0xFFFF_FFFF for a, b in zip(counts, counts[1:])} or {step}, {step},
+           "steps between counts")
+    return counts
+
+
+def wide_config(**kw):
+    base = dict(pretrigger=0, posttrigger=SEG_DEPTH - 1,
+                trigger=TriggerConfig("value_match", 0, 0),
+                sample_width=WIDE_W, depth=WIDE_DEPTH, sample_clock_hz=125_000_000)
+    base.update(kw)
+    return CaptureConfig(**base)
 
 
 def setUpModule():
@@ -71,10 +105,11 @@ class ArtyEthTests(unittest.TestCase):
         self.t.close()
 
     def test_manager(self):
-        expect(self.t.read_reg(MGR_COUNT), 2, "MGR_COUNT")
+        expect(self.t.read_reg(MGR_COUNT), 3, "MGR_COUNT")
         cores = discover_cores(self.t, bridges=False)
         found = {(core["type"], core["instance"]) for core in cores}
-        expect(found, {("manager", None), ("ela", 0), ("eio", 1)}, "cores found")
+        expect(found, {("manager", None), ("ela", 0), ("ela", 1), ("eio", 2)}, "cores found")
+        expect(self.t.read_packed, True, "READ_PACKED in the OPEN reply")
 
     def test_eio(self):
         eio = EioController(self.t, chain=1, instance=EIO_SLOT)
@@ -104,6 +139,94 @@ class ArtyEthTests(unittest.TestCase):
             wanted = [(samples[pre] - pre + i) % (1 << SAMPLE_W) for i in range(len(samples))]
             expect(samples, wanted, "captured counter")
             expect(samples[pre] & 0xFF, value, "sample at the trigger")
+
+    def test_deep_capture(self):
+        """All 16384 samples (two DATA_OFFSET pages), read with READ_PACKED and
+        then with whole words."""
+        analyzer = Analyzer(self.t, chain=1, instance=0)
+        analyzer.attach()
+        pre = 8000
+        analyzer.configure(CaptureConfig(
+            pretrigger=pre, posttrigger=DEPTH - pre - 1,
+            trigger=TriggerConfig("value_match", 0x1234, 0xFFFF),
+            sample_width=SAMPLE_W, depth=DEPTH))
+        times = {}
+        for packed in (True, False):
+            self.t.read_packed = packed
+            try:
+                analyzer.arm()
+                start = time.perf_counter()
+                samples = analyzer.capture(timeout=30.0).samples
+                times[packed] = time.perf_counter() - start
+            finally:
+                self.t.read_packed = True
+            expect(len(samples), DEPTH, "captured samples")
+            expect(samples[pre], 0x1234, "sample at the trigger")
+            wanted = [(0x1234 - pre + i) & 0xFFFF for i in range(DEPTH)]
+            expect(samples, wanted, "captured counter")
+        print(f"\n{DEPTH} x {SAMPLE_W}-bit capture: {times[True] * 1e3:.0f} ms packed, "
+              f"{times[False] * 1e3:.0f} ms whole words")
+
+    def test_wide_captures(self):
+        """100-bit samples (four words each, 13 bytes sent) and 48-bit
+        timestamps."""
+        analyzer = Analyzer(self.t, chain=1, instance=WIDE_SLOT)
+        analyzer.attach()
+        info = analyzer.probe()
+        expect((info["sample_width"], info["depth"], info["timestamp_width"],
+                info["num_segments"]), (WIDE_W, WIDE_DEPTH, 48, WIDE_SEGMENTS),
+               "wide ELA geometry")
+        for pre, post, value in ((0, 1, 0x3C), (100, 400, 0x77), (511, 512, 0xC3)):
+            analyzer.configure(wide_config(
+                pretrigger=pre, posttrigger=post,
+                trigger=TriggerConfig("value_match", value, 0xFF)))
+            analyzer.arm()
+            result = analyzer.capture(timeout=30.0)
+            expect(len(result.samples), pre + post + 1, "captured samples")
+            counts = check_wide(self, result.samples)
+            expect(counts[pre] & 0xFF, value, "count at the trigger")
+            expect(len(result.timestamps), len(result.samples), "timestamps")
+            expect({(b - a) & TS_MASK for a, b in zip(result.timestamps,
+                                                      result.timestamps[1:])} or {1},
+                   {1}, "steps between timestamps")
+
+    def test_continuous_gapless(self):
+        """Raw blocks from the segment ring, slow enough that the host keeps
+        up: every block follows the one before, sample for sample."""
+        analyzer = Analyzer(self.t, chain=1, instance=WIDE_SLOT)
+        analyzer.attach()
+        # 31 k samples/s, a window each 33 ms: the host spends about 12 ms on
+        # one (3.5 ms of data, the rest single-register round trips).
+        decim = 3999
+        analyzer.configure(wide_config(decimation=decim))
+        blocks = list(analyzer.stream_segments(count=60, raw=True, timeout=10.0))
+        expect([b.seq for b in blocks], list(range(60)), "window numbers")
+        expect([b.seq for b in blocks if b.after_gap], [], "windows after a wait")
+        expect(blocks[-1].lost, 0, "lost windows")
+        samples = [v for b in blocks for v in b.samples]
+        stamps = [t for b in blocks for t in b.timestamps]
+        expect(len(samples), 60 * SEG_DEPTH, "samples")
+        check_wide(self, samples, step=decim + 1)
+        expect({(b - a) & TS_MASK for a, b in zip(stamps, stamps[1:])}, {decim + 1},
+               "steps between timestamps")
+
+    def test_continuous_rate(self):
+        """Every clock stored: the ring outruns the link, so this measures how
+        fast windows come out (each checked within itself)."""
+        analyzer = Analyzer(self.t, chain=1, instance=WIDE_SLOT)
+        analyzer.attach()
+        analyzer.configure(wide_config())
+        count = 200
+        start = time.perf_counter()
+        blocks = list(analyzer.stream_segments(count=count, raw=True, timeout=10.0))
+        elapsed = time.perf_counter() - start
+        for b in blocks:
+            check_wide(self, b.samples)
+            expect(len(b.samples), SEG_DEPTH, "samples in a window")
+        rate = count * SEG_DEPTH / elapsed
+        print(f"\ncontinuous: {count} windows of {SEG_DEPTH} x {WIDE_W}-bit samples, "
+              f"{rate / 1e3:.0f} k samples/s, {rate * 19 / 1e6:.2f} MB/s of samples "
+              f"and timestamps, {sum(b.after_gap for b in blocks)} waits")
 
     def test_read_range(self):
         self.t.write_reg(MGR_ACTIVE, EIO_SLOT)
@@ -218,10 +341,25 @@ class ArtyEthLossTests(unittest.TestCase):
                 sample_width=SAMPLE_W, depth=DEPTH))
             analyzer.arm()
             samples = analyzer.capture(timeout=30.0).samples
-            expect(len(samples), DEPTH, "captured samples")
-            wanted = [(samples[500] - 500 + i) % (1 << SAMPLE_W) for i in range(DEPTH)]
+            expect(len(samples), 1024, "captured samples")
+            wanted = [(samples[500] - 500 + i) % (1 << SAMPLE_W) for i in range(1024)]
             expect(samples, wanted, "captured counter")
             expect(samples[500] & 0xFF, value, "sample at the trigger")
+
+    def test_continuous_under_loss(self):
+        # 5% each way, a window each second.  Each lost datagram costs a 20 ms
+        # timeout: at 5% a window spends about 0.4 s in retries, at 15% about
+        # 1 s, and the host would fall behind a ring of four.
+        self.lossy._rate = 0.05
+        analyzer = Analyzer(self.t, chain=1, instance=WIDE_SLOT)
+        analyzer.attach()
+        decim = 124_999
+        analyzer.configure(wide_config(decimation=decim))
+        blocks = list(analyzer.stream_segments(count=8, raw=True, timeout=10.0))
+        expect([b.seq for b in blocks if b.after_gap], [], "windows after a wait")
+        samples = [v for b in blocks for v in b.samples]
+        check_wide(self, samples, step=decim + 1)
+        self.assertGreater(self.t.stats["retries"], 0)
 
 
 class ArtyEthSustainedTests(unittest.TestCase):

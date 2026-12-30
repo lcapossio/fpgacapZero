@@ -1,6 +1,6 @@
 # Arty A7: debug cores over Ethernet
 
-This example reaches an ELA and an EIO on the Digilent Arty A7 over the
+This example reaches two ELAs and an EIO on the Digilent Arty A7 over the
 board's 100 Mbit/s Ethernet port, with no JTAG cable once it is programmed.
 UDP datagrams to port 64672 (`0xFCA0`) reach
 [`fcapz_udp_reg_iface`](../../../rtl/fcapz_udp_reg_iface.v), which drives the
@@ -12,9 +12,12 @@ in the [UDP register link spec](../../../docs/specs/udp_register_link.md).
 - The MAC is [emacZero](https://github.com/lcapossio/emacZero), a git
   submodule in `third_party/emaczero`, with its PHY setup sequencer, ARP
   responder and ping.
-- The cores are those of the SPI example. The ELA samples a free-running
-  16-bit counter on a 125 MHz clock. The EIO reads back its outputs XORed
-  with `0xA5A55A5A`.
+- Both ELAs sample a free-running 32-bit counter on a 125 MHz clock. Slot 0
+  takes its low 16 bits and is 16384 samples deep. Slot 1 takes a 100-bit
+  word made from it, `{count[3:0] ^ 0xA, count ^ 0x5A5AA5A5, ~count, count}`.
+  It is 4096 deep
+  with 48-bit timestamps and decimation, in 4 segments for continuous capture.
+  The EIO, slot 2, reads back its outputs XORed with `0xA5A55A5A`.
 - The board's addresses are emacZero's defaults: IP `192.168.137.200` and
   MAC `02:00:00:00:00:01`.
 - LEDs: 0 is the link seen at start-up (the PHY setup sequencer checks
@@ -60,10 +63,14 @@ Everything else runs over UDP:
 
 ```
 fcapz --udp 192.168.137.200 discover
-fcapz --udp 192.168.137.200 eio-write 0xCAFEF00D
+fcapz --udp 192.168.137.200 eio-write --instance 2 0xCAFEF00D
 fcapz --udp 192.168.137.200 capture --trigger-value 0x1234 --trigger-mask 0xFFFF \
-  --format vcd --out ramp.vcd
+  --depth 16384 --pretrigger 8000 --posttrigger 8383 --format vcd --out ramp.vcd
 ```
+
+Captures are read with `READ_PACKED`, which sends only the bytes each sample
+and timestamp uses: half the data of whole register words for slot 0's
+16-bit samples, 13 bytes of 16 for slot 1's 100-bit samples.
 
 The web GUI, RPC and MCP reach the board the same way (backend `udp`); see
 the spec's [host section](../../../docs/specs/udp_register_link.md#udp-host).
@@ -79,9 +86,11 @@ With the board programmed and reachable, run this from the repository root:
 python -m pytest examples/arty_a7/eth/test_hw_eth.py -v
 ```
 
-The test covers discovery, EIO write and read-back, captures, writes run
-exactly once and reads under 15% injected loss each way, pipelined block
-reads, and a sustained read that checks every word.
+The test covers discovery, EIO write and read-back, captures, a 16384-sample
+capture read packed and whole-word, 100-bit captures with timestamps,
+continuous capture (gapless raw blocks, and the rate at full speed), writes
+run exactly once and reads and captures under 15% injected loss each way,
+pipelined block reads, and a sustained read that checks every word.
 
 | Variable | Effect |
 |---|---|

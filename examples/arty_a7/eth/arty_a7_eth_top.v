@@ -7,14 +7,16 @@
 //
 // The emacZero MAC (third_party/emaczero) runs the board's 100 Mbit/s MII PHY,
 // with its PHY setup sequencer, ARP and ping responders.  UDP datagrams to
-// port 0xFCA0 reach fcapz_udp_reg_iface, which drives the register bus of an
-// ELA and an EIO; its replies go out through fcapz_udp_tx_frame and emacZero's
+// port 0xFCA0 reach fcapz_udp_reg_iface, which drives the register bus of two
+// ELAs and an EIO; its replies go out through fcapz_udp_tx_frame and emacZero's
 // transmit arbiter.  The board's address is emacZero's default, 192.168.137.200,
 // with MAC 02:00:00:00:00:01.
 //
-// The cores are those of the SPI example: the ELA samples a free-running
-// 16-bit counter on a 125 MHz clock, and the EIO reads back its outputs XORed
-// with 0xA5A55A5A.
+// Both ELAs sample a free-running 32-bit counter on a 125 MHz clock: slot 0
+// its low 16 bits, 16384 samples deep, and slot 1 a 100-bit word made from
+// it, {count[3:0] ^ 4'hA, count ^ 32'h5A5AA5A5, ~count, count}, 4096 deep with
+// 48-bit timestamps, in 4 segments for continuous capture.  The EIO, slot 2, reads back its outputs
+// XORed with 0xA5A55A5A.
 //
 // LEDs: 0 PHY link up, 1 a host holds the session, 2 toggles on each accepted
 // request, 3 toggles on each reply sent.
@@ -227,7 +229,7 @@ module arty_a7_eth_top (
     wire        session_active, rx_good;
 
     fcapz_udp_reg_iface #(
-        .LISTEN_PORT(FCZ_PORT), .RD_WAIT(2), .SESSION_TIMEOUT(32'd500_000_000)
+        .LISTEN_PORT(FCZ_PORT), .RD_WAIT(3), .SESSION_TIMEOUT(32'd500_000_000)
     ) u_fcz (
         .clk(sys_clk), .rst(fcz_rst),
         .rx_data(udp_data), .rx_valid(udp_valid), .rx_last(udp_last), .rx_err(udp_err),
@@ -264,8 +266,11 @@ module arty_a7_eth_top (
     BUFG u_sample_bufg (.I(pll_out), .O(sample_clk));
     reset_sync u_sample_rst (.clk(sample_clk), .arst(~pll_locked), .srst(sample_rst));
 
-    reg [15:0] counter = 16'd0;
-    always @(posedge sample_clk) counter <= counter + 16'd1;
+    // Slot 0 samples the low 16 bits of a 32-bit counter; slot 1 a 100-bit
+    // word built from all of it, which a host can check sample by sample.
+    reg [31:0] counter = 32'd0;
+    always @(posedge sample_clk) counter <= counter + 32'd1;
+    wire [99:0] wide_probe = {counter[3:0] ^ 4'hA, counter ^ 32'h5A5A_A5A5, ~counter, counter};
 
     wire hub_rst, proto_rst;
     fcapz_hub_reset #(.TLR_RESET_EN(0)) u_hub_reset (
@@ -274,19 +279,31 @@ module arty_a7_eth_top (
     );
 
     wire [31:0] eio_out;
+    // Slot 0: 16-bit ELA, 16384 deep, one capture (paged readout).  Slot 1:
+    // 100-bit ELA (4 words a sample), 4096 deep with 48-bit timestamps and
+    // decimation, in 4 segments of 1024 for continuous capture, its probe
+    // registered on the way in.  Slot 2: the EIO.
     fcapz_debug_multi_core #(
-        .NUM_ELAS(1), .NUM_EIOS(1), .SAMPLE_W(16), .DEPTH(1024),
+        .NUM_ELAS(2), .NUM_EIOS(1), .SAMPLE_W(100), .DEPTH(16384),
+        .TIMESTAMP_W(48), .NUM_SEGMENTS(4),
+        .ELA_SAMPLE_WS({32'd100, 32'd16}), .ELA_DEPTHS({32'd4096, 32'd16384}),
+        .ELA_TIMESTAMP_WS({32'd48, 32'd0}), .ELA_NUM_SEGMENTS({32'd4, 32'd1}),
+        .ELA_DECIM_ENS({32'd1, 32'd0}), .ELA_INPUT_PIPES({32'd1, 32'd0}),
+        // The wide slot's window address math does not fit one 100 MHz bus
+        // cycle: register it, and read with RD_WAIT=3.  (A sample of 3, 5, 6
+        // or 7 words, which needs a multiply there, does not fit even so.)
+        .SEAM_RD_PIPE(1),
         .BURST_EN(0), .USER1_DATA_EN(1), .HEADER_EN(0), .TLR_RESET_EN(0),
         .EIO_IN_W(32), .EIO_OUT_W(32)
     ) u_debug (
-        .ela_sample_clk(sample_clk), .ela_sample_rst(sample_rst),
-        .ela_probe_in(counter), .ela_trigger_in(1'b0),
+        .ela_sample_clk({2{sample_clk}}), .ela_sample_rst({2{sample_rst}}),
+        .ela_probe_in({wide_probe, 84'd0, counter[15:0]}), .ela_trigger_in(2'b00),
         .ela_trigger_out(), .ela_armed_out(),
         .eio_probe_in(eio_out ^ 32'hA5A5_5A5A), .eio_probe_out(eio_out),
         .jtag_clk(sys_clk), .jtag_rst(hub_rst), .proto_rst(proto_rst), .tlr(1'b0),
         .jtag_wr_en(reg_wr_en), .jtag_rd_en(reg_rd_en), .jtag_addr(reg_addr),
         .jtag_wdata(reg_wdata), .jtag_rdata(reg_rdata),
-        .burst_rd_addr(10'd0), .burst_rd_active(1'b0),
+        .burst_rd_addr(14'd0), .burst_rd_active(1'b0),
         .burst_rd_data(), .burst_rd_ts_data(), .burst_start(),
         .burst_timestamp(), .burst_start_ptr(), .burst_header()
     );
