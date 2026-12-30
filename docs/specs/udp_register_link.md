@@ -454,7 +454,7 @@ New directory `examples/arty_a7/eth/`:
 - `arty_a7_eth.xdc` adds the sample-clock crossings to emacZero's Arty
   constraints; `build_eth.py` builds with Vivado and fails when timing is not
   met. A VHDL top comes later.
-- LEDs: PHY link, session held, a toggle per accepted request, a toggle per
+- LEDs: link seen at start-up, session held, a toggle per accepted request, a toggle per
   reply sent.
 - Default addresses as in emacZero's Arty demo: MAC `02:00:00:00:00:01`, IP
   `192.168.137.200`, host NIC `192.168.137.1/24`.
@@ -463,9 +463,10 @@ New directory `examples/arty_a7/eth/`:
   `git submodule update --init --checkout third_party/emaczero`
   (no `--recursive`: emacZero's own `fcapz` submodule is not needed).
 - `program_eth.tcl` programs the bitstream with Vivado alone (the design has
-  no JTAG register interface). Cable the board before programming it:
-  emacZero's PHY setup sequencer checks for a link for 3 s at start-up and,
-  without one, keeps the transmitter until BTN0 resets it.
+  no JTAG register interface). The cable can go in before or after
+  programming: with no link at start-up, emacZero's PHY setup sequencer
+  skips its gratuitous ARP but still hands the transmitter over (emacZero
+  PR #39; before it, the board stayed silent until BTN0 reset it).
 - An opt-in hardware test (`test_hw_eth.py`) that needs the board and a host
   NIC on its subnet.
 - `README.md` in that directory: build, program, connect and test.

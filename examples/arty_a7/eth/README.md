@@ -37,11 +37,10 @@ met. emacZero's own `fcapz` submodule is not needed, so leave out
 
 ## Program and connect
 
-Cable the board to a host network port with the address `192.168.137.1/24`
-**before** programming it. A direct cable works. At start-up emacZero's PHY
-setup sequencer waits up to 3 s for the link; if none comes, it never hands
-the transmitter over, and the board answers nothing (LED 0 stays off). Press
-BTN0 (reset) once the cable is in to start it again.
+Cable the board to a host network port with the address `192.168.137.1/24`.
+A direct cable works. The cable can go in before or after programming; with
+no link at start-up the board skips its gratuitous ARP and LED 0 stays off,
+but it answers as soon as the link comes up.
 
 The design has no JTAG register interface, so program it with Vivado alone,
 with `hw_server` running:
