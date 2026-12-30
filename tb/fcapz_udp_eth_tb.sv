@@ -10,9 +10,18 @@
 // the exact replies expected, headers and checksums included, come from
 // tb/gen_udp_eth_vectors.py.
 //
+// emacZero's PHY setup sequencer runs too, wired as in the example: it holds
+// the transmitter (and keeps the ARP responder off) until it has checked the
+// link.  A small model of the MAC's registers answers it, with the PHY's link
+// up when SEQ_LINK is 1 (the sequencer then sends a gratuitous ARP first) and
+// down when it is 0 (it must still hand the transmitter over).  Only the
+// sequencer's 3 s link wait is skipped, by moving its timer to the end.
+//
 // Needs third_party/emaczero (git submodule update --init third_party/emaczero).
 
-module fcapz_udp_eth_tb;
+module fcapz_udp_eth_tb #(
+    parameter integer SEQ_LINK = 1
+);
     localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam [47:0] BOARD_MAC = 48'h02_00_00_00_00_01;
     localparam [31:0] BOARD_IP  = 32'hC0A8_89C8;
@@ -89,9 +98,72 @@ module fcapz_udp_eth_tb;
         .m_tlast(fcz_tlast)
     );
 
+    // ---- emacZero's PHY setup sequencer, as in the Arty example ----
+    wire [7:0]  axi_awaddr, axi_araddr;
+    wire [31:0] axi_wdata;
+    wire [3:0]  axi_wstrb;
+    wire        axi_awvalid, axi_wvalid, axi_bready, axi_arvalid, axi_rready;
+    reg         axi_awready = 1'b0, axi_wready = 1'b0, axi_bvalid = 1'b0;
+    reg         axi_arready = 1'b0, axi_rvalid = 1'b0;
+    reg  [31:0] axi_rdata = 32'd0;
+    wire [7:0]  seq_tdata;
+    wire        seq_tvalid, seq_tready, seq_tlast;
+    wire        arp_tx_active;
+
+    test_sequencer #(.OUR_MAC(BOARD_MAC)) u_seq (
+        .clk(clk), .rst_n(~rst), .phy_rst_done(~rst),
+        .m_axi_awaddr(axi_awaddr), .m_axi_awvalid(axi_awvalid), .m_axi_awready(axi_awready),
+        .m_axi_wdata(axi_wdata), .m_axi_wstrb(axi_wstrb), .m_axi_wvalid(axi_wvalid),
+        .m_axi_wready(axi_wready), .m_axi_bvalid(axi_bvalid), .m_axi_bready(axi_bready),
+        .m_axi_araddr(axi_araddr), .m_axi_arvalid(axi_arvalid), .m_axi_arready(axi_arready),
+        .m_axi_rdata(axi_rdata), .m_axi_rvalid(axi_rvalid), .m_axi_rready(axi_rready),
+        .tx_tdata(seq_tdata), .tx_tvalid(seq_tvalid), .tx_tready(seq_tready),
+        .tx_tlast(seq_tlast),
+        .uart_data(), .uart_valid(), .uart_busy(1'b0),
+        .link_up(), .phy_id_ok(), .tx_done(), .rx_done(),
+        .arp_tx_active(arp_tx_active)
+    );
+
+    // The MAC's registers as the sequencer uses them: MDIO never busy, PHY ID
+    // and BMCR as the Arty's DP83848 reads, BMSR link bit from SEQ_LINK, and
+    // frame counters that are not zero.
+    reg [4:0]  mdio_reg = 5'd0;
+    reg [31:0] scratch = 32'd0;
+    always @(posedge clk) begin
+        axi_awready <= 1'b0;
+        axi_wready  <= 1'b0;
+        axi_arready <= 1'b0;
+        if (axi_bvalid && axi_bready) axi_bvalid <= 1'b0;
+        else if (axi_awvalid && axi_wvalid && !axi_awready && !axi_bvalid) begin
+            axi_awready <= 1'b1;
+            axi_wready  <= 1'b1;
+            axi_bvalid  <= 1'b1;
+            if (axi_awaddr == 8'h14) mdio_reg <= axi_wdata[4:0];
+            if (axi_awaddr == 8'h3C) scratch  <= axi_wdata;
+        end
+        if (axi_rvalid && axi_rready) axi_rvalid <= 1'b0;
+        else if (axi_arvalid && !axi_arready && !axi_rvalid) begin
+            axi_arready <= 1'b1;
+            axi_rvalid  <= 1'b1;
+            case (axi_araddr)
+                8'h00: axi_rdata <= 32'h0002_454D;        // VERSION
+                8'h1C: case (mdio_reg)                    // MDIO_RDATA
+                           5'd0: axi_rdata <= 32'h0000_1000;
+                           5'd1: axi_rdata <= SEQ_LINK ? 32'h0000_786D : 32'h0000_7849;
+                           5'd2: axi_rdata <= 32'h0000_2000;
+                           5'd3: axi_rdata <= 32'h0000_5C90;
+                           default: axi_rdata <= 32'd0;
+                       endcase
+                8'h28, 8'h30: axi_rdata <= 32'd1;         // TX_FRAME, RX_FRAME
+                8'h3C: axi_rdata <= scratch;
+                default: axi_rdata <= 32'd0;              // STATUS: MDIO idle
+            endcase
+        end
+    end
+
     // ---- ARP and ping, sharing the transmitter as in the Arty example ----
     arp_responder u_arp (
-        .clk(clk), .rst_n(~rst), .enable(1'b1),
+        .clk(clk), .rst_n(~rst), .enable(~arp_tx_active),
         .rx_tdata(rx_tdata), .rx_tvalid(rx_tvalid), .rx_tlast(rx_tlast),
         .rx_terror(1'b0), .rx_tsof(rx_tsof),
         .tx_tdata(arp_tdata), .tx_tvalid(arp_tvalid), .tx_tready(arp_tready),
@@ -108,8 +180,9 @@ module fcapz_udp_eth_tb;
     );
 
     arty_tx_arbiter u_tx_arb (
-        .clk(clk), .rst_n(~rst), .arp_tx_active(1'b0),
-        .seq_tdata(8'd0), .seq_tvalid(1'b0), .seq_tready(), .seq_tlast(1'b0),
+        .clk(clk), .rst_n(~rst), .arp_tx_active(arp_tx_active),
+        .seq_tdata(seq_tdata), .seq_tvalid(seq_tvalid), .seq_tready(seq_tready),
+        .seq_tlast(seq_tlast),
         .arp_tdata(arp_tdata), .arp_tvalid(arp_tvalid),
         .arp_tready(arp_tready), .arp_tlast(arp_tlast),
         .icmp_tdata(icmp_tdata), .icmp_tvalid(icmp_tvalid),
@@ -168,7 +241,7 @@ module fcapz_udp_eth_tb;
     reg       tx_waiting = 1'b0;
     reg [7:0] tx_held_data;
     reg       tx_held_last;
-    integer   last_stalls = 0, rx_tx_overlap = 0;
+    integer   last_stalls = 0, rx_tx_overlap = 0, held_frames = 0;
     always @(posedge clk) begin
         if (!rst && tx_waiting &&
             (!tx_tvalid || tx_tdata !== tx_held_data || tx_tlast !== tx_held_last))
@@ -179,6 +252,7 @@ module fcapz_udp_eth_tb;
         if (tx_tvalid && tx_tlast && !tx_tready && (arp_tvalid || icmp_tvalid || fcz_tvalid))
             last_stalls = last_stalls + 1;
         if (tx_tvalid && tx_tready && rx_tvalid) rx_tx_overlap = rx_tx_overlap + 1;
+        if (tx_tvalid && tx_tready && tx_tlast && arp_tx_active) held_frames = held_frames + 1;
     end
 
     localparam integer MAXB = 2048, MAXF = 8;
@@ -208,6 +282,8 @@ module fcapz_udp_eth_tb;
     integer   vp = 0, k, n, t, m, j, q, nframes = 0, nreplies = 0, bad;
     reg [MAXF-1:0] used;
     reg [1023:0] vec_path;
+    reg [7:0] garp [0:41];
+    wire [8*4-1:0] link_word = SEQ_LINK ? "up" : "down";
 
     task wait_frames(input integer count);
         begin
@@ -246,7 +322,40 @@ module fcapz_udp_eth_tb;
         repeat (10) @(posedge clk);
         #1 rst = 1'b0;
         sample_rst = 1'b0;
+        // The sequencer's start-up: with no link, skip its 3 s wait by moving
+        // its timer near the end once it starts polling the link.
+        if (!SEQ_LINK) begin
+            t = 0;
+            while (u_seq.state !== 6'd21 && t < 500000) begin @(negedge clk); t = t + 1; end
+            if (u_seq.state !== 6'd21) $fatal(1, "the sequencer never polled the link");
+            u_seq.wait_cnt = 32'd299_999_000;
+        end
+        t = 0;
+        while (arp_tx_active !== 1'b0 && t < 2000000) begin @(posedge clk); t = t + 1; end
+        if (arp_tx_active !== 1'b0)
+            $fatal(1, "the sequencer kept the transmitter (link %0s at start-up)", link_word);
         repeat (100) @(posedge clk);
+        // With the link up, its gratuitous ARP was the only frame out while
+        // it held the transmitter; with the link down, nothing was.
+        if (held_frames != (SEQ_LINK ? 1 : 0) || f_done != held_frames)
+            $fatal(1, "%0d frames out during start-up, %0d while held", f_done, held_frames);
+        if (SEQ_LINK) begin
+            for (k = 0; k < 42; k = k + 1) garp[k] = 8'h00;
+            for (k = 0; k < 6; k = k + 1) begin
+                garp[k]      = 8'hFF;
+                garp[6 + k]  = BOARD_MAC[47 - 8*k -: 8];
+                garp[22 + k] = BOARD_MAC[47 - 8*k -: 8];
+            end
+            {garp[12], garp[13]} = 16'h0806;                  // ARP
+            {garp[14], garp[15], garp[16], garp[17]} = 32'h0001_0800;
+            {garp[18], garp[19], garp[20], garp[21]} = 32'h0604_0001;  // request
+            {garp[28], garp[29], garp[30], garp[31]} = BOARD_IP;
+            {garp[38], garp[39], garp[40], garp[41]} = BOARD_IP;
+            bad = got_len[0] != 42;
+            for (k = 0; k < 42 && !bad; k = k + 1) if (got[k] !== garp[k]) bad = 1;
+            if (bad) $fatal(1, "the gratuitous ARP differs");
+            f_taken = 1;
+        end
         while (vec[vp] !== 8'hFF) begin
             case (vec[vp])
                 8'h01: begin
@@ -316,8 +425,8 @@ module fcapz_udp_eth_tb;
         // The handoff cases must really have happened.
         if (last_stalls == 0) $fatal(1, "no last byte was held while another source waited");
         if (rx_tx_overlap == 0) $fatal(1, "no frame arrived while a reply went out");
-        $display("PASS: fcapz_udp_eth, %0d frames in, %0d replies checked, %0d held last bytes with a source waiting, %0d bytes out during a frame in",
-                 nframes, nreplies, last_stalls, rx_tx_overlap);
+        $display("PASS: fcapz_udp_eth link %0s at start-up, %0d frames in, %0d replies checked, %0d held last bytes with a source waiting, %0d bytes out during a frame in",
+                 link_word, nframes, nreplies, last_stalls, rx_tx_overlap);
         $finish;
     end
 

@@ -590,6 +590,13 @@ What exists now:
   transmitter, ARP and ping requests arrive while a reply is going out.
   Back-pressure is random and usually holds a frame's last byte while
   another source waits, and a beat not taken must stay as it was (item 5).
+  emacZero's PHY setup sequencer runs as wired in the example, against a
+  model of the MAC's registers, and must hand the transmitter over before
+  any of this: with the link up (`fcapz_udp_eth`) after its gratuitous ARP,
+  checked byte for byte as the only frame out while it held the
+  transmitter; with the link down (`fcapz_udp_eth_nolink`) with no frame at
+  all. Only its 3 s link wait is skipped. The no-link run fails on emacZero
+  before PR #39.
 - `tests/test_udp_transport.py`: the transport against the responder, with 20%
   loss each way (200 writes run exactly 200 times), outcome-unknown writes,
   BUSY and takeover, `read_block` across the range limit, the window from the

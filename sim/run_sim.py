@@ -22,6 +22,18 @@ RTL  = ROOT / "rtl"
 TB   = ROOT / "tb"
 SIM  = ROOT / "sim"
 EMACZERO = ROOT / "third_party" / "emaczero"
+UDP_ETH_SOURCES = [
+    EMACZERO / "rtl" / "net" / "net_rx.v",
+    EMACZERO / "rtl" / "net" / "icmp_echo.v",
+    EMACZERO / "fpga" / "arty_a7" / "rtl" / "arp_responder.v",
+    EMACZERO / "fpga" / "arty_a7" / "rtl" / "arty_tx_arbiter.v",
+    EMACZERO / "fpga" / "arty_a7" / "rtl" / "test_sequencer.v",
+    ROOT / "rtl" / "fcapz_udp_reg_iface.v", ROOT / "rtl" / "fcapz_udp_tx_frame.v",
+    ROOT / "rtl" / "dpram.v", ROOT / "rtl" / "reset_sync.v", ROOT / "rtl" / "fcapz_hub_reset.v",
+    ROOT / "rtl" / "fcapz_debug_multi_core.v", ROOT / "rtl" / "fcapz_ela.v",
+    ROOT / "rtl" / "fcapz_eio.v", ROOT / "rtl" / "fcapz_core_manager.v",
+    ROOT / "rtl" / "trig_compare.v",
+]
 
 # Each entry: (tb_file, [rtl_sources]), and optionally {testbench parameter: value}
 TESTBENCHES = {
@@ -131,14 +143,13 @@ TESTBENCHES = {
     ),
     "fcapz_udp_eth": (
         TB / "fcapz_udp_eth_tb.sv",
-        [EMACZERO / "rtl" / "net" / "net_rx.v",
-         EMACZERO / "rtl" / "net" / "icmp_echo.v",
-         EMACZERO / "fpga" / "arty_a7" / "rtl" / "arp_responder.v",
-         EMACZERO / "fpga" / "arty_a7" / "rtl" / "arty_tx_arbiter.v",
-         RTL / "fcapz_udp_reg_iface.v", RTL / "fcapz_udp_tx_frame.v", RTL / "dpram.v",
-         RTL / "reset_sync.v", RTL / "fcapz_hub_reset.v",
-         RTL / "fcapz_debug_multi_core.v", RTL / "fcapz_ela.v", RTL / "fcapz_eio.v",
-         RTL / "fcapz_core_manager.v", RTL / "trig_compare.v"],
+        UDP_ETH_SOURCES,
+        {"SEQ_LINK": 1},
+    ),
+    "fcapz_udp_eth_nolink": (
+        TB / "fcapz_udp_eth_tb.sv",
+        UDP_ETH_SOURCES,
+        {"SEQ_LINK": 0},
     ),
     "fcapz_ela_wrapper_ports": (
         TB / "fcapz_ela_wrapper_ports_tb.sv",
@@ -371,6 +382,7 @@ DEFAULT_TESTBENCHES = [
     "fcapz_udp_reg_iface_w1",
     "fcapz_udp_reg_iface_w8",
     "fcapz_udp_eth",
+    "fcapz_udp_eth_nolink",
     "fcapz_ela_wrapper_ports",
     "fcapz_core_manager",
     "fcapz_debug_multi_reset",
@@ -474,6 +486,7 @@ TB_VECTORS = {
     "fcapz_udp_reg_iface_w1": (TB / "gen_udp_reg_vectors.py", "--window", "1"),
     "fcapz_udp_reg_iface_w8": (TB / "gen_udp_reg_vectors.py", "--window", "8"),
     "fcapz_udp_eth": (TB / "gen_udp_eth_vectors.py",),
+    "fcapz_udp_eth_nolink": (TB / "gen_udp_eth_vectors.py",),
 }
 
 
