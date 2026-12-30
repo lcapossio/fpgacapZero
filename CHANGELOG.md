@@ -26,7 +26,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   name, so a session aborts, triggers and reads back only its own run, and
   `STATUS` never shows the last run's flags for one whose ARM is still on
   its way.  A run handle is refused once `SEQ` nears wrapping back to its
-  `RUN_GEN`, and `DeepCapture` takes the transport's transaction lock
+  `RUN_GEN` (a finished run stays readable while `RUN_COUNT` shows no later
+  run has ended), and `DeepCapture` takes the transport's transaction lock
   before its own, so a caller already inside a transport transaction can
   use it.  The plain `dcb-trigger` and `dcb-abort`, `--abort-running`, and
   the ELA, are not guarded this way.

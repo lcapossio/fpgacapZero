@@ -2907,22 +2907,92 @@ class Round6Tests(unittest.TestCase):
         for act in (lambda: self.rec.abort(run=run),
                     lambda: self.rec.force_trigger(run=run),
                     lambda: self.rec.wait_run(1.0, run=run)):
-            with self.assertRaisesRegex(DeepCaptureError, "come round"):
+            with self.assertRaisesRegex(DeepCaptureError,
+                                        r"too old.*abort\(any_run=True\)"):
                 act()
         self.assertEqual(self.t.cmds, [])
-        self.assertIn("may still be going", self.rec.abandon(run))
+        self.assertIn("abort(any_run=True)", self.rec.abandon(run))
         self.assertEqual(self.t.cmds, [])
 
     def test_a_read_back_is_refused_once_seq_comes_round(self):
         # A run read back while others armed round to its RUN_GEN: a newer
-        # run of that name (same owner read earlier) can't be told from it.
+        # run of that name (same owner read earlier) can't be told from it,
+        # unless RUN_COUNT shows that no run has ended since.
         run = self.rec.start(self.cfg)
         self.t.finish(100, trig_idx=89)
         res = self.rec.results(run=run)
         self.t.seq = (run.gen - 6) & 0xFFFFFFFF
-        with self.assertRaisesRegex(DeepCaptureError, "come round"):
-            self.rec.check_unchanged(res)
+        self.rec.check_unchanged(res)               # an old run, still readable
         self.assertIn("come round", self.rec.run_state(run))
+        self.t.run_count += 1                        # a namesake has ended since
+        with self.assertRaisesRegex(DeepCaptureError, "another run has ended"):
+            self.rec.check_unchanged(res)
+
+    def test_a_plain_read_of_an_old_finished_run_is_kept(self):
+        run = self.rec.start(self.cfg)
+        self.t.finish(100, trig_idx=89)
+        self.t.seq = (run.gen - 6) & 0xFFFFFFFF
+        fresh = DeepCapture(self.t, axi=self.m)
+        fresh.attach()
+        res = fresh.read_result()
+        self.assertEqual(res.run["gen"], run.gen)
+
+    def test_abort_running_names_an_old_run_too_old_not_replaced(self):
+        run = self.free_run()
+        self.t.seq = (run.gen - 6) & 0xFFFFFFFF
+        other = DeepCapture(self.t, axi=self.m)
+        other.attach()
+        with self.assertRaisesRegex(DeepCaptureError, "too old.*dcb-abort"):
+            other.start(self.cfg, abort_running=True)
+        self.assertTrue(self.t.status & ST_BUSY)
+
+    def test_a_lost_force_on_a_run_that_overflows_is_not_forced(self):
+        # Every TRIGGER_IF vanishes and the run ends by overflow, untriggered.
+        run = self.free_run()
+        orig = self.t.write_reg
+
+        def lose(addr, value):
+            if addr == 0x90:
+                self.t.status = ST_DONE | ST_OVF
+            else:
+                orig(addr, value)
+        self.t.write_reg = lose
+        ended, forced = self.rec.wait_run(1.0, run=run, force_trigger_after=0)
+        self.assertTrue(ended)
+        self.assertFalse(forced)
+
+    def test_a_lost_force_on_a_run_that_overflows_later_is_not_forced(self):
+        # As above, but the overflow comes after the reads that follow the
+        # write: the next guarded check is the one that sees it.
+        run = self.free_run()
+        orig_w, real_sleep = self.t.write_reg, time.sleep
+        state = {"wrote": False}
+
+        def lose(addr, value):
+            if addr == 0x90:
+                state["wrote"] = True
+            else:
+                orig_w(addr, value)
+
+        def sleep(sec):
+            if state["wrote"]:                 # after the reads that follow it
+                self.t.status = ST_DONE | ST_OVF
+            real_sleep(sec)
+        self.t.write_reg = lose
+        with mock.patch.object(dcb.time, "sleep", sleep):
+            ended, forced = self.rec.wait_run(1.0, run=run, force_trigger_after=0)
+        self.assertTrue(ended)
+        self.assertFalse(forced)
+
+    def test_connect_never_takes_a_separate_readers_lock_under_ours(self):
+        lk, theirs, seen = threading.RLock(), threading.RLock(), []
+        self.t.transaction_lock = lambda: lk
+        self.m.transaction_lock = lambda: theirs
+        self.m.attach = lambda: seen.append(lk._is_owned())
+        self.m.close = lambda: seen.append(lk._is_owned())
+        self.rec.connect()
+        self.rec.close()
+        self.assertEqual(seen, [False, False])
 
     def test_a_caller_holding_the_transaction_lock_cannot_deadlock(self):
         # R6-M: thread 1 holds the transport's lock and calls abort; thread

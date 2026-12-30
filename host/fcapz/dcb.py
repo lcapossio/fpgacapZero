@@ -389,6 +389,12 @@ class _OtherRun(DeepCaptureError):
     """The recorder holds another run than the one a call was for."""
 
 
+class _Expired(DeepCaptureError):
+    """The recorder may still hold the run a call was for, but SEQ has come
+    so far round that a new run could soon take its RUN_GEN, so it is no
+    longer acted on by name."""
+
+
 class _ArmSettled(DeepCaptureError):
     """This session's ARM_IF was written, and what became of it is known:
     nothing of it is left running, so there is nothing to abort."""
@@ -558,10 +564,12 @@ class DeepCapture:
                 f"the recorder's run 0x{gen:08X} has RUN_OWNER 0x{owner:08X}, not "
                 f"0x{run.owner:08X}: it is another controller's")
         if came_round:
-            raise _OtherRun(
-                f"SEQ has come round towards run 0x{run.gen:08X} since it was "
-                "armed, so a new run may soon take its RUN_GEN: it is no longer "
-                "acted on (a plain abort still ends it)")
+            raise _Expired(
+                f"run 0x{run.gen:08X} is too old to act on by name: SEQ has moved "
+                "2^31 events or more since it was armed, so a new run could soon "
+                "take its RUN_GEN.  If it is still going, end it with a plain abort "
+                "(abort(any_run=True), or fcapz dcb-abort); once it has ended, "
+                "read it without a handle (read_result(), or fcapz dcb-read)")
         return st
 
     def _ident_of(self, gen0: int) -> tuple[int, int, int, bool]:
@@ -570,7 +578,10 @@ class DeepCapture:
         2^31 events or more past *gen0*.  While it is within that (it is
         *gen0* the moment the run launches), no later ARM can be named *gen0*
         before that many more events, so the run read is that one or
-        another, never one that reuses its name."""
+        another, never one that reuses its name.  A guarded write that
+        follows relies on fewer than 2^31 recorder events happening between
+        this read and the write reaching the core (a few register accesses,
+        milliseconds at the most)."""
         seq = self._rd(_ADDR_SEQ)
         st, gen, owner = self._ident()
         came_round = gen == gen0 and (seq - gen0) & 0xFFFF_FFFF >= 1 << 31
@@ -600,22 +611,38 @@ class DeepCapture:
         write in progress on another thread."""
         with self._guard():
             self._t.connect()
-            try:
-                if self.axi is not None:
-                    self.axi.attach()
-                return self.attach()
-            except BaseException:
-                self.close()
-                raise
+        try:
+            # Outside our lock: an AXI reader on another transport takes
+            # that transport's lock (never under ours: no lock-order cycle).
+            if self.axi is not None:
+                self.axi.attach()
+            return self.attach()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Close the transport, through the AXI reader when there is one
         (its close returns the bridge to idle first)."""
-        with self._guard():
-            if self.axi is not None and hasattr(self.axi, "close"):
-                self.axi.close()
-            else:
+        if self.axi is None or not hasattr(self.axi, "close"):
+            with self._guard():
                 self._t.close()
+        elif self._axi_shares_lock():
+            with self._guard():
+                self.axi.close()
+        else:
+            # Its own lock, never taken under ours (no lock-order cycle).
+            self.axi.close()
+
+    def _axi_shares_lock(self) -> bool:
+        """Whether the AXI reader's transaction lock is this transport's."""
+        get = getattr(self.axi, "transaction_lock", None)
+        if get is None:
+            return False
+        try:
+            return get() is self._lock()
+        except Exception:  # noqa: BLE001 - unknown reader: treat as separate
+            return False
 
     def attach(self) -> dict[str, int]:
         """Check the recorder's identity on an open transport and read its
@@ -1089,7 +1116,9 @@ class DeepCapture:
             with self._guard():
                 st = self._held(run)
                 if st & settled:
-                    return forced, st
+                    # Ended untriggered (an overflow, another controller's
+                    # abort): whatever was written did not trigger it.
+                    return forced and bool(st & _ST["triggered"]), st
                 if st & _ST["resetting"]:
                     raise DeepCaptureError(self._refusal("TRIGGER", st))
                 if time.monotonic() >= deadline:
@@ -1115,7 +1144,7 @@ class DeepCapture:
             for _ in range(_SEEN_READS):
                 st = self._held(run)
                 if st & settled:
-                    return forced, st
+                    return forced and bool(st & _ST["triggered"]), st
             time.sleep(max(0.0, min(0.002, deadline - time.monotonic())))
 
     def trigger(self, *, run: DeepCaptureRun | None = None, timeout: float = 1.0,
@@ -1325,11 +1354,14 @@ class DeepCapture:
                 "the recorder was attached again while the run was read back (maybe "
                 "to a reloaded bitstream): the samples read may be another run's")
         st, gen, owner, came_round = self._ident_of(res.run.get("gen", -1))
-        if came_round:
+        # Long after the run, SEQ may near its RUN_GEN again; then RUN_COUNT
+        # (latched as each run ends) tells whether another run of that name
+        # has ended since, and a run going now clears done.
+        if came_round and self._rd(_ADDR_RUN_COUNT) & 0xFFFF != res.run_count:
             raise DeepCaptureError(
-                "SEQ has come round towards the run's RUN_GEN, so a newer run of "
-                "that name cannot be told from it: the samples read may be "
-                "another run's")
+                "another run has ended since this one, and SEQ has come round to "
+                "its RUN_GEN, so it cannot be told from this one: the samples "
+                "read may be another run's")
         if (not st & _ST["done"] or gen != res.run.get("gen")
                 or owner != res.run.get("owner")):
             raise DeepCaptureError(
@@ -1472,7 +1504,7 @@ class DeepCapture:
         except Exception:
             pass
         return ("the recorder's run may still be going: abort it "
-                "(abort(), or fcapz dcb-abort)")
+                "(abort(any_run=True), or fcapz dcb-abort)")
 
     def arm_with_ela(self, cfg: DeepCaptureConfig, ela: Any, ela_config: Any, *,
                      wait_full: bool = False, timeout: float = 10.0,

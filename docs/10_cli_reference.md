@@ -1089,12 +1089,17 @@ connection has not been attached again since the run was armed (a handle
 from before a reconnect, or from another process, is refused: the
 bitstream may have been reloaded), and that `SEQ` has not come within
 2^31 events of wrapping back round to the run's `RUN_GEN` (from then on a
-new run could soon take that name, so only a plain abort ends it). Those
+new run could soon take that name, so the handle is refused with advice to
+use a plain abort, or, once the run has ended, `dcb-read`). That relies on
+fewer than 2^31 recorder events happening between that check and the write
+reaching the core, a few register accesses apart. Those
 checks tolerate other
 controllers' settings writes, so busy neighbours cannot stop a session from
 aborting its own run. A read takes its results at one `SEQ` value, checks
 their `RUN_GEN` and `RUN_OWNER` are the run it armed, and checks again
-after the samples are read. `dcb-read` reads the ring the run was launched with, even if the
+after the samples are read (long after the run, when `SEQ` has come
+round to its `RUN_GEN`, `RUN_COUNT` shows whether another run has ended
+since). `dcb-read` reads the ring the run was launched with, even if the
 settings registers were rewritten since. Where the transport can lock the
 scan chain (`hw_server`), it is locked from the settings writes to the
 ARM's confirmation, never during the wait, and released if Ctrl-C comes
@@ -1104,7 +1109,9 @@ after the unlock. If `dcb-capture` fails between the ARM and the run's end
 trigger is never issued once `--timeout` has passed, even if the link or
 another thread of this process holds it up (see below for other clients on
 the same cable), and a forced trigger whose write is lost on
-the way is an error, never reported as forced. A capture-side reset counts
+the way is an error, never reported as forced, and so is a run that ends
+untriggered (an overflow, another controller's abort) after a force was
+written. A capture-side reset counts
 over busy and done (busy can outlast its start by a sample clock), so a
 reset is never taken for a run. `--abort-running` waits for a run that is
 already ending (writing its last samples) to finish.
