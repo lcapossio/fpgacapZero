@@ -206,6 +206,10 @@ class UdpRegisterTransport(Transport):
         self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
         # Held for each request and while the socket opens or closes.
         self._io_lock = threading.RLock()
+        # Held only briefly: a socket is detached together with the state
+        # cached under it, never across a new socket being published, so a
+        # late cancel() cannot forget a newer session's state.
+        self._state_lock = threading.Lock()
 
     # ---- connection ----
 
@@ -224,13 +228,16 @@ class UdpRegisterTransport(Transport):
                     _log.debug("UDP receive buffer is %d bytes", got)
                 sock.bind(self.local_addr or ("", 0))
                 sock.connect((self.host, self.port))
-                self._sock = sock
+                with self._state_lock:
+                    self._sock = sock
                 nonce = secrets.randbits(64)
                 reply = self._request(
                     OP_OPEN, payload=nonce.to_bytes(8, "big"),
                     flags=FLAG_TAKEOVER if self.takeover else 0, nonce=nonce)
             except BaseException:
-                self._sock = None
+                with self._state_lock:
+                    if self._sock is sock:
+                        self._sock = None
                 try:
                     sock.close()
                 except OSError as exc:
@@ -270,9 +277,11 @@ class UdpRegisterTransport(Transport):
         cached under it (a write of unknown outcome may have changed it).
         Called while an error is being raised, so a close failure is only
         logged, never raised in its place."""
-        sock, self._sock = self._sock, None
+        with self._state_lock:
+            sock, self._sock = self._sock, None
+            if sock is not None:
+                self._forget_hub_state()
         if sock is not None:
-            self._forget_hub_state()
             try:
                 sock.close()
             except OSError as exc:
@@ -364,6 +373,11 @@ class UdpRegisterTransport(Transport):
             if status == Status.OK:
                 if len(reply.payload) + HEADER_BYTES != reply_bytes:
                     self._drop_socket()
+                    if opcode == OP_WRITE:
+                        raise OutcomeUnknownError(
+                            f"write to {addr:#06x}: a malformed reply of "
+                            f"{len(reply.payload) + HEADER_BYTES} bytes; the write may "
+                            "or may not have run")
                     raise ConnectionError(
                         f"UDP reply of {len(reply.payload) + HEADER_BYTES} bytes, "
                         f"expected {reply_bytes}")
@@ -392,7 +406,7 @@ class UdpRegisterTransport(Transport):
             raise UdpStatusError(
                 status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
         self._drop_socket()
-        if opcode == OP_WRITE:
+        if opcode == OP_WRITE and went_out:
             raise OutcomeUnknownError(
                 f"write to {addr:#06x}: no reply after {self.retries + 1} tries; "
                 "the write may or may not have run")

@@ -597,6 +597,27 @@ def test_a_fast_resend_gets_a_fresh_drain_allowance():
     assert [p.seq for p in t._sock.sent] == [1, 2, 1, 3]
 
 
+def test_a_future_seq_resend_gets_a_fresh_drain_allowance():
+    # As above, through the other fast path: request 1 is lost, so the
+    # target refuses 2 with FUTURE_SEQ, which resends both at once.
+    stale = encode(OP_READ_RANGE, flags=FLAG_RESPONSE, session=5, seq=999, addr=0,
+                   count=1, payload=bytes(4))
+
+    def script(pkt, sent):
+        tries = sum(p.seq == pkt.seq for p in sent)
+        if pkt.seq == 1 and tries == 1:
+            return []
+        if pkt.seq == 2 and tries == 1:
+            return [stale] * 3 + [_reply(pkt, Status.FUTURE_SEQ)]
+        if pkt.seq == 1:
+            return [stale] * 3 + [_reply(pkt)]
+        return [_reply(pkt)]
+
+    t = _scripted_transport(_Scripted(script, delay=0.02), timeout=0.01, retries=0)
+    assert t._read_ranges([(0, 1), (4, 1), (8, 1)]) == [[0], [0], [0]]
+    assert [p.seq for p in t._sock.sent] == [1, 2, 1, 2, 3]
+
+
 def test_a_write_whose_retry_fails_on_the_socket_is_outcome_unknown():
     class FailSecondSend(_Scripted):
         def send(self, data):
@@ -676,3 +697,40 @@ def test_a_close_failure_does_not_hide_busy(monkeypatch):
         finally:
             monkeypatch.undo()
             owner.close()
+
+
+def test_a_late_cancel_keeps_a_newer_sessions_state():
+    # cancel() detaches the socket and forgets the cached state as one step:
+    # a reconnect cannot slip in between and lose its own state.
+    t = _scripted_transport(_Scripted(lambda pkt, sent: []))
+    order = []
+    real_forget = t._forget_hub_state
+
+    def forget():
+        order.append("forget")
+        assert not t._state_lock.acquire(blocking=False), "forgot outside the lock"
+        real_forget()
+
+    t._forget_hub_state = forget
+    t.cancel()
+    assert order == ["forget"] and t._sock is None
+
+
+def test_a_malformed_write_reply_is_outcome_unknown():
+    def script(pkt, sent):
+        return [_reply(pkt, payload=b"\0")]       # OK with a stray payload byte
+
+    t = _scripted_transport(_Scripted(script), timeout=0.05)
+    with pytest.raises(OutcomeUnknownError, match="malformed"):
+        t.write_reg(0x0100, 1)
+
+
+def test_a_write_that_never_went_out_is_not_outcome_unknown():
+    class SendTimesOut(_Scripted):
+        def send(self, data):
+            raise socket.timeout("timed out")
+
+    t = _scripted_transport(SendTimesOut(lambda pkt, sent: []), timeout=0.01, retries=1)
+    with pytest.raises(ConnectionError) as info:
+        t.write_reg(0x0100, 1)
+    assert not isinstance(info.value, OutcomeUnknownError)
