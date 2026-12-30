@@ -924,12 +924,14 @@ def test_read_window_packed_reads_capabilities_under_the_locks(gate, change):
     target without READ_PACKED, or with a smaller max_range_words, must build
     its requests for the new target: the capabilities are read once both
     locks are held."""
-    sent = []
+    # One entry a request: a retry or a late OPEN must not count twice.
+    sent = {}
 
     def tap(direction, data):
         if direction == "rx":
             pkt = decode(data)
-            sent.append((pkt.opcode, pkt.count))
+            if pkt.opcode != OP_OPEN:
+                sent.setdefault((pkt.session, pkt.seq), (pkt.opcode, pkt.count))
         return False
 
     regs, server = make_server(drop=tap)
@@ -960,11 +962,12 @@ def test_read_window_packed_reads_capabilities_under_the_locks(gate, change):
                 real.release()
             worker.join(5.0)
             assert got == [cut([pattern(0x100 + 4 * i) for i in range(200)], 16)]
+            reqs = [sent[key] for key in sorted(sent)]
             if change == "no_packing":
-                assert sent and all(op == OP_READ_RANGE for op, _ in sent)
+                assert reqs and all(op == OP_READ_RANGE for op, _ in reqs)
             else:
                 # 16 words = 64 bytes a reply: 32 two-byte samples.
-                counts = [n for op, n in sent if op == OP_READ_PACKED]
+                counts = [n for op, n in reqs if op == OP_READ_PACKED]
                 assert counts == [32] * 6 + [8]
         finally:
             t.close()

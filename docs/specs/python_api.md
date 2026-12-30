@@ -1146,11 +1146,11 @@ read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
 
 Like `read_window_block`, for whole samples of
 *sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
-words each; each sample's last word may come back cut to its low
-`ceil((sample_width - 32 * (W - 1)) / 8)` bytes, which hold all of
-the sample's bits.  A
-transport that can send only those bytes (the UDP link's
-`READ_PACKED`) overrides it.
+words each.  The first `W - 1` words of a sample come back whole;
+its last word may come back cut to its low
+`ceil((sample_width - 32 * (W - 1)) / 8)` bytes, which hold the
+rest of the sample's bits.  A transport that can send only those
+bytes (the UDP link's `READ_PACKED`) overrides it.
 
 #### `Transport.bursts_data_window`
 
