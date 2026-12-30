@@ -454,7 +454,6 @@ module fcapz_dcb #(
     // Settings for the ARM in flight, copied when it is launched; the
     // registers above stay writable for the next run.
     reg  [AXI_ADDR_W-1:0]  k_base, k_mask;
-    reg  [CNT_W-1:0]       k_cap;
     reg  [31:0]            k_post;
     reg  [ALIGN_SEL_W-1:0] k_align;
     reg                    k_trig_en;
@@ -469,7 +468,6 @@ module fcapz_dcb #(
         rst_seen_d = 1'b0;
         k_base    = {AXI_ADDR_W{1'b0}};
         k_mask    = {AXI_ADDR_W{1'b0}};
-        k_cap     = {CNT_W{1'b0}};
         k_post    = 32'd0;
         k_align   = ALIGN_DEFAULT;
         k_trig_en = 1'b1;
@@ -611,7 +609,6 @@ module fcapz_dcb #(
             k_owner   <= r_owner;
             k_base    <= base64[AXI_ADDR_W-1:0];
             k_mask    <= size_m1_64[AXI_ADDR_W-1:0];
-            k_cap     <= size64[CNT_W+SB_LOG2-1:SB_LOG2];
             k_post    <= r_post;
             k_align   <= r_align;
             k_trig_en <= r_trig_en;
@@ -681,12 +678,12 @@ module fcapz_dcb #(
     reg  [2:0]            s_state;
     reg                   s_ready;
     reg  [CNT_W-1:0]      idx;            // samples taken this run
-    reg  [CNT_W-1:0]      trig_idx, stop_at, end_idx, cap;
+    reg  [CNT_W-1:0]      trig_idx;
     reg  [SLOT_W-1:0]     pk_cnt;
     reg  [AXI_DATA_W-1:0] pk;
     reg                   triggered, ovf, aborted, ring_full, limit;
     reg                   res_pub;
-    reg  [31:0]           c_post;
+    reg  [31:0]           c_post;         // POSTTRIG, counted down once triggered
     reg  [ALIGN_SEL_W-1:0] c_align;
     reg                   c_trig_en;
     reg  [ALIGN_SEL_W-1:0] dly_fill;      // valid clocks in the delay line
@@ -736,14 +733,20 @@ module fcapz_dcb #(
     wire [SAMPLE_W-1:0] s_samp;
     generate
         if (ALIGN_MAX > 0) begin : g_align
-            reg [SAMPLE_W-1:0] dly [0:ALIGN_MAX-1];
+            // A power-of-two depth with a narrow tap index lets synthesis
+            // build the line from shift-register LUTs (SRL16E on AMD).
+            // c_align never exceeds ALIGN_MAX (ARM checks it), so the extra
+            // stages past ALIGN_MAX are never selected.
+            localparam DLY_AW = (ALIGN_MAX > 1) ? $clog2(ALIGN_MAX) : 1;
+            reg  [SAMPLE_W-1:0] dly [0:(1 << DLY_AW) - 1];
+            wire [DLY_AW-1:0]   dly_sel = c_align[DLY_AW-1:0] - 1'b1;
             integer d;
             always @(posedge sample_clk) begin
                 dly[0] <= probe_in;
-                for (d = 1; d < ALIGN_MAX; d = d + 1)
+                for (d = 1; d < (1 << DLY_AW); d = d + 1)
                     dly[d] <= dly[d-1];
             end
-            assign s_samp = (c_align == 0) ? probe_in : dly[c_align - 1];
+            assign s_samp = (c_align == 0) ? probe_in : dly[dly_sel];
         end else begin : g_no_align
             assign s_samp = probe_in;
         end
@@ -777,10 +780,16 @@ module fcapz_dcb #(
     wire cmd_abort = cmd_new && running && (cmd_code == CMD_ABORT);
     wire ovf_now   = beat_full && fifo_full;
     wire take      = running && !cmd_abort && !ovf_now;
+    // The ring holds a power of two of samples, c_mask >> SB_LOG2 + 1, and idx
+    // steps by one per take from 0, so the first take where idx + 1 reaches
+    // the capacity is the one where idx equals capacity - 1.
+    // (AXI_ADDR_W is at most 40, so the widening is never zero bits.)
+    wire [CNT_W-1:0] cap_m1    = {{(CNT_W-AXI_ADDR_W){1'b0}}, c_mask} >> SB_LOG2;
+    wire             ring_last = (idx == cap_m1);
     wire limit_hit = take && (idx == {{(CNT_W-1){1'b1}}, 1'b0});  // last countable sample
     wire cmd_trig  = cmd_new && (cmd_code == CMD_TRIG) && take && !triggered;
     wire trig_now  = take && !triggered && ((c_trig_en && trigger_in) || cmd_trig);
-    wire last_now  = (trig_now && c_post == 32'd0) || (take && triggered && idx == stop_at) ||
+    wire last_now  = (trig_now && c_post == 32'd0) || (take && triggered && c_post == 32'd1) ||
                      limit_hit;
     // ARM is refused from the first clock of a reset until the seam has
     // seen it and the handshake is back at rest, so an ARM the seam sent
@@ -852,9 +861,6 @@ module fcapz_dcb #(
             s_state    <= S_IDLE;
             idx        <= {CNT_W{1'b0}};
             trig_idx   <= {CNT_W{1'b0}};
-            stop_at    <= {CNT_W{1'b0}};
-            end_idx    <= {CNT_W{1'b0}};
-            cap        <= {CNT_W{1'b0}};
             pk_cnt     <= {SLOT_W{1'b0}};
             pk         <= {AXI_DATA_W{1'b0}};
             triggered  <= 1'b0;
@@ -877,8 +883,6 @@ module fcapz_dcb #(
                     s_state    <= S_RUN;
                     idx        <= {CNT_W{1'b0}};
                     trig_idx   <= {CNT_W{1'b0}};
-                    stop_at    <= {CNT_W{1'b0}};
-                    end_idx    <= {CNT_W{1'b0}};
                     pk_cnt     <= {SLOT_W{1'b0}};
                     triggered  <= 1'b0;
                     ovf        <= 1'b0;
@@ -888,25 +892,26 @@ module fcapz_dcb #(
                     c_post     <= k_post;
                     c_align    <= k_align;
                     c_trig_en  <= k_trig_en;
-                    cap        <= k_cap;
             end
 
             case (s_state)
                 S_RUN: begin
                     if (cmd_abort) begin
                         aborted <= 1'b1;
-                        end_idx <= idx;
                         s_state <= S_FLUSH;
                     end else if (ovf_now) begin
                         // The memory fell behind.  This sample is the first
                         // lost; the SPB-1 before it are flushed.
                         ovf     <= 1'b1;
-                        end_idx <= idx;
                         s_state <= S_FLUSH;
                     end else begin
                         idx <= idx + 1'b1;
-                        if (idx + 1'b1 >= cap)
+                        if (ring_last)
                             ring_full <= 1'b1;
+                        // c_post is POSTTRIG at the first take after the
+                        // trigger and reaches 1 on the trigger + POSTTRIG th.
+                        if (triggered)
+                            c_post <= c_post - 32'd1;
                         if (beat_full) begin
                             pk_cnt <= {SLOT_W{1'b0}};
                         end else begin
@@ -916,12 +921,10 @@ module fcapz_dcb #(
                         if (trig_now) begin
                             triggered <= 1'b1;
                             trig_idx  <= idx;
-                            stop_at   <= idx + {{(CNT_W-32){1'b0}}, c_post};
                         end
                         if (limit_hit)
                             limit <= 1'b1;
                         if (last_now) begin
-                            end_idx <= idx + 1'b1;
                             s_state <= S_FLUSH;
                         end
                     end
@@ -992,7 +995,7 @@ module fcapz_dcb #(
     always @(posedge sample_clk) begin
         if (publish) begin
             res_trig_idx   <= trig_idx;
-            res_end_idx    <= end_idx;
+            res_end_idx    <= idx;        // idx stops at the end count
             res_trig       <= triggered;
             res_full       <= ring_full;
             res_ovf        <= ovf;

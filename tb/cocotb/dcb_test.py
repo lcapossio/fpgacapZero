@@ -868,10 +868,14 @@ async def run_ends_at_the_sample_limit(dut):
     await b.arm()
     await ClockCycles(dut.sample_clk, 40)
     await FallingEdge(dut.sample_clk)
+    # A run that had taken this many samples has filled the ring long ago:
+    # ring_full is set on the take that reaches capacity, not recomputed.
     dut.idx.value = (1 << 48) - 30
+    dut.ring_full.value = 1
     await b.wait_done()
     r = await b.results()
     assert r["status"] & ST_LIMIT and not r["status"] & ST_TRIG, f"{r['status']:#x}"
+    assert r["status"] & ST_FULL, f"{r['status']:#x}"
     assert r["end_idx"] == (1 << 48) - 1, r
     b.check_slave()
     r = await triggered_run(b, pre_cycles=30, post=30)
@@ -1143,6 +1147,7 @@ async def limit_on_the_last_sample_and_while_draining(dut):
     b.trig_hold = True
     await FallingEdge(dut.sample_clk)
     dut.idx.value = (1 << 48) - 2
+    dut.ring_full.value = 1
     dut.c_trig_en.value = 1
     await b.wait_done()
     b.trig_hold = False
@@ -1156,6 +1161,7 @@ async def limit_on_the_last_sample_and_while_draining(dut):
     await ClockCycles(dut.sample_clk, 10)
     await FallingEdge(dut.sample_clk)
     dut.idx.value = (1 << 48) - 4
+    dut.ring_full.value = 1
     await ClockCycles(dut.sample_clk, 20)
     st = await b.rd(STATUS)
     assert st & ST_LIMIT and not st & ST_DONE, f"{st:#x}"
