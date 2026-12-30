@@ -12,7 +12,8 @@
 
 module dpram #(
     parameter WIDTH = 8,
-    parameter DEPTH = 1024
+    parameter DEPTH = 1024,
+    parameter RAM_STYLE = "auto"
 ) (
     // Port A (read/write)
     input  wire                     clk_a,
@@ -27,7 +28,7 @@ module dpram #(
     output reg  [WIDTH-1:0]         dout_b
 );
 
-    (* ram_style = "auto" *)
+    (* ram_style = RAM_STYLE *)
     reg [WIDTH-1:0] mem [0:DEPTH-1];
     integer i;
 

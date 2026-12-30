@@ -56,7 +56,8 @@ module fcapz_ela #(
                                     // Use 0 on families without async-read LUT RAM
                                     // (iCE40, Efinix).
     parameter SEAM_RD_PIPE = 0,     // 1=DATA window reads answer one seam cycle later
-    parameter SPLIT_DATA_PORT = 0   // 1=route DATA window reads to the separate seam
+    parameter SPLIT_DATA_PORT = 0,  // 1=route DATA window reads to the separate seam
+    parameter SAMPLE_RAM_STYLE = "auto"
 ) (
     input  wire                              sample_clk,
     input  wire                              sample_rst,
@@ -733,7 +734,7 @@ module fcapz_ela #(
     assign mem_din_a_ram  = (PROBE_PIPE >= 1) ? mem_wr_data_q : active_probe;
     assign mem_ts_din_a_ram = (PROBE_PIPE >= 1) ? mem_wr_ts_q : ts_counter_cur;
 
-    dpram #(.WIDTH(SAMPLE_W), .DEPTH(DEPTH)) u_samplebuf (
+    dpram #(.WIDTH(SAMPLE_W), .DEPTH(DEPTH), .RAM_STYLE(SAMPLE_RAM_STYLE)) u_samplebuf (
         .clk_a  (sample_clk),
         .we_a   (mem_we_a_ram),
         .addr_a (mem_addr_a),

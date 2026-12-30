@@ -1,0 +1,18 @@
+[Unit]
+Description=Serve the fpgacapZero KV260 demo on loopback
+Wants=fcapz-prototype.service
+After=fcapz-prototype.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/fcapz-prototype
+ExecStart=/usr/bin/python3 /opt/fcapz-prototype/web_demo.py --stage /opt/fcapz-prototype --port 17462 --managed
+ExecStartPost=/usr/bin/python3 /opt/fcapz-prototype/boot_service.py web-ready --stage /opt/fcapz-prototype
+TimeoutStartSec=20
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=Load and serve the fpgacapZero Bonsai demo
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/fcapz-prototype
+Environment=TSLM_STAGE=/opt/fcapz-prototype
+Environment=BONSAI_IDLE=0
+# Wait for camera startup without ordering against the supervisor's camera restore.
+ExecStartPre=/usr/bin/systemctl start imx477-control-server.service imx477-3a.service
+ExecStart=/usr/bin/python3 /opt/fcapz-prototype/run_board.py
+ExecStartPost=/usr/bin/python3 /opt/fcapz-prototype/boot_service.py engine-ready --stage /opt/fcapz-prototype
+ExecStop=/usr/bin/python3 /opt/fcapz-prototype/boot_service.py stop --stage /opt/fcapz-prototype --pid ${MAINPID}
+TimeoutStartSec=90
+TimeoutStopSec=140
+Restart=always
+RestartSec=3
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=multi-user.target

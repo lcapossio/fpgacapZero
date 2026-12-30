@@ -27,7 +27,8 @@ module fcapz_ela_axi #(
     parameter AXI_ADDR_W = 16,  // AXI address bits mapped to the register offset
     // Enable the advisory ownership registers on the control port.
     parameter LOCK_EN = 0,
-    parameter AXI_ID_W = 4
+    parameter AXI_ID_W = 4,
+    parameter SAMPLE_RAM_STYLE = "auto"
 ) (
     // ---- AXI4-Lite control interface ----
     input  wire                      axi_clk,
@@ -223,7 +224,7 @@ module fcapz_ela_axi #(
         .DEFAULT_TRIG_EXT(DEFAULT_TRIG_EXT),
         .REL_COMPARE(REL_COMPARE), .DUAL_COMPARE(DUAL_COMPARE),
         .USER1_DATA_EN(USER1_DATA_EN),
-        .SEAM_RD_PIPE(1), .SPLIT_DATA_PORT(1)
+        .SEAM_RD_PIPE(1), .SPLIT_DATA_PORT(1), .SAMPLE_RAM_STYLE(SAMPLE_RAM_STYLE)
     ) u_ela (
         .sample_clk(sample_clk), .sample_rst(samp_rst),
         .probe_in(probe_in),

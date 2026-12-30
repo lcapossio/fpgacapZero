@@ -1,0 +1,248 @@
+# KV260 FPGA debugging agent
+
+The Cortex-A53 runs the agent and accesses fpgacapZero through HPM0. Tagent's
+Bonsai 0.5B engine runs inference in the fabric on the same KV260. The engine
+returns one masked action token based on the operator request, a fresh ELA
+capture summary, and EIO endpoint status.
+
+| HPM0 address | Device |
+| --- | --- |
+| `0xA0000000` | Tagent engine registers |
+| `0xA0010000` | ELA AXI4-Lite control |
+| `0xA0020000` | ELA AXI4 sample readout |
+| `0xA0030000` | EIO status and fixture control |
+
+The fixture exposes an AXI-Stream source, a consumer, and a transfer counter.
+Its ELA trace records `TVALID` in bit 0, `TREADY` in bit 1, and the 16-bit
+sequence number in bits 17:2. EIO input word 0 carries paused/stopped in bits
+0/1 and the transfer counter in bits 31:16. In output word 0, bits 0/1 pause
+the consumer or stop the source, bit 2 enables periodic backpressure, and bits
+5:3 set the source pacing threshold.
+
+## Simulate and fit
+
+Run from the fpgacapZero checkout. Substitute the path to an existing Tagent
+checkout with its Bonsai export and the board-tested `tc4` delta. The host
+needs Icarus Verilog and Tagent's Python dependencies.
+
+```powershell
+$tagent = 'C:/Projects/Ternary/SLM-main'
+$env:BONSAI_DIR = 'C:/Projects/Ternary/models/bonsai'
+python examples/kv260_agent/simulate.py
+python examples/kv260_agent/evaluate.py --tagent $tagent `
+    --episodes build/kv260_agent/episodes.jsonl `
+    --initial-delta "$tagent/docs/results/toolcall/bonsai/tc4_s0_delta.npz" `
+    --out build/kv260_agent/qualified --updates 350 --threads 6
+```
+
+The simulator drives the real AXI slaves, captures 52 episodes across 13
+workload variants, and verifies 26 post-recovery waveforms. Train, development,
+and test variants have distinct capture runs and request wording. Four more
+episodes replay the board's default request, 16-sample window and single-word
+readout. The initial model and adapted model both use Tagent's exact integer
+evaluator. Fine-tuning
+updates four rows of the int8 output head. Checkpoint selection uses the
+development episodes. A delta is exported when the selected model passes
+every held-out and board-preset action and proposes zero unjustified writes.
+The JSON report includes each predicted action.
+
+## Build the combined design
+
+Use the Tagent checkout that supplies `hw/vivado/board_bonsai3.tcl`
+(`1f65002` was used for this example). The wrapper extends its SmartConnect
+before block-design validation and runs Tagent's existing implementation and
+timing checks. Its two HP DDR ports and model layout stay in the base design.
+
+Generate Tagent's layout file, then build using Vivado with the KV260 board
+files installed.
+
+```powershell
+$delta = 'build/kv260_agent/qualified/bonsai_debug_delta.npz'
+python "$tagent/tools/bonsai3_stage.py" build/kv260_agent/stage --delta $delta
+vivado -mode batch -source examples/kv260_agent/build.tcl -tclargs `
+    $tagent build/kv260_agent/stage/generics.tcl build/kv260_agent/impl `
+    1 Performance_ExplorePostRoutePhysOpt
+```
+
+Set `FCAPZ_AGENT_JOBS=2` to limit concurrent Vivado jobs on a machine with
+limited memory.
+
+The routed prototype met timing at 100, 125, and 250 MHz, with +0.128 ns
+worst setup slack, +0.010 ns worst hold slack and zero critical CDC or
+bus-skew violations. It used 27,042 CLB LUTs. The expanded SmartConnect
+accounted for 6,097 LUTs and the debug block for 807 LUTs. Tagent's existing
+25,000-LUT whole-design gate rejected this build before staging.
+
+The prototype was separately staged and run on a physical KV260 using a
+temporary RAM boot. The A53 agent passed all four fixture cases, verified both
+recoveries with a fresh capture, and retried the conflicting case without
+changing the fixture. Uncached Bonsai decisions took 2.057–2.087 s. The
+supervisor restored the `arducam-imx477` application and reported a clean exit.
+
+After a build passes that gate, use Tagent's `hw/board/stage.py` with the build directory, a fresh staging
+directory, and `--tools --delta <absolute path to bonsai_debug_delta.npz>`.
+Follow Tagent's KV260 supervisor instructions to start the staged image, then
+copy `board_agent.py` and `evidence.py` to the board together.
+
+## Run on the board
+
+The runner expects the combined bitstream, the adapted model in the local
+Tagent server, and root access to the demo's MMIO apertures. Run one session at
+a time.
+
+```bash
+python3 board_agent.py --stage /tmp/tslm --socket /tmp/tslm/bonsai.sock --fault paused
+python3 board_agent.py --stage /tmp/tslm --socket /tmp/tslm/bonsai.sock --fault stopped
+python3 board_agent.py --stage /tmp/tslm --socket /tmp/tslm/bonsai.sock --fault both
+python3 board_agent.py --stage /tmp/tslm --socket /tmp/tslm/bonsai.sock --fault healthy
+```
+
+## Physical capture with Bonsai 1.7B
+
+The 1.7B integration uses `build_physical.tcl` with the Qwen3 dictionary-compressed
+bn3 image and its matching generics. The PS HPM0 path keeps a single 128-to-32-bit
+SmartConnect conversion, followed by the axiZero AXI-Lite decoder in
+`kv260_agent_control.v`. Its four 64 KiB banks preserve the address map above.
+The ELA sample bank accepts single 32-bit reads and returns DECERR for writes.
+The original HP1/HP3 transport paths and 100/125/250 MHz clocks are unchanged.
+
+The derived block-design shell retains the original bn3 engine hierarchy and
+uses its original utilization, clock, timing, bus-skew and CDC gates. The
+generated `axiZeroLite_agent.v` is based on `AxiZeroLite_1M4S` with 64 KiB
+relative address banks.
+
+```powershell
+vivado -mode batch -source examples/kv260_agent/build_physical.tcl -tclargs `
+    $tagent $qwen3Stage/generics.tcl build/kv260_agent/physical_impl `
+    1 Performance_ExplorePostRoutePhysOpt
+```
+
+Stage the checked bitstream using the accelerator's `hw/board/stage.py` with
+`--qwen-data $qwen3Stage`, including the matching integer reference cases. Run
+its supervisor to pass model parity and speed checks before serving. The learned
+head and browser harness execute on the A53. Deploy `debug_fpga_live.py` and its
+dependencies alongside the policy NPZ and launch on the board with `--physical`:
+
+```bash
+python3 debug_fpga_live.py --stage /tmp/tslm-fcapz --policy policy-head.npz \
+    --probe-policy probe-policy.npz --audit agent-audit.jsonl \
+    --token-port 18567 --port 17470 --physical
+```
+
+The tokenizer API must be reachable at the configured loopback port. The
+physical backend checks ELA/EIO identities, reads the capture memory over AXI,
+and verifies the EIO output register after each approved change. The monitored
+core is the synthesized numbered-beat AXI-Stream fixture. Its accepted-transfer
+counts and sequence ordering come from the actual FPGA samples.
+
+The physical shell enables `PROBE_MUX_W=64` with two 32-bit banks. Bank 0
+contains AXI `TVALID`, `TREADY` and the 16-bit data sequence. Bank 1
+contains the handshake, transfer, periodic gate, phase, endpoint control
+bits and accepted-beat counter. The acquisition head selects named trigger
+conditions and the capture bank using Bonsai's FPGA residual and prior
+capture outcomes. The harness writes and verifies `PROBE_SEL`, `TRIG_MASK`,
+`TRIG_VALUE`, and the pre/post-trigger window; checks the trigger sample;
+and limits the investigation to three follow-up captures. EIO changes still
+require operator approval.
+
+Fit the acquisition head from the exact running FPGA model before deploying
+it alongside the browser runtime:
+
+```powershell
+python examples/kv260_agent/train_probe_policy.py --host $kv260 `
+    --stage /tmp/tslm-fcapz --out build/kv260_agent/probe-policy
+```
+
+With the console forwarded to the host on port 17470, verify the hardware
+diagnostics and four approved recoveries through the same API as the browser:
+
+```powershell
+python examples/kv260_agent/verify_physical_live.py --report build/kv260_agent/fcapz-live-smoke.json
+python examples/kv260_agent/verify_probe_live.py --report build/kv260_agent/fcapz-probe-smoke.json
+```
+
+`physical_control_tb.sv` tests the shared control aperture, including the
+accelerator's upper register offsets, ELA/EIO IDs, response backpressure,
+sample-write rejection, and fault/recovery captures.
+
+The `--fault` option sets only the fixture. Every case sends the same default
+request to Bonsai. The runner checks the selected write against the capture
+and current EIO state before applying it. Successful recovery requires a
+second capture with consecutive accepted packets. Conflicting evidence
+produces `inspect_again`, which retries once and exits with status 2 if
+the evidence stays inconclusive. The JSON lines include the
+raw trace words, summary, selected action, and verification result.
+
+## Browser demo
+
+The browser agent uses Bonsai for both the next tool decision and the generated
+reply. It carries the recent conversation and actual tool results into the next
+call. The tool set includes live status, 16- or 32-cycle captures, saved traces,
+and diagnosis. A model request to change the test fixture or recover the stream
+creates a single-use browser approval. Recovery still requires a fresh capture
+and the board runner’s EIO write check.
+
+Fit the conversational head on the host and export it with Tagent. The trainer
+supervises every reply token and tests complete generated replies on held-out
+wording. The transformer and the four existing diagnostic head rows are frozen.
+
+```powershell
+python examples/kv260_agent/train_dialogue.py --tagent $tagent `
+    --initial-delta build/kv260_agent/qualified/bonsai_debug_delta.npz `
+    --out build/kv260_agent/dialogue
+python "$tagent/tools/bonsai3_stage.py" build/kv260_agent/dialogue/stage --delta `
+    build/kv260_agent/dialogue/bonsai_dialogue_delta.npz
+```
+
+The same trainer accepts `--refine-plan` or `--refine-answer` with an existing
+dialogue delta as `--initial-delta`. The tool and reply token sets are disjoint,
+so a tool refinement preserves generated replies and a reply refinement
+preserves tool choices.
+
+Stage the tuned model image and its matching golden, `dialogue_tokens.txt`,
+`bonsai_dialogue.py`, `dialogue_harness.py`, `web_demo.py`, `web_demo.html`, and
+`bard0-logo.png` next to the board runner. The web UI binds to the board’s
+loopback interface. Forward the same port over SSH and open
+`http://127.0.0.1:17462`.
+
+The managed RAM boot bundle enables `fcapz-prototype.service` and
+`fcapz-demo-web.service` at `multi-user.target`. It runs the golden model checks,
+keeps the engine ready through inactivity, and exposes the browser as soon as
+Bonsai is listening. The FPGA stays loaded with the demo while this service
+runs, so the camera is paused during that time. The boot bundle is loaded via
+the KV260 TFTP boot workflow.
+
+For a development session that you manage manually, launch the UI and click
+**Start demo**. To attach to a supervisor you started separately, set
+`--log-start` to the byte size of its log before that run. Use `0` if the
+supervisor is writing a fresh log.
+
+```bash
+python3 web_demo.py --stage /tmp/tslm --port 17462
+```
+
+Use the fixture buttons to pause the receiver, stop the sender, or reset both.
+Ask a question in ordinary language and follow up using the evidence in the
+conversation. **Details** shows the signal traces and the measured Bonsai rates.
+In a manual session, **End demo** shuts down Bonsai so the supervisor restores
+the camera.
+
+Run the hardware conversation checks through the forwarded browser endpoint.
+This pauses and stops the test stream, verifies that conversation alone leaves
+the fixture unchanged, then checks an approved repair and its replay protection.
+
+```powershell
+python examples/kv260_agent/test_live_dialogue.py --out build/kv260_agent/dialogue/kv260-test.json
+```
+
+`retune_tools.py` pairs easily confused requests and replays cached planner
+examples to limit regression. It selects a checkpoint on the validation sets
+and then scores the untouched contrast holdout. Use the deployed delta as
+`--initial` and the delta and cache from the earlier `--refine-plan` run as
+`--replay-initial` and `--replay-cache`.
+
+`test_tool_routes.py` scores the same 24 prompts through the physical Bonsai
+socket and records the tool choices without executing them. Run it with
+`--stage <board-stage> --out <result.json>`. Then run `test_live_dialogue.py`
+with `--contrast-phrasing` to check capture, diagnosis, approval, and recovery
+with the new wording on the fixture.

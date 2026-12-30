@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FPGA Debug Agent</title>
+<link rel="icon" href="/bard0-logo.png" type="image/png" sizes="192x192">
+<style>
+  :root {
+    color-scheme: dark; font: 16px/1.55 system-ui, sans-serif;
+    --bg: #050505; --surface: #101013; --surface-2: #19191e; --surface-hover: #22222a;
+    --border: #29292f; --border-strong: #3e3e48; --text: #ffffff; --text-2: #dadfe6; --muted: #aaa;
+    --accent: #00f0ff; --accent-hover: #80f8ff; --accent-purple: #7000ff;
+    --on-accent: #050505; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --code-bg: #0b0b0e;
+    color: var(--text); background: var(--bg);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .5; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  header { border-bottom: 1px solid var(--border); background: var(--surface); }
+  .top { max-width: 1560px; margin: auto; min-height: 60px; padding: 12px 24px; display: flex; align-items: center; gap: 14px; }
+  .mark { display: block; width: 32px; height: 32px; object-fit: contain; }
+  .brand { font-weight: 650; letter-spacing: .01em; }
+  #status { margin-left: auto; color: var(--muted); font-size: .88rem; }
+  #status::before { content: ''; display: inline-block; width: 7px; height: 7px; background: var(--warn); border-radius: 50%; vertical-align: 2px; margin-right: 8px; }
+  #status[data-state="ready"]::before { background: var(--ok); }
+  #status[data-state="error"]::before { background: var(--bad); }
+  #status[data-state="ended"]::before, #status[data-state="standby"]::before { background: var(--muted); }
+  main { max-width: 1560px; padding: 26px 24px; margin: auto; }
+  h1 { margin: 0; font-size: clamp(1.8rem, 4vw, 2.5rem); font-weight: 680; letter-spacing: -.04em; line-height: 1.12; }
+  .intro { color: var(--muted); margin: 8px 0 19px; }
+  .workspace { display: grid; grid-template-columns: 255px minmax(0, 1fr); gap: 18px; align-items: start; }
+  .workspace[data-hardware="true"] { grid-template-columns: minmax(310px, .76fr) minmax(0, 1.24fr); grid-template-areas: "chat board" "fixtures board"; gap: 14px; align-items: start; }
+  .workspace[data-hardware="true"] .chat { grid-area: chat; }
+  .workspace[data-hardware="true"] .fixtures { grid-area: fixtures; }
+  .workspace[data-hardware="true"] .board { grid-area: board; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+  aside { padding: 21px; }
+  .fixtures { padding: 14px 16px; }
+  .fixtures summary { color: var(--muted); font-weight: 600; }
+  .workspace[data-hardware="true"] .fixtures .buttons { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+  h2 { margin: 0; font-size: 1rem; font-weight: 640; }
+  .state { margin: 6px 0 21px; color: var(--muted); font-size: .88rem; }
+  .buttons { display: grid; gap: 8px; }
+  .buttons button, .subtle { border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-2); border-radius: 8px; padding: 8px 12px; text-align: left; }
+  .buttons button:hover:not(:disabled), .subtle:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-hover); }
+  .buttons button[aria-pressed="true"] { border-color: var(--warn); }
+  .example[hidden] { display: none; }
+  .example { display: block; width: 100%; margin-top: 16px; color: var(--accent); }
+  .quick-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .quick-actions .example { margin: 0; width: auto; padding: 5px 9px; font-size: .78rem; }
+  #end, #start { margin-top: 22px; width: 100%; text-align: center; background: transparent; color: var(--muted); }
+  #start { color: var(--accent); }
+  .chat { overflow: hidden; }
+  .chat h2 { padding: 16px 21px; border-bottom: 1px solid var(--border); }
+  #messages { min-height: 280px; max-height: min(56vh, 565px); overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 13px; }
+  .message { max-width: min(100%, 62ch); padding: 11px 14px; border-radius: 10px; background: var(--surface-2); overflow-wrap: anywhere; }
+  .message p { margin: 3px 0 0; }
+  .message .who { display: block; font-size: .76rem; font-weight: 650; color: var(--accent); }
+  .message.comparison { max-width: 100%; }
+  .reply-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; margin-top: 10px; }
+  .model-reply { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; }
+  .model-reply p { white-space: pre-wrap; }
+  .model-reply[data-waiting] p { color: var(--muted); }
+  .user { align-self: flex-end; background: color-mix(in srgb, var(--accent-purple) 16%, var(--surface)); }
+  .user .who { color: var(--text-2); }
+  .error { color: var(--bad); }
+  .wait { color: var(--muted); font-size: .9rem; }
+  .activity { list-style: none; margin: 11px 0 0; padding: 0 0 0 11px; border-left: 2px solid var(--border-strong); }
+  .activity li + li { margin-top: 8px; }
+  .activity strong, .activity span { display: block; font-size: .83rem; color: var(--text-2); }
+  .activity span { color: var(--muted); }
+  .reply-mode { display: block; margin-top: 8px; color: var(--muted); font-size: .81rem; }
+  .observations { margin: 9px 0 0; padding-left: 19px; color: var(--text-2); font-size: .86rem; }
+  details { margin-top: 10px; color: var(--text-2); font-size: .87rem; }
+  summary { cursor: pointer; width: fit-content; }
+  .rates { margin: 8px 0; padding-left: 21px; font-variant-numeric: tabular-nums; }
+  .trace { overflow: auto; }
+  table { border-spacing: 0; min-width: max-content; margin: 8px 0 0; font: .72rem/1.3 ui-monospace, monospace; }
+  caption { text-align: left; color: var(--text-2); padding-bottom: 5px; }
+  th, td { padding: 3px 4px; text-align: center; }
+  th[scope="row"] { text-align: left; }
+  .waveform { margin: 10px 0 16px; }
+  .waveform figcaption { margin-bottom: 6px; color: var(--text-2); font-weight: 600; }
+  .waveform .trace { border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); }
+  .waveform svg { display: block; max-width: none; font: 12px ui-monospace, monospace; }
+  .waveform .grid { stroke: var(--border); stroke-width: 1; }
+  .waveform .axis-label { fill: var(--muted); }
+  .waveform .signal-label { fill: var(--text-2); }
+  .waveform .digital { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; }
+  .waveform .bus { fill: color-mix(in srgb, var(--accent) 8%, var(--code-bg)); stroke: var(--accent); stroke-width: 1; }
+  .waveform .bus-value { fill: var(--text-2); font-size: 10px; }
+  .waveform .trigger { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 4 3; }
+  .waveform .trigger-label { fill: var(--warn); font-weight: 650; }
+  .waveform .band-stall { fill: var(--warn); fill-opacity: .16; }
+  .waveform .band-data { fill: var(--accent); fill-opacity: .12; }
+  .waveform .band-address { fill: var(--ok); fill-opacity: .16; }
+  .board { display: grid; gap: 12px; min-width: 0; }
+  .board[hidden] { display: none; }
+  .board-section { padding: 16px; min-width: 0; }
+  .section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .section-heading small { font-size: .75rem; color: var(--muted); }
+  .topology { display: grid; grid-template-columns: minmax(90px,1fr) 56px minmax(115px,1.2fr) 56px minmax(90px,1fr); gap: 5px; }
+  .arch-node { min-width: 0; border: 1px solid var(--border-strong); background: var(--surface-2); padding: 10px; border-radius: 8px; }
+  .arch-node b, .arch-node small { display: block; }
+  .arch-node small { color: var(--muted); font-size: .73rem; }
+  .arch-node[data-active="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px #00f0ff33; }
+  .arch-agent { display: flex; flex-direction: column; justify-content: center; }
+  .control-link { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--muted); font-size: .64rem; }
+  .control-link span { color: var(--accent); font-size: 1.15rem; line-height: 1; }
+  .arch-route { grid-column: 1 / -1; width: 100%; height: 38px; overflow: visible; display: block; }
+  .arch-route .data-line { fill: none; stroke: #366269; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+  .arch-route .tap-line { fill: none; stroke: #8b969b; stroke-width: 1.3; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+  .arch-route .flow-line { fill: none; stroke: #bcfbff; stroke-width: 3; stroke-dasharray: 7 38; stroke-dashoffset: 0; vector-effect: non-scaling-stroke; opacity: 0; }
+  .topology[data-running="true"] .flow-line { opacity: 1; animation: route-flow 1.1s linear infinite; }
+  @keyframes route-flow { to { stroke-dashoffset: -90; } }
+  .port-area { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .port { color: var(--text); min-width: 0; padding: 9px 11px; text-align: left; border: 1px solid var(--border-strong); background: var(--code-bg); border-radius: 8px; }
+  .port[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .port[data-active="true"] { border-color: var(--accent); }
+  .port strong { font-size: .87rem; }
+  .port-rate { float: right; font-size: .85rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .port small { display: block; color: var(--muted); font-size: .72rem; clear: both; }
+  .port-track { position: relative; height: 6px; background: #26262d; border-radius: 3px; margin: 7px 0; overflow: hidden; }
+  .port-fill { position: absolute; height: 100%; width: 0; left: 0; background: var(--accent); transition: width .35s; }
+  .port[data-running="true"] .port-track::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 5%, #d7ffff 50%, transparent 95%); animation: flow 1.4s linear infinite; }
+  @keyframes flow { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  .ddr-node { grid-column: 1 / -1; text-align: center; border: 1px solid var(--border-strong); padding: 6px; border-radius: 8px; font-size: .8rem; color: var(--text-2); }
+  .stage-strip { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 4px; margin: 10px 0; }
+  .stage-strip span { display: block; text-align: center; padding: 5px 3px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: .72rem; }
+  .stage-strip span[data-state="active"] { border-color: var(--accent); color: var(--accent); background: #00f0ff12; }
+  .stage-strip span[data-state="paused"] { border-color: var(--warn); color: var(--warn); }
+  .stage-strip span[data-state="done"] { border-color: #4ade8055; color: var(--ok); }
+  .phase { color: var(--text); font-weight: 600; margin: 5px 0 0; }
+  .phase-detail { color: var(--muted); font-size: .82rem; margin: 3px 0 0; }
+  .metric-row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-top: 12px; }
+  .metric-row[hidden] { display: none; }
+  .metric { border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; background: var(--code-bg); min-width: 0; }
+  .metric strong { display: block; font-size: clamp(.97rem, 1.9vw, 1.65rem); color: var(--accent); font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
+  .metric span { display: block; font-size: .7rem; color: var(--muted); }
+  .metric strong[data-errors="false"] { color: var(--ok); }
+  .metric strong[data-errors="true"] { color: var(--bad); }
+  #measurement-note { margin: 7px 0 0; color: var(--muted); font-size: .75rem; }
+  .finding { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 0; padding: 8px 10px; border: 1px solid #fbbf2455; border-left: 3px solid var(--warn); border-radius: 6px; background: #fbbf2409; font-size: .8rem; }
+  .finding[hidden] { display: none; }
+  .finding strong { color: var(--warn); }
+  .finding button { flex-shrink: 0; padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--code-bg); color: var(--accent); font-size: .72rem; }
+  .capture-card { padding: 10px 0 4px; border-top: 1px solid var(--border); }
+  .capture-card:first-child { border-top: 0; padding-top: 0; }
+  .capture-card h3 { margin: 0; font-size: .95rem; }
+  .capture-summary { font-size: .83rem; color: var(--muted); margin: 2px 0 7px; }
+  .capture-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .capture-chips span { border-radius: 5px; border: 1px solid var(--border-strong); padding: 3px 6px; color: var(--text-2); font-size: .72rem; font-variant-numeric: tabular-nums; }
+  .capture-chips .stall { color: var(--warn); border-color: #fbbf2455; }
+  .capture-chips .data { color: var(--accent); border-color: #00f0ff55; }
+  .capture-callout { margin: 6px 0 9px; padding: 7px 9px; border-left: 2px solid var(--warn); color: var(--text-2); background: #fbbf2409; font-size: .82rem; }
+  .capture-card .waveform { margin: 4px 0 8px; }
+  .capture-card .waveform svg { width: 100%; min-width: 770px; height: auto; }
+  .capture-card .waveform figcaption { font-size: .75rem; color: var(--muted); }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: .68rem; color: var(--muted); margin: 6px 0; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+  .legend .stall i { background: #fbbf2477; }
+  .legend .data i { background: #00f0ff77; }
+  .legend .address i { background: #4ade8077; }
+  .evidence-link { display: inline-block; color: var(--accent); font-size: .8rem; margin-top: 8px; }
+  @media (prefers-reduced-motion: reduce) { .port[data-running="true"] .port-track::after, .topology[data-running="true"] .flow-line { animation: none; } .port-fill { transition: none; } }
+  .compose { border-top: 1px solid var(--border); padding: 15px 20px 18px; }
+  #approve { margin-bottom: 12px; color: var(--accent); }
+  #approval-status { margin: 0 0 8px; color: var(--warn); font-size: .85rem; }
+  form { display: flex; gap: 8px; }
+  input { width: 100%; min-width: 0; color: var(--text); background: var(--code-bg); border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 13px; }
+  input::placeholder { color: var(--muted); }
+  .send { font-weight: 650; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 8px; padding: 9px 18px; }
+  .send:hover:not(:disabled) { background: var(--accent-hover); }
+  .assistive { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  @media (max-width: 880px) {
+    .top, main { padding-left: 16px; padding-right: 16px; }
+    main { padding-top: 27px; }
+    .workspace { grid-template-columns: 1fr; }
+    .workspace[data-hardware="true"] { grid-template-columns: 1fr; grid-template-areas: "chat" "board" "fixtures"; }
+    .buttons { display: flex; flex-wrap: wrap; }
+    #end, #start { margin-top: 12px; width: auto; }
+    #messages { min-height: 220px; }
+  }
+  @media (max-width: 480px) {
+    .reply-grid { grid-template-columns: minmax(0, 1fr); }
+    .topology { grid-template-columns: 1fr; }
+    .control-link { flex-direction: row; }
+    .control-link span { transform: rotate(90deg); }
+    .arch-route { height: 24px; }
+    .finding { align-items: flex-start; flex-direction: column; }
+    .port-rate { float: none; display: block; }
+    .stage-strip span { font-size: .62rem; padding: 4px 1px; }
+    .metric-row { grid-template-columns: 1fr; }
+    .section-heading { flex-wrap: wrap; }
+  }
+</style>
+</head>
+<body>
+  <header><div class="top">
+    <img class="mark" src="/bard0-logo.png" alt="bard0" width="32" height="32"><span class="brand">fpgacapZero</span>
+    <span id="status" role="status">Starting the KV260…</span>
+  </div></header>
+  <main>
+    <h1>Debug the stream</h1>
+    <p class="intro" id="intro">Bonsai checks why test data stops moving on the FPGA. You approve any repair.</p>
+    <div class="workspace" id="workspace">
+      <details class="panel fixtures" id="fixture-drawer" open>
+        <summary>FPGA test stream · test controls</summary>
+        <p class="state" id="fixture-status" aria-live="polite">Waiting for the board</p>
+        <div class="buttons">
+          <button type="button" data-fixture="paused" aria-pressed="false" disabled>Simulate a paused receiver</button>
+          <button type="button" data-fixture="stopped" aria-pressed="false" disabled>Simulate a stopped sender</button>
+          <button type="button" data-fixture="backpressure" aria-pressed="false" hidden disabled>Simulate backpressure</button>
+          <button type="button" data-fixture="paced" aria-pressed="false" hidden disabled>Simulate source pacing</button>
+          <button type="button" data-fixture="both" aria-pressed="false" hidden disabled>Disable both endpoints</button>
+          <button type="button" data-fixture="mystery" aria-pressed="false" hidden disabled>Inject a hidden fault</button>
+          <button type="button" data-fixture="healthy" disabled>Reset demo</button>
+        </div>
+        <button type="button" class="subtle" id="end" hidden disabled>End demo</button>
+        <button type="button" class="subtle" id="start" hidden disabled>Start demo</button>
+      </details>
+      <section class="panel chat" aria-labelledby="conversation-title">
+        <h2 id="conversation-title">Conversation</h2>
+        <div id="messages" role="log" aria-live="polite"></div>
+        <div class="compose">
+          <p id="approval-status" role="status" hidden></p>
+          <button type="button" class="subtle" id="approve" hidden disabled>Approve change</button>
+          <div class="quick-actions">
+            <button type="button" class="subtle example" id="self-debug" hidden disabled>Investigate Bonsai’s own DDR stalls</button>
+            <button type="button" class="subtle example" id="example" disabled>Ask for a live capture</button>
+          </div>
+          <form id="prompt">
+            <label class="assistive" for="question">Message Bonsai</label>
+            <input id="question" maxlength="500" placeholder="Message Bonsai…" autocomplete="off" disabled required>
+            <button class="send" type="submit" disabled>Send</button>
+          </form>
+        </div>
+      </section>
+      <section class="board" id="hardware-console" aria-label="FPGA investigation" hidden>
+        <section class="panel board-section" aria-labelledby="topology-title">
+          <div class="section-heading"><h2 id="topology-title">Live FPGA data path</h2><small>KV260 · two DDR ports</small></div>
+          <div class="topology" id="topology">
+            <div class="arch-node arch-agent" id="arch-agent"><b>Agent harness</b><small>MPSoC · Cortex-A53</small></div>
+            <div class="control-link" aria-label="Agent controls accelerator">Control <span aria-hidden="true">→</span></div>
+            <div class="arch-node" id="arch-bonsai"><b>Bonsai 1.7B</b><small>FPGA inference accelerator</small></div>
+            <div class="control-link" aria-label="FCAPZ observes both data paths">Observe <span aria-hidden="true">⇢</span></div>
+            <div class="arch-node" id="arch-fcapz"><b>FCAPZ</b><small>ELA + counters</small></div>
+            <svg class="arch-route" viewBox="0 0 800 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="data-line" d="M 400 0 V 12 H 200 V 38 M 400 12 H 600 V 38"/>
+              <path class="tap-line" d="M 690 0 V 23 H 200 M 600 23 V 29"/>
+              <path class="flow-line" d="M 400 0 V 12 H 200 V 38 M 400 0 V 12 H 600 V 38"/>
+            </svg>
+            <div class="port-area" aria-label="AXI ports. Select to filter captures">
+              <button class="port" data-topology-port="HP1" aria-pressed="false" type="button"><strong>HP1</strong><span class="port-rate">—</span><div class="port-track"><div class="port-fill"></div></div><small class="port-detail">Awaiting measurement</small></button>
+              <button class="port" data-topology-port="HP3" aria-pressed="false" type="button"><strong>HP3</strong><span class="port-rate">—</span><div class="port-track"><div class="port-fill"></div></div><small class="port-detail">Awaiting measurement</small></button>
+            </div>
+            <svg class="arch-route" viewBox="0 0 800 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="data-line" d="M 200 0 V 15 H 400 V 38 M 600 0 V 15 H 400"/>
+              <path class="flow-line" d="M 200 0 V 15 H 400 V 38 M 600 0 V 15 H 400 V 38"/>
+            </svg>
+            <div class="ddr-node">Shared PS DDR memory</div>
+          </div>
+          <p class="phase-detail">Cyan flow indicates an active measurement. Rates update from completed FCAPZ counter snapshots.</p>
+        </section>
+        <section class="panel board-section" aria-labelledby="run-title">
+          <div class="section-heading"><h2 id="run-title">Investigation</h2><small id="run-label">Ready</small></div>
+          <div class="stage-strip" aria-label="Investigation stages">
+            <span data-stage="measure">Measure</span><span data-stage="reason">Reason</span><span data-stage="armed">Arm</span><span data-stage="capture">Capture</span><span data-stage="verify">Verify</span>
+          </div>
+          <p class="phase" id="run-phase" role="status">Ask Bonsai to investigate its own DDR performance.</p>
+          <p class="phase-detail" id="run-detail">Full-inference counters and targeted waveforms will appear here.</p>
+          <div class="finding" id="investigation-finding" hidden><strong id="finding-text"></strong><button type="button" id="open-finding">Open waveform</button></div>
+          <div class="metric-row" id="measurements" hidden>
+            <div class="metric"><strong id="metric-bandwidth">—</strong><span>Combined read bandwidth</span></div>
+            <div class="metric"><strong id="metric-utilization">—</strong><span>128-bit AXI read peak</span></div>
+            <div class="metric"><strong id="metric-errors">—</strong><span>Ports with AXI response errors</span></div>
+          </div>
+          <p id="measurement-note" hidden></p>
+        </section>
+        <section class="panel board-section" id="hardware-captures" aria-labelledby="captures-title">
+          <div class="section-heading"><h2 id="captures-title">FCAPZ timing evidence</h2><small id="capture-count">No captures yet</small></div>
+          <div id="live-captures"><p class="phase-detail">Captured signals will expand automatically as the agent completes each ELA acquisition.</p></div>
+        </section>
+      </section>
+    </div>
+  </main>
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const messages = $('#messages'), question = $('#question');
+  const controlButtons = [...document.querySelectorAll('button:not([data-topology-port]):not(#open-finding), input')];
+  const stateText = {standby:'KV260 standing by', starting:'Starting the KV260…', ready:'KV260 live', restoring:'Restoring the camera…', ended:'Camera restored', error:'Board session unavailable', disconnected:'Disconnected from the KV260'};
+  const fixtureText = {healthy:'Sender and receiver running', paused:'Receiver paused', stopped:'Sender stopped', both:'Sender stopped and receiver paused', backpressure:'Periodic receiver backpressure', paced:'Source pacing', mystery:'Hidden fault — ask Bonsai to investigate'};
+  let state = 'starting', busy = false, fixture = 'healthy', proposal = null, managed = false;
+  let simulated = false, hardwareInference = false, hardwareCapture = false, modelPanels = false, models = [];
+  let boardBusy = false, recoverableOperations = false, proposalExpired = false;
+  let connectionOnline = true, refreshInFlight = false;
+  let hardwareDashboard = false;
+  let investigation = {stage: null, baseline: null, captures: [], selected: null, filter: null, active: false, seen:new Set()};
+
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+  function message(who, text, className='') {
+    const card = element('article', '', `message ${className}`);
+    card.append(element('span', who, 'who'), element('p', text));
+    messages.append(card);
+    messages.scrollTop = messages.scrollHeight;
+    return card;
+  }
+  function svgElement(tag, attrs={}, content='') {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+    if (content) node.textContent = content;
+    return node;
+  }
+  function waveform(title, rows, sampleMHz, triggerIndex=-1, bands=[]) {
+    const count = rows[0].values.length;
+    const labelWidth = 124, step = count <= 32 ? 24 : 12, rowHeight = 34, top = 38;
+    const end = labelWidth + count * step, height = top + rows.length * rowHeight + 12;
+    const svg = svgElement('svg', {width:end+14, height, viewBox:`0 0 ${end+14} ${height}`, role:'img',
+      'aria-label':`${title}. ${count} samples at ${sampleMHz} MHz. Trigger ${triggerIndex >= 0 ? `at sample ${triggerIndex}` : 'not marked'}.`});
+    svg.append(svgElement('title',{},title));
+    const origin = triggerIndex >= 0 ? triggerIndex : 0;
+    const period = 1000 / sampleMHz;
+    for (const band of bands) {
+      for (let i=0; i<count;) {
+        if (!band.values[i]) { i++; continue; }
+        let next=i+1;
+        while (next<count && band.values[next]) next++;
+        svg.append(svgElement('rect',{x:labelWidth+i*step, y:top+band.firstRow*rowHeight,
+          width:(next-i)*step, height:(band.lastRow-band.firstRow+1)*rowHeight, class:band.className}));
+        i=next;
+      }
+    }
+    for (let i=0; i<=count; i++) {
+      const x=labelWidth+i*step;
+      svg.append(svgElement('line',{x1:x,x2:x,y1:top-8,y2:height-8,class:'grid'}));
+      if ((i-origin)%4===0 && i<count) {
+        const elapsed=(i-origin)*period;
+        svg.append(svgElement('text',{x:x+3,y:top-11,class:'axis-label'},`${Number(elapsed.toFixed(2))} ns`));
+      }
+    }
+    for (const [index,row] of rows.entries()) {
+      const y=top+index*rowHeight, high=y+5, low=y+25, mid=y+15;
+      svg.append(svgElement('text',{x:10,y:mid+4,class:'signal-label'},row.name));
+      svg.append(svgElement('line',{x1:8,x2:end,y1:y+rowHeight,y2:y+rowHeight,class:'grid'}));
+      if (row.digital) {
+        let previous=row.values[0];
+        let path=`M ${labelWidth} ${previous ? high : low}`;
+        for (let i=0; i<count; i++) {
+          const value=row.values[i];
+          if (i>0 && value!==previous) path+=` V ${value ? high : low}`;
+          path+=` H ${labelWidth+(i+1)*step}`;
+          previous=value;
+        }
+        svg.append(svgElement('path',{d:path,class:'digital'}));
+      } else {
+        for (let i=0; i<count;) {
+          const value=row.values[i];
+          let next=i+1;
+          while (next<count && row.values[next]===value) next++;
+          const x=labelWidth+i*step, x2=labelWidth+next*step, bevel=Math.min(4,(x2-x)/3);
+          const bus=svgElement('path',{d:`M ${x} ${mid} L ${x+bevel} ${high} H ${x2-bevel} L ${x2} ${mid} L ${x2-bevel} ${low} H ${x+bevel} Z`,class:'bus'});
+          bus.append(svgElement('title',{},`${row.name}: ${value}, samples ${i}–${next-1}`));
+          svg.append(bus);
+          if (String(value).length*6+4<=x2-x) svg.append(svgElement('text',{x:(x+x2)/2,y:mid+3,'text-anchor':'middle',class:'bus-value'},String(value)));
+          i=next;
+        }
+      }
+    }
+    if (triggerIndex >= 0 && triggerIndex<count) {
+      const x=labelWidth+triggerIndex*step;
+      svg.append(svgElement('line',{x1:x,x2:x,y1:18,y2:height-8,class:'trigger'}));
+      svg.append(svgElement('text',{x:x+4,y:14,class:'trigger-label'},'TRIGGER'));
+    }
+    const figure=element('figure','','waveform'), wrapper=element('div','','trace');
+    wrapper.tabIndex=0;
+    wrapper.setAttribute('aria-label','Scrollable timing diagram');
+    wrapper.append(svg);
+    figure.append(element('figcaption',title),wrapper);
+    return figure;
+  }
+  function trace(words, title, bank=0, triggerIndex=-1) {
+    const signals = [['TVALID', word => word & 1, true], ['TREADY', word => (word >> 1) & 1, true]];
+    if (bank === 1) signals.push(
+      ['Transfer', word => (word >> 2) & 1, true], ['Periodic gate', word => (word >> 3) & 1, true],
+      ['Phase', word => (word >> 4) & 15, false], ['Receiver paused', word => (word >> 8) & 1, true],
+      ['Source stopped', word => (word >> 9) & 1, true], ['Pacing level', word => (word >> 11) & 7, false],
+      ['Transfer counter', word => (word >> 14) & 0xffff, false]);
+    else signals.push(['Sequence', word => (word & 3) === 3 ? (word >> 2) & 0xffff : '–', false]);
+    return waveform(title,signals.map(([name,extract,digital])=>({name,digital,values:words.map(extract)})),100,triggerIndex);
+  }
+  function captureWaveform(capture) {
+    const read = capture.bank < 2, words = capture.words.map(([low])=>low);
+    const bits = read ? [['ARVALID',0],['ARREADY',1],['RVALID',2],['RREADY',3],['RLAST',4],['Outstanding',5]] :
+      [['AWVALID',0],['AWREADY',1],['WVALID',2],['WREADY',3],['WLAST',4],['BVALID',5],['BREADY',6]];
+    const bands = [
+      {firstRow:0,lastRow:1,className:'band-stall',values:words.map(low=>(low&3)===1)},
+      {firstRow:0,lastRow:1,className:'band-address',values:words.map(low=>(low&3)===3)},
+      {firstRow:2,lastRow:3,className:'band-data',values:words.map(low=>(low&12)===12)},
+      {firstRow:2,lastRow:3,className:'band-stall',values:words.map(low=>read ? (low&0x2c)===0x28 || (low&12)===4 :
+        (low&0x0800000c)===0x08000008 || (low&12)===4)},
+    ];
+    return waveform(`${capture.probe} · AXI timing`,bits.map(([name,bit])=>({name,digital:true,
+      values:words.map(low=>(low>>>bit)&1)})),capture.clock_mhz,capture.pretrigger,bands);
+  }
+  function captureCard(capture) {
+    const card=element('article','','capture-card');
+    card.dataset.port=capture.probe.split(' ')[0];
+    card.append(element('h3',capture.probe),element('p',`${capture.trigger} · ${capture.matched ? `Trigger matched · ${capture.clock_mhz} MHz · ${capture.words.length} samples` : 'No matching transaction'}`,'capture-summary'));
+    if (!capture.matched) {
+      card.append(element('p',capture.summary,'phase-detail'));
+      return card;
+    }
+    const stats=capture.stats, count=stats.cycles, read=capture.bank<2;
+    const overlap=captureOverlap(capture);
+    const chips=element('div','','capture-chips');
+    chips.append(element('span',`${stats.address_requests.length} addresses accepted`),
+      element('span',`${stats.address_stall_cycles}/${count} address stalls`,'stall'),
+      element('span',`${stats.data_beats}/${count} data beats`,'data'),
+      element('span',`${stats.data_wait_cycles} ${read?'response':'write-data'} wait cycles`,'stall'),
+      element('span',`${stats.response_errors} response errors`));
+    card.append(chips);
+    if (overlap) card.append(element('p',`New addresses waited while data continued flowing: ${overlap} of ${count} sampled cycles had both an address stall and an accepted data beat.`,'capture-callout'));
+    else if (stats.data_wait_cycles) card.append(element('p',`${stats.address_requests.length} addresses accepted; ${stats.data_wait_cycles} of ${count} sampled cycles had ${read?'outstanding reads waiting for data':'outstanding writes waiting for data'}.`,'capture-callout'));
+    const legend=element('div','','legend');
+    for (const [label,cls] of [['Stall / wait','stall'],['Data accepted','data'],['Address accepted','address']]) {
+      const item=element('span',label,cls); item.prepend(element('i')); legend.append(item);
+    }
+    card.append(legend,captureWaveform(capture));
+    return card;
+  }
+  const stageOrder=['measure','reason','armed','capture','verify'];
+  function captureOverlap(capture) {
+    return capture.matched ? capture.words.filter(([low])=>(low&3)===1 && (low&12)===12).length : 0;
+  }
+  function bestFinding() {
+    return investigation.captures.filter(c=>c.matched).map(c=>({capture:c,overlap:captureOverlap(c)}))
+      .sort((a,b)=>b.overlap-a.overlap)[0] || null;
+  }
+  function openCapture(port) {
+    investigation.filter=port;
+    updateCaptureList(); updateInvestigation();
+    if (investigation.captures.some(c=>c.probe.startsWith(port+' ')))
+      $('#hardware-captures').scrollIntoView({block:'start',behavior:'auto'});
+  }
+  function updateCaptureList() {
+    const list=$('#live-captures');
+    const visible=investigation.captures.filter(c=>!investigation.filter || c.probe.startsWith(investigation.filter+' '));
+    list.replaceChildren(...visible.map(captureCard));
+    const matched=investigation.captures.filter(c=>c.matched).length;
+    const countersOnly=investigation.stage==='verify' && !investigation.active && !investigation.captures.length;
+    $('#capture-count').textContent=investigation.captures.length ? `Run: ${matched}/${investigation.captures.length} triggers matched${investigation.filter ? ` · Showing ${investigation.filter} (${visible.length})` : ''}` : countersOnly?'Counters only':'No captures yet';
+    if (!visible.length) list.append(element('p',countersOnly?'This investigation completed using cumulative counters. No targeted capture was recorded.':investigation.filter ? `No ${investigation.filter} capture in this investigation yet. Select the port again to show all.` : 'Captured signals will expand automatically as each ELA acquisition completes.','phase-detail'));
+  }
+  function updateInvestigation() {
+    if (!hardwareDashboard) return;
+    const {stage,baseline,selected,active}=investigation;
+    const running=active && connectionOnline && state==='ready';
+    $('#run-label').textContent=active ? (running?'In progress':'Reconnecting · retained evidence') : investigation.completion || 'Ready';
+    for (const item of document.querySelectorAll('[data-stage]')) {
+      const key=item.dataset.stage;
+      item.dataset.state=key===stage && active ? (running?'active':'paused') : investigation.seen.has(key) ? 'done' : '';
+    }
+    $('#arch-agent').dataset.active=String(running && stage==='reason');
+    $('#arch-bonsai').dataset.active=String(running && ['measure','reason','armed'].includes(stage));
+    $('#arch-fcapz').dataset.active=String(running && ['measure','armed','capture'].includes(stage));
+    $('#topology').dataset.running=String(running && ['measure','armed'].includes(stage));
+    const measured=Boolean(baseline?.cycles && baseline.clock_mhz && baseline.ports);
+    let combined=0, peak=0, errorPorts=0;
+    for (const name of ['HP1','HP3']) {
+      const button=document.querySelector(`[data-topology-port="${name}"]`), stats=baseline?.ports?.[name];
+      button.setAttribute('aria-pressed',String(investigation.filter===name));
+      button.dataset.active=String(running && (stage==='measure' || selected?.probe.startsWith(name+' ')));
+      button.dataset.running=String(running && ['measure','armed'].includes(stage));
+      const rate=measured && stats ? stats.read_beats*16*baseline.clock_mhz/(1000*baseline.cycles) : null;
+      if (rate!==null) { combined+=rate; peak+=16*baseline.clock_mhz/1000; errorPorts+=Number(Boolean(stats.response_error)); }
+      button.querySelector('.port-rate').textContent=rate===null?'—':`${rate.toFixed(2)} GB/s`;
+      button.querySelector('.port-fill').style.width=rate===null?'0%':`${Math.min(100,100*stats.read_beats/baseline.cycles)}%`;
+      button.querySelector('.port-detail').textContent=rate===null?'Awaiting measurement':`${(100*stats.read_address_stall_cycles/baseline.cycles).toFixed(1)}% AR blocked · full inference`;
+    }
+    $('#measurements').hidden=!measured;
+    $('#measurement-note').hidden=!measured;
+    if (measured && peak) {
+      $('#metric-bandwidth').textContent=`${combined.toFixed(2)} GB/s`;
+      $('#metric-utilization').textContent=`${(100*combined/peak).toFixed(1)}%`;
+      $('#metric-errors').textContent=errorPorts?`${errorPorts}/2 affected`:'0 / 2 affected';
+      $('#metric-errors').dataset.errors=String(Boolean(errorPorts));
+      $('#measurement-note').textContent=`Completed inference · ${(baseline.cycles/(baseline.clock_mhz*1e6)).toFixed(3)} s · ${baseline.cycles.toLocaleString()} transport cycles. Stall categories may overlap accepted data.`;
+    }
+    const finding=bestFinding();
+    $('#investigation-finding').hidden=!finding;
+    if (finding) {
+      const {capture,overlap}=finding, stats=capture.stats;
+      $('#finding-text').textContent=overlap ? `${capture.probe}: ${overlap}/${stats.cycles} cycles accepted data while new addresses stalled.` :
+        `${capture.probe}: ${stats.address_requests.length} accepted addresses, ${stats.data_beats}/${stats.cycles} accepted data beats.`;
+      $('#open-finding').dataset.port=capture.probe.split(' ')[0];
+    }
+  }
+  function setPhase(stage, title, detail, active=true, completion='Incomplete') {
+    if (stageOrder.includes(stage)) investigation.seen.add(stage);
+    investigation.stage=stage; investigation.active=active;
+    investigation.completion=active?null:completion;
+    $('#run-phase').textContent=title; $('#run-detail').textContent=detail;
+    updateInvestigation();
+  }
+  function handleDebugEvent(event) {
+    if (!hardwareDashboard) return;
+    const call=event.call, speed=call?.prompt_tok_s ? ` · ${call.prompt_tok_s.toFixed(1)} prefill tok/s` : '';
+    switch (event.kind) {
+      case 'measure':
+        investigation={stage:null,baseline:null,captures:[],selected:null,filter:null,active:true,seen:new Set()};
+        updateCaptureList();
+        setPhase('measure','Measuring the complete inference','FCAPZ is counting accepted beats and stalls on both DDR ports.');
+        break;
+      case 'baseline':
+        investigation.baseline=event.snapshot;
+        setPhase('reason','Full-inference counters collected',`Bonsai will select a targeted ELA probe${speed}.`);
+        break;
+      case 'reason':
+        investigation.selected=null;
+        setPhase('reason','Bonsai is selecting a probe','The learned policy is choosing a trigger from the measured evidence.');
+        break;
+      case 'selected':
+        investigation.selected=event;
+        setPhase('reason',`Bonsai chose ${event.probe}`,`${event.trigger}${speed}. Configuring FCAPZ.`);
+        break;
+      case 'armed':
+        investigation.selected=event;
+        setPhase('armed',`Bonsai chose ${event.probe} · FCAPZ armed`,`${event.trigger}. Repeating the same full inference.`);
+        break;
+      case 'capture':
+        investigation.captures.push(event.capture);
+        updateCaptureList();
+        setPhase('capture',`${event.capture.probe} · ${event.capture.matched?'capture complete':'trigger did not match'}`,event.capture.summary);
+        break;
+    }
+  }
+  function restoreInvestigation(result) {
+    if (!hardwareDashboard || !result.full_inference) return;
+    if (!investigation.active) investigation.filter=null;
+    investigation.baseline=result.full_inference;
+    investigation.captures=result.accelerator_investigation || [];
+    investigation.selected=null;
+    investigation.seen=new Set(['measure','reason']);
+    if (investigation.captures.length) ['armed','capture'].forEach(stage=>investigation.seen.add(stage));
+    const matched=investigation.captures.filter(c=>c.matched).length;
+    const total=investigation.captures.length;
+    const complete=total>0 && matched===total;
+    setPhase('verify',complete?'Investigation complete':total?'Investigation finished with incomplete captures':'Full-inference counters collected',
+      `${matched} of ${total} targeted triggers matched. Full-inference counters were validated.`,false,complete?'Complete':total?'Partial captures':'Counters only');
+    updateCaptureList();
+  }
+  for (const button of document.querySelectorAll('[data-topology-port]')) button.addEventListener('click',()=>{
+    const port=button.dataset.topologyPort;
+    if (investigation.filter===port) { investigation.filter=null; updateInvestigation(); updateCaptureList(); }
+    else openCapture(port);
+  });
+  $('#open-finding').addEventListener('click',()=>openCapture($('#open-finding').dataset.port));
+  function details(card, result) {
+    const facts = (result.observations || []).filter(fact => fact !== result.answer);
+    if (!result.before && !result.calls?.length && !facts.length) return;
+    const disclosure = element('details');
+    disclosure.append(element('summary', result.before ? (simulated ? 'Signals and model timing' : 'Signals and Bonsai timing') : 'Details'));
+    if (hardwareDashboard && result.full_inference) disclosure.append(element('p',result.answer));
+    if (facts.length) {
+      const list = element('ul', '', 'observations');
+      for (const fact of facts) list.append(element('li', fact));
+      disclosure.append(list);
+    }
+    if (result.calls?.length) {
+      const rates = element('ul', '', 'rates');
+      for (const [i, call] of result.calls.entries()) {
+        const seconds = call.session_ms / 1000, output = call.output_tokens ?? 1;
+        const timing = seconds > 0 && call.prompt_tokens
+          ? `${(call.prompt_tok_s || call.prompt_tokens / seconds).toFixed(1)} prompt tok/s · ${call.prompt_tokens} in, ${output} out · ${seconds.toFixed(2)} s`
+          : 'Token timing unavailable';
+        const decode = call.generation_tok_s ? ` · ${call.generation_tok_s.toFixed(1)} generated tok/s` : '';
+        const purpose = call.purpose || (call.selected_tool ? 'Choose next action' : call.agent_action ? 'Check captured signals' : 'Inference');
+        rates.append(element('li', `${call.engine || 'Bonsai'} call ${i + 1} · ${purpose} · ${timing}${decode}`));
+      }
+      disclosure.append(rates);
+    }
+    if (result.full_inference) {
+      const measured = result.full_inference, cycles = measured.cycles;
+      const w = measured.workload;
+      disclosure.append(element('p', `Complete inference · ${w.prompt_tokens} prompt tokens · ${w.tokens.length} generated · ${cycles.toLocaleString()} transport clocks`));
+      const table = element('table');
+      table.setAttribute('aria-label', 'Full inference per-port counters');
+      const heading = table.insertRow();
+      for (const label of ['Measurement', 'HP1', 'HP3']) heading.append(element('th', label));
+      const columns = [
+        ['Read bandwidth (GB/s)', p => (p.read_beats*16*measured.clock_mhz/(1000*cycles)).toFixed(2)],
+        ['Write bandwidth (GB/s)', p => (p.write_beats*16*measured.clock_mhz/(1000*cycles)).toFixed(3)],
+        ['Read requests', p => p.read_requests.toLocaleString()],
+        ['Read address blocked', p => p.read_address_stall_cycles.toLocaleString()],
+        ['Read beats accepted', p => p.read_beats.toLocaleString()],
+        ['Read response wait', p => p.read_response_wait_cycles.toLocaleString()],
+        ['Read backpressure', p => p.read_backpressure_cycles.toLocaleString()],
+        ['Write requests', p => p.write_requests.toLocaleString()],
+        ['Write address blocked', p => p.write_address_stall_cycles.toLocaleString()],
+        ['Write beats accepted', p => p.write_beats.toLocaleString()],
+        ['Write backpressure', p => p.write_backpressure_cycles.toLocaleString()],
+        ['AXI response error', p => p.response_error ? 'Yes' : 'None'],
+      ];
+      for (const [label, extract] of columns) {
+        const row = table.insertRow(), th = element('th', label);
+        th.scope = 'row';
+        row.append(th);
+        for (const name of ['HP1','HP3']) row.append(element('td', extract(measured.ports[name])));
+      }
+      const wrapper = element('div', '', 'trace');
+      wrapper.append(table);
+      disclosure.append(wrapper, element('p','Counters cover the complete session. AXI channel stall categories may overlap.'));
+    }
+    if (result.before) disclosure.append(trace(result.before, result.trace_labels?.[0] || (result.after ? 'Before repair' : 'Hardware capture')));
+    if (result.after) disclosure.append(trace(result.after, result.trace_labels?.[1] || 'After repair'));
+    for (const capture of result.investigation || []) {
+      if (capture.matched) disclosure.append(trace(capture.words,
+        `${capture.probe} · ${capture.trigger} · ${capture.pretrigger} before / ${capture.posttrigger} after`,
+        capture.bank, capture.pretrigger));
+    }
+    for (const capture of result.accelerator_investigation || []) {
+      const line = element('p', capture.probe + ' · ' + capture.trigger + ' · 250 MHz');
+      disclosure.append(line, element('p', capture.summary));
+      if (!capture.matched) continue;
+      const rows = element('ul', '', 'observations');
+      for (const request of capture.stats.address_requests)
+        rows.append(element('li', `Cycle ${request.cycle}: address ${request.address}, ID ${request.id}, ${request.beats} beats`));
+      if (rows.childElementCount) disclosure.append(rows);
+      disclosure.append(captureWaveform(capture));
+    }
+    card.append(disclosure);
+  }
+  function update() {
+    const working = busy || boardBusy;
+    $('#status').textContent = !connectionOnline ? 'KV260 connection lost · reconnecting…' : state === 'ready' && working ? 'KV260 live · Bonsai working' :
+      state === 'ready' && hardwareCapture ? 'KV260 live · FCAPZ hardware capture' :
+      simulated && state === 'ready' ? (hardwareInference ? 'KV260 FPGA inference · Simulated stream' : 'Simulated FPGA · Live models') : stateText[state];
+    $('#status').dataset.state = connectionOnline ? state : 'error';
+    $('#fixture-status').textContent = state === 'ready' ? fixtureText[fixture] :
+      ['standby', 'ended'].includes(state) ? 'Demo idle. Start it when you’re ready.' : 'Stream controls unavailable';
+    $('#example').textContent = fixture === 'healthy' ? 'Ask for a live capture' :
+      fixture === 'backpressure' ? 'Ask why transfers slowed' : 'Ask why the stream stalled';
+    for (const button of document.querySelectorAll('[data-fixture]')) button.setAttribute('aria-pressed', button.dataset.fixture === fixture);
+    for (const control of controlButtons) control.disabled = !connectionOnline || state !== 'ready' || working;
+    const canStart = !managed && ['standby', 'ended', 'error'].includes(state);
+    $('#start').hidden = !canStart;
+    $('#start').disabled = !connectionOnline || !canStart || working;
+    $('#end').hidden = managed || state !== 'ready';
+    $('#approve').hidden = !proposal || state !== 'ready';
+    $('#approve').disabled = !connectionOnline || working || !proposal || state !== 'ready';
+    if (proposal) $('#approve').textContent = `Approve: ${proposal.label}`;
+    const approvalStatus = $('#approval-status');
+    approvalStatus.hidden = !proposal && !proposalExpired;
+    approvalStatus.textContent = proposal ? `Waiting for your approval${proposal.expires_in ? ` (${proposal.expires_in}s remaining)` : ''}.` :
+      'The approval expired. Ask Bonsai to investigate again.';
+    updateInvestigation();
+  }
+  async function refresh() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+    try {
+      const response = await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(3000)});
+      if (!response.ok) throw Error();
+      const info = await response.json();
+      connectionOnline = info.state!=='disconnected';
+      state = info.state;
+      boardBusy = Boolean(info.operation_busy);
+      if (busy) return;
+      fixture = info.fixture; managed = Boolean(info.managed);
+      recoverableOperations = Boolean(info.recoverable_operations);
+      if ('proposal' in info) {
+        if (proposal && !info.proposal) proposalExpired = true;
+        proposal = info.proposal;
+        if (proposal) proposalExpired = false;
+      }
+      hardwareInference = Boolean(info.hardware_inference);
+      hardwareCapture = Boolean(info.hardware_capture);
+      const showDashboard=Boolean(info.accelerator_counters && info.hardware_capture && !info.simulated);
+      if (showDashboard!==hardwareDashboard) {
+        hardwareDashboard=showDashboard;
+        $('#hardware-console').hidden=!showDashboard;
+        $('#workspace').dataset.hardware=String(showDashboard);
+        $('#fixture-drawer').open=!showDashboard;
+        updateInvestigation();
+      }
+      $('#self-debug').hidden = !info.accelerator_debug;
+      $('#self-debug').textContent = info.accelerator_counters ? 'Investigate the full-inference DDR bottleneck' : 'Investigate Bonsai’s own DDR stalls';
+      simulated = Boolean(info.simulated);
+      if ((simulated || hardwareCapture) && !modelPanels) {
+        modelPanels = true;
+        models = info.models || [];
+        if (info.agent_mode) {
+          if (info.accelerator_debug) document.querySelector('h1').textContent = 'Debug the FPGA';
+          $('#intro').textContent = info.accelerator_counters ?
+            'Bonsai measures both DDR ports over a full inference and selects targeted FCAPZ captures to investigate the bottleneck.' : info.accelerator_debug ?
+            'Bonsai can investigate its own FPGA accelerator. Ask about DDR stalls, AXI reads and writes, or the live stream.' : info.autonomous_ela ?
+            'Bonsai runs on the KV260 FPGA. It chooses ELA probes and triggers, investigates the live AXI stream, and verifies approved repairs.' : hardwareCapture ?
+            'Bonsai runs on the KV260 FPGA and uses FCAPZ to capture the physical AXI stream, explain the evidence and verify approved repairs.' : hardwareInference ?
+            'Bonsai runs on the KV260 FPGA. Ask it to investigate a simulated AXI stream, explain the evidence and verify approved repairs.' :
+            'Ask Bonsai to investigate the FPGA. It chooses tools, explains the evidence and verifies approved repairs.';
+          $('#prompt label').textContent = 'Message Bonsai';
+          question.placeholder = 'Message Bonsai…';
+          for (const name of info.fixtures || []) {
+            const button = document.querySelector('[data-fixture="' + name + '"]');
+            if (button) button.hidden = false;
+          }
+        } else {
+          $('#intro').textContent = 'Send one message to all models. They see the same simulated board evidence.';
+          $('#prompt label').textContent = 'Message all models';
+          question.placeholder = 'Message all models…';
+          $('[data-fixture="backpressure"]').hidden = false;
+        }
+        messages.replaceChildren();
+        welcome();
+      }
+    } catch { connectionOnline=false; if (!busy) state='disconnected'; }
+    finally { refreshInFlight=false; update(); }
+  }
+  function showActivity(activity, step) {
+    let item = activity.children[step.id];
+    if (!item) {
+      item = element('li');
+      item.append(element('strong', `${step.actor} · ${step.action}`), element('span'));
+      activity.append(item);
+    }
+    item.querySelector('span').textContent = step.outcome || (simulated ? 'Running in the simulator…' : 'Running on the KV260…');
+    activity.hidden = false;
+    messages.scrollTop = messages.scrollHeight;
+  }
+  function summarizeHardwareResult(card,activity,result) {
+    if (!hardwareDashboard || !result.full_inference) return false;
+    const baseline=result.full_inference, captures=result.accelerator_investigation || [];
+    const rate=Object.values(baseline.ports).reduce((sum,port)=>sum+port.read_beats*16*baseline.clock_mhz/(1000*baseline.cycles),0);
+    const peak=Object.keys(baseline.ports).length*16*baseline.clock_mhz/1000;
+    const matched=captures.filter(c=>c.matched).length;
+    const finding=bestFinding();
+    const explanation=finding?.overlap ? ` ${finding.capture.probe}: data continued flowing during ${finding.overlap} address-stalled cycles in the capture.` : '';
+    const captureSummary=captures.length?`${matched}/${captures.length} targeted triggers matched.`:'Full-inference counters only; no targeted capture was recorded.';
+    card.querySelector('p').textContent=`Both DDR ports delivered ${rate.toFixed(2)} GB/s (${(100*rate/peak).toFixed(1)}% of combined AXI peak).${explanation} ${captureSummary}`;
+    if (activity.children.length) {
+      const actions=element('details');
+      actions.append(element('summary',`Agent activity (${activity.children.length} steps)`),activity);
+      card.append(actions);
+    }
+    if (captures.length) {
+      const link=element('a','View FCAPZ timing evidence','evidence-link');
+      link.href='#hardware-captures'; card.append(link);
+    }
+    return true;
+  }
+  function modelReply(grid, reply, append=false) {
+    let panel = [...grid.children].find(node => node.dataset.engine === reply.engine);
+    if (!panel) {
+      panel = element('section', '', 'model-reply');
+      panel.dataset.engine = reply.engine;
+      panel.dataset.waiting = '';
+      panel.append(element('strong', reply.engine), element('p', 'Waiting for reply…'));
+      grid.append(panel);
+    }
+    if (reply.text) {
+      const body = panel.querySelector('p');
+      body.textContent = append && !('waiting' in panel.dataset) ? body.textContent + reply.text : reply.text;
+      delete panel.dataset.waiting;
+    }
+    if (reply.warning) {
+      let warning = panel.querySelector('.reply-warning');
+      if (!warning) {
+        warning = element('small', '', 'reply-warning');
+        panel.append(warning);
+      }
+      warning.textContent = reply.warning;
+    }
+    panel.classList.toggle('error', Boolean(reply.error || reply.warning));
+  }
+  async function streamResult(response, pending, activity, modelsGrid) {
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      const lines = buffer.split('\n'); buffer = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.progress) pending.querySelector('p').textContent = event.progress;
+        if (event.activity) showActivity(activity, event.activity);
+        if (event.debug_event) handleDebugEvent(event.debug_event);
+        if (event.model_reply) {
+          modelReply(modelsGrid, event.model_reply, true);
+          messages.scrollTop = messages.scrollHeight;
+        }
+        if (event.error) throw Error(event.error);
+        if (event.result) return event.result;
+      }
+    }
+    throw Error(simulated ? 'The connection closed before the models finished replying.' : 'The connection closed before Bonsai finished replying.');
+  }
+  async function recoverResult(requestId, signal) {
+    while (!signal.aborted) {
+      await new Promise(resolve => setTimeout(resolve, 1400));
+      if (signal.aborted) break;
+      try {
+        const response = await fetch(`/api/result/${requestId}`, {signal, cache:'no-store'});
+        if (response.status === 200) {
+          const event = await response.json();
+          return {result: event.result || {error:event.error}, streamed:true, recovered:true};
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
+    throw Error('The operation was interrupted.');
+  }
+  async function operate(path, data, pendingText) {
+    busy = true; proposal = null; proposalExpired = false; update();
+    const card = message('Agent', pendingText, 'wait');
+    const activity = element('ul', '', 'activity');
+    activity.setAttribute('aria-label', 'Agent activity');
+    activity.hidden = true;
+    card.append(activity);
+    const modelsGrid = element('div', '', 'reply-grid');
+    if (modelPanels && (path === 'message' || path === 'apply')) {
+      card.classList.add('comparison');
+      card.append(modelsGrid);
+      models.forEach(engine => modelReply(modelsGrid, {engine}));
+    }
+    const track = recoverableOperations && (path === 'message' || path === 'apply');
+    const requestId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const controller = new AbortController();
+    let timer;
+    async function transfer() {
+      const headers = {'Content-Type':'application/json'};
+      if (track) headers['X-Request-Id'] = requestId;
+      const response = await fetch(`/api/${path}`, {method:'POST', headers, body:JSON.stringify(data), signal:controller.signal});
+      const streamed = response.headers.get('Content-Type')?.startsWith('application/x-ndjson');
+      const result = streamed ? await streamResult(response, card, activity, modelsGrid) : await response.json();
+      if (!response.ok) return {result:{error:result.error}, streamed};
+      return {result, streamed};
+    }
+    try {
+      const pending = transfer();
+      const {result, streamed, recovered} = await (track ? Promise.race([
+        Promise.any([pending, recoverResult(requestId, controller.signal)]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error('The reply took too long. Checking the board; you can retry when it is ready.')), 75000); }),
+      ]) : pending);
+      controller.abort();
+      if (result.error) throw Error(result.error);
+      restoreInvestigation(result);
+      if (result.fixture) fixture = result.fixture;
+      if (result.state) state = result.state;
+      if (path === 'start') {
+        messages.replaceChildren();
+        welcome();
+      }
+      if (result.answer || result.replies?.length) {
+        const speaker = path === 'fixture' ? 'Test controls' : result.replies ?
+          (result.answer ? (simulated ? 'Simulated board' : 'FCAPZ board evidence') : 'Live replies') : result.reply_source === 'bonsai' ? 'Bonsai' :
+            result.reply_source === 'board' ? 'Board evidence' : 'Agent';
+        card.querySelector('.who').textContent = speaker;
+        card.querySelector('p').textContent = result.answer || '';
+        card.querySelector('p').hidden = !result.answer;
+        if (result.replies?.length) result.replies.forEach(reply => modelReply(modelsGrid, reply));
+        else modelsGrid.remove();
+        card.classList.remove('wait');
+        if (streamed && !activity.children.length && !result.full_inference) {
+          card.append(element('span', 'Reply only', 'reply-mode'));
+        }
+        const summarized=summarizeHardwareResult(card,activity,result);
+        if (recovered && summarized) card.append(element('span','Retrieved completed investigation from the board.','reply-mode'));
+        details(card, result);
+        proposal = result.proposal || null;
+        if (summarized) messages.scrollTop+=card.getBoundingClientRect().top-messages.getBoundingClientRect().top-12;
+        else messages.scrollTop = messages.scrollHeight;
+      } else {
+        card.remove();
+      }
+    } catch (error) {
+      if (investigation.active) setPhase('error','Investigation interrupted',error.message || 'The board did not respond.',false);
+      card.querySelector('p').textContent = error.message || 'The board did not respond.';
+      card.classList.replace('wait', 'error');
+      modelsGrid.querySelectorAll('[data-waiting]').forEach(panel => panel.remove());
+      if (!modelsGrid.childElementCount) modelsGrid.remove();
+    } finally {
+      clearTimeout(timer); controller.abort();
+      busy = false; update(); refresh();
+      if (path === 'message' && state === 'ready') question.focus();
+    }
+  }
+  function ask(text) {
+    if (busy || boardBusy || !connectionOnline || state !== 'ready' || !text.trim()) return;
+    message('You', text.trim(), 'user'); question.value = '';
+    operate('message', {message: text.trim()}, simulated ? 'Reading your message…' : 'Bonsai is reading your message…');
+  }
+  $('#prompt').addEventListener('submit', event => { event.preventDefault(); ask(question.value); });
+  $('#approve').addEventListener('click', () => {
+    if (proposal && !busy && !boardBusy) operate('apply', {id: proposal.id}, 'Applying the approved change…');
+  });
+  for (const button of document.querySelectorAll('[data-fixture]')) {
+    button.addEventListener('click', () => operate('fixture', {fixture: button.dataset.fixture}, 'Setting the test stream…'));
+  }
+  $('#self-debug').addEventListener('click', () => ask('Investigate the DDR memory bandwidth bottleneck over a complete FPGA inference.'));
+  $('#example').addEventListener('click', () => ask(fixture === 'healthy'
+    ? 'Acquire thirty two sample points from the live stream.' : fixture === 'backpressure'
+      ? 'Why does the stream feel slower? Take a capture without making changes.'
+      : "Trace the freeze to its cause, but don't modify the setup."));
+  $('#end').addEventListener('click', () => operate('end', {}, 'Ending the demo…'));
+  $('#start').addEventListener('click', () => operate('start', {}, 'Starting the demo…'));
+  function welcome() {
+    message('Agent', modelPanels ? 'Try saying hi, asking why the stream is slow, or requesting a capture.' :
+      'To try a diagnosis, simulate a paused receiver and ask why the stream stalled. You can also type your own question.');
+  }
+  welcome();
+  refresh(); setInterval(refresh, 1500);
+</script>
+</body>
+</html>
