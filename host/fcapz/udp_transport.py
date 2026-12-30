@@ -237,7 +237,9 @@ class UdpRegisterTransport(Transport):
             self._seq = 0
             self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
             limit = int.from_bytes(reply.payload[10:12], "big")
-            self.range_limit = limit or 0x10000
+            # READ_RANGE reads whole words below the limit, so an unaligned
+            # limit counts only up to its last whole word.
+            self.range_limit = (limit or 0x10000) & ~3
             # Version 1 targets send features = 0: one request at a time.
             features = int.from_bytes(reply.payload[12:16], "big")
             self.window = min(MAX_WINDOW, max(1, features & 0xFF))
@@ -266,6 +268,17 @@ class UdpRegisterTransport(Transport):
         sock, self._sock = self._sock, None
         if sock is not None:
             sock.close()
+
+    def _socket_failed(self, sock: socket.socket, exc: OSError) -> ConnectionError:
+        """The error for a socket call on *sock* that failed with *exc*."""
+        if self._sock is not sock:
+            return ConnectionError("UDP transport closed during a request")
+        self._drop_socket()
+        if isinstance(exc, (ConnectionResetError, ConnectionRefusedError)):
+            # An ICMP port-unreachable, reported on the next recv.
+            return ConnectionError(
+                f"{self.host}:{self.port} is unreachable: nothing listens on that UDP port")
+        return ConnectionError(f"UDP socket failed: {exc}")
 
     def link_info(self) -> dict | None:
         if self._sock is None:
@@ -301,61 +314,72 @@ class UdpRegisterTransport(Transport):
             else:
                 reply_bytes = HEADER_BYTES
             self.stats["requests"] += 1
-            for attempt in range(self.retries + 1):
-                if attempt:
-                    self.stats["retries"] += 1
-                try:
-                    sock.send(datagram)
-                    reply = self._await_reply(sock, opcode, session, seq, addr, count,
-                                              nonce)
-                except OSError as exc:
-                    if self._sock is not sock:
-                        raise ConnectionError("UDP transport closed during a request") from exc
-                    if isinstance(exc, (TimeoutError, socket.timeout)):
-                        continue
+            try:
+                return self._request_tries(sock, opcode, session, seq, addr, count,
+                                           datagram, reply_bytes, nonce)
+            except ConnectionError:      # UdpStatusError and OutcomeUnknownError too
+                raise
+            except BaseException:
+                # Interrupted (KeyboardInterrupt, ...) after the request may have
+                # gone out: its reply could still arrive and match the next
+                # request, which reuses the seq.  Only a new session is safe.
+                if self._sock is sock:
                     self._drop_socket()
-                    if isinstance(exc, (ConnectionResetError, ConnectionRefusedError)):
-                        # An ICMP port-unreachable, reported on the next recv.
-                        raise ConnectionError(
-                            f"{self.host}:{self.port} is unreachable: nothing listens "
-                            "on that UDP port") from exc
-                    raise ConnectionError(f"UDP socket failed: {exc}") from exc
-                status = reply.status
-                if status == Status.OK:
-                    if len(reply.payload) + HEADER_BYTES != reply_bytes:
-                        self._drop_socket()
-                        raise ConnectionError(
-                            f"UDP reply of {len(reply.payload) + HEADER_BYTES} bytes, "
-                            f"expected {reply_bytes}")
-                    if not is_open:
-                        self._seq = seq
-                    return reply
-                if opcode == OP_CLOSE and attempt and status == Status.NO_SESSION:
-                    return reply  # the first CLOSE ran; its reply was lost
-                if status in (Status.NO_SESSION, Status.NOT_OWNER):
+                raise
+
+    def _request_tries(self, sock: socket.socket, opcode: int, session: int,
+                       seq: int, addr: int, count: int, datagram: bytes, reply_bytes: int,
+                       nonce: int | None) -> Packet:
+        is_open = opcode == OP_OPEN
+        for attempt in range(self.retries + 1):
+            if attempt:
+                self.stats["retries"] += 1
+            try:
+                sock.send(datagram)
+                reply = self._await_reply(sock, opcode, session, seq, addr, count,
+                                          nonce)
+            except OSError as exc:
+                if self._sock is sock and isinstance(exc, (TimeoutError, socket.timeout)):
+                    continue
+                raise self._socket_failed(sock, exc) from exc
+            status = reply.status
+            if status == Status.OK:
+                if len(reply.payload) + HEADER_BYTES != reply_bytes:
                     self._drop_socket()
-                    if opcode == OP_WRITE and attempt:
-                        raise OutcomeUnknownError(
-                            f"write to {addr:#06x}: reply lost, then the session ended "
-                            f"({Status(status).name}); the write may or may not have run")
-                    raise UdpStatusError(status, f"UDP session lost: {Status(status).name}")
-                name = Status(status).name if status in Status._value2member_map_ else hex(status)
-                if status in (Status.STALE_SEQ, Status.FUTURE_SEQ, Status.SEQ_CONFLICT):
-                    self._drop_socket()
-                if opcode == OP_OPEN and status == Status.BUSY:
-                    raise UdpStatusError(
-                        status, f"{self.host}:{self.port} is held by another client (BUSY): "
-                        "wait for it to close or for its session to time out, or take it "
-                        "over (takeover=True, fcapz --udp-takeover)")
+                    raise ConnectionError(
+                        f"UDP reply of {len(reply.payload) + HEADER_BYTES} bytes, "
+                        f"expected {reply_bytes}")
+                if not is_open:
+                    self._seq = seq
+                return reply
+            if opcode == OP_CLOSE and attempt and status == Status.NO_SESSION:
+                return reply  # the first CLOSE ran; its reply was lost
+            if status in (Status.NO_SESSION, Status.NOT_OWNER):
+                self._drop_socket()
+                # Even on the first try: a duplicate of the write, made by
+                # the network, may have run before the session ended.
+                if opcode == OP_WRITE:
+                    raise OutcomeUnknownError(
+                        f"write to {addr:#06x}: the session ended ({Status(status).name}) "
+                        "before the write was confirmed; it may or may not have run")
+                raise UdpStatusError(status, f"UDP session lost: {Status(status).name}")
+            name = Status(status).name if status in Status._value2member_map_ else hex(status)
+            if status in (Status.STALE_SEQ, Status.FUTURE_SEQ, Status.SEQ_CONFLICT):
+                self._drop_socket()
+            if opcode == OP_OPEN and status == Status.BUSY:
                 raise UdpStatusError(
-                    status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
-            self._drop_socket()
-            if opcode == OP_WRITE:
-                raise OutcomeUnknownError(
-                    f"write to {addr:#06x}: no reply after {self.retries + 1} tries; "
-                    "the write may or may not have run")
-            raise ConnectionError(
-                f"no UDP reply from {self.host}:{self.port} after {self.retries + 1} tries")
+                    status, f"{self.host}:{self.port} is held by another client (BUSY): "
+                    "wait for it to close or for its session to time out, or take it "
+                    "over (takeover=True, fcapz --udp-takeover)")
+            raise UdpStatusError(
+                status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
+        self._drop_socket()
+        if opcode == OP_WRITE:
+            raise OutcomeUnknownError(
+                f"write to {addr:#06x}: no reply after {self.retries + 1} tries; "
+                "the write may or may not have run")
+        raise ConnectionError(
+            f"no UDP reply from {self.host}:{self.port} after {self.retries + 1} tries")
 
     def _await_reply(self, sock: socket.socket, opcode: int, session: int, seq: int,
                      addr: int, count: int, nonce: int | None) -> Packet:
@@ -413,7 +437,7 @@ class UdpRegisterTransport(Transport):
             # READ_RANGE needs word alignment and stays below range_limit;
             # the rest goes one READ at a time.
             chunks = []
-            while words and addr % 4 == 0 and addr < self.range_limit:
+            while words and addr % 4 == 0 and addr + 4 <= self.range_limit:
                 n = min(words, self.max_range_words, (self.range_limit - addr) // 4)
                 chunks.append((addr, n))
                 addr += 4 * n
@@ -464,7 +488,10 @@ class UdpRegisterTransport(Transport):
             def send(j: int, number: int) -> None:
                 sent_at[j] = time.monotonic()
                 order[j] = number
-                sock.send(datagrams[j])
+                try:
+                    sock.send(datagrams[j])
+                except OSError as exc:
+                    raise self._socket_failed(sock, exc) from exc
 
             def resend(lo: int, hi: int) -> None:
                 rounds[0] += 1
@@ -473,6 +500,13 @@ class UdpRegisterTransport(Transport):
                         self.stats["retries"] += 1
                         send(j, rounds[0])
 
+            def lost_before(i: int) -> bool:
+                # A request before i, sent before i was, is still unanswered
+                # although i was answered: it or its reply was lost (the link
+                # does not reorder).  One sent after i is still on its way.
+                return any(results[j] is None and order[j] < order[i]
+                           for j in range(low, i))
+
             try:
                 while low < n:
                     while sent < n and sent < low + self.window:
@@ -480,21 +514,25 @@ class UdpRegisterTransport(Transport):
                         rounds[0] += 1
                         send(sent, rounds[0])
                         sent += 1
+                    # A deadline that passed while the window was being filled
+                    # still takes what has already arrived (timeout 0: no wait).
                     left = sent_at[low] + self.timeout - time.monotonic()
-                    if left <= 0:
+                    try:
+                        sock.settimeout(max(left, 0.0))
+                        data = sock.recv(2048)
+                    except (TimeoutError, socket.timeout, BlockingIOError):
+                        if sent_at[low] + self.timeout > time.monotonic():
+                            continue
                         timeouts[low] += 1
                         if timeouts[low] > self.retries:
                             self._drop_socket()
                             raise ConnectionError(
                                 f"no UDP reply from {self.host}:{self.port} after "
-                                f"{self.retries + 1} tries")
+                                f"{self.retries + 1} tries") from None
                         resend(low, sent)
                         continue
-                    sock.settimeout(left)
-                    try:
-                        data = sock.recv(2048)
-                    except (TimeoutError, socket.timeout):
-                        continue
+                    except OSError as exc:
+                        raise self._socket_failed(sock, exc) from exc
                     try:
                         pkt = decode(data)
                     except ProtocolError:
@@ -518,14 +556,13 @@ class UdpRegisterTransport(Transport):
                         if i == low:
                             while low < n and results[low] is not None:
                                 low += 1
-                        elif order[low] < order[i]:
-                            # A later request ran: the replies before it were
-                            # lost (the link does not reorder).
+                        elif lost_before(i):
                             resend(low, i)
                         continue
                     if status == Status.FUTURE_SEQ:
-                        # A request before i never reached the target.
-                        if order[low] < order[i]:
+                        # A request before i had not reached the target when
+                        # i did.
+                        if lost_before(i):
                             resend(low, sent)
                         continue
                     self._drop_socket()
@@ -536,14 +573,12 @@ class UdpRegisterTransport(Transport):
                             else hex(status))
                     raise UdpStatusError(
                         status, f"target refused READ_RANGE at {chunks[i][0]:#06x}: {name}")
-            except OSError as exc:
-                if self._sock is not sock:
-                    raise ConnectionError("UDP transport closed during a request") from exc
-                self._drop_socket()
-                if isinstance(exc, (ConnectionResetError, ConnectionRefusedError)):
-                    raise ConnectionError(
-                        f"{self.host}:{self.port} is unreachable: nothing listens "
-                        "on that UDP port") from exc
-                raise ConnectionError(f"UDP socket failed: {exc}") from exc
+            except BaseException:
+                # Requests past base went out and the target may have run
+                # them, so base is no longer the seq to continue from, and
+                # their replies could still arrive.  Only a new session is safe.
+                if self._sock is sock:
+                    self._drop_socket()
+                raise
             self._seq = base + n
             return results  # type: ignore[return-value]

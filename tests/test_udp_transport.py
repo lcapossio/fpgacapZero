@@ -277,3 +277,154 @@ def test_block_reads_run_once_and_match_under_loss(seed):
             assert t.stats["retries"] > 0
         finally:
             t.close()
+
+
+class _Interrupt:
+    """Wraps the transport's socket; the n-th recv raises KeyboardInterrupt."""
+
+    def __init__(self, sock, n):
+        self._sock = sock
+        self.left = n
+
+    def recv(self, size):
+        self.left -= 1
+        if self.left == 0:
+            raise KeyboardInterrupt
+        return self._sock.recv(size)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+@pytest.mark.parametrize("op", ["block", "write"])
+def test_an_interrupted_request_ends_the_session(op):
+    # Its reply, or a later request's, could still arrive and match the next
+    # request: carrying on would return stale data or a wrong write ack.
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t._sock = _Interrupt(t._sock, 2 if op == "block" else 1)
+            with pytest.raises(KeyboardInterrupt):
+                if op == "block":
+                    t.read_block(0, 1440)
+                else:
+                    t.write_reg(0x0100, 0x11)
+            assert t.link_info() is None
+            with pytest.raises(RuntimeError):
+                t.read_reg(0x0100)
+        finally:
+            t.close()
+
+
+def test_unaligned_range_limit_counts_whole_words():
+    regs, server = make_server()
+    server.responder.range_limit = 0xF002   # not something the responder allows
+    with server:
+        t = connect(server)
+        try:
+            assert t.range_limit == 0xF000
+            want = [pattern(a) for a in range(0xEFF8, 0xF008, 4)]
+            assert t.read_block(0xEFF8, 4) == want
+        finally:
+            t.close()
+
+
+class _SlowSend:
+    """Wraps the transport's socket; each READ_RANGE send takes a while."""
+
+    def __init__(self, sock, delay):
+        self._sock = sock
+        self.delay = delay
+
+    def send(self, data):
+        if decode(data).opcode == OP_READ_RANGE:
+            time.sleep(self.delay)
+        return self._sock.send(data)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def test_replies_that_arrived_while_filling_the_window_count():
+    # Filling the window takes longer than the timeout: the replies already
+    # waiting must be taken before the oldest request is called lost.
+    regs, server = make_server()
+    with server:
+        t = connect(server, timeout=0.05, retries=1)
+        try:
+            t._sock = _SlowSend(t._sock, 0.03)
+            want = [pattern(a) for a in range(0, 4 * 1440, 4)]
+            assert t.read_block(0, 1440) == want
+            t._sock = t._sock._sock
+        finally:
+            t.close()
+
+
+def test_pipelined_errors_keep_their_type():
+    _, server = make_server()
+    with server:
+        first = connect(server)
+        try:
+            second = connect(server, takeover=True)
+            try:
+                with pytest.raises(UdpStatusError) as err:
+                    first.read_block(0, 1440)
+                assert err.value.status == Status.NO_SESSION
+            finally:
+                second.close()
+        finally:
+            first.close()
+
+    state = {"deaf": False}
+    _, server = make_server(drop=lambda direction, data: state["deaf"])
+    with server:
+        t = connect(server, retries=1)
+        try:
+            state["deaf"] = True
+            with pytest.raises(ConnectionError, match="no UDP reply"):
+                t.read_block(0, 1440)
+        finally:
+            state["deaf"] = False
+            t.close()
+
+
+def test_lost_reply_and_lost_request_in_one_window_resend_at_once():
+    # Reply 1 and request 3 lost: reply 2 resends 1, and FUTURE_SEQ for 4
+    # must still resend 3 and 4 without waiting for the timeout.
+    lost = {("tx", 1), ("rx", 3)}
+
+    def drop(direction, data):
+        pkt = decode(data)
+        if pkt.opcode == OP_READ_RANGE and (direction, pkt.seq) in lost:
+            lost.discard((direction, pkt.seq))
+            return True
+        return False
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server, timeout=2.0)
+        try:
+            want = [pattern(a) for a in range(0, 4 * 1440, 4)]
+            start = time.monotonic()
+            assert t.read_block(0, 1440) == want
+            assert time.monotonic() - start < 1.0
+            assert not lost
+        finally:
+            t.close()
+
+
+def test_write_refused_for_a_lost_session_is_outcome_unknown():
+    # A network duplicate of the write may have run before the session ended.
+    _, server = make_server()
+    with server:
+        first = connect(server)
+        try:
+            second = connect(server, takeover=True)
+            try:
+                with pytest.raises(OutcomeUnknownError):
+                    first.write_reg(0x0100, 1)
+            finally:
+                second.close()
+        finally:
+            first.close()
