@@ -123,6 +123,8 @@ modulo `0x10000`, so 0 means no limit.
 
 `READ_PACKED` is `READ_RANGE` for samples narrower than their words: a 16-bit
 sample sends 2 bytes instead of 4, a 72-bit one (three words) 9 instead of 12.
+A sample of B bits takes W = ceil(B/32) words and sends L =
+ceil((B - 32·(W-1))/8) bytes of its last one.
 The target reads every word, so register side effects are those of the same
 `READ_RANGE`. It is rejected with `RANGE` if the reserved payload bits are not
 0, W or L is out of range, `count` is 0, `addr` is unaligned, any word read is
@@ -422,9 +424,13 @@ New class in `host/fcapz/udp_transport.py`, modelled on
   `READ`s for any part at or above `range_limit`. Replies are matched by `seq`.
 - `read_window_packed(addr, words, sample_width)`: the same words, sent with
   `READ_PACKED` as whole samples of `sample_width` bits (as many per request as
-  fit 1440 bytes), with the cut bits zero. It falls back to
-  `read_window_block` when the target lacks features bit 8, the width is a
-  multiple of 32 (nothing to cut) or over 512 bits.
+  fit 4×`max_range_words` bytes, 1440 at most), with the cut bits zero. It
+  falls back to `read_window_block` when the target lacks features bit 8,
+  L is 4 (the last word is sent whole, so nothing is saved: any width
+  that is 25 to 32 bits modulo 32) or the width is over 512 bits. The
+  target's capabilities are read under the transport's locks, so a
+  reconnect to a different target in another thread cannot leave a read
+  built for the old one.
 - One register bus, chain 1. No burst path: `bursts_data_window()` stays false.
 - Retries, reply validation and the "outcome unknown" error follow the
   [host rules](#udp-sessions).
@@ -445,8 +451,9 @@ it, so a 1024-sample capture takes 3 `READ_RANGE` requests instead of 1024
 
 A transport that also sets `packed_window_reads` (default false) offers
 `read_window_packed`; the analyzer then reads sample and timestamp windows by
-their bit width, for narrow and wide slots alike, and pages the DATA window
-at whole samples. A 16-bit capture moves half the bytes of a whole-word read,
+their bit width, for narrow and wide slots alike (also on slots with burst
+wiring, which the link does not burst), and pages the DATA window at whole
+samples. A 16-bit capture moves half the bytes of a whole-word read,
 a 72-bit one three quarters, and a 48-bit timestamp three quarters.
 Continuous capture (`Analyzer.stream_segments`) uses the same readout and
 registers only, so it works over the link unchanged.

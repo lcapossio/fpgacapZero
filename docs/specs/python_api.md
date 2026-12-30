@@ -2808,12 +2808,13 @@ read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
 ```
 
 Like `read_window_block`, for whole samples of
-*sample_width* bits from *addr* on, `ceil(sample_width / 32)` words
-each; but each sample's last word comes back cut to its low
-`ceil(width / 8)` bytes (the bits above the sample's).  With
-`read_packed`, `READ_PACKED` sends only those bytes; without
-it, or when the samples fill their words, this is
-`read_window_block`, with the same cut.
+*sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
+words each; but each sample's last word comes back cut to its low
+`L = ceil((sample_width - 32 * (W - 1)) / 8)` bytes (the bits above
+the sample's are zero).  With `read_packed`, `READ_PACKED`
+sends only those bytes, at most `4 * max_range_words` of them per
+request; without it, when `L` is 4 or when `W` is above 16, this
+is `read_window_block`, with the same cut.
 
 ### `OutcomeUnknownError`
 

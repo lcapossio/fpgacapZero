@@ -571,34 +571,37 @@ class UdpRegisterTransport(Transport):
 
     def read_window_packed(self, addr: int, words: int, sample_width: int) -> List[int]:
         """Like :meth:`read_window_block`, for whole samples of
-        *sample_width* bits from *addr* on, ``ceil(sample_width / 32)`` words
-        each; but each sample's last word comes back cut to its low
-        ``ceil(width / 8)`` bytes (the bits above the sample's).  With
-        :attr:`read_packed`, ``READ_PACKED`` sends only those bytes; without
-        it, or when the samples fill their words, this is
-        :meth:`read_window_block`, with the same cut."""
+        *sample_width* bits from *addr* on, ``W = ceil(sample_width / 32)``
+        words each; but each sample's last word comes back cut to its low
+        ``L = ceil((sample_width - 32 * (W - 1)) / 8)`` bytes (the bits above
+        the sample's are zero).  With :attr:`read_packed`, ``READ_PACKED``
+        sends only those bytes, at most ``4 * max_range_words`` of them per
+        request; without it, when ``L`` is 4 or when ``W`` is above 16, this
+        is :meth:`read_window_block`, with the same cut."""
         per, last = packed_layout(sample_width)
         if words % per:
             raise ValueError(f"{words} words is not a whole number of "
                              f"{sample_width}-bit samples")
-        if per > MAX_PACKED_WORDS or not self.read_packed or last == 4:
-            values = self.read_window_block(addr, words)
-            if last < 4:
-                mask = (1 << (8 * last)) - 1
-                for i in range(per - 1, len(values), per):
-                    values[i] &= mask
-            return values
         if words <= 0:
             return []
         if not 0 <= addr <= addr + 4 * (words - 1) <= 0xFFFF:
             raise ValueError(f"register block out of range: {words} words at {addr:#x}")
-        param = ((per << 8) | last).to_bytes(4, "big")
-        per_reply = (4 * self.max_range_words) // packed_sample_bytes(per, last)
-        out: List[int] = []
+        # The session's capabilities are read under the locks: a reconnect
+        # in another thread can change them (and a new target may not pack).
         with self.transaction_lock(), self._io_lock:
+            if per > MAX_PACKED_WORDS or not self.read_packed or last == 4:
+                values = self.read_window_block(addr, words)
+                if last < 4:
+                    mask = (1 << (8 * last)) - 1
+                    for i in range(per - 1, len(values), per):
+                        values[i] &= mask
+                return values
+            param = ((per << 8) | last).to_bytes(4, "big")
+            per_reply = (4 * self.max_range_words) // packed_sample_bytes(per, last)
+            out: List[int] = []
             requests = []
             samples = words // per
-            while samples and addr % 4 == 0:
+            while samples and addr % 4 == 0 and per_reply > 0:
                 n = min(samples, per_reply, (self.range_limit - addr) // (4 * per))
                 if n <= 0:
                     break
@@ -609,7 +612,7 @@ class UdpRegisterTransport(Transport):
             for (_, _, n, _, _), payload in zip(requests, self._run_reads(requests)):
                 out.extend(unpack_words(payload, n, per, last))
             if samples:
-                # Past range_limit: whole words, cut like the rest.
+                # Past range_limit (or unaligned): whole words, cut like the rest.
                 out.extend(self._read_packed_tail(addr, samples, per, last))
         return out
 

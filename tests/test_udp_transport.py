@@ -894,6 +894,48 @@ def test_read_window_packed_without_target_support():
             t.close()
 
 
+def test_read_window_packed_reads_capabilities_under_the_locks():
+    """A read waiting for the transaction lock while another thread
+    reconnects to a target without READ_PACKED must not send READ_PACKED
+    on the new session (the capabilities are read once the locks are held)."""
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            assert t.read_packed
+            real = t.transaction_lock()
+            entered = threading.Event()
+
+            class Gate:
+                def __enter__(self):
+                    entered.set()
+                    real.acquire()
+                    return self
+
+                def __exit__(self, *exc):
+                    real.release()
+
+            t.transaction_lock = lambda: Gate()
+            whole = []
+            block = t.read_window_block
+            t.read_window_block = lambda addr, words: whole.append(words) or block(addr, words)
+            got = []
+            real.acquire()
+            try:
+                worker = threading.Thread(
+                    target=lambda: got.append(t.read_window_packed(0x100, 40, 16)))
+                worker.start()
+                assert entered.wait(2.0)
+                t.read_packed = False       # as a reconnect to such a target leaves it
+            finally:
+                real.release()
+            worker.join(5.0)
+            assert got == [cut([pattern(0x100 + 4 * i) for i in range(40)], 16)]
+            assert whole == [40]
+        finally:
+            t.close()
+
+
 def test_read_window_packed_refuses_partial_samples():
     regs, server = make_server()
     with server:

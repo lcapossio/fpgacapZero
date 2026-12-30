@@ -112,3 +112,13 @@ def test_capture_without_read_packed_reads_whole_words():
     assert result.samples == expected_samples(model)
     assert result.timestamps == expected_timestamps(model)
     assert OP_READ_PACKED not in opcodes and OP_READ_RANGE in opcodes
+
+
+@pytest.mark.parametrize("sample_w", [16, 72])
+def test_capture_on_a_burst_slot_reads_packed(sample_w):
+    """A slot with burst wiring, which the link does not burst, still reads
+    its window packed."""
+    model = ElaWindowTransport(sample_w=sample_w, depth=2048, managed=True, burst=True)
+    result, opcodes = run_capture(model)
+    assert result.samples == expected_samples(model)
+    assert OP_READ_PACKED in opcodes and OP_READ_RANGE not in opcodes

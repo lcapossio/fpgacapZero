@@ -2827,15 +2827,18 @@ class Analyzer:
         finished = status & (_STATUS_DONE | _STATUS_CMD_BUSY) == _STATUS_DONE
         return finished, length, start
 
-    def _read_data_block(self, total_words: int) -> list[int]:
+    def _read_data_block(self, total_words: int, sample_width: int = 32) -> list[int]:
         """DATA words from a slot with burst wiring: ``read_block`` when the
-        transport bursts it, else the register window, paged past its end."""
+        transport bursts it, else the register window (packed where the
+        transport can, as whole *sample_width*-bit samples), paged past its
+        end."""
         if self.transport.bursts_data_window():
             return self._segment_held(
                 self.transport.read_block, _ADDR_DATA_BASE, total_words
             )
-        window_block = self.transport.read_window_block
-        return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
+        window_block = self._packed_window_reader(sample_width)
+        return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block,
+                                 align=(sample_width + 31) // 32)
 
     @_selected_transaction
     @_burst_epoch_checked
@@ -2880,9 +2883,9 @@ class Analyzer:
                     _ADDR_DATA_BASE, total_words, window_block, window_block,
                     align=(sw + 31) // 32,
                 )
-            return self._read_data_block(total_words)
+            return self._read_data_block(total_words, sw)
         if has_burst:
-            return self._read_data_block(total_words)
+            return self._read_data_block(total_words, sw)
         # Narrow, non-burst slot: per-word reads (avoids a burst the slot
         # lacks), or blocks where the transport reads those words the same way.
         read = self._read_window_words
