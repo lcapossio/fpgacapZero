@@ -259,10 +259,13 @@ success.
 - With several requests in flight, a lost request makes the target refuse
   every later one with `FUTURE_SEQ`. Resend, in order, every request still
   unanswered: those the target already ran replay from its window, the rest
-  run. `UdpRegisterTransport` does this as soon as a reply (`OK` or
-  `FUTURE_SEQ`) arrives for a request while one sent before it is still
-  unanswered, and on the timeout otherwise. A reply that was already waiting
-  when a timeout comes due still counts.
+  run. `UdpRegisterTransport` does this as soon as a reply arrives for a
+  request while one sent before it, in an earlier round, is still unanswered:
+  an `OK` reply resends the unanswered requests before it, a `FUTURE_SEQ`
+  every unanswered one. Requests resent together share a round, so a loss
+  within one round waits for the timeout. A reply that was already waiting
+  when a timeout comes due still counts, up to about two windows' worth, so
+  stale datagrams cannot hold the resend off.
 - A `WRITE` without an `OK` reply has an unknown outcome when the retries run
   out, or when it gets `NO_SESSION` or `NOT_OWNER`, even on the first try (a
   copy of it, duplicated by the network, may have run before the session
@@ -270,10 +273,13 @@ success.
   require a new connection. Never resend the write in a new session
   automatically.
 - If a request is interrupted after it was sent (for example by
-  `KeyboardInterrupt`), end the session: its reply could still arrive and
-  match the next request, which reuses the seq.
+  `KeyboardInterrupt`), stop using the session: its reply could still arrive
+  and match the next request, which reuses the seq. The host only drops its
+  socket; the target keeps the session until it times out or another OPEN
+  takes it over, so reconnect with `takeover` to continue at once.
 - Accept a reply only if its source, `RESPONSE` flag, version, session, seq,
-  opcode, `addr`, `count`, exact length and `crc` all match.
+  opcode, `addr`, `count`, exact length and `crc` all match. An error reply
+  is the bare 32-byte header; anything longer is ignored, not acted on.
 
 <a id="udp-rtl"></a>
 
@@ -574,7 +580,10 @@ What exists now:
   flight resent at once on `FUTURE_SEQ`, a lost reply and a lost request in
   one window both resent at once, replies that arrived while the window was
   being filled, errors that keep their type, interrupted requests that end
-  the session, an unaligned range limit, and block reads under 15% loss each
+  the session, an unaligned range limit, a socket left blocking after a late
+  poll, retries not held off by a flood of stale replies, an error reply
+  with a payload ignored, cached core state dropped with the session, and
+  block reads under 15% loss each
   way that match and run each register read exactly once.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every

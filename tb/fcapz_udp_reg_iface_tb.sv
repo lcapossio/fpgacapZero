@@ -71,10 +71,12 @@ module fcapz_udp_reg_iface_tb;
     always @(posedge clk) lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
 
     // A reply's destination words never change while the transmitter reads
-    // them (T_META): a replay rewrites the MAC words of its slot.
+    // them (T_META): a replay rewrites the MAC words of its slot.  Words 376
+    // to 379 only: slot 0's words from 384 up are the scratch areas.
     always @(posedge clk)
         if (!rst && dut.ram_we && dut.tstate == 2'd1 && !dut.t_scr &&
-            dut.ram_waddr[11:9] == (dut.t_idx & dut.WMASK) && dut.ram_waddr[8:0] >= 9'd376)
+            dut.ram_waddr[11:9] == (dut.t_idx & dut.WMASK) &&
+            dut.ram_waddr[8:0] >= 9'd376 && dut.ram_waddr[8:0] <= 9'd379)
             fail("reply destination rewritten while being read");
 
     // ---- register model ----
