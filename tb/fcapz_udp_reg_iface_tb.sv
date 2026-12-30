@@ -70,6 +70,13 @@ module fcapz_udp_reg_iface_tb;
     reg [31:0] lfsr = 32'hACE1_2026;
     always @(posedge clk) lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
 
+    // A reply's destination words never change while the transmitter reads
+    // them (T_META): a replay rewrites the MAC words of its slot.
+    always @(posedge clk)
+        if (!rst && dut.ram_we && dut.tstate == 2'd1 && !dut.t_scr &&
+            dut.ram_waddr[11:9] == (dut.t_idx & dut.WMASK) && dut.ram_waddr[8:0] >= 9'd376)
+            fail("reply destination rewritten while being read");
+
     // ---- register model ----
     reg [31:0] mem [0:16383];
     integer i;
@@ -159,13 +166,21 @@ module fcapz_udp_reg_iface_tb;
         v16 = {vec[p], vec[p+1]};
     endfunction
 
-    integer cur_ep = 0;
+    // Endpoint byte: bits 3:0 pick the IP and port, the whole byte the MAC.
+    function [31:0] ep_ip(input integer ep);
+        ep_ip = 32'hC0A8_8901 + (ep % 16);                // 192.168.137.(1+ep)
+    endfunction
+    function [15:0] ep_port(input integer ep);
+        ep_port = 16'd50000 + (ep % 16);
+    endfunction
+    function [47:0] ep_mac(input integer ep);
+        ep_mac = 48'h02_00_00_00_10_00 + ep;
+    endfunction
     task set_endpoint(input integer ep);
         begin
-            cur_ep = ep;
-            rx_src_mac  = 48'h02_00_00_00_10_00 + ep;
-            rx_src_ip   = 32'hC0A8_8901 + ep;       // 192.168.137.(1+ep)
-            rx_src_port = 16'd50000 + ep;
+            rx_src_mac  = ep_mac(ep);
+            rx_src_ip   = ep_ip(ep);
+            rx_src_port = ep_port(ep);
         end
     endtask
 
@@ -184,13 +199,15 @@ module fcapz_udp_reg_iface_tb;
             opts = vec[vp+2];
             len  = v16(vp+7);
             if (!opts[2]) wait_idle;
-            @(posedge clk) #1;
+            // opts[3]: the first byte on the clock right after the last
+            // datagram's last byte (that one's commit clock).
+            if (!opts[3]) @(posedge clk) #1;
             set_endpoint(ep);
             rx_dst_port   = v16(vp+3);
             rx_udp_length = v16(vp+5);
             for (k = 0; k < len; k = k + 1) begin
                 // net_rx delivers a byte every 8 clocks at 100 Mbit/s; vary it.
-                gap = lfsr[2:0];
+                gap = (k == 0 && opts[3]) ? 0 : lfsr[2:0];
                 rx_valid = 1'b0;
                 repeat (gap) begin
                     rx_err   = lfsr[5];  // must only matter with rx_last
@@ -211,10 +228,11 @@ module fcapz_udp_reg_iface_tb;
     endtask
 
     task check_reply;
-        integer len, sum, k, t, q;
+        integer ep, len, sum, k, t, q;
         begin
-            len = v16(vp+1);
-            sum = v16(vp+3);
+            ep  = vec[vp+1];
+            len = v16(vp+2);
+            sum = v16(vp+4);
             t = 0;
             while (rep_done == rep_taken && t < 400000) begin @(posedge clk); t = t + 1; end
             if (rep_done == rep_taken) begin
@@ -227,10 +245,10 @@ module fcapz_udp_reg_iface_tb;
                 end else begin
                     t = 0;
                     for (k = 0; k < len; k = k + 1)
-                        if (repq[q * MAXB + k] !== vec[vp+5+k]) begin
+                        if (repq[q * MAXB + k] !== vec[vp+6+k]) begin
                             if (t < 8)
                                 $display("  byte %0d: got %02x want %02x", k,
-                                         repq[q * MAXB + k], vec[vp+5+k]);
+                                         repq[q * MAXB + k], vec[vp+6+k]);
                             t = t + 1;
                         end
                     if (t) fail("reply bytes");
@@ -240,12 +258,15 @@ module fcapz_udp_reg_iface_tb;
                     $display("  tx_sum %04x want %04x", rq_sum[q], sum);
                     fail("tx_sum");
                 end
-                if (rq_dip[q] != 32'hC0A8_8901 + cur_ep || rq_dport[q] != 16'd50000 + cur_ep ||
-                    rq_dmac[q] != 48'h02_00_00_00_10_00 + cur_ep)
+                if (rq_dip[q] != ep_ip(ep) || rq_dport[q] != ep_port(ep) ||
+                    rq_dmac[q] != ep_mac(ep)) begin
+                    $display("  sent to %h %h:%0d, want endpoint %02x", rq_dmac[q],
+                             rq_dip[q], rq_dport[q], ep);
                     fail("reply destination");
+                end
                 rep_taken = rep_taken + 1;
             end
-            vp = vp + 5 + len;
+            vp = vp + 6 + len;
         end
     endtask
 

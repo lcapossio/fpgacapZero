@@ -14,10 +14,11 @@ checksum code with the RTL.
 
 Record format, one byte per line in hex (see the testbench):
   01 REQ     ep opts dst_port[2] udp_len[2] len[2] data...
+             ep: bits 3:0 pick the IP and port, the whole byte the MAC
              opts: bit0 rx_err, bit1 broadcast, bit2 sent without waiting for
-             the adapter to go idle
-  02 REPLY   len[2] sum[2] data...   next reply in order, to the last REQ's
-                                      endpoint
+             the adapter to go idle, bit3 also no idle clock after the
+             datagram before
+  02 REPLY   ep len[2] sum[2] data...   next reply in order, sent to ep
   03 NOREPLY                          no reply within a while
   04 BUS     wr[2] rd[2]              register pulses since the last BUS
   05 WAIT    cycles[4]
@@ -47,7 +48,7 @@ FORCED_CYCLE_COUNT = 0x89AB_CDEF  # the RTL count is 32 bits
 SESSION_TIMEOUT = 50_000
 MAX_RANGE_WORDS = 360
 RANGE_LIMIT = 0xF000
-ENDPOINTS = [(f"192.168.137.{1 + k}", 50000 + k) for k in range(4)]
+ENDPOINTS = [(f"192.168.137.{1 + k}", 50000 + k) for k in range(4)]  # by ep & 0xF
 
 
 def init_word(index: int) -> int:
@@ -101,15 +102,18 @@ class Gen:
         self.out += [(v >> 8) & 0xFF, v & 0xFF]
 
     def send(self, ep: int, data: bytes, *, err: bool = False, bcast: bool = False,
-             nowait: bool = False, dropped: bool = False, dst_port: int = DEFAULT_PORT,
-             udp_len: int | None = None, defer: bool = False) -> bytes | None:
+             nowait: bool = False, b2b: bool = False, dropped: bool = False,
+             dst_port: int = DEFAULT_PORT, udp_len: int | None = None,
+             defer: bool = False) -> bytes | None:
         """Send one datagram; record the expected reply (or silence).
 
-        *nowait* sends it without waiting for earlier requests to finish;
-        *dropped* says it arrives to a full request queue.  With *defer* the
-        caller records the reply later, in order."""
+        *nowait* sends it without waiting for earlier requests to finish, and
+        *b2b* right behind the datagram before; *dropped* says it arrives to a
+        full request queue.  With *defer* the caller records the reply later,
+        in order, with its endpoint."""
         udp_len = len(data) + 8 if udp_len is None else udp_len
-        self.out += [0x01, ep, (err << 0) | (bcast << 1) | (nowait << 2)]
+        nowait = nowait or b2b
+        self.out += [0x01, ep, (err << 0) | (bcast << 1) | (nowait << 2) | (b2b << 3)]
         self.u16(dst_port)
         self.u16(udp_len)
         self.u16(len(data))
@@ -117,16 +121,17 @@ class Gen:
         if err or dropped or udp_len != len(data) + 8:
             reply = None
         else:
-            reply = self.resp.handle(data, ENDPOINTS[ep], dst_port=dst_port, broadcast=bcast)
+            reply = self.resp.handle(data, ENDPOINTS[ep & 0xF], dst_port=dst_port,
+                                     broadcast=bcast)
         if not defer:
-            self.expect(reply)
+            self.expect(reply, ep)
         return reply
 
-    def expect(self, reply: bytes | None) -> None:
+    def expect(self, reply: bytes | None, ep: int = 0) -> None:
         if reply is None:
             self.out.append(0x03)
         else:
-            self.out.append(0x02)
+            self.out += [0x02, ep]
             self.u16(len(reply))
             self.u16(fold_sum(reply))
             self.out += list(reply)
@@ -236,6 +241,12 @@ def build(window: int = 4) -> list[int]:
     wpkt = g.req(A, OP_WRITE, 0x0108, 1, (0x0BADF00D).to_bytes(4, "big"))
     for n in range(1, len(wpkt)):
         g.send(A, wpkt[:n])
+    # A datagram that fails its checks takes no request queue slot, even for
+    # the clock it is being checked: one right behind it still gets in.
+    bad = bytearray(g.req(A, OP_READ, 0x0100, 1))
+    bad[29] ^= 1
+    g.send(A, bytes(bad), defer=True)
+    g.run(A, g.req(A, OP_READ, 0x0100, 1), b2b=True)
 
     # Exactly once: the write's reply is "lost" and the write retried; a
     # stray packet from another endpoint in between must not spoil the cache.
@@ -244,6 +255,50 @@ def build(window: int = 4) -> list[int]:
     g.send(A, wpkt)                                        # replay, no second write
     g.send(A, wpkt)
     g.run(A, g.req(A, OP_READ, 0x0108, 1))
+    # A retry from another MAC (same IP and port) is replayed to that MAC.
+    # With transmit stalled, the original reply of r2 is still queued when
+    # its retry comes: it goes to the new MAC too, unless WINDOW=1 made r2
+    # wait for r1's slot and so run after the stall.
+    A2 = A | 0x10
+    r1 = g.req(A, OP_READ, 0x0100, 1)
+    g.run(A, r1)
+    g.send(A2, r1)
+    g.stall(True)
+    r1 = g.req(A, OP_READ, 0x0104, 1)
+    rep1 = g.send(A, r1, defer=True)
+    g.seq[A] += 1
+    g.wait(64)
+    r2 = g.req(A, OP_WRITE, 0x011C, 1, (0x600D_0002).to_bytes(4, "big"))
+    rep2 = g.send(A, r2, nowait=True, defer=True)
+    g.seq[A] += 1
+    g.wait(64)
+    rep2b = g.send(A2, r2, nowait=True, defer=True)
+    g.wait(64)
+    g.stall(False)
+    g.expect(rep1, A)
+    g.expect(rep2, A if g.window == 1 else A2)
+    g.expect(rep2b, A2)
+    # A replay rewrites its slot's MAC words, which the transmitter must not
+    # be reading at that moment: release the stall, then send the retry of
+    # the queued reply at offsets that sweep its destination read.  (The
+    # testbench fails on a rewrite during that read; same MAC, so the
+    # replies do not depend on the timing.)
+    for d in range(100, 400, 2):
+        g.stall(True)
+        ra = g.req(A, OP_READ_RANGE, 0x0200, 64)
+        rep_a = g.send(A, ra, defer=True)
+        g.seq[A] += 1
+        g.wait(64)
+        rb = g.req(A, OP_READ, 0x0104, 1)
+        rep_b = g.send(A, rb, nowait=True, defer=True)
+        g.seq[A] += 1
+        g.wait(600)   # the engine has taken rb (WINDOW=1 queues one request)
+        g.stall(False)
+        g.wait(d)
+        rep_b2 = g.send(A, rb, nowait=True, defer=True)
+        g.expect(rep_a, A)
+        g.expect(rep_b, A)
+        g.expect(rep_b2, A)
 
     # Old duplicates and conflicts.
     old = g.req(A, OP_WRITE, 0x010C, 1, (1).to_bytes(4, "big"))
@@ -268,8 +323,8 @@ def build(window: int = 4) -> list[int]:
     g.wait(64)
     wr = g.send(A, g.req(A, OP_WRITE, 0x0110, 1, bytes(4)), nowait=True, defer=True)
     g.seq[A] += 1
-    g.expect(reply_big)
-    g.expect(wr)
+    g.expect(reply_big, A)
+    g.expect(wr, A)
     g.run(A, g.req(A, OP_READ, 0x0110, 1))
 
     # A full window sent back to back is answered in order.
@@ -279,7 +334,7 @@ def build(window: int = 4) -> list[int]:
     replies = [g.send(A, p, nowait=k > 0, defer=True) for k, p in enumerate(window_pkts)]
     g.seq[A] += g.window
     for r in replies:
-        g.expect(r)
+        g.expect(r, A)
     # Every reply in the window replays; the one before it is stale.
     for p in reversed(window_pkts):
         g.send(A, p)
@@ -307,13 +362,24 @@ def build(window: int = 4) -> list[int]:
         g.wait(64)    # time for the engine to take it, if it can
     g.stall(False)
     for r in replies[:held]:
-        g.expect(r)
+        g.expect(r, A)
     g.expect(None)
     g.seq[A] += held
     g.run(A, g.req(A, OP_READ, 0x0100, 1))
 
-    # TAKEOVER, and the old owner's view.
-    g.open(B, 0x9999_AAAA_BBBB_CCCC, takeover=True)
+    # TAKEOVER while the owner's read is still running: each reply goes to
+    # the endpoint that asked for it.
+    big = g.req(A, OP_READ_RANGE, 0x0400, 360)
+    reply_big = g.send(A, big, defer=True)
+    g.wait(64)
+    tko = g.send(B, encode(OP_OPEN, flags=FLAG_TAKEOVER,
+                           payload=(0x9999_AAAA_BBBB_CCCC).to_bytes(8, "big")),
+                 nowait=True, defer=True)
+    g.session[B] = int.from_bytes(tko[8:16], "big")
+    g.seq[B] = 0
+    g.expect(reply_big, A)
+    g.expect(tko, B)
+    # The old owner's view.
     g.send(A, g.req(A, OP_READ, 0x0100, 1))                 # NO_SESSION
     g.run(B, g.req(B, OP_WRITE, 0x0114, 1, (7).to_bytes(4, "big")))
 

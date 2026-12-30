@@ -39,7 +39,8 @@
 //     checksum and destination) into the reply RAM.  A run request's reply
 //     goes to reply slot seq mod WINDOW, where it stays as the cached reply;
 //     error and OPEN replies go to a ring of eight small scratch areas.  It
-//     then queues the reply for sending; a replay only queues a cached slot.
+//     then queues the reply for sending.  A replay runs nothing: it points
+//     the cached slot at the retry's MAC and queues it.
 //   - transmit sends queued replies in order, each from its RAM image.
 // Nothing reaches the register bus before a whole datagram has arrived and
 // passed every check.  A request does not overwrite a reply slot while that
@@ -138,7 +139,8 @@ module fcapz_udp_reg_iface #(
                      S_WR2     = 5'd13,
                      S_FIN     = 5'd14,  // commit a run request
                      S_META    = 5'd15,  // CRC word, length/sum and destination
-                     S_ENQ     = 5'd16;  // queue the reply for transmit
+                     S_ENQ     = 5'd16,  // queue the reply for transmit
+                     S_REMAC   = 5'd17;  // replay: wait to rewrite the slot's MAC
 
     // ---- CRC-32 (IEEE 802.3, reflected, as zlib.crc32) and checksum ----
     function [31:0] crc32_byte;
@@ -209,15 +211,17 @@ module fcapz_udp_reg_iface #(
     reg        rx_hdr_ok;           // checks 1 to 4, latched with the last byte
 
     wire        rx_first = !rx_in_msg;
+    wire        cmt_ok   = rx_cmt && rx_hdr_ok && (~rx_crc == rx_crcf);
     wire [11:0] rx_i     = rx_first ? 12'd0 : rx_idx;
-    // Counts a datagram still being committed, so its slot is never taken.
-    wire        rq_full  = ({1'b0, rq_cnt} + {4'd0, rx_cmt}) >= {1'b0, RQ_DEPTH};
+    // Counts a datagram being committed, so its slot is never taken.  A
+    // datagram that fails its checks holds no slot, so one right behind it
+    // still gets in.
+    wire        rq_full  = ({1'b0, rq_cnt} + {4'd0, cmt_ok}) >= {1'b0, RQ_DEPTH};
     wire        rx_drop_now = rx_first ? rq_full : rx_drop;
     wire        rx_take  = rx_valid && !rx_drop_now;
     wire [31:0] rx_crc_in = rx_first ? 32'hFFFF_FFFF : rx_crc;
     wire        rx_in_crc_field = (rx_i >= 12'd28) && (rx_i <= 12'd31);
     wire [12:0] rx_len_now = {1'b0, rx_i} + 13'd1;
-    wire        cmt_ok = rx_cmt && rx_hdr_ok && (~rx_crc == rx_crcf);
     wire [SW-1:0] rq_tail_i = rq_tail[SW-1:0] & WMASK[SW-1:0];
     wire [SW-1:0] rq_head_i = rq_head[SW-1:0] & WMASK[SW-1:0];
     wire        rq_pop = (state == S_LOAD) && (ld == 4'd14);
@@ -393,6 +397,8 @@ module fcapz_udp_reg_iface #(
     );
 
     // ---- transmit queue: {scratch, slot or area} per reply ----
+    localparam [1:0] T_IDLE = 2'd0, T_META = 2'd1, T_TX = 2'd2;
+    reg [1:0]  tstate;              // the transmitter, below
     reg [3:0]  desc_mem [0:3];
     reg [1:0]  desc_wp, desc_rp;
     reg [2:0]  desc_cnt;
@@ -555,9 +561,13 @@ module fcapz_udp_reg_iface #(
                             state <= S_RANGE;
                         else if (seq_cached) begin
                             if (rq_crc == slot_crc[slot_i]) begin
-                                enq_scr <= 1'b0;            // replay the cached reply
-                                enq_idx <= slot;
-                                state   <= S_ENQ;
+                                // Replay the cached reply, sent to the MAC
+                                // the retry came from: S_META's last two
+                                // words, then S_ENQ.  (The IP and port are
+                                // the owner's, as for the reply cached.)
+                                b_ram <= 1'b1;
+                                mc    <= 3'd3;
+                                state <= S_REMAC;
                             end else begin
                                 sr_status <= ST_SEQ_CONFLICT;
                             end
@@ -685,6 +695,14 @@ module fcapz_udp_reg_iface #(
                     endcase
                 end
 
+                // The transmitter reads a reply's destination in T_META, so the
+                // MAC words change only while it sends a reply (T_TX) or has
+                // none queued (none can be queued meanwhile); it starts no new
+                // reply while the engine is in S_META (desc_pop).
+                S_REMAC:
+                    if (tstate == T_TX || (tstate == T_IDLE && desc_cnt == 3'd0))
+                        state <= S_META;
+
                 S_ENQ:
                     if (!desc_full) begin
                         if (enq_scr)
@@ -701,8 +719,6 @@ module fcapz_udp_reg_iface #(
     // ================================================================
     // Transmit: queued replies, each from its RAM image
     // ================================================================
-    localparam [1:0] T_IDLE = 2'd0, T_META = 2'd1, T_TX = 2'd2;
-    reg [1:0]  tstate;
     reg [2:0]  tm;
     reg        t_scr;
     reg [2:0]  t_idx;
@@ -717,7 +733,9 @@ module fcapz_udp_reg_iface #(
                                          : {desc_head[2:0] & WMASK, 9'd0};
     wire [11:0] t_meta    = t_base + (t_scr ? 12'd12 : 12'd376);
     wire        desc_push = (state == S_ENQ) && !desc_full;
-    wire        desc_pop  = (tstate == T_IDLE) && (desc_cnt != 3'd0);
+    // Not while the engine writes a reply's last words (S_META): a replay
+    // rewrites the MAC words of a reply that may be queued.
+    wire        desc_pop  = (tstate == T_IDLE) && (desc_cnt != 3'd0) && (state != S_META);
 
     assign tx_valid = (tstate == T_TX);
     assign tx_data  = (tx_b == 2'd0) ? tx_word[31:24] :
