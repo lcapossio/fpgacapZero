@@ -109,6 +109,27 @@ def test_eio_on_another_chain_is_refused_plainly(board):
     call(rpc, cmd="close")
 
 
+def test_eio_on_another_port_without_a_backend_is_refused(board):
+    # The left-out backend is the session's: a second UDP connection, which
+    # the link cannot serve, and never an hw_server on that port.
+    _, server = board
+    rpc = RpcServer()
+    connect(rpc, server)
+    resp = call(rpc, cmd="eio_connect", port=server.address[1] + 1)
+    assert not resp["ok"]
+    assert "one session at a time" in resp["error"]
+    call(rpc, cmd="close")
+
+
+def test_a_closed_udp_session_leaves_no_backend_behind(board):
+    _, server = board
+    rpc = RpcServer()
+    connect(rpc, server)
+    assert call(rpc, cmd="close")["ok"]
+    assert rpc._analyzer_target == {}
+    assert rpc._session_backend({}) is None
+
+
 def test_program_is_refused(board):
     _, server = board
     host, port = server.address

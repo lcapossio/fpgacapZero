@@ -874,6 +874,7 @@ class FcapzMcpSession:
             self._run_command(cmd)
 
     def _run_command(self, cmd: _HardwareCommand) -> None:
+        drops = getattr(self.rpc, "link_drops", None)
         try:
             raw: object = self.rpc.handle(cmd.req)
             failure: BaseException | None = None
@@ -911,6 +912,10 @@ class FcapzMcpSession:
                 recover = False
                 if failure is not None:
                     outcome: tuple[bool, object] = (False, failure)
+                    if drops is not None and getattr(self.rpc, "link_drops", drops) != drops:
+                        # The RPC ended the session while failing (the UDP
+                        # link was taken over or lost): stop reporting it.
+                        self._reset_session_state()
                 else:
                     try:
                         outcome = (

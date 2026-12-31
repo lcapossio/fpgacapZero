@@ -225,6 +225,9 @@ class RpcServer:
         # when a cancel ends one: a cancel naming an older epoch is for a
         # session that is gone, and does nothing.
         self._session_epoch = 0
+        # Sessions ended because their transport dropped them (see
+        # _link_dropped): read by the MCP server to stop reporting them.
+        self.link_drops = 0
         # Optional server-managed OpenOCD (None = the openocd_* commands are
         # disabled and report so). Configured only by the web server launch.
         self._openocd_launcher = openocd_launcher
@@ -294,8 +297,10 @@ class RpcServer:
             )
 
     def _session_backend(self, req: Dict[str, Any]) -> Any:
-        """The backend *req* acts on: its own, else the session's."""
-        return req.get("backend") or self._analyzer_target.get("backend")
+        """The backend *req* acts on: its own, else the live session's."""
+        if req.get("backend"):
+            return req["backend"]
+        return self._analyzer_target.get("backend") if self._analyzer is not None else None
 
     def _refuse_udp_bridge(self, req: Dict[str, Any]) -> None:
         """Raise for a JTAG-bridge command (EJTAG-AXI, EJTAG-UART) on the UDP
@@ -424,6 +429,7 @@ class RpcServer:
         self._drop_axi()
         _shut(self._uart if self._uart is not None else self._uart_transport)
         self._analyzer = None
+        self._analyzer_target = {}
         self._eio = None
         self._uart = None
         self._uart_transport = None
@@ -1481,6 +1487,13 @@ class RpcServer:
             except BaseException:
                 if call.cancelled and call.session:
                     self._end_cancelled_session()
+                elif self._link_dropped():
+                    # Another client took the board, or a write's outcome is
+                    # unknown: the transport ended the session itself.  End
+                    # this one too, so no client is told it is still
+                    # connected.
+                    self._end_cancelled_session()
+                    self.link_drops += 1
                 raise
             if call.cancelled:
                 # The cancel came while this ran, but may have reached a
@@ -1512,6 +1525,15 @@ class RpcServer:
                     self._opening = tuple(
                         t for t in self._opening if all(t is not o for o in call.opened)
                     )
+
+    def _link_dropped(self) -> bool:
+        """Whether a session transport (the UDP link) ended its session on
+        its own; transports that cannot say count as connected."""
+        for t in (getattr(self._analyzer, "transport", None),
+                  getattr(self._eio, "_t", None)):
+            if t is not None and getattr(t, "connected", True) is False:
+                return True
+        return False
 
     def _end_cancelled_session(self) -> None:
         """Tear down the session a cancel interrupted.
@@ -1919,6 +1941,11 @@ class RpcServer:
                 # hw_server defaults.
                 target_req = self._with_session_target(req)
             if not shared:
+                if req.get("backend") is None and self._session_backend(req) == "udp":
+                    # The chain default above is the UDP one, and the
+                    # comparison read the left-out fields as the session's:
+                    # this is a second UDP connection, never hw_server.
+                    self._refuse_serial_side({"backend": "udp"})
                 self._refuse_serial_side(target_req)
             keep_addressed = self._addressed_eio()
             if not keep_addressed:

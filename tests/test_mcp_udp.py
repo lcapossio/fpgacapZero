@@ -95,3 +95,21 @@ def test_takeover_is_udp_and_ela_only(board):
         second.connect_core("eio", backend="udp", host=host, port=port, takeover=True)
     second.close()
     first.close()
+
+
+def test_a_session_taken_over_is_no_longer_reported_connected(board):
+    _, server = board
+    host, port = server.address
+    first, second = session(), session()
+    first.connect_core("ela", backend="udp", host=host, port=port)
+    first.connect_core("eio", backend="udp", host=host, port=port)
+    second.connect_core("ela", backend="udp", host=host, port=port, takeover=True)
+    try:
+        with pytest.raises(Exception, match="NOT_OWNER|NO_SESSION"):
+            first.probe()
+        status = first.status()
+        assert not status["connected"] and not status["eio_connected"]
+        assert first.rpc._analyzer is None
+    finally:
+        second.close()
+        first.close()
