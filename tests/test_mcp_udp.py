@@ -115,21 +115,24 @@ def test_a_session_taken_over_is_no_longer_reported_connected(board):
         first.close()
 
 
-def test_a_close_refused_as_busy_keeps_the_flags(board, monkeypatch):
+@pytest.mark.parametrize("code", ["busy", "session_recovering"])
+def test_a_close_refused_before_it_ran_keeps_the_flags(board, monkeypatch, code):
     from fcapz.mcp_server import FcapzMcpError
 
     _, server = board
     host, port = server.address
     mcp = session()
     mcp.connect_core("ela", backend="udp", host=host, port=port)
+    mcp.connect_core("eio", backend="udp", host=host, port=port)
 
-    def busy(*args, **kw):
-        raise FcapzMcpError("fcapz is busy running 'capture'", code="busy")
+    def refused(*args, **kw):
+        raise FcapzMcpError(f"close refused ({code})", code=code)
 
     with monkeypatch.context() as m:
-        m.setattr(mcp, "_rpc_call", busy)
+        m.setattr(mcp, "_rpc_call", refused)
         with pytest.raises(FcapzMcpError):
             mcp.close()
-    assert mcp.status()["connected"]
+    status = mcp.status()
+    assert status["connected"] and status["eio_connected"]
     mcp.close()
     assert not mcp.rpc._analyzer
