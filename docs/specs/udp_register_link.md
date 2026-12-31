@@ -633,9 +633,13 @@ Before a hardware release, at least:
 
 Items 1 to 5 run without hardware: the RTL in simulation with packets fed in,
 and the host transport against the software responder on a local UDP port.
-The VHDL twins run the same tests in cocotb, and are to be proven equivalent
-to the Verilog (`sim/parity/fcapz_udp_reg_iface.yml` and
-`fcapz_udp_tx_frame.yml`; the proofs have not been run yet).
+The VHDL twins run the same tests in cocotb. The reply framer's twin is
+proven equivalent to the Verilog for all time
+(`sim/parity/fcapz_udp_tx_frame.yml`). The adapter's proof
+(`sim/parity/fcapz_udp_reg_iface.yml`) passes the port and register checks
+but its induction did not finish within an hour, so the adapter's twin
+rests on the cocotb tests alone: Verilog and VHDL give identical results
+in all five configurations.
 
 What exists now:
 
