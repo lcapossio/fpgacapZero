@@ -303,8 +303,8 @@ success.
 
 ## RTL: `fcapz_udp_reg_iface`
 
-New file `rtl/fcapz_udp_reg_iface.v`, Verilog-2001 and vendor-agnostic, with a
-VHDL twin in `rtl/vhdl/`. It owns the protocol, sessions and reply window, and
+New file `rtl/fcapz_udp_reg_iface.v`, Verilog-2001 and vendor-agnostic. A VHDL
+twin in `rtl/vhdl/` is not written yet. It owns the protocol, sessions and reply window, and
 drives the register bus. It does not build Ethernet, IP or UDP headers
 (`fcapz_udp_tx_frame` does), so it works behind any MAC and IPv4/UDP stack that
 provides the ports below.
@@ -632,7 +632,8 @@ Before a hardware release, at least:
 
 Items 1 to 5 run without hardware: the RTL in simulation with packets fed in,
 and the host transport against the software responder on a local UDP port.
-The VHDL twin is checked for equivalence with the Verilog.
+The VHDL twin, once written, is to be checked for equivalence with the
+Verilog.
 
 What exists now:
 
