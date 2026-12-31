@@ -3525,6 +3525,21 @@ class Analyzer:
             self._ring_ctrl = 0
             self._ring_armed = False
             raise
+        except Exception:
+            # Stop the ring, but never let that replace the error: after a
+            # write of unknown outcome the link is often gone, and the
+            # cleanup's own "not connected" would hide what happened.
+            if owned:
+                owned = False
+                try:
+                    self._stream_stop(session, stream_gen)
+                except Exception as exc:  # noqa: BLE001 - the stream's error is raised
+                    self._ring_armed = True  # the next arm turns it off
+                    _log.warning(
+                        "could not stop the continuous capture (%s): it runs "
+                        "until the core is configured or reset again", exc
+                    )
+            raise
         finally:
             if owned:
                 self._stream_stop(session, stream_gen)
