@@ -1481,6 +1481,7 @@ class RpcServer:
                 self._in_flight.setdefault(request_id, []).append(call)
         outer = getattr(self._invocation, "call", None)
         self._invocation.call = call
+        finished = False
         try:
             try:
                 resp = self._handle(req)
@@ -1504,7 +1505,13 @@ class RpcServer:
                     "the board session ended during this command (another "
                     "client took the UDP link, or it failed): reconnect"
                 )
-            if call.cancelled:
+            # Decide and leave the registry in one locked step: a cancel
+            # either came before (and is honoured below) or finds no call.
+            with self._opening_lock:
+                if not call.cancelled:
+                    self._finish_call(call, request_id, cmd)
+                    finished = True
+            if not finished:
                 # The cancel came while this ran, but may have reached a
                 # transport before its connect (which that connect does not
                 # notice), or arrived as the command finished.  Either way
@@ -1516,24 +1523,30 @@ class RpcServer:
             return resp
         finally:
             self._invocation.call = outer
-            with self._opening_lock:
-                self._calls.remove(call)
-                if request_id is not None:
-                    left = self._in_flight.get(request_id, [])
-                    if call in left:
-                        left.remove(call)
-                    if not left:
-                        self._in_flight.pop(request_id, None)
-                        self._finished_ids.append(request_id)
-                if cmd in _EPOCH_CMDS:
-                    self._session_epoch += 1
-                # This call's transports are installed in a session field or
-                # closed by now; either way cancel no longer needs to find
-                # them here.  Other calls' entries stay.
-                if call.opened:
-                    self._opening = tuple(
-                        t for t in self._opening if all(t is not o for o in call.opened)
-                    )
+            if not finished:
+                with self._opening_lock:
+                    self._finish_call(call, request_id, cmd)
+
+    def _finish_call(self, call: _Call, request_id: Any, cmd: Any) -> None:
+        """Take *call* out of the registry cancel searches.  Hold
+        ``_opening_lock``."""
+        self._calls.remove(call)
+        if request_id is not None:
+            left = self._in_flight.get(request_id, [])
+            if call in left:
+                left.remove(call)
+            if not left:
+                self._in_flight.pop(request_id, None)
+                self._finished_ids.append(request_id)
+        if cmd in _EPOCH_CMDS:
+            self._session_epoch += 1
+        # This call's transports are installed in a session field or closed
+        # by now; either way cancel no longer needs to find them here.  Other
+        # calls' entries stay.
+        if call.opened:
+            self._opening = tuple(
+                t for t in self._opening if all(t is not o for o in call.opened)
+            )
 
     def _link_dropped(self) -> bool:
         """Whether a session transport (the UDP link) ended its session on

@@ -248,3 +248,54 @@ def test_a_command_that_succeeds_without_the_link_fails(board):
         assert rpc._analyzer is None and rpc.link_drops == 1
     finally:
         call(rpc, cmd="close")
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_cancel_as_a_connect_finishes_is_one_or_the_other(board, when):
+    # A cancel that lands as a successful connect finishes either interrupts
+    # it (the connect fails, the session is closed) or finds nothing to
+    # cancel (the session stays and works): never both "cancelled" and a
+    # dead session left installed.
+    import threading
+
+    _, server = board
+    host, port = server.address
+    rpc = RpcServer()
+    out = {}
+
+    def cancel():
+        out["cancel"] = rpc.handle({"cmd": "cancel"})
+
+    if when == "before":
+        # After the command ran, before the final decision.
+        plain_drop = rpc._link_dropped
+
+        def link_dropped():
+            cancel()
+            return plain_drop()
+
+        rpc._link_dropped = link_dropped
+    else:
+        # From another thread while the decision holds the lock.
+        plain_finish = rpc._finish_call
+
+        def finish(*args):
+            th = threading.Thread(target=cancel)
+            th.start()
+            th.join(0.2)              # blocked on the registry lock
+            out["thread"] = th
+            plain_finish(*args)
+
+        rpc._finish_call = finish
+    resp = call(rpc, cmd="connect", backend="udp", host=host, port=port)
+    if when == "after":
+        out["thread"].join(5.0)
+    try:
+        if out["cancel"]["cancelled"]:
+            assert not resp["ok"] and rpc._analyzer is None
+        else:
+            assert resp["ok"] and rpc._analyzer.transport.connected
+            assert call(rpc, cmd="probe")["ok"]
+        assert out["cancel"]["cancelled"] == (when == "before")
+    finally:
+        call(rpc, cmd="close")
