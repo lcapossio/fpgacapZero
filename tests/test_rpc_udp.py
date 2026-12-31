@@ -200,3 +200,51 @@ def test_remote_web_clients_may_use_a_udp_session(board):
                           serial_allowed=False)
     assert denied["type"] == "PermissionError"
     assert gateway.call({"cmd": "close"}, serial_allowed=False)["ok"]
+
+
+def test_a_failed_stateless_command_never_ends_the_session(board):
+    # scan_targets runs beside session commands (the web gateway takes no
+    # lock for it), so a reconnect may be under way: only session commands
+    # end a session the link dropped.
+    _, server = board
+    rpc = RpcServer()
+    connect(rpc, server)
+    try:
+        rpc._analyzer.transport.cancel()      # the link dropped it
+        plain = rpc._handle
+
+        def failing(req):
+            if req.get("cmd") == "scan_targets":
+                raise RuntimeError("no hw_server")
+            return plain(req)
+
+        rpc._handle = failing
+        assert not call(rpc, cmd="scan_targets")["ok"]
+        assert rpc._analyzer is not None and rpc.link_drops == 0
+        resp = call(rpc, cmd="probe")         # a session command ends it
+        assert not resp["ok"]
+        assert rpc._analyzer is None and rpc.link_drops == 1
+    finally:
+        call(rpc, cmd="close")
+
+
+def test_a_command_that_succeeds_without_the_link_fails(board):
+    # Discovery swallows some probe errors: a takeover in the middle still
+    # leaves the session gone, and the command must say so.
+    _, server = board
+    rpc = RpcServer()
+    connect(rpc, server)
+    try:
+        plain = rpc._handle
+
+        def swallowed(req):
+            resp = plain(req)
+            rpc._analyzer.transport.cancel()
+            return resp
+
+        rpc._handle = swallowed
+        resp = call(rpc, cmd="probe")
+        assert not resp["ok"] and "session ended" in resp["error"]
+        assert rpc._analyzer is None and rpc.link_drops == 1
+    finally:
+        call(rpc, cmd="close")

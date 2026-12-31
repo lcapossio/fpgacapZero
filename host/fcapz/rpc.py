@@ -1487,14 +1487,23 @@ class RpcServer:
             except BaseException:
                 if call.cancelled and call.session:
                     self._end_cancelled_session()
-                elif self._link_dropped():
+                elif call.session and self._link_dropped():
                     # Another client took the board, or a write's outcome is
                     # unknown: the transport ended the session itself.  End
                     # this one too, so no client is told it is still
-                    # connected.
-                    self._end_cancelled_session()
-                    self.link_drops += 1
+                    # connected.  Only on a session command: those run one
+                    # at a time, while a stateless one (scan_targets) may run
+                    # beside a reconnect and must not end the new session.
+                    self._end_link_dropped_session()
                 raise
+            if call.session and not call.cancelled and self._link_dropped():
+                # The command got by without the link, say a discovery probe
+                # that swallowed the error: it failed all the same.
+                self._end_link_dropped_session()
+                raise ConnectionError(
+                    "the board session ended during this command (another "
+                    "client took the UDP link, or it failed): reconnect"
+                )
             if call.cancelled:
                 # The cancel came while this ran, but may have reached a
                 # transport before its connect (which that connect does not
@@ -1534,6 +1543,12 @@ class RpcServer:
             if t is not None and getattr(t, "connected", True) is False:
                 return True
         return False
+
+    def _end_link_dropped_session(self) -> None:
+        """End a session its transport already dropped, and count it in
+        :attr:`link_drops` for the MCP server."""
+        self._end_cancelled_session()
+        self.link_drops += 1
 
     def _end_cancelled_session(self) -> None:
         """Tear down the session a cancel interrupted.
