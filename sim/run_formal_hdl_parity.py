@@ -89,6 +89,8 @@ DEFAULT_MANIFESTS = (
     ROOT / "sim" / "parity" / "fcapz_seam_lock.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface.yml",
     ROOT / "sim" / "parity" / "fcapz_spi_reg_iface.yml",
+    ROOT / "sim" / "parity" / "fcapz_udp_reg_iface.yml",
+    ROOT / "sim" / "parity" / "fcapz_udp_tx_frame.yml",
     ROOT / "sim" / "parity" / "jtag_reg_iface_gowin.yml",
     ROOT / "sim" / "parity" / "jtag_burst_read.yml",
     ROOT / "sim" / "parity" / "jtag_pipe_iface.yml",

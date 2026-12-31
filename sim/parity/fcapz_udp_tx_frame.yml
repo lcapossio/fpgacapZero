@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "fcapz_udp_tx_frame_parity",
+  "description": "Formal Verilog/VHDL parity for the UDP reply framer (Ethernet, IPv4 and UDP headers)",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_udp_tx_frame",
+    "sources": [
+      "../../rtl/fcapz_udp_tx_frame.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_udp_tx_frame",
+    "sources": [
+      "../../rtl/vhdl/core/fcapz_udp_tx_frame.vhd"
+    ]
+  },
+  "formal": {
+    "induct_depth": 16,
+    "bounded_depth": 32,
+    "reset_inputs": [
+      "rst"
+    ],
+    "clock_inputs": [
+      "clk"
+    ],
+    "reset_cycles": 2,
+    "modules": [
+      {
+        "name": "fcapz_udp_tx_frame",
+        "param_sets": [
+          {}
+        ]
+      }
+    ]
+  },
+  "synth": {
+    "enabled": true,
+    "tolerance_pct": 20,
+    "param_sets": [
+      {}
+    ]
+  }
+}
