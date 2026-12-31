@@ -44,6 +44,12 @@ _TRIG_COMPARE_SRC = (RTL / "trig_compare.v",)
 _VHDL_PKG = (RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",)
 _VHDL_UTIL_PKG = (RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",)
 _VHDL_CORE_PKGS = (*_VHDL_PKG, *_VHDL_UTIL_PKG)
+_UDP_VHDL = (
+    *_VHDL_CORE_PKGS,
+    RTL / "vhdl" / "core" / "fcapz_dpram.vhd",
+    RTL / "vhdl" / "core" / "dpram.vhd",
+    RTL / "vhdl" / "core" / "fcapz_udp_reg_iface.vhd",
+)
 _VHDL_ELA_SRC = (
     RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",
     RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",
@@ -253,6 +259,29 @@ TARGETS: tuple[Target, ...] = (
         {"CMD_READ": 0x37, "CMD_WRITE": 0xF2},
         (RTL / "vhdl" / "core" / "fcapz_spi_reg_iface.vhd",),
         test_module="spi_register_test",
+    ),
+    *(Target(
+        name,
+        "fcapz_udp_reg_iface",
+        (RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"),
+        "udp_register_vectors",
+        {"SESSION_TIMEOUT": 50_000, **params},
+        _UDP_VHDL,
+        test_module="udp_register_test",
+    ) for name, params in (
+        ("fcapz_udp_reg_iface", {}),
+        ("fcapz_udp_reg_iface_rdwait3", {"RD_WAIT": 3}),
+        ("fcapz_udp_reg_iface_w1", {"WINDOW": 1}),
+        ("fcapz_udp_reg_iface_w8", {"WINDOW": 8}),
+        ("fcapz_udp_reg_iface_nopacked", {"PACKED_EN": 0}),
+    )),
+    Target(
+        "fcapz_udp_tx_frame",
+        "fcapz_udp_tx_frame",
+        (RTL / "fcapz_udp_tx_frame.v",),
+        "udp_tx_frame_frames",
+        vhdl_sources=(RTL / "vhdl" / "core" / "fcapz_udp_tx_frame.vhd",),
+        test_module="udp_register_test",
     ),
     Target("trig_compare_light", "trig_compare", _TRIG_COMPARE_SRC,
            "trig_compare_light", {"W": 8, "REL_COMPARE": 0},
