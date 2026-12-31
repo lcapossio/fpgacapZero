@@ -14,7 +14,7 @@ Choose a wrapper based on how your host or SoC will access the core.
 |---|---|---|
 | **Vendor wrapper** | `rtl/fcapz_*_xilinx7.v`, `_xilinxus.v`, `_ecp5.v`, `_intel.v`, `_gowin.v`, `_polarfire.v`, `_efinix.v` (not every core exists for every vendor; Efinix has the ELA, the core-manager hub and the AXI monitor) | **Almost always.** Single instantiation, bundles the TAP primitive + register interface + core internally.  No JTAG knowledge required. |
 | **AXI wrapper** | `fcapz_ela_axi`, `fcapz_eio_axil` (Verilog and VHDL) | For memory-mapped ELA and EIO control on an AXI bus. The ELA also exposes a read-only AXI4 sample port and completion interrupt. See the [AXI attachment guide](specs/axi_slave_attach.md). |
-| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela`, `fcapz_ela_tiny` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. [The SPI register adapter](#using-an-spi-register-bus) also connects to the decoded register ports. |
+| **Vendor-agnostic core** | `rtl/fcapz_ela.v`, `fcapz_ela_tiny.v`, `fcapz_eio.v`, `fcapz_ejtagaxi.v`, `fcapz_ejtaguart.v` | For custom integration. `fcapz_ejtagaxi` and `fcapz_ejtaguart` take TAP signals directly. `fcapz_ela`, `fcapz_ela_tiny` and `fcapz_eio` expose [decoded register ports](specs/register_map.md#regmap-decoded-ports). [`jtag_reg_iface`](../rtl/jtag_reg_iface.v) handles the 49-bit control scan, with [`jtag_burst_read`](../rtl/jtag_burst_read.v) for optional ELA burst scans on another chain. [`jtag_pipe_iface`](../rtl/jtag_pipe_iface.v) handles both on one chain. [The SPI register adapter](#using-an-spi-register-bus) and [the UDP register adapter](#using-an-ethernet-link) also connect to the decoded register ports. |
 
 This chapter focuses on the vendor wrappers. The portable cores are
 documented in chapters 05–08 alongside the features they expose.
@@ -336,6 +336,45 @@ and managed-core wiring examples. Run the SPI regression with
 `python sim/run_sim.py --skip-lint fcapz_spi_reg_iface`.
 Run the shared cocotb protocol test against both languages with
 `python sim/run_cocotb.py --hdl both fcapz_spi_reg_iface fcapz_spi_reg_iface_custom`.
+
+## Using an Ethernet link
+
+The UDP register adapter connects a host on the network to a fpgacapZero
+register bus. It comes in two Verilog modules, with no VHDL version yet:
+
+- [`fcapz_udp_reg_iface`](../rtl/fcapz_udp_reg_iface.v) takes the UDP
+  payload of each received datagram, runs the register requests in it and
+  builds the replies. It owns the sessions, the reply cache that keeps a
+  retried write from running twice, and the window of requests in flight.
+- [`fcapz_udp_tx_frame`](../rtl/fcapz_udp_tx_frame.v) wraps each reply in
+  Ethernet, IPv4 and UDP headers, as an 8-bit AXI-Stream frame for your MAC.
+
+Neither module includes a MAC or an IPv4/UDP receive parser. Your design
+provides them, and feeds the adapter the payload bytes with the sender's
+MAC, IP and port. The [Arty A7 Ethernet example](../examples/arty_a7/eth/README.md)
+uses [emacZero](https://github.com/lcapossio/emacZero) for both, plus its
+ARP and ping responders.
+
+Connect the adapter's register bus to a bare ELA, EIO or
+[`fcapz_debug_multi_core`](../rtl/fcapz_debug_multi_core.v) as in the
+[SPI wiring table](#wiring-the-target-core), but drive the target's `jtag_clk`
+from the adapter's clock: the adapter has no `reg_clk` output, and runs on one
+free-running clock. Each core's own crossings handle its sample clock, so keep
+their constraints. Set `RD_WAIT` to 2, or to 3 for an ELA built
+with `SEAM_RD_PIPE=1`, which wide ELAs on a fast clock need. `WINDOW` (1, 2,
+4 or 8, default 4) sets how many requests a host keeps in flight. Each one
+costs 2 KiB of block RAM. `PACKED_EN=1` (the default) adds `READ_PACKED`,
+which sends only the bytes each sample uses. The
+[UDP register link spec](specs/udp_register_link.md#udp-rtl) lists every
+parameter and port, and the resources they cost.
+
+The link has no authentication: anyone who can send it packets can read and
+write every register behind it. Use it on a direct cable or an isolated
+network.
+
+On the host, connect with `fcapz --udp HOST[:PORT]` or `UdpRegisterTransport`
+([chapter 14](14_transports.md#direct-udp-register-access)). Run the adapter's
+regression with `python sim/run_sim.py --skip-lint fcapz_udp_reg_iface`.
 
 ## LiteX integration
 

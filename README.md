@@ -126,7 +126,7 @@ use the same controls through the
 
 ## Will it work on my board?
 
-You need one of two things:
+You need one of three things:
 
 1. **JTAG to the fabric and a TAP wrapper for your FPGA family.** Wrappers
    exist for AMD/Xilinx, Intel/Altera, Gowin, Microchip PolarFire, Lattice ECP5
@@ -134,6 +134,11 @@ You need one of two things:
    ports.
 2. **Or two spare pins and a UART**, on any FPGA: the serial TAP bridge needs
    no vendor JTAG at all. This is how the Forgix board's Efinix Trion runs.
+3. **Or an Ethernet port**, with a MAC in your design: the UDP register
+   adapter reaches the ELA and EIO over the network, with no JTAG once the
+   board is programmed. Verilog only for now. The
+   [Arty A7 Ethernet example](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/eth/README.md)
+   is a complete design.
 
 Then connect through one of these transports:
 
@@ -144,6 +149,7 @@ Then connect through one of these transports:
 | **OpenOCD** | `openocd` | Any OpenOCD adapter: FTDI, WCH CH347, CMSIS-DAP, J-Link, … | Gowin BRS-100, PolarFire SoC Discovery Kit |
 | **Direct FTDI** | `ftdi` | FlashPro5, Digilent cables, any FT2232H/FT4232H; no OpenOCD or vendor server | PolarFire SoC Discovery Kit, Arty A7 (also programs the bitstream), Kria KV260 (past the ARM DAP on the chain) |
 | **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
+| **UDP over Ethernet** | `udp` (CLI: `--udp HOST[:PORT]`) | Designs with `fcapz_udp_reg_iface` behind an Ethernet MAC | Arty A7 (100 Mbit/s, about 10 MB/s of register reads) |
 
 A few details:
 
@@ -163,7 +169,7 @@ The full per-vendor matrix and JTAG-chain rules are in the manual's
 
 You need Python 3.10+, an FPGA board, and a supported transport: Vivado
 hw_server, OpenOCD, Quartus `quartus_stp` (Intel/Altera USB-Blaster), a
-direct FTDI cable, or the serial TAP bridge. Full setup is in
+direct FTDI cable, the serial TAP bridge, or an Ethernet port. Full setup is in
 [Installation](https://github.com/lcapossio/fpgacapZero/blob/main/docs/02_install.md).
 
 ```bash
@@ -253,6 +259,7 @@ Build and hardware test commands are in the [Arty A7 README](https://github.com/
 | Quartus USB-Blaster (`quartus_stp`) backend | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E, Quartus II 13.1) |
 | Direct FTDI backend (`--backend ftdi`, D2XX or libusb) | ✅ Hardware-validated over D2XX on the PolarFire SoC Discovery Kit's embedded FlashPro5, the Arty A7 (including 7-series programming) and the Kria KV260 (multi-device JTAG chain); libusb (`fpgacapzero[usb]`) validated for raw JTAG scans only, full sessions not yet; Gowin GW1NR-9C `.fs` SRAM programming on the BRS-100 (on `main`, unreleased) |
 | Serial TAP bridge (`--backend serial`, `fcapz_ela_uart`) | ✅ Hardware-validated on Forgix (Efinix Trion T8F49, over its configuration pins) |
+| UDP register link (`--udp`, `fcapz_udp_reg_iface`) | ✅ Hardware-validated on Arty A7-100T over emacZero's MAC: ELA (deep, wide and continuous captures) and EIO, with injected packet loss. Verilog only; the VHDL version is pending. On `main`, unreleased |
 | AMD/Xilinx 7-series wrappers | ✅ Hardware-validated on Arty A7-100T and Arty S7-25 (Spartan-7; ELA + EIO) |
 | Gowin wrapper | ✅ Hardware-validated on BRS-100-GW1NR9 |
 | Intel / Altera wrapper | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E; ELA + EIO) via USB-Blaster |
