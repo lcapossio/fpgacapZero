@@ -654,31 +654,50 @@ class Runtime:
         it may be the same cable.
         """
         ident = spec.identity()
-        with self._lock:
-            if self._closing:
-                # Created now, it would open a cable nobody closes.
-                raise RuntimeError("the broker is shutting down")
-            eng = self._engines.get(ident)
-            if eng is not None:
-                if eng.spec.settings() != spec.settings():
-                    raise wire.TargetMismatch(
-                        f"the broker already drives {spec.key()} with other "
-                        f"transport settings ({eng.spec.settings()} vs "
-                        f"{spec.settings()}); use the same options"
-                    )
+        stale: Engine | None = None
+        try:
+            with self._lock:
+                eng = self._engine_for_locked(spec, ident)
+                if eng is None:
+                    # Every open of the old engine failed (say a UDP OPEN
+                    # got BUSY): a retry with other settings, such as
+                    # takeover, replaces it.
+                    stale = self._engines.pop(ident)
+                    eng = self._engine_for_locked(spec, ident)
                 return eng
-            for other in self._engines.values():
-                if other.spec.backend == spec.backend and (
-                    other.spec.auto_selected() or spec.auto_selected()
-                ):
-                    raise wire.TargetMismatch(
-                        f"{spec.key()} and {other.spec.key()} may be the same "
-                        f"{spec.backend} adapter: name it with --hardware the same "
-                        "way in every client"
-                    )
-            eng = Engine(spec, self._factory, authority=self.authority)
-            self._engines[ident] = eng
+        finally:
+            if stale is not None:
+                stale.close()
+
+    def _engine_for_locked(self, spec: TargetSpec, ident: tuple) -> Engine | None:
+        """:meth:`engine_for` under ``_lock``; ``None`` when the engine there
+        has other settings but never opened, for the caller to replace."""
+        if self._closing:
+            # Created now, it would open a cable nobody closes.
+            raise RuntimeError("the broker is shutting down")
+        eng = self._engines.get(ident)
+        if eng is not None:
+            if eng.spec.settings() != spec.settings():
+                if eng.never_opened():
+                    return None
+                raise wire.TargetMismatch(
+                    f"the broker already drives {spec.key()} with other "
+                    f"transport settings ({eng.spec.settings()} vs "
+                    f"{spec.settings()}); use the same options"
+                )
             return eng
+        for other in self._engines.values():
+            if other.spec.backend == spec.backend and (
+                other.spec.auto_selected() or spec.auto_selected()
+            ):
+                raise wire.TargetMismatch(
+                    f"{spec.key()} and {other.spec.key()} may be the same "
+                    f"{spec.backend} adapter: name it with --hardware the same "
+                    "way in every client"
+                )
+        eng = Engine(spec, self._factory, authority=self.authority)
+        self._engines[ident] = eng
+        return eng
 
     def drop_client(self, client: _Client) -> None:
         with self._lock:

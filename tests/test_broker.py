@@ -137,6 +137,37 @@ def test_runtime_refuses_other_settings_and_ambiguous_usb_adapters(tmp_path):
         rt.engine_for(TargetSpec(backend="ftdi"))
 
 
+def test_a_takeover_retry_replaces_an_engine_that_never_opened(tmp_path):
+    """A UDP OPEN that got BUSY leaves an engine that never connected; the
+    retry the error suggests, with takeover, must get a new engine."""
+
+    class Busy(FakeElaTransport):
+        def read_reg(self, addr):
+            raise RuntimeError("UDP OPEN refused: BUSY")
+
+    made = []
+
+    def factory(spec):
+        made.append(spec)
+        return Busy() if not spec.udp_takeover else FakeElaTransport()
+
+    rt = Runtime(tmp_path, transport_factory=factory)
+    plain = TargetSpec(backend="udp", udp_host="192.168.1.50")
+    eng = rt.engine_for(plain)
+    eng._transport = factory(plain)
+    with pytest.raises(Exception):
+        eng._new_controller("ela", 1, None, 0)
+    assert eng.never_opened()
+    taken = rt.engine_for(TargetSpec(backend="udp", udp_host="192.168.1.50",
+                                     udp_takeover=True))
+    assert taken is not eng and rt.find_engine(plain) is taken
+    # One that opened keeps its settings against a second client.
+    taken._transport = FakeElaTransport()
+    taken._new_controller("ela", 1, None, 0)
+    with pytest.raises(TargetMismatch, match="settings"):
+        rt.engine_for(plain)
+
+
 # ---- engine -----------------------------------------------------------------
 
 

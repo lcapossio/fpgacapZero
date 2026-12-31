@@ -184,6 +184,11 @@ class Engine:
         # a link check reads, whatever chain the failed job named.
         self._proven: Any = None
         self._closed = False
+        # The first open failed and none has worked since: nothing runs on
+        # the connection, so another client may replace the engine with other
+        # settings (a UDP takeover after BUSY).
+        self._open_failed = False
+        self._opened_once = False
 
     # ---- connection --------------------------------------------------
 
@@ -325,11 +330,15 @@ class Engine:
             if opening:
                 ctrl.connect()
                 self._needs_open = False
+                self._opened_once = True
+                self._open_failed = False
             else:
                 ctrl.attach()
         except Exception as exc:
             # A wrong chain or a missing core is this job's error: only a
             # link that no longer answers takes the connection down.
+            if opening and not self._opened_once:
+                self._open_failed = True
             if not self._link_alive(exc, ctrl, opening=opening):
                 with self._cv:
                     self._stale = True
@@ -716,6 +725,13 @@ class Engine:
                 j.cancel()
             self._cv.notify_all()
         return len(jobs)
+
+    def never_opened(self) -> bool:
+        """Whether every open of this engine failed and it is idle: replacing
+        it, for other settings, takes nothing from anyone."""
+        with self._cv:
+            return (self._open_failed and not self._opened_once
+                    and not self._jobs and not self._holders)
 
     def active_jobs(self) -> int:
         with self._cv:
