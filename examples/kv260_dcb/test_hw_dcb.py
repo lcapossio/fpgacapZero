@@ -28,8 +28,11 @@ reads on a bridge built without it).
 
     PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py
 
-With --ddr, --mem-base and --mem-size name the DDR the ring may use: the
-"base" and "size" board/dcb_buffer.py prints while it holds that memory.
+With --ddr, --mem-base and --mem-size name the DDR the ring may use.
+After ps_init_jtag.tcl has started the PS without Linux, any free DDR
+below 2 GB will do (for example --mem-base 0x10000000).  With Linux
+running, use the "base" and "size" board/dcb_buffer.py prints while it
+holds that memory.
 Run 1 reads the whole ring back, so keep it to a few MB (about 1 s per MB).
 
     PYTHONPATH=host python examples/kv260_dcb/test_hw_dcb.py \
@@ -151,7 +154,8 @@ def main() -> int:
                          f"the helper's {key} {board_info[key]:#x}")
     if args.ddr:
         if args.mem_base is None or args.mem_size is None:
-            ap.error("--ddr needs --mem-base and --mem-size (from board/dcb_buffer.py)")
+            ap.error("--ddr needs --mem-base and --mem-size (any free DDR after "
+                     "ps_init_jtag.tcl, or what board/dcb_buffer.py prints)")
         mem_base, mem_bytes = args.mem_base, args.mem_size
         geometry = (16, 128, 16, 8)
         bitfile = args.bitfile or str(HERE / "kv260_dcb_ps_top.bit")

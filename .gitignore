@@ -27,6 +27,8 @@ build/
 # written by examples/*_insert/build.tcl
 examples/*_insert/insert_demo*.prob
 examples/*_insert/insert_demo.insert.json
+# written by examples/kv260_dcb/build.tcl (AMD-generated PS setup)
+examples/kv260_dcb/*_psu_init.tcl
 !host/fcapz/gui/assets/default_window_state_v6.bin
 !host/fcapz/gui/assets/default_window_state_v7.bin
 

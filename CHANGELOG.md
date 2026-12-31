@@ -34,7 +34,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `examples/kv260_dcb` runs it on a KV260, with
   a 256 KB block-RAM ring or, in its PS-DDR variant, a ring in the PS DDR
   reached through `S_AXI_HP0_FPD` (128-bit, 200 MB/s of samples at
-  100 MHz); `board/dcb_buffer.py` holds that memory from a Linux CMA heap
+  100 MHz). `examples/kv260_dcb/ps_init_jtag.tcl` starts the PS over JTAG
+  with the design's own `psu_init`, with no SD card or Linux, so the
+  PS-DDR variants run on a KV260 as it comes and the ring can sit in any
+  free DDR (both tests and the CLI example pass this way).  With Linux
+  kept running, `board/dcb_buffer.py` holds that memory from a CMA heap
   without a reboot, and `board/dcb_check.py` lets the test check the ring
   from the Linux side.  Verilog only for now.
 - **Deep ELA: `fcapz_ela_deep`.** An ELA whose samples go only to a built-in

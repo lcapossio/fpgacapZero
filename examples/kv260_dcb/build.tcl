@@ -14,6 +14,10 @@
 # one fcapz_ela_deep in place of the ELA and the recorder
 # (kv260_ela_deep_ps_top.bit).
 #
+# Each build also writes the PS initialisation Vivado generated for its
+# block design (kv260_ps_psu_init.tcl or kv260_ps_hp_psu_init.tcl), which
+# ps_init_jtag.tcl uses to start the PS without Linux.
+#
 # Needs the KV260 SOM board files (Vivado's board store: "kv260_som").
 # Fails if timing is not met.
 
@@ -103,6 +107,15 @@ if {$variant eq "bram"} {
 generate_target all [get_files $bd.bd]
 make_wrapper -files [get_files $bd.bd] -top -import
 
+# The PS's own initialisation (clocks, DDR, HP port widths) as Vivado
+# generated it for this block design, for ps_init_jtag.tcl: it starts the
+# PS over JTAG, with no boot firmware, SD card or Linux.
+set psu_init [glob -nocomplain $project_dir/$project_name.gen/sources_1/bd/$bd/ip/*/psu_init.tcl]
+if {[llength $psu_init] != 1} {
+    error "expected one psu_init.tcl for $bd, found: $psu_init"
+}
+file copy -force [lindex $psu_init 0] $example_dir/${bd}_psu_init.tcl
+
 set_property top $top [current_fileset]
 
 launch_runs impl_1 -to_step write_bitstream -jobs 4
@@ -127,4 +140,4 @@ file copy -force \
     $project_dir/${project_name}.runs/impl_1/$top.bit \
     $example_dir/$top.bit
 
-puts "\n=== Build complete: examples/kv260_dcb/$top.bit ==="
+puts "\n=== Build complete: examples/kv260_dcb/$top.bit and ${bd}_psu_init.tcl ==="

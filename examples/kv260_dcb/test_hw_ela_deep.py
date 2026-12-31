@@ -28,8 +28,10 @@ There is no ELA sample window to compare with: the ELA keeps none.
     PYTHONPATH=host python examples/kv260_dcb/test_hw_ela_deep.py \\
         --mem-base 0x... --mem-size 4M
 
---mem-base, --mem-size and --board-cmd are those of test_hw_dcb.py --ddr
-(board/dcb_buffer.py holds the memory; board/dcb_check.py checks it).
+--mem-base, --mem-size and --board-cmd are those of test_hw_dcb.py --ddr:
+after ps_init_jtag.tcl (no Linux) any free DDR below 2 GB, for example
+--mem-base 0x10000000; with Linux, board/dcb_buffer.py holds the memory
+and board/dcb_check.py checks it.
 """
 from __future__ import annotations
 
@@ -86,7 +88,8 @@ def main() -> int:
                 ap.error(f"--{name.replace('_', '-')} {getattr(args, name):#x} is not "
                          f"the helper's {key} {board_info[key]:#x}")
     if args.mem_base is None or args.mem_size is None:
-        ap.error("needs --mem-base and --mem-size (from board/dcb_buffer.py)")
+        ap.error("needs --mem-base and --mem-size (any free DDR after "
+                 "ps_init_jtag.tcl, or what board/dcb_buffer.py prints)")
     mem_base, mem_bytes = args.mem_base, args.mem_size
     if mem_bytes < 0x40000 or mem_bytes & (mem_bytes - 1) or mem_base % mem_bytes:
         ap.error("--mem-size must be a power of two of at least 256K, "
