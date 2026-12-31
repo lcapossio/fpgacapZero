@@ -17,10 +17,43 @@ permissions:
   contents: read
 
 jobs:
+  # ── Change detection ──────────────────────────────────────────────
+  # Pull requests run only the jobs their files need (map and fail-open
+  # rules: tools/ci_changes.py). Pushes to main and manual runs run
+  # everything, which also catches a gap in that map after merge.
+  changes:
+    name: Select jobs for the changed files
+    runs-on: ubuntu-latest
+    outputs:
+      version_sync: ${{ steps.select.outputs.version_sync }}
+      lint_python: ${{ steps.select.outputs.lint_python }}
+      install_smoke: ${{ steps.select.outputs.install_smoke }}
+      test_host: ${{ steps.select.outputs.test_host }}
+      frontend_build: ${{ steps.select.outputs.frontend_build }}
+      docs_build: ${{ steps.select.outputs.docs_build }}
+      lint_rtl: ${{ steps.select.outputs.lint_rtl }}
+      hdl_parity: ${{ steps.select.outputs.hdl_parity }}
+      sim: ${{ steps.select.outputs.sim }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # a PR checks out its merge commit; HEAD^1 is the base
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            python3 tools/ci_changes.py --base HEAD^1 --head HEAD
+          else
+            python3 tools/ci_changes.py --all
+          fi
+
   # ── 0. Version sync guard ──────────────────────────────────────────
   # Catches stale generated HDL constants before any other job wastes minutes.
   version-sync:
     name: VERSION and HDL constants in sync
+    needs: changes
+    if: needs.changes.outputs.version_sync == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +66,8 @@ jobs:
   # ── 1. Python lint ────────────────────────────────────────────────
   lint-python:
     name: Python lint (ruff)
+    needs: changes
+    if: needs.changes.outputs.lint_python == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +82,8 @@ jobs:
   # ── 2. Package install + import smoke test ────────────────────────
   install-smoke:
     name: pip install -e . + import fcapz
+    needs: changes
+    if: needs.changes.outputs.install_smoke == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +113,8 @@ jobs:
   # ── 3. Host unit tests (full suite, all tests/) ───────────────────
   test-host:
     name: Host unit tests (pytest)
+    needs: changes
+    if: needs.changes.outputs.test_host == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -109,6 +148,8 @@ jobs:
   # straight into the package's static dir, and both are committed).
   frontend-build:
     name: Frontend build + static drift
+    needs: changes
+    if: needs.changes.outputs.frontend_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +177,8 @@ jobs:
   # Build check only; .github/workflows/docs-pages.yml publishes from main.
   docs-build:
     name: HTML manual build (mkdocs --strict)
+    needs: changes
+    if: needs.changes.outputs.docs_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,7 +188,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install the docs extra
-        run: pip install ".[docs]"
+        run: pip install ".[docs]" pytest
+      # Also in test-host; repeated here so a docs-only change, which skips
+      # test-host, still checks the manual against the code.
+      - name: Docs consistency tests
+        run: pytest tests/test_docs_sync.py tests/test_gen_docs.py tests/test_mkdocs_hooks.py -q
       - name: Generated docs match the code (CLI tables, API reference)
         run: python tools/gen_docs.py --check
       - name: Build the manual
@@ -156,6 +203,8 @@ jobs:
   # MULTIDRIVENPROC, and the yosys check should match current ASIC flows.
   lint-rtl:
     name: Strict RTL lint (Verilator, yosys check)
+    needs: changes
+    if: needs.changes.outputs.lint_rtl == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -188,6 +237,8 @@ jobs:
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:
     name: HDL static parity
+    needs: changes
+    if: needs.changes.outputs.hdl_parity == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -221,6 +272,8 @@ jobs:
   # benches, and runs the same cocotb stimulus against Verilog and VHDL.
   sim:
     name: RTL simulation (cocotb ${{ matrix.hdl }}) [${{ matrix.shard }}]
+    needs: changes
+    if: needs.changes.outputs.sim == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30  # a hung bus would otherwise run for six hours
     strategy:
