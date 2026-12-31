@@ -2742,12 +2742,7 @@ an unknown write outcome) dropped it.
 link_info() -> dict | None
 ```
 
-Facts about the link itself, or `None` when there are none.
-
-Distinct from the core identity a `probe` returns: this describes what
-the host is talking *through*, which for a byte-stream bridge is a real
-negotiated thing (protocol version, chain count, DR width) rather than a
-constant of the wire.
+The negotiated link, or None while no session is open.
 
 #### `UdpRegisterTransport.select_chain`
 

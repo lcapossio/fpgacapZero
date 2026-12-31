@@ -326,19 +326,23 @@ class UdpRegisterTransport(Transport):
                 except OSError as exc:
                     _log.debug("closing the UDP socket failed: %s", exc)
                 raise
-            self._session_id = reply.session
-            self._seq = 0
-            with self._state_lock:
-                self._open_sock = sock
-            self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
             limit = int.from_bytes(reply.payload[10:12], "big")
-            # READ_RANGE reads whole words below the limit, so an unaligned
-            # limit counts only up to its last whole word.
-            self.range_limit = (limit or 0x10000) & ~3
             # Version 1 targets send features = 0: one request at a time.
             features = int.from_bytes(reply.payload[12:16], "big")
-            self.window = min(MAX_WINDOW, max(1, features & 0xFF))
-            self.read_packed = bool(features & FEATURE_READ_PACKED)
+            with self._state_lock:
+                if self._sock is not sock:
+                    # cancel() came after the reply: the session is not ours
+                    # to use, so this connect fails as the cancel meant.
+                    raise ConnectionError("UDP transport closed during OPEN")
+                self._session_id = reply.session
+                self._seq = 0
+                self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
+                # READ_RANGE reads whole words below the limit, so an
+                # unaligned limit counts only up to its last whole word.
+                self.range_limit = (limit or 0x10000) & ~3
+                self.window = min(MAX_WINDOW, max(1, features & 0xFF))
+                self.read_packed = bool(features & FEATURE_READ_PACKED)
+                self._open_sock = sock
 
     def close(self) -> None:
         # The transaction lock, as for connect(); cancel() stays lock-free
@@ -367,6 +371,7 @@ class UdpRegisterTransport(Transport):
         logged, never raised in its place."""
         with self._state_lock:
             sock, self._sock = self._sock, None
+            self._open_sock = None
             if sock is not None:
                 self._forget_hub_state()
         if sock is not None:
@@ -392,16 +397,18 @@ class UdpRegisterTransport(Transport):
         and once :meth:`close`,
         :meth:`cancel` or a terminal error (``NOT_OWNER``, ``NO_SESSION``,
         an unknown write outcome) dropped it."""
-        sock = self._sock
-        return sock is not None and sock is self._open_sock
+        with self._state_lock:
+            return self._sock is not None and self._sock is self._open_sock
 
     def link_info(self) -> dict | None:
-        if self._sock is None:
-            return None
-        return {"link": "udp", "host": self.host, "port": self.port,
-                "protocol_version": VERSION, "max_range_words": self.max_range_words,
-                "range_limit": self.range_limit, "window": self.window,
-                "read_packed": self.read_packed}
+        """The negotiated link, or None while no session is open."""
+        with self._state_lock:
+            if self._sock is None or self._sock is not self._open_sock:
+                return None
+            return {"link": "udp", "host": self.host, "port": self.port,
+                    "protocol_version": VERSION, "max_range_words": self.max_range_words,
+                    "range_limit": self.range_limit, "window": self.window,
+                    "read_packed": self.read_packed}
 
     def select_chain(self, chain: int) -> None:
         if chain != 1:

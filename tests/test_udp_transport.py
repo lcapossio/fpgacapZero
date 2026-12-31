@@ -1057,3 +1057,46 @@ def test_read_window_packed_under_loss_runs_each_read_once():
                 assert regs.reads - before == words
         finally:
             t.close()
+
+
+def test_connected_only_once_open_succeeds():
+    # Not while OPEN is out: a front end asking then must not see a session.
+    _, server = make_server()
+    with server:
+        t = UdpRegisterTransport(*server.address, timeout=0.2)
+        plain = t._request
+        seen = []
+
+        def request(op, **kw):
+            if op == OP_OPEN:
+                seen.append((t.connected, t.link_info()))
+            return plain(op, **kw)
+
+        t._request = request
+        t.connect()
+        try:
+            assert seen == [(False, None)]
+            assert t.connected and t.link_info()["window"] >= 1
+        finally:
+            t.close()
+        assert not t.connected and t.link_info() is None
+
+
+def test_a_cancel_during_open_fails_the_connect():
+    # cancel() between the OPEN reply and its commit: connect() must not
+    # report a session it cannot use.
+    _, server = make_server()
+    with server:
+        t = UdpRegisterTransport(*server.address, timeout=0.2)
+        plain = t._request
+
+        def request(op, **kw):
+            reply = plain(op, **kw)
+            if op == OP_OPEN:
+                t.cancel()
+            return reply
+
+        t._request = request
+        with pytest.raises(ConnectionError, match="closed during OPEN"):
+            t.connect()
+        assert not t.connected and t.link_info() is None
