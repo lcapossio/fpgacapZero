@@ -1755,13 +1755,15 @@ class FcapzMcpSession:
             return {"ok": True}
         try:
             return self._rpc_call({"cmd": "close"}, commit=self._commit_closed)
-        except FcapzMcpError:
+        except FcapzMcpError as exc:
             # RPC close releases every controller even when it reports a
             # failure part way through (each teardown is individually
             # guarded), so the wrapper must not keep advertising stale
-            # connections on the error path either.
-            with self._rpc_lock:
-                self._reset_session_state()
+            # connections on the error path either.  A close refused before
+            # it ran (another command holds the hardware) closed nothing.
+            if getattr(exc, "code", None) not in ("busy", "session_recovering"):
+                with self._rpc_lock:
+                    self._reset_session_state()
             raise
 
     def _closed_locally(self, *flags: str, reset: Callable[[], None]) -> bool:

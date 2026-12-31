@@ -113,3 +113,23 @@ def test_a_session_taken_over_is_no_longer_reported_connected(board):
     finally:
         second.close()
         first.close()
+
+
+def test_a_close_refused_as_busy_keeps_the_flags(board, monkeypatch):
+    from fcapz.mcp_server import FcapzMcpError
+
+    _, server = board
+    host, port = server.address
+    mcp = session()
+    mcp.connect_core("ela", backend="udp", host=host, port=port)
+
+    def busy(*args, **kw):
+        raise FcapzMcpError("fcapz is busy running 'capture'", code="busy")
+
+    with monkeypatch.context() as m:
+        m.setattr(mcp, "_rpc_call", busy)
+        with pytest.raises(FcapzMcpError):
+            mcp.close()
+    assert mcp.status()["connected"]
+    mcp.close()
+    assert not mcp.rpc._analyzer
