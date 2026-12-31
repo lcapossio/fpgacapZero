@@ -51,7 +51,9 @@ module fcapz_axi_mon #(
     // events (handshakes, response errors) are reachable by the ELA's low-32-bit
     // trigger comparator. DECODE_EN=0 keeps the P1 layout (awaddr at [31:0]).
     parameter DECODE_EN    = 0,
-    parameter READBACK_RAM = 1
+    parameter READBACK_RAM = 1,
+    // fcapz_ela SEAM_RD_PIPE (last: keeps positional overrides in place).
+    parameter SEAM_RD_PIPE = 0
 ) (
     // ---- Passive AXI4-Lite monitor tap (inputs only) ----
     input  wire                 ACLK,
@@ -210,7 +212,8 @@ module fcapz_axi_mon #(
         .DUAL_COMPARE(DUAL_COMPARE),
         .USER1_DATA_EN(USER1_DATA_EN),
         .WIDE_TRIG(WIDE_TRIG),
-        .READBACK_RAM(READBACK_RAM)
+        .READBACK_RAM(READBACK_RAM),
+        .SEAM_RD_PIPE(SEAM_RD_PIPE)
     ) u_ela (
         .sample_clk(ACLK),
         .sample_rst(~ARESETN),

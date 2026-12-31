@@ -21,7 +21,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   with the emacZero MAC, a git submodule. The protocol is in
   `docs/specs/udp_register_link.md`.
 - **`fcapz_debug_multi_core` takes `SEAM_RD_PIPE`**, in Verilog and VHDL, and
-  passes it to every ELA it holds, so a fast register bus (the UDP adapter
+  passes it to every ELA it holds, the AXI monitor's included (`fcapz_axi_mon`
+  takes it as its last parameter), so a fast register bus (the UDP adapter
   with `RD_WAIT=3`) can read a wide core's DATA window at 100 MHz.  The
   default of 0 builds the same core as before.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the

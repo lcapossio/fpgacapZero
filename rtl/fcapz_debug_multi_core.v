@@ -577,7 +577,8 @@ module fcapz_debug_multi_axi_core #(
                 .DEPTH(AXI_MON_DEPTH), .TRIG_STAGES(AXI_MON_TRIG_STAGES),
                 .NUM_SEGMENTS(AXI_MON_NUM_SEGMENTS), .TIMESTAMP_W(AXI_MON_TIMESTAMP_W),
                 .EXT_TRIG_EN(EXT_TRIG_EN), .DECODE_EN(AXI_MON_DECODE_EN),
-                .USER1_DATA_EN(AXI_MON_USER1_DATA_EN), .READBACK_RAM(READBACK_RAM)
+                .USER1_DATA_EN(AXI_MON_USER1_DATA_EN), .READBACK_RAM(READBACK_RAM),
+                .SEAM_RD_PIPE(SEAM_RD_PIPE)
             ) u_mon (
                 .ACLK(axi_aclk), .ARESETN(~axi_rst),
                 .AWADDR(axi_awaddr), .AWPROT(axi_awprot),
