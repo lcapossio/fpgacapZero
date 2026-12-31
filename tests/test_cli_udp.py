@@ -107,6 +107,8 @@ def test_ela_chain_stays_one():
     (["--udp", "10.0.0.2", "--program", "x.bit", "probe"], "--program"),
     (["--udp", "10.0.0.2", "axi-read", "--addr", "0"], "raw DR scans"),
     (["--udp", "10.0.0.2", "uart-recv"], "raw DR scans"),
+    (["--udp", "10.0.0.2", "openocd-bridge"], "does not take --udp"),
+    (["--udp-takeover", "probe"], "--udp-takeover needs --udp"),
 ])
 def test_conflicting_options_are_refused(argv, message):
     code, _, err = run(argv)

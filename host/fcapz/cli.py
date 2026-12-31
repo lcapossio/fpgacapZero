@@ -127,12 +127,16 @@ def _apply_udp(args: argparse.Namespace, argv: list[str]) -> str | None:
             return "--udp replaces --backend: give one or the other"
         if getattr(args, "program", None):
             return "--program needs a JTAG backend: the UDP link cannot configure the FPGA"
+        if args.cmd == "openocd-bridge":
+            return "openocd-bridge drives an FTDI adapter's pins: it does not take --udp"
         if args.cmd.startswith(("axi-read", "axi-write", "axi-dump", "axi-fill",
                                 "axi-load", "uart-")):
             return (f"{args.cmd} drives a JTAG bridge with raw DR scans, which the "
                     "UDP register link does not carry")
         args.backend = "udp"
         args.udp_host, args.udp_port = target
+    elif getattr(args, "udp_takeover", False):
+        return "--udp-takeover needs --udp"
     if getattr(args, "chain", 0) is None:
         args.chain = 1 if args.backend == "udp" else _EIO_JTAG_CHAIN
     return None
