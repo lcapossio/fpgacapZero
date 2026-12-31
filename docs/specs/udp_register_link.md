@@ -477,6 +477,15 @@ checkbox and shows the AXI tab as unavailable. MCP's `fcapz_connect` takes
 `backend="udp"` and `takeover`; the board's address must be allowed with
 `--allow-host`, as for any non-loopback host.
 
+When the transport ends a session itself (a takeover by another client, or a
+write with an unknown outcome), RPC fails the session command that finds it,
+even one that otherwise succeeded, closes every controller and counts the drop;
+MCP then clears its connection flags. A stateless command never ends a session,
+since it may run beside a reconnect. In the broker, an engine whose every OPEN
+the target refused (BUSY) and that runs nothing is retired atomically when a
+client asks for the same target with other settings (`--udp-takeover`), and a
+client still holding it looks the target up again.
+
 ### Software responder
 
 `host/fcapz/udp_responder.py` implements the target side of this

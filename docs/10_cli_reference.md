@@ -139,7 +139,10 @@ The target serves one client at a time and answers any other with BUSY until
 that client's session closes or times out. `--udp-takeover` takes the session
 instead; the other client's next request then fails. A broker (`--broker`)
 holds its session until it exits, so a run without `--broker` meanwhile gets
-BUSY: stop it with `fcapz broker stop`, or keep to one or the other.
+BUSY: stop it with `fcapz broker stop`, or keep to one or the other. A
+`--broker` command that got BUSY (another client held the board) can be run
+again with `--udp-takeover`: the broker replaces the target it never opened.
+`--udp-takeover` without `--udp` is refused.
 `--program` does not apply:
 load the bitstream over JTAG first. Captures are read in blocks of up to 360
 words per request.
@@ -228,7 +231,7 @@ commands instead; the bridge says so when it starts.  OpenOCD's
 layouts are the ones `--backend ftdi` knows (FlashPro5, Digilent cables
 wired like the Arty's: buffer enable on ADBUS7, and the KV260 carrier,
 `ML Carrier Card`: ADBUS5 low); a Digilent JTAG-HS2 needs a
-layout that is not there yet.  See
+layout that is not there yet.  It drives a cable, so it refuses `--udp`.  See
 [OpenOCD on Windows](14_transports.md#openocd-on-windows-through-fcapz-openocd-bridge).
 
 <!-- BEGIN GENERATED cli:openocd-bridge (tools/gen_docs.py from fcapz/cli.py; do not edit) -->

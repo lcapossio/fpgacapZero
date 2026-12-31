@@ -213,6 +213,13 @@ transport, `axi_connect`, `uart_connect` and `program` are refused (the JTAG
 bridges need raw DR scans), and `ejtag_axi_probe` answers `present: false`.
 Captures are read in blocks of up to 360 words per datagram.
 
+If another client takes the board over, or a write's outcome becomes unknown,
+the transport ends its session. The command that finds this fails (even one
+that otherwise got by, such as a discovery probe that skipped the failed
+read), the server closes every controller, and the client must `connect`
+again. A failing stateless command (`scan_targets` and the like) never ends a
+session.
+
 Response: `{"ok": true, "schema_version": "1.2", "ir_table": "xilinx7", "transport_kind": "jtag", "link": null, "chain": 1, "instance": null, "device": null, "session_epoch": 1}`
 
 `device` names the device the backend opened when it can tell (the FTDI

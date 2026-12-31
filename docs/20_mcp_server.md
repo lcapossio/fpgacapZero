@@ -948,6 +948,11 @@ fcapz_capture(config={"pretrigger": 8, "posttrigger": 247}, timeout=10.0)
 fcapz_close()
 ```
 
+If another client takes the board over (`takeover=True` elsewhere), or a
+write's outcome becomes unknown, the call that finds it fails, the session
+ends and `fcapz_status` stops reporting it as connected: call `fcapz_connect`
+again.
+
 UART receive:
 
 ```text

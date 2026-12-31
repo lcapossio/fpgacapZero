@@ -12,9 +12,11 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Debug link over Ethernet (UDP).** `fcapz_udp_reg_iface` answers UDP
   datagrams on port 0xFCA0 and drives an ELA, EIO or managed register bus,
   behind any MAC and IPv4/UDP stack. `fcapz_udp_tx_frame` builds its reply
-  frames. Sessions, sequence numbers and a reply cache run every request
-  exactly once, however many datagrams are lost. Several requests can be in
-  flight. `READ_PACKED` sends only the bytes a sample or timestamp uses. The
+  frames. Sessions, sequence numbers and a reply cache run each request at
+  most once in a session, retried until it is answered, however many
+  datagrams are lost. A write whose session ends before its reply arrives is
+  reported as having an unknown outcome and is never resent. Several
+  requests can be in flight. `READ_PACKED` sends only the bytes a sample or timestamp uses. The
   CLI (`--udp`), RPC, web GUI and MCP reach a board through
   `UdpRegisterTransport`, for captures (narrow, wide, timestamped and
   continuous) and EIO alike. `examples/arty_a7/eth/` runs it on the Arty A7
