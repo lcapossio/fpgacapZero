@@ -694,21 +694,23 @@ def test_a_reconnect_waits_for_the_transaction(call):
     with server:
         t = connect(server)
         try:
-            paged = threading.Event()
+            real = t.transaction_lock()
+            gated = _GatedLock(real, owner=threading.current_thread())
             state = {"in_txn": False, "seen": None}
 
             def other():
-                paged.wait(2.0)
                 getattr(t, call)()
                 state["seen"] = state["in_txn"]
 
             th = threading.Thread(target=other)
-            with t.transaction_lock():
+            with real:
+                t.transaction_lock = lambda: gated
                 state["in_txn"] = True
                 t.read_block(0x100, 8)
                 th.start()
-                paged.set()
-                time.sleep(0.2)            # the other thread tries meanwhile
+                # The other thread is at the lock: it takes it only after this.
+                assert gated.reached.wait(2.0)
+                assert th.is_alive()
                 t.read_block(0x120, 8)     # still the first session
                 state["in_txn"] = False
             th.join(5.0)
@@ -726,6 +728,11 @@ def test_a_reply_with_a_reserved_flag_is_stale():
     t = _scripted_transport(_Scripted(script), timeout=0.05)
     assert t.read_reg(0x0100) == 0
     assert t.stats["stale_replies"] == 1
+    # And with several requests in flight.
+    t.stats["stale_replies"] = 0
+    reqs = [(OP_READ_RANGE, 0x100 + 4 * i, 1, b"", 4) for i in range(3)]
+    assert t._run_reads(reqs) == [bytes(4)] * 3
+    assert t.stats["stale_replies"] == 3
 
 
 def test_a_close_failure_does_not_hide_busy(monkeypatch):
@@ -941,12 +948,14 @@ class _GatedLock:
     """Stands in for one of the transport's RLocks: says when a thread
     reaches it, then takes the real lock."""
 
-    def __init__(self, real):
+    def __init__(self, real, owner=None):
         self.real = real
+        self.owner = owner       # a thread whose own entries do not count
         self.reached = threading.Event()
 
     def __enter__(self):
-        self.reached.set()
+        if threading.current_thread() is not self.owner:
+            self.reached.set()
         self.real.acquire()
         return self
 

@@ -2731,7 +2731,8 @@ Abort the request in flight from another thread by closing the socket.
 connected -> bool
 ```
 
-Whether the session is still in use: False once `close`,
+Whether a session is open and in use: False before OPEN succeeds,
+and once `close`,
 `cancel` or a terminal error (`NOT_OWNER`, `NO_SESSION`,
 an unknown write outcome) dropped it.
 

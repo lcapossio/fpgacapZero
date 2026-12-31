@@ -280,6 +280,9 @@ class UdpRegisterTransport(Transport):
         # cached under it, never across a new socket being published, so a
         # late cancel() cannot forget a newer session's state.
         self._state_lock = threading.Lock()
+        # The socket whose OPEN succeeded: `connected` is true only while it
+        # is still the one in use.
+        self._open_sock: socket.socket | None = None
 
     # ---- connection ----
 
@@ -325,6 +328,8 @@ class UdpRegisterTransport(Transport):
                 raise
             self._session_id = reply.session
             self._seq = 0
+            with self._state_lock:
+                self._open_sock = sock
             self.max_range_words = max(1, int.from_bytes(reply.payload[8:10], "big"))
             limit = int.from_bytes(reply.payload[10:12], "big")
             # READ_RANGE reads whole words below the limit, so an unaligned
@@ -383,10 +388,12 @@ class UdpRegisterTransport(Transport):
 
     @property
     def connected(self) -> bool:
-        """Whether the session is still in use: False once :meth:`close`,
+        """Whether a session is open and in use: False before OPEN succeeds,
+        and once :meth:`close`,
         :meth:`cancel` or a terminal error (``NOT_OWNER``, ``NO_SESSION``,
         an unknown write outcome) dropped it."""
-        return self._sock is not None
+        sock = self._sock
+        return sock is not None and sock is self._open_sock
 
     def link_info(self) -> dict | None:
         if self._sock is None:
