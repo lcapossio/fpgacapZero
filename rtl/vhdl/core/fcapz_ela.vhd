@@ -51,7 +51,10 @@ entity fcapz_ela is
         -- 1 = register the DATA window address decode: a window read answers
         -- one seam cycle later (three after jtag_rd_en), as in rtl/fcapz_ela.v.
         SEAM_RD_PIPE     : natural  := 0;
-        SPLIT_DATA_PORT  : natural  := 0
+        SPLIT_DATA_PORT  : natural  := 0;
+        -- 1 = ext_snapshot/ext_stage/ext_arm arm the core (fcapz_ela_deep);
+        -- 0 = they are ignored.
+        EXT_ARM_EN       : natural  := 0
     );
     port (
         sample_clk       : in  std_logic;
@@ -89,7 +92,23 @@ entity fcapz_ela is
         -- arm/reset write); already seam-synchronized, so in the AXI wrapper
         -- (jtag_clk = axi_clk) it is a ready-made level IRQ. Left open by the
         -- JTAG wrapper -- no interface change for existing users.
-        done_out         : out std_logic
+        done_out         : out std_logic;
+
+        -- Deep capture hooks, for fcapz_ela_deep.  The inputs are ignored
+        -- unless EXT_ARM_EN; other instantiations leave them at 0.  They arm
+        -- the core as a CTRL ARM does, in three steps owned by the embedding
+        -- wrapper: ext_snapshot takes the settings into *_hold (as the CTRL
+        -- write would), ext_stage copies them into *_stage, and ext_arm, one
+        -- sample clock after ext_stage, arms with them.  *_hold must not
+        -- change from ext_snapshot to ext_arm (the wrapper drops CTRL writes,
+        -- the only other snapshot).
+        ext_snapshot     : in  std_logic := '0';  -- jtag_clk
+        ext_stage        : in  std_logic := '0';  -- sample_clk
+        ext_arm          : in  std_logic := '0';  -- sample_clk
+        -- The sample the trigger decision of this clock describes (the one
+        -- the RAM would store), and the clock that commits the trigger on it.
+        tap_sample       : out std_logic_vector(SAMPLE_W - 1 downto 0);
+        tap_trigger      : out std_logic
     );
 end entity fcapz_ela;
 
@@ -714,6 +733,11 @@ architecture rtl of fcapz_ela is
     signal comb_sq_hit       : std_logic := '1';
     signal comb_store_ok     : std_logic := '0';
     signal comb_trigger_commit_now : std_logic := '0';
+    signal comb_rle_sample   : std_logic_vector(SAMPLE_W - 1 downto 0);
+    -- Deep capture hooks (EXT_ARM_EN)
+    signal ext_snapshot_i    : std_logic;
+    signal ext_arm_i         : std_logic;
+    signal ctrl_snapshot     : std_logic;   -- a CTRL write with ARM or RESET
     signal comb_seq_stage_hit : std_logic := '0';
     signal mem_addr_a        : std_logic_vector(PTR_W - 1 downto 0) := (others => '0');
     signal mem_addr_b        : std_logic_vector(PTR_W - 1 downto 0) := (others => '0');
@@ -831,7 +855,8 @@ architecture rtl of fcapz_ela is
     signal datawin_is_ts_comb     : std_logic := '0';
     signal datawin_oob_comb       : std_logic := '0';
     signal datawin_mem_addr_comb  : std_logic_vector(PTR_W - 1 downto 0) := (others => '0');
-    signal datawin_chunk_comb     : natural := 0;
+    -- DW_IDX_W bits wide, as the Verilog core's datawin_s_r / datawin_t_r.
+    signal datawin_chunk_comb     : natural range 0 to 2 ** DW_IDX_W - 1 := 0;
     -- DATA window decode, stage A (address + DATA_OFFSET -> word index) and
     -- the stage-B inputs (registered when SEAM_RD_PIPE = 1).
     signal dwa_is_ts              : std_logic := '0';
@@ -844,7 +869,7 @@ architecture rtl of fcapz_ela is
     signal datawin_reply_q        : std_logic := '0';
     signal datawin_oob_q          : std_logic := '0';
     signal datawin_is_ts_q        : std_logic := '0';
-    signal datawin_chunk_q        : natural := 0;
+    signal datawin_chunk_q        : natural range 0 to 2 ** DW_IDX_W - 1 := 0;
     signal jtag_data_offset       : std_logic_vector(31 downto 0) := (others => '0');
     signal jtag_data_offset_clamped : natural range 0 to DATA_WINDOW_WORDS := 0;
     -- Never reset; power-up value only (p_capture_gen).
@@ -1010,6 +1035,8 @@ begin
     trigger_out <= trigger_out_i when EXT_TRIG_EN /= 0 else '0';
     armed_out <= armed;
     done_out <= rb_done_jtag;   -- level, seam-clock domain (see port decl)
+    tap_sample  <= comb_rle_sample;
+    tap_trigger <= comb_trigger_commit_now;
     -- Full-width comparator-A value/mask fed across the CDC.  With WIDE_TRIG the
     -- words come from the WIDE_SEL/WIDE_DATA window (word 0 mirrors TRIG_VALUE/
     -- MASK); otherwise only the low 32 bits are programmable and the upper bits
@@ -1453,6 +1480,7 @@ begin
         comb_store_eligible <= bool_to_sl(store_eligible);
         comb_rle_repeat <= bool_to_sl(rle_repeat);
         comb_trigger_commit_now <= bool_to_sl(trigger_commit_now);
+        comb_rle_sample <= rle_sample;
         comb_seq_stage_hit <= seq_stage_hit;
 
         mem_wr_addr <= std_logic_vector(to_unsigned(wr_ptr, PTR_W));
@@ -1517,7 +1545,9 @@ begin
     cmd_drop <= sample_rst_guard(2) or not stage_valid;
     cmd_taken <= (arm_toggle_sync3 xor arm_toggle_sync4) or
                  (reset_toggle_sync3 xor reset_toggle_sync4);
-    arm_sync_pulse <= (arm_toggle_sync3 xor arm_toggle_sync4) and not cmd_drop;
+    -- An embedding wrapper's arm (EXT_ARM_EN) is dropped like a toggled one.
+    ext_arm_i <= ext_arm when EXT_ARM_EN /= 0 else '0';
+    arm_sync_pulse <= ((arm_toggle_sync3 xor arm_toggle_sync4) or ext_arm_i) and not cmd_drop;
 
     -- ARM / RESET in flight: set from the CTRL write until the sample side
     -- has taken the toggle and that has come back to jtag_clk: sync4 for
@@ -1535,9 +1565,11 @@ begin
     -- sample_rst cleanly.  A custom wrapper with unrelated resets should
     -- do the same.
     hold_rst <= jtag_rst and sample_rst;
-    cfg_snapshot <= '1' when jtag_wr_en = '1' and jtag_rst = '0' and
-                             to_integer(unsigned(jtag_addr)) = ADDR_CTRL and
-                             (jtag_wdata(0) = '1' or jtag_wdata(1) = '1') else '0';
+    ctrl_snapshot <= '1' when jtag_wr_en = '1' and jtag_rst = '0' and
+                              to_integer(unsigned(jtag_addr)) = ADDR_CTRL and
+                              (jtag_wdata(0) = '1' or jtag_wdata(1) = '1') else '0';
+    ext_snapshot_i <= ext_snapshot and not jtag_rst when EXT_ARM_EN /= 0 else '0';
+    cfg_snapshot <= ctrl_snapshot or ext_snapshot_i;
 
     -- CTRL=3 is RESET then ARM, sent as one RESET whose startup arm the
     -- snapshot forces (startup_arm_hold): two toggles would cross in either
@@ -1545,7 +1577,7 @@ begin
     p_ctrl_toggle : process(jtag_clk)
     begin
         if rising_edge(jtag_clk) then
-            if cfg_snapshot = '1' then
+            if ctrl_snapshot = '1' then
                 if jtag_wdata(0) = '1' and jtag_wdata(1) = '0' then
                     arm_toggle_jtag <= not arm_toggle_jtag;
                 end if;
@@ -1581,7 +1613,8 @@ begin
                      startup_pend_sync2;
     reset_sync_pulse <= (reset_toggle_sync3 xor reset_toggle_sync4) and not cmd_drop;
     cfg_stage_en <= (arm_toggle_sync2 xor arm_toggle_sync3) or
-                    (reset_toggle_sync2 xor reset_toggle_sync3);
+                    (reset_toggle_sync2 xor reset_toggle_sync3) or
+                    (ext_stage and bool_to_sl(EXT_ARM_EN /= 0));
 
     p_toggle_sync : process(sample_clk)
     begin
@@ -2007,6 +2040,10 @@ begin
                     dwa_wi <= pos;
                 end if;
             end if;
+        elsif AUX_W > 0 then
+            -- Below DATA_BASE the Verilog core's 32-bit position wraps to a
+            -- huge value: out of bounds, in the aux sub-window.
+            dwa_is_ts <= '1';
         end if;
     end process;
 
@@ -2063,10 +2100,10 @@ begin
         if dw_in = '1' then
             if dw_is_ts = '1' then
                 sample_index := dw_div(dw_wi, DW_T_M, DW_T_K, DW_IDX_W);
-                datawin_chunk_comb <= dw_wi - sample_index * AUX_WORDS_SAFE;
+                datawin_chunk_comb <= (dw_wi - sample_index * AUX_WORDS_SAFE) mod 2 ** DW_IDX_W;
             else
                 sample_index := dw_div(dw_wi, DW_S_M, DW_S_K, DW_IDX_W);
-                datawin_chunk_comb <= dw_wi - sample_index * WORDS_PER_SAMPLE;
+                datawin_chunk_comb <= (dw_wi - sample_index * WORDS_PER_SAMPLE) mod 2 ** DW_IDX_W;
             end if;
         end if;
 
@@ -2443,7 +2480,8 @@ begin
                 trig_ext_hold <= jtag_trig_ext;
                 probe_sel_hold <= jtag_probe_sel;
                 chan_sel_hold <= jtag_chan_sel;
-                startup_arm_hold <= jtag_startup_arm or (jtag_wdata(0) and jtag_wdata(1));
+                startup_arm_hold <= jtag_startup_arm or
+                                    (not ext_snapshot_i and jtag_wdata(0) and jtag_wdata(1));
                 trig_delay_hold <= unsigned(jtag_trig_delay);
                 trig_holdoff_hold <= unsigned(jtag_trig_holdoff);
                 rle_en_hold <= bool_to_sl(HAS_RLE) and jtag_rle_ctrl(0);

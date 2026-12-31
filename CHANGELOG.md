@@ -55,8 +55,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `DeepCapture(reg_base=DEEP_ELA_REG_BASE)`, `arm_embedded()`,
   `capture_embedded()`, `DeepCaptureConfig.wait_full` and `--deep-ela`
   on the `dcb-*` commands.  `examples/kv260_dcb` builds a PS-DDR variant
-  (`-tclargs deep`).  Verilog only: the VHDL `fcapz_ela` has no deep
-  capture hooks yet.  There is no per-vendor wrapper: you connect an
+  (`-tclargs deep`).  VHDL twins: `rtl/vhdl/core/fcapz_dcb.vhd`,
+  `rtl/vhdl/core/fcapz_ela_deep.vhd` and `EXT_ARM_EN` in the VHDL
+  `fcapz_ela`; `run_cocotb_dcb.py` and `run_cocotb_ela_deep.py` take
+  `--hdl vhdl`.  There is no per-vendor wrapper: you connect an
   existing front end (`jtag_reg_iface`, `jtag_reg_iface_gowin` or
   `fcapz_axil_regbus` with `REJECT_DATA_READS=0`) to the core's register
   bus.  `examples/ela_deep` has templates for AMD/Intel JTAG, ECP5, Gowin

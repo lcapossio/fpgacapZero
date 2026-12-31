@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "name": "fcapz_dcb_parity",
+  "description": "Formal Verilog/VHDL parity for the deep capture buffer (behavioral FIFO)",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_dcb",
+    "state_renames": {
+      "u_fifo.gen_behavioral.mem[0]": "u_fifo.g_behavioral_mem[0]",
+      "u_fifo.gen_behavioral.mem[1]": "u_fifo.g_behavioral_mem[1]",
+      "u_fifo.gen_behavioral.mem[2]": "u_fifo.g_behavioral_mem[2]",
+      "u_fifo.gen_behavioral.mem[3]": "u_fifo.g_behavioral_mem[3]",
+      "u_fifo.gen_behavioral.rptr_bin": "u_fifo.g_behavioral_rptr_bin",
+      "u_fifo.gen_behavioral.rptr_bin_wr": "u_fifo.g_behavioral_rptr_bin_wr",
+      "u_fifo.gen_behavioral.rptr_gray": "u_fifo.g_behavioral_rptr_gray",
+      "u_fifo.gen_behavioral.rptr_sync1_w": "u_fifo.g_behavioral_rptr_sync1_w",
+      "u_fifo.gen_behavioral.rptr_sync2_w": "u_fifo.g_behavioral_rptr_sync2_w",
+      "u_fifo.gen_behavioral.wptr_bin": "u_fifo.g_behavioral_wptr_bin",
+      "u_fifo.gen_behavioral.wptr_bin_rd": "u_fifo.g_behavioral_wptr_bin_rd",
+      "u_fifo.gen_behavioral.wptr_gray": "u_fifo.g_behavioral_wptr_gray",
+      "u_fifo.gen_behavioral.wptr_sync1_r": "u_fifo.g_behavioral_wptr_sync1_r",
+      "u_fifo.gen_behavioral.wptr_sync2_r": "u_fifo.g_behavioral_wptr_sync2_r",
+      "g_align.dly[*": "g_align_dly[*"
+    },
+    "sources": [
+      "../../rtl/reset_sync.v",
+      "../../rtl/fcapz_async_fifo.v",
+      "../../rtl/fcapz_dcb.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_dcb",
+    "state_renames": {
+      "u_fifo.rd_rst_busy": "u_fifo.rd_rst_busy_open"
+    },
+    "split_arrays": "ascending",
+    "sources": [
+      "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
+      "../../rtl/vhdl/pkg/fcapz_util_pkg.vhd",
+      "../../rtl/vhdl/core/reset_sync.vhd",
+      "../../rtl/vhdl/core/fcapz_async_fifo.vhd",
+      "../../rtl/vhdl/core/fcapz_dcb.vhd"
+    ]
+  },
+  "formal": {
+    "induct_depth": 16,
+    "bounded_depth": 32,
+    "reset_inputs": [
+      "sample_rst",
+      "jtag_rst",
+      "axi_rst"
+    ],
+    "clock_inputs": [
+      "sample_clk",
+      "jtag_clk",
+      "axi_clk"
+    ],
+    "reset_cycles": 4,
+    "modules": [
+      {
+        "name": "fcapz_dcb",
+        "param_sets": [
+          {
+            "SAMPLE_W": 8,
+            "AXI_DATA_W": 32,
+            "AXI_ADDR_W": 32,
+            "AXI_ID_W": 1,
+            "BURST_LEN": 2,
+            "MAX_OUTSTANDING": 1,
+            "FIFO_DEPTH": 4,
+            "ALIGN_MAX": 0,
+            "ALIGN_DEFAULT": 0,
+            "ASYNC_FIFO_IMPL": 0
+          },
+          {
+            "SAMPLE_W": 8,
+            "AXI_DATA_W": 32,
+            "AXI_ADDR_W": 32,
+            "AXI_ID_W": 1,
+            "BURST_LEN": 2,
+            "MAX_OUTSTANDING": 2,
+            "FIFO_DEPTH": 4,
+            "ALIGN_MAX": 2,
+            "ALIGN_DEFAULT": 1,
+            "ASYNC_FIFO_IMPL": 0
+          }
+        ]
+      }
+    ]
+  }
+}

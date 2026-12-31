@@ -84,6 +84,7 @@ CORES = (
             "RLE_W",
             "SEAM_RD_PIPE",
             "SPLIT_DATA_PORT",
+            "EXT_ARM_EN",
         ),
         constants=(
             "ADDR_VERSION",
@@ -183,6 +184,36 @@ CORES = (
             "GEOM_ID_W",
             "GEOM_CHANNELS",
         ),
+    ),
+    CoreParity(
+        name="fcapz_dcb",
+        verilog=RTL / "fcapz_dcb.v",
+        vhdl=RTL_VHDL / "fcapz_dcb.vhd",
+        parameters=(
+            "SAMPLE_W", "AXI_DATA_W", "AXI_ADDR_W", "AXI_ID_W", "BURST_LEN",
+            "MAX_OUTSTANDING", "FIFO_DEPTH", "ALIGN_MAX", "ALIGN_DEFAULT",
+            "ASYNC_FIFO_IMPL",
+        ),
+        constants=tuple(f"ADDR_{reg}" for reg in (
+            "VERSION", "CTRL", "STATUS", "SAMPLE_W", "GEOMETRY", "FIFO_DEPTH",
+            "BASE_LO", "BASE_HI", "SIZE_LO", "SIZE_HI", "POSTTRIG", "ALIGN",
+            "TRIG_CFG", "AXI_ADDR_W", "TRIG_IDX_LO", "TRIG_IDX_HI", "END_IDX_LO",
+            "END_IDX_HI", "BERR_COUNT", "BERR_FIRST", "RUN_COUNT", "FEATURES",
+            "RUN_GEN", "RUN_BASE_LO", "RUN_BASE_HI", "RUN_SIZE_LO", "RUN_SIZE_HI",
+            "RUN_POST", "RUN_CFG", "SEQ", "OWNER", "RUN_OWNER", "ARM_IF",
+            "ABORT_IF", "TRIGGER_IF",
+        )),
+    ),
+    CoreParity(
+        name="fcapz_ela_deep",
+        verilog=RTL / "fcapz_ela_deep.v",
+        vhdl=RTL_VHDL / "fcapz_ela_deep.vhd",
+        parameters=(
+            "SAMPLE_W", "TRIG_STAGES", "INPUT_PIPE", "EXT_TRIG_EN", "DEFAULT_TRIG_EXT",
+            "REL_COMPARE", "DUAL_COMPARE", "WIDE_TRIG", "AXI_DATA_W", "AXI_ADDR_W",
+            "AXI_ID_W", "BURST_LEN", "MAX_OUTSTANDING", "FIFO_DEPTH", "ASYNC_FIFO_IMPL",
+        ),
+        constants=("ELA_DEPTH",),
     ),
     CoreParity(
         name="fcapz_debug_multi_core",

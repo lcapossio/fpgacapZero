@@ -144,7 +144,8 @@ commands.
 - **UART and SPI links:** `fcapz_uart_tap` gives TAP signals, so it needs
   `jtag_reg_iface`, and `fcapz_spi_reg_iface` drives the register bus
   directly. Neither is tested with the deep ELA.
-- **VHDL:** the deep ELA is Verilog only.
+- **VHDL:** `rtl/vhdl/core/fcapz_ela_deep.vhd` is the VHDL twin, with the
+  same generics and ports. The templates here are Verilog only.
 - **`fcapz_debug_multi`:** the deep ELA cannot be a slot in the core
   manager yet.
 

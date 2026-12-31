@@ -82,7 +82,7 @@ class CoreManifestTests(unittest.TestCase):
                 cwd=tmpdir, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            for top in ("fcapz_ela_axi", "fcapz_eio_axil"):
+            for top in ("fcapz_ela_axi", "fcapz_eio_axil", "fcapz_dcb", "fcapz_ela_deep"):
                 with self.subTest(top=top):
                     result = subprocess.run(
                         ["ghdl", "-e", "--std=08", top],

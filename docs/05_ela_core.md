@@ -1351,8 +1351,8 @@ bridge on another chain (`--axi-chain`, default 4) that reaches the same
 memory.  Bridge wrappers exist for AMD and Intel only; elsewhere, read the
 ring with a CPU or another AXI master and use the register-only `dcb-*`
 commands.
-The Verilog core only: the VHDL `fcapz_ela` has no deep capture hooks
-yet.  See [`examples/kv260_dcb`](../examples/kv260_dcb/README.md) for a
+Both languages: the VHDL twins are `rtl/vhdl/core/fcapz_ela_deep.vhd`
+and `rtl/vhdl/core/fcapz_dcb.vhd`, with the same generics and ports.  See [`examples/kv260_dcb`](../examples/kv260_dcb/README.md) for a
 KV260 design that records into the PS DDR.
 
 ### Adding a deep ELA to a design

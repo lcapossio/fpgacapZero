@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "name": "fcapz_ela_deep_parity",
+  "description": "Formal Verilog/VHDL parity for the deep ELA (ELA trigger engine + fcapz_dcb)",
+  "golden": {
+    "language": "verilog",
+    "top": "fcapz_ela_deep",
+    "state_renames": {
+      "u_dcb.u_fifo.gen_behavioral.mem[0]": "u_dcb.u_fifo.g_behavioral_mem[0]",
+      "u_dcb.u_fifo.gen_behavioral.mem[1]": "u_dcb.u_fifo.g_behavioral_mem[1]",
+      "u_dcb.u_fifo.gen_behavioral.mem[2]": "u_dcb.u_fifo.g_behavioral_mem[2]",
+      "u_dcb.u_fifo.gen_behavioral.mem[3]": "u_dcb.u_fifo.g_behavioral_mem[3]",
+      "u_dcb.u_fifo.gen_behavioral.rptr_bin": "u_dcb.u_fifo.g_behavioral_rptr_bin",
+      "u_dcb.u_fifo.gen_behavioral.rptr_bin_wr": "u_dcb.u_fifo.g_behavioral_rptr_bin_wr",
+      "u_dcb.u_fifo.gen_behavioral.rptr_gray": "u_dcb.u_fifo.g_behavioral_rptr_gray",
+      "u_dcb.u_fifo.gen_behavioral.rptr_sync1_w": "u_dcb.u_fifo.g_behavioral_rptr_sync1_w",
+      "u_dcb.u_fifo.gen_behavioral.rptr_sync2_w": "u_dcb.u_fifo.g_behavioral_rptr_sync2_w",
+      "u_dcb.u_fifo.gen_behavioral.wptr_bin": "u_dcb.u_fifo.g_behavioral_wptr_bin",
+      "u_dcb.u_fifo.gen_behavioral.wptr_bin_rd": "u_dcb.u_fifo.g_behavioral_wptr_bin_rd",
+      "u_dcb.u_fifo.gen_behavioral.wptr_gray": "u_dcb.u_fifo.g_behavioral_wptr_gray",
+      "u_dcb.u_fifo.gen_behavioral.wptr_sync1_r": "u_dcb.u_fifo.g_behavioral_wptr_sync1_r",
+      "u_dcb.u_fifo.gen_behavioral.wptr_sync2_r": "u_dcb.u_fifo.g_behavioral_wptr_sync2_r"
+    },
+    "sources": [
+      "../../rtl/reset_sync.v",
+      "../../rtl/dpram.v",
+      "../../rtl/trig_compare.v",
+      "../../rtl/fcapz_ela.v",
+      "../../rtl/fcapz_async_fifo.v",
+      "../../rtl/fcapz_dcb.v",
+      "../../rtl/fcapz_ela_deep.v"
+    ]
+  },
+  "candidate": {
+    "language": "vhdl",
+    "std": "08",
+    "top": "fcapz_ela_deep",
+    "synth_options": [
+      "--latches"
+    ],
+    "state_renames": {
+      "u_ela.active_probe": "u_ela.probe_muxed",
+      "u_ela.pipe_probe": "u_ela.g_pipe.pipe",
+      "u_ela.cfg_hi_mem[*": "u_ela.g_cfg_hi.cfg_hi_mem[*",
+      "u_ela.cfg_hi_set": "u_ela.g_cfg_hi.cfg_hi_set",
+      "u_ela.g_ts_mem_u_tsbuf.*": "u_ela.g_ts.u_tsbuf.*",
+      "u_ela.timestamp_counter": "u_ela.g_ts.ts_counter",
+      "u_ela.trigger_in_sync1": "u_ela.trig_in_sync1",
+      "u_ela.trigger_in_sync2": "u_ela.trig_in_sync2",
+      "u_ela.trigger_in_aligned": "u_ela.trig_in_aligned",
+      "u_ela.trigger_out_i": "u_ela.trigger_out_r",
+      "u_ela.seq_pipe_a": "u_ela.seq_hit_a_q",
+      "u_ela.seq_pipe_b": "u_ela.seq_hit_b_q",
+      "u_ela.hit_a_pipe": "u_ela.simple_hit_a_q",
+      "u_ela.hit_b_pipe": "u_ela.simple_hit_b_q",
+      "u_ela.sq_pipe": "u_ela.sq_hit_q",
+      "u_ela.sample_mem_din_ram": "u_ela.mem_din_a_ram",
+      "u_ela.sample_mem_dout_b": "u_ela.mem_dout_b",
+      "u_ela.ts_mem_din_ram": "u_ela.mem_ts_din_a_ram",
+      "u_ela.ts_mem_dout_b": "u_ela.ts_dout_b",
+      "u_dcb.u_fifo.rd_rst_busy": "u_dcb.u_fifo.rd_rst_busy_open"
+    },
+    "split_arrays": "ascending",
+    "sources": [
+      "../../rtl/vhdl/pkg/fcapz_pkg.vhd",
+      "../../rtl/vhdl/pkg/fcapz_util_pkg.vhd",
+      "../../rtl/vhdl/core/reset_sync.vhd",
+      "../../rtl/vhdl/core/fcapz_dpram.vhd",
+      "../../rtl/vhdl/core/fcapz_ela.vhd",
+      "../../rtl/vhdl/core/fcapz_async_fifo.vhd",
+      "../../rtl/vhdl/core/fcapz_dcb.vhd",
+      "../../rtl/vhdl/core/fcapz_ela_deep.vhd"
+    ]
+  },
+  "formal": {
+    "induct_depth": 16,
+    "bounded_depth": 32,
+    "reset_inputs": [
+      "sample_rst",
+      "jtag_rst",
+      "axi_rst"
+    ],
+    "clock_inputs": [
+      "sample_clk",
+      "jtag_clk",
+      "axi_clk"
+    ],
+    "reset_cycles": 4,
+    "modules": [
+      {
+        "name": "fcapz_ela_deep",
+        "param_sets": [
+          {
+            "SAMPLE_W": 8,
+            "INPUT_PIPE": 0,
+            "AXI_DATA_W": 32,
+            "AXI_ADDR_W": 32,
+            "AXI_ID_W": 1,
+            "BURST_LEN": 2,
+            "MAX_OUTSTANDING": 1,
+            "FIFO_DEPTH": 4,
+            "ASYNC_FIFO_IMPL": 0
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -7,6 +7,7 @@
     python sim/run_cocotb_dcb.py                 # default 32-bit samples, 128-bit AXI
     python sim/run_cocotb_dcb.py --config narrow # 8-bit samples, 32-bit AXI, short bursts
     python sim/run_cocotb_dcb.py --config all
+    python sim/run_cocotb_dcb.py --hdl vhdl     # the VHDL twin, on GHDL
 """
 
 from __future__ import annotations
@@ -28,6 +29,14 @@ VERILOG_SOURCES = [
     RTL / "reset_sync.v",
     RTL / "fcapz_async_fifo.v",
     RTL / "fcapz_dcb.v",
+]
+
+VHDL_SOURCES = [
+    RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",
+    RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",
+    RTL / "vhdl" / "core" / "reset_sync.vhd",
+    RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd",
+    RTL / "vhdl" / "core" / "fcapz_dcb.vhd",
 ]
 
 CONFIGS = {
@@ -99,7 +108,8 @@ TESTCASES = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", choices=(*CONFIGS, "all"), default="default")
-    parser.add_argument("--sim", default="icarus")
+    parser.add_argument("--hdl", choices=("verilog", "vhdl"), default="verilog")
+    parser.add_argument("--sim", default=None, help="default: icarus, or ghdl for --hdl vhdl")
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
     parser.add_argument("--testcase", action="append", default=[])
     parser.add_argument("--waves", action="store_true")
@@ -111,11 +121,12 @@ def parse_args() -> argparse.Namespace:
 def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
     parameters = CONFIGS[name]
     testcases = tuple(args.testcase) if args.testcase else TESTCASES
-    build_dir = BUILD_ROOT / f"verilog_{args.sim}_{name}"
+    vhdl = args.hdl == "vhdl"
+    build_dir = BUILD_ROOT / f"{args.hdl}_{args.sim}_{name}"
     results_xml = build_dir / "results.xml"
     runner = get_runner(args.sim)
     runner.build(
-        sources=VERILOG_SOURCES,
+        sources=VHDL_SOURCES if vhdl else VERILOG_SOURCES,
         includes=[RTL],
         parameters=parameters,
         hdl_toplevel="fcapz_dcb",
@@ -125,15 +136,16 @@ def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
         waves=args.waves,
         verbose=args.verbose,
         timescale=("1ns", "1ps"),
-        build_args=["-Wall"],
+        build_args=["--std=08"] if vhdl else ["-Wall"],
     )
     runner.test(
         test_module="dcb_test",
         hdl_toplevel="fcapz_dcb",
-        hdl_toplevel_lang="verilog",
+        hdl_toplevel_lang=args.hdl,
         test_filter="|".join(rf".*\.{re.escape(case)}$" for case in testcases),
         build_dir=build_dir,
-        test_dir=TB_COCOTB,
+        test_dir=build_dir if vhdl else TB_COCOTB,
+        test_args=["--std=08"] if vhdl else [],
         results_xml=results_xml,
         waves=args.waves,
         verbose=args.verbose,
@@ -162,6 +174,8 @@ def main() -> None:
     if str(TB_COCOTB) not in sys.path:
         sys.path.insert(0, str(TB_COCOTB))
 
+    if args.sim is None:
+        args.sim = "ghdl" if args.hdl == "vhdl" else "icarus"
     names = list(CONFIGS) if args.config == "all" else [args.config]
     for name in names:
         run_config(get_runner, name, args)

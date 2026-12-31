@@ -1,7 +1,7 @@
 {
   "name": "fpgacapZero",
   "version": "0.5.2",
-  "manifest_note": "Source manifest for FuseSoC-style and external build tooling; keep in sync when adding or removing RTL files. The files list contains Verilog sources. The files_vhdl list contains the VHDL sources for the AXI ELA and EIO in analysis order.",
+  "manifest_note": "Source manifest for FuseSoC-style and external build tooling; keep in sync when adding or removing RTL files. The files list contains Verilog sources. The files_vhdl list contains the VHDL sources for the AXI ELA and EIO, the deep capture buffer and the deep ELA, in analysis order.",
   "description": "Open-source, vendor-agnostic FPGA debug cores: Embedded Logic Analyzer (ELA) for waveform capture and Embedded I/O (EIO) for runtime read/write of fabric signals, all over JTAG. Includes single-instantiation wrappers for Xilinx 7-series/UltraScale, Lattice ECP5, Intel/Altera, and Gowin.",
   "author": "Leonardo Capossio - bard0 design - <hello@bard0.com>",
   "license": "Apache-2.0",
@@ -122,11 +122,14 @@
     "rtl/vhdl/core/fcapz_axil_regbus.vhd",
     "rtl/vhdl/core/fcapz_seam_lock.vhd",
     "rtl/vhdl/fcapz_ela_axi.vhd",
-    "rtl/vhdl/fcapz_eio_axil.vhd"
+    "rtl/vhdl/fcapz_eio_axil.vhd",
+    "rtl/vhdl/core/fcapz_async_fifo.vhd",
+    "rtl/vhdl/core/fcapz_dcb.vhd",
+    "rtl/vhdl/core/fcapz_ela_deep.vhd"
   ],
   "cores": {
     "ela_deep": {
-      "description": "Deep ELA: the fcapz_ela trigger engine recording every sample into a ring buffer in external memory through its own AXI4 write master (fcapz_dcb inside). No vendor wrapper: drive its register bus from any front end (jtag_tap_<vendor> + jtag_reg_iface, jtag_reg_iface_gowin, fcapz_axil_regbus with REJECT_DATA_READS=0, fcapz_uart_tap + jtag_reg_iface, fcapz_spi_reg_iface) and read the ring back with any AXI master. Templates in examples/ela_deep. Verilog only.",
+      "description": "Deep ELA: the fcapz_ela trigger engine recording every sample into a ring buffer in external memory through its own AXI4 write master (fcapz_dcb inside). No vendor wrapper: drive its register bus from any front end (jtag_tap_<vendor> + jtag_reg_iface, jtag_reg_iface_gowin, fcapz_axil_regbus with REJECT_DATA_READS=0, fcapz_uart_tap + jtag_reg_iface, fcapz_spi_reg_iface) and read the ring back with any AXI master. Templates in examples/ela_deep. VHDL twin: rtl/vhdl/core/fcapz_ela_deep.vhd (see files_vhdl).",
       "top": "fcapz_ela_deep",
       "parameters": {
         "SAMPLE_W": {
@@ -178,7 +181,7 @@
       ]
     },
     "dcb": {
-      "description": "Deep capture buffer: records a sample stream into a ring buffer in external memory through an AXI4 write master, with trigger input, post-trigger count, overflow detection and guarded arming. Same register-bus front ends as ela_deep; its registers start at 0x0000 when used on its own.",
+      "description": "Deep capture buffer: records a sample stream into a ring buffer in external memory through an AXI4 write master, with trigger input, post-trigger count, overflow detection and guarded arming. Same register-bus front ends as ela_deep; its registers start at 0x0000 when used on its own. VHDL twin: rtl/vhdl/core/fcapz_dcb.vhd (see files_vhdl).",
       "top": "fcapz_dcb",
       "parameters": {
         "SAMPLE_W": {

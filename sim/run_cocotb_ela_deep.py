@@ -6,6 +6,7 @@
 
     python sim/run_cocotb_ela_deep.py                  # 32-bit samples, no input pipe
     python sim/run_cocotb_ela_deep.py --config all     # every input pipeline depth
+    python sim/run_cocotb_ela_deep.py --hdl vhdl       # the VHDL twin, on GHDL
 """
 
 from __future__ import annotations
@@ -36,6 +37,17 @@ VERILOG_SOURCES = [
 # The trigger sample must be the ELA's for every probe path the ELA builds:
 # INPUT_PIPE 0 (no compare register), 0 with EXT_TRIG_EN (one input stage),
 # 1 and 2.
+VHDL_SOURCES = [
+    RTL / "vhdl" / "pkg" / "fcapz_pkg.vhd",
+    RTL / "vhdl" / "pkg" / "fcapz_util_pkg.vhd",
+    RTL / "vhdl" / "core" / "reset_sync.vhd",
+    RTL / "vhdl" / "core" / "fcapz_dpram.vhd",
+    RTL / "vhdl" / "core" / "fcapz_ela.vhd",
+    RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd",
+    RTL / "vhdl" / "core" / "fcapz_dcb.vhd",
+    RTL / "vhdl" / "core" / "fcapz_ela_deep.vhd",
+]
+
 CONFIGS = {
     "pipe0": {"SAMPLE_W": 32, "INPUT_PIPE": 0, "AXI_DATA_W": 128, "BURST_LEN": 16,
               "MAX_OUTSTANDING": 4, "FIFO_DEPTH": 64},
@@ -67,7 +79,8 @@ TESTCASES = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", choices=(*CONFIGS, "all"), default="pipe0")
-    parser.add_argument("--sim", default="icarus")
+    parser.add_argument("--hdl", choices=("verilog", "vhdl"), default="verilog")
+    parser.add_argument("--sim", default=None, help="default: icarus, or ghdl for --hdl vhdl")
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
     parser.add_argument("--testcase", action="append", default=[])
     parser.add_argument("--waves", action="store_true")
@@ -79,11 +92,12 @@ def parse_args() -> argparse.Namespace:
 def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
     parameters = CONFIGS[name]
     testcases = tuple(args.testcase) if args.testcase else TESTCASES
-    build_dir = BUILD_ROOT / f"verilog_{args.sim}_{name}"
+    vhdl = args.hdl == "vhdl"
+    build_dir = BUILD_ROOT / f"{args.hdl}_{args.sim}_{name}"
     results_xml = build_dir / "results.xml"
     runner = get_runner(args.sim)
     runner.build(
-        sources=VERILOG_SOURCES,
+        sources=VHDL_SOURCES if vhdl else VERILOG_SOURCES,
         includes=[RTL],
         parameters=parameters,
         hdl_toplevel="fcapz_ela_deep",
@@ -93,15 +107,16 @@ def run_config(get_runner, name: str, args: argparse.Namespace) -> None:
         waves=args.waves,
         verbose=args.verbose,
         timescale=("1ns", "1ps"),
-        build_args=["-Wall"],
+        build_args=["--std=08"] if vhdl else ["-Wall"],
     )
     runner.test(
         test_module="ela_deep_test",
         hdl_toplevel="fcapz_ela_deep",
-        hdl_toplevel_lang="verilog",
+        hdl_toplevel_lang=args.hdl,
         test_filter="|".join(rf".*\.{re.escape(case)}$" for case in testcases),
         build_dir=build_dir,
-        test_dir=TB_COCOTB,
+        test_dir=build_dir if vhdl else TB_COCOTB,
+        test_args=["--std=08"] if vhdl else [],
         results_xml=results_xml,
         waves=args.waves,
         verbose=args.verbose,
@@ -133,6 +148,8 @@ def main() -> None:
     if str(TB_COCOTB) not in sys.path:
         sys.path.insert(0, str(TB_COCOTB))
 
+    if args.sim is None:
+        args.sim = "ghdl" if args.hdl == "vhdl" else "icarus"
     names = list(CONFIGS) if args.config == "all" else [args.config]
     for name in names:
         run_config(get_runner, name, args)
