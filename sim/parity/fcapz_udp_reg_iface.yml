@@ -15,15 +15,8 @@
     "std": "08",
     "top": "fcapz_udp_reg_iface",
     "state_renames": {
-      "reg_wr_en_r": "reg_wr_en",
-      "reg_rd_en_r": "reg_rd_en",
-      "reg_addr_r": "reg_addr",
-      "reg_wdata_r": "reg_wdata",
-      "tx_dst_mac_r": "tx_dst_mac",
-      "tx_dst_ip_r": "tx_dst_ip",
-      "tx_dst_port_r": "tx_dst_port",
-      "rx_good_r": "rx_good",
-      "rem_w": "rem"
+      "rem_w": "rem",
+      "u_reply_ram.u_ram.mem[*": "u_reply_ram.mem[*"
     },
     "split_arrays": "ascending",
     "sources": [
