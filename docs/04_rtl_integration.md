@@ -340,7 +340,8 @@ Run the shared cocotb protocol test against both languages with
 ## Using an Ethernet link
 
 The UDP register adapter connects a host on the network to a fpgacapZero
-register bus. It comes in two Verilog modules, with no VHDL version yet:
+register bus. It comes in two modules, each in Verilog and VHDL
+(`rtl/vhdl/core/`, VHDL-2008, same names, generics and ports):
 
 - [`fcapz_udp_reg_iface`](../rtl/fcapz_udp_reg_iface.v) takes the UDP
   payload of each received datagram, runs the register requests in it and
@@ -374,7 +375,9 @@ network.
 
 On the host, connect with `fcapz --udp HOST[:PORT]` or `UdpRegisterTransport`
 ([chapter 14](14_transports.md#direct-udp-register-access)). Run the adapter's
-regression with `python sim/run_sim.py --skip-lint fcapz_udp_reg_iface`.
+regression with `python sim/run_sim.py --skip-lint fcapz_udp_reg_iface`, and
+the same vectors on both languages with
+`python sim/run_cocotb.py --hdl both fcapz_udp_reg_iface fcapz_udp_tx_frame`.
 
 ## LiteX integration
 

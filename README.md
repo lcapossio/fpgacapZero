@@ -142,7 +142,7 @@ You need one of three things:
    no vendor JTAG at all. This is how the Forgix board's Efinix Trion runs.
 3. **Or an Ethernet port**, with a MAC in your design: the UDP register
    adapter reaches the ELA and EIO over the network, with no JTAG once the
-   board is programmed. Verilog only for now. The
+   board is programmed, in Verilog or VHDL. The
    [Arty A7 Ethernet example](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/eth/README.md)
    is a complete design.
 
@@ -262,7 +262,7 @@ and JTAG. Working examples with DMA are in the [Arty A7 README](https://github.c
 | Quartus USB-Blaster (`quartus_stp`) backend | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E, Quartus II 13.1) |
 | Direct FTDI backend (`--backend ftdi`, D2XX or libusb) | ✅ Hardware-validated over D2XX on the PolarFire SoC Discovery Kit's embedded FlashPro5, the Arty A7 (including 7-series programming) and the Kria KV260 (multi-device JTAG chain); libusb (`fpgacapzero[usb]`) validated for raw JTAG scans only, full sessions not yet; Gowin GW1NR-9C `.fs` SRAM programming on the BRS-100 (on `main`, unreleased) |
 | Serial TAP bridge (`--backend serial`, `fcapz_ela_uart`) | ✅ Hardware-validated on Forgix (Efinix Trion T8F49, over its configuration pins) |
-| UDP register link (`--udp`, `fcapz_udp_reg_iface`) | ✅ Hardware-validated on Arty A7-100T over emacZero's MAC: ELA (deep, wide and continuous captures) and EIO, with injected packet loss. Verilog only; the VHDL version is pending. On `main`, unreleased |
+| UDP register link (`--udp`, `fcapz_udp_reg_iface`) | ✅ Hardware-validated on Arty A7-100T over emacZero's MAC: ELA (deep, wide and continuous captures) and EIO, with injected packet loss. Verilog and VHDL; the VHDL is simulation-tested, not yet on a board. On `main`, unreleased |
 | AMD/Xilinx 7-series wrappers | ✅ Hardware-validated on Arty A7-100T and Arty S7-25 (Spartan-7; ELA + EIO) |
 | Gowin wrapper | ✅ Hardware-validated on BRS-100-GW1NR9 |
 | Intel / Altera wrapper | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E; ELA + EIO) via USB-Blaster |

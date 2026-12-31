@@ -19,7 +19,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   requests can be in flight. `READ_PACKED` sends only the bytes a sample or timestamp uses. The
   CLI (`--udp`), RPC, web GUI and MCP reach a board through
   `UdpRegisterTransport`, for captures (narrow, wide, timestamped and
-  continuous) and EIO alike. `examples/arty_a7/eth/` runs it on the Arty A7
+  continuous) and EIO alike. Both modules have VHDL twins, which pass the
+  same simulation vectors in cocotb. `examples/arty_a7/eth/` runs it on the Arty A7
   with the emacZero MAC, a git submodule. The protocol is in
   `docs/specs/udp_register_link.md`.
 - **`fcapz_debug_multi_core` takes `SEAM_RD_PIPE`**, in Verilog and VHDL, and

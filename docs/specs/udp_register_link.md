@@ -2,12 +2,13 @@
 
 <a id="udp-top"></a>
 
-Status: **version 1 of the wire protocol, implemented in Verilog and tested on
-the Arty A7.** The adapter, the reply framer, the host transport, the software
+Status: **version 1 of the wire protocol, implemented in Verilog and VHDL and
+tested on the Arty A7 (the Verilog).** The adapter, the reply framer, the host transport, the software
 responder and the Arty example exist and pass their tests. The CLI, RPC, the
 web GUI and MCP offer the UDP target, and captures are read in `READ_RANGE`
 blocks with several requests in flight, or with `READ_PACKED`, which sends only
-the bytes a sample uses. Still to come: the VHDL twins.
+the bytes a sample uses. The VHDL twins of the adapter and the framer pass the
+same simulation tests; they have not run on a board.
 Names marked *tentative* may still change.
 
 ## Index
@@ -303,8 +304,8 @@ success.
 
 ## RTL: `fcapz_udp_reg_iface`
 
-New file `rtl/fcapz_udp_reg_iface.v`, Verilog-2001 and vendor-agnostic. A VHDL
-twin in `rtl/vhdl/` is not written yet. It owns the protocol, sessions and reply window, and
+New file `rtl/fcapz_udp_reg_iface.v`, Verilog-2001 and vendor-agnostic, with a
+VHDL-2008 twin in `rtl/vhdl/core/fcapz_udp_reg_iface.vhd`. It owns the protocol, sessions and reply window, and
 drives the register bus. It does not build Ethernet, IP or UDP headers
 (`fcapz_udp_tx_frame` does), so it works behind any MAC and IPv4/UDP stack that
 provides the ports below.
@@ -632,8 +633,9 @@ Before a hardware release, at least:
 
 Items 1 to 5 run without hardware: the RTL in simulation with packets fed in,
 and the host transport against the software responder on a local UDP port.
-The VHDL twin, once written, is to be checked for equivalence with the
-Verilog.
+The VHDL twins run the same tests in cocotb, and are to be proven equivalent
+to the Verilog (`sim/parity/fcapz_udp_reg_iface.yml` and
+`fcapz_udp_tx_frame.yml`; the proofs have not been run yet).
 
 What exists now:
 
@@ -657,6 +659,11 @@ What exists now:
   expected reply names its destination, and the testbench fails if a
   destination is rewritten while being read. The register model presents read
   data only in the clock `RD_WAIT` after `reg_rd_en`.
+- `tb/cocotb/udp_register_test.py`, run by `sim/run_cocotb.py --hdl both`,
+  replays the same vectors, with the same checks, on the Verilog and the VHDL
+  adapter at each of those settings, and checks `fcapz_udp_tx_frame` in both
+  languages against frames built from the RFCs (lengths 1 to 1472, random
+  back-pressure, and a UDP checksum that computes to zero, sent as FFFF).
 - `tb/fcapz_udp_eth_tb.sv`, with frames from `tb/gen_udp_eth_vectors.py`:
   Ethernet frames through emacZero's `net_rx`, the adapter, the framer and a
   real `fcapz_debug_multi_core`, with emacZero's ARP responder and ping

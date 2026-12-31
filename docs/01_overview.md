@@ -284,7 +284,7 @@ TAP bridge for boards with no JTAG to the fabric:
   host sends register requests as UDP datagrams (`--udp HOST[:PORT]` in
   the CLI).  Lost packets are resent, and a write runs at most once.
   Hardware-validated on the Arty A7 at about 10 MB/s of register reads.
-  Verilog only for now.  See [chapter 14](14_transports.md#direct-udp-register-access)
+  In Verilog and VHDL.  See [chapter 14](14_transports.md#direct-udp-register-access)
   and the [UDP register link spec](specs/udp_register_link.md).
 
 All transports implement the same `Transport` abstract base class,
