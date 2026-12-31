@@ -137,35 +137,61 @@ def test_runtime_refuses_other_settings_and_ambiguous_usb_adapters(tmp_path):
         rt.engine_for(TargetSpec(backend="ftdi"))
 
 
-def test_a_takeover_retry_replaces_an_engine_that_never_opened(tmp_path):
+def test_a_takeover_retry_replaces_an_engine_the_board_refused(tmp_path):
     """A UDP OPEN that got BUSY leaves an engine that never connected; the
-    retry the error suggests, with takeover, must get a new engine."""
+    retry the error suggests, with takeover, gets a new engine, and the old
+    one takes no more jobs."""
+    import udp_fake
+    from fcapz.broker.operations import EngineRetired
+    from fcapz.udp_transport import UdpRegisterTransport, UdpStatusError
 
-    class Busy(FakeElaTransport):
-        def read_reg(self, addr):
-            raise RuntimeError("UDP OPEN refused: BUSY")
+    server = udp_fake.serve(udp_fake.ArtyRegisters())
+    host, port = server.address
+    holder = UdpRegisterTransport(host, port=port, timeout=0.05)
+    holder.connect()
+    rt = Runtime(tmp_path)
+    try:
+        plain = TargetSpec(backend="udp", udp_host=host, udp_port=port)
+        old = rt.engine_for(plain)
+        eio = {"chain": 1, "instance": 1, "op": "read"}
+        with pytest.raises(UdpStatusError, match="BUSY"):
+            old.submit("eio", eio, owner="a").wait(5)
+        taken = rt.engine_for(TargetSpec(backend="udp", udp_host=host, udp_port=port,
+                                         udp_takeover=True))
+        assert taken is not old and rt.find_engine(plain) is taken
+        with pytest.raises(EngineRetired):
+            old.submit("eio", eio, owner="a")     # a stale reference
+        assert "value" in taken.submit("eio", eio, owner="b").wait(5)
+        # It opened: it keeps its settings against a second client.
+        with pytest.raises(TargetMismatch, match="settings"):
+            rt.engine_for(plain)
+    finally:
+        rt.close_engines()
+        holder.close()
+        server.stop()
 
-    made = []
 
-    def factory(spec):
-        made.append(spec)
-        return Busy() if not spec.udp_takeover else FakeElaTransport()
+def test_a_failed_core_check_on_an_open_link_is_not_a_refusal(tmp_path):
+    # An EIO job aimed at the ELA slot fails its identity check while the UDP
+    # session is up: the engine is not replaceable.
+    import udp_fake
 
-    rt = Runtime(tmp_path, transport_factory=factory)
-    plain = TargetSpec(backend="udp", udp_host="192.168.1.50")
-    eng = rt.engine_for(plain)
-    eng._transport = factory(plain)
-    with pytest.raises(Exception):
-        eng._new_controller("ela", 1, None, 0)
-    assert eng.never_opened()
-    taken = rt.engine_for(TargetSpec(backend="udp", udp_host="192.168.1.50",
+    server = udp_fake.serve(udp_fake.ArtyRegisters())
+    host, port = server.address
+    rt = Runtime(tmp_path)
+    try:
+        plain = TargetSpec(backend="udp", udp_host=host, udp_port=port)
+        eng = rt.engine_for(plain)
+        with pytest.raises(Exception):
+            eng.submit("eio", {"chain": 1, "instance": 0, "op": "read"},
+                       owner="a").wait(5)
+        assert not eng.retire_if_refused()
+        with pytest.raises(TargetMismatch, match="settings"):
+            rt.engine_for(TargetSpec(backend="udp", udp_host=host, udp_port=port,
                                      udp_takeover=True))
-    assert taken is not eng and rt.find_engine(plain) is taken
-    # One that opened keeps its settings against a second client.
-    taken._transport = FakeElaTransport()
-    taken._new_controller("ela", 1, None, 0)
-    with pytest.raises(TargetMismatch, match="settings"):
-        rt.engine_for(plain)
+    finally:
+        rt.close_engines()
+        server.stop()
 
 
 # ---- engine -----------------------------------------------------------------

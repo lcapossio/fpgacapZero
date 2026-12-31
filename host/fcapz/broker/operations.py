@@ -151,6 +151,11 @@ class Job:
 TransportFactory = Callable[[TargetSpec], Any]
 
 
+
+class EngineRetired(RuntimeError):
+    """The engine was replaced, for other settings, after the target refused
+    every open of it: look the target up again."""
+
 class Engine:
     """Runs jobs on one target's transport.  Thread-safe."""
 
@@ -184,11 +189,12 @@ class Engine:
         # a link check reads, whatever chain the failed job named.
         self._proven: Any = None
         self._closed = False
-        # The first open failed and none has worked since: nothing runs on
-        # the connection, so another client may replace the engine with other
-        # settings (a UDP takeover after BUSY).
-        self._open_failed = False
+        # The target refused every open (a UDP OPEN got BUSY) and none has
+        # worked since: another client may replace the engine with other
+        # settings, such as takeover.  Set by retire_if_refused().
+        self._open_refused = False
         self._opened_once = False
+        self._retired = False
 
     # ---- connection --------------------------------------------------
 
@@ -331,14 +337,17 @@ class Engine:
                 ctrl.connect()
                 self._needs_open = False
                 self._opened_once = True
-                self._open_failed = False
+                self._open_refused = False
             else:
                 ctrl.attach()
         except Exception as exc:
             # A wrong chain or a missing core is this job's error: only a
             # link that no longer answers takes the connection down.
-            if opening and not self._opened_once:
-                self._open_failed = True
+            # Refused only when the session never came up: a core that fails
+            # its identity check on an open link does not count.
+            if (opening and not self._opened_once
+                    and getattr(self._transport, "connected", None) is False):
+                self._open_refused = True
             if not self._link_alive(exc, ctrl, opening=opening):
                 with self._cv:
                     self._stale = True
@@ -382,6 +391,9 @@ class Engine:
             expect_gen=expect_gen, on_event=on_event,
         )
         with self._cv:
+            if self._retired:
+                raise EngineRetired(
+                    f"{self.spec.key()} was opened again with other settings")
             if self._closed:
                 raise RuntimeError("the broker is shutting down")
             self._jobs[job.id] = job
@@ -726,12 +738,16 @@ class Engine:
             self._cv.notify_all()
         return len(jobs)
 
-    def never_opened(self) -> bool:
-        """Whether every open of this engine failed and it is idle: replacing
+    def retire_if_refused(self) -> bool:
+        """If the target refused every open of this engine and it runs
+        nothing, retire it (it takes no more jobs) and return True: replacing
         it, for other settings, takes nothing from anyone."""
         with self._cv:
-            return (self._open_failed and not self._opened_once
-                    and not self._jobs and not self._holders)
+            if (self._open_refused and not self._opened_once
+                    and not self._jobs and not self._holders):
+                self._retired = True
+                self._closed = True
+            return self._retired
 
     def active_jobs(self) -> int:
         with self._cv:
