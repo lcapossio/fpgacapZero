@@ -133,7 +133,7 @@ jobs:
   # Checks the generated docs are current, then builds docs/ with MkDocs in
   # strict mode: any broken page link, missing anchor, link to a repository
   # file that does not exist, or site-only Markdown fails the job.
-  # Build check only; nothing is published.
+  # Build check only; .github/workflows/docs-pages.yml publishes from main.
   docs-build:
     name: HTML manual build (mkdocs --strict)
     runs-on: ubuntu-latest
