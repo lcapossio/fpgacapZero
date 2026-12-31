@@ -141,7 +141,7 @@ class UdpRegisterResponder:
             return None
         if not HEADER_BYTES <= len(data) <= MAX_DATAGRAM or data[:4] != MAGIC:
             return None
-        (_, version, opcode, flags, _status, session, seq, addr, count,
+        (_, version, opcode, flags, status, session, seq, addr, count,
          crc) = HEADER.unpack_from(data)
         if crc != packet_crc(data):
             return None
@@ -152,7 +152,8 @@ class UdpRegisterResponder:
 
         if version != VERSION:
             return error(Status.BAD_VERSION)
-        if flags & ~FLAG_TAKEOVER or (flags & FLAG_TAKEOVER and opcode != OP_OPEN):
+        if (flags & ~FLAG_TAKEOVER or status
+                or (flags & FLAG_TAKEOVER and opcode != OP_OPEN)):
             return error(Status.BAD_OPCODE)
         if opcode not in REQUEST_BYTES or (opcode == OP_READ_PACKED
                                            and not self.read_packed):
@@ -161,7 +162,7 @@ class UdpRegisterResponder:
             return error(Status.BAD_LENGTH)
 
         if opcode == OP_OPEN:
-            if addr or count:
+            if addr or count or session or seq:
                 return error(Status.RANGE)
             nonce = int.from_bytes(data[HEADER_BYTES:HEADER_BYTES + 8], "big")
             now = self.clock()

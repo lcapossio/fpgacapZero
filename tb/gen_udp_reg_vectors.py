@@ -284,6 +284,16 @@ def build(window: int = 4, packed: bool = True) -> list[int]:
     g.run(A, encode(OP_READ, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
                     count=1, payload=bytes(4)))          # too long, valid CRC
     g.run(A, encode(OP_OPEN, addr=4, payload=bytes(8)))  # OPEN with addr
+    # A request status other than 0, and an OPEN with a session or seq: refused,
+    # whatever the responder says, and nothing reaches the bus.
+    for pkt_bad, want in (
+            (encode(OP_WRITE, status=1, session=g.session[A], seq=g.seq[A] + 1,
+                    addr=0x0104, count=1, payload=(0x0BAD).to_bytes(4, "big")), 0x02),
+            (encode(OP_OPEN, session=1, payload=bytes(8)), 0x04),
+            (encode(OP_OPEN, seq=7, payload=bytes(8)), 0x04)):
+        writes = g.regs.writes
+        reply = g.run(A, pkt_bad)
+        assert reply is not None and reply[7] == want and g.regs.writes == writes
 
     # Silent drops: bad CRC, magic, port, broadcast, rx_err, UDP length,
     # oversize, and every truncation of a request.

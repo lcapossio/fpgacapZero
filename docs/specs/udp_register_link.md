@@ -148,9 +148,9 @@ A target never truncates a reply and never runs a prefix of a request.
 |---:|---|---|
 | `0x00` | `OK` | Ran (or replayed, see [Sessions](#udp-sessions)). |
 | `0x01` | `BAD_VERSION` | `version` not supported. |
-| `0x02` | `BAD_OPCODE` | Unknown or reserved opcode, or a reserved flag set. |
+| `0x02` | `BAD_OPCODE` | Unknown or reserved opcode, a reserved flag set, or a request `status` other than 0. |
 | `0x03` | `BAD_LENGTH` | Datagram length does not match the opcode. |
-| `0x04` | `RANGE` | `count` or `addr` out of range for the opcode. |
+| `0x04` | `RANGE` | `count` or `addr` out of range for the opcode, or an OPEN with `session` or `seq` other than 0. |
 | `0x05` | `NO_SESSION` | No session, or `session` does not match the current one. |
 | `0x06` | `NOT_OWNER` | The session belongs to another endpoint (source IP and port). |
 | `0x07` | `STALE_SEQ` | `seq` older than the reply window. |
@@ -176,7 +176,8 @@ because their header cannot be trusted. Later failures get an error reply.
 3. UDP length agrees with the number of payload bytes received.
 4. Length is at least 32 and at most 1472, and `magic` matches.
 5. `crc` matches.
-6. `version`, `flags`, `opcode` and exact length for the opcode.
+6. `version`, `flags`, request `status` 0, `opcode` and exact length for the
+   opcode.
 7. Session and sequence rules below.
 8. Opcode-specific range checks.
 

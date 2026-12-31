@@ -317,7 +317,7 @@ module fcapz_udp_reg_iface #(
     // ================================================================
     // Request engine
     // ================================================================
-    reg [7:0]  rq_version, rq_op, rq_flags;
+    reg [7:0]  rq_version, rq_op, rq_flags, rq_status;
     reg [63:0] rq_session, rq_seq, rq_payload;
     reg [15:0] rq_addr, rq_count;
     reg [31:0] rq_crc;
@@ -351,7 +351,7 @@ module fcapz_udp_reg_iface #(
     wire [64:0] seq_diff   = {1'b0, rq_seq} - {1'b0, last_seq};
     wire        seq_behind = seq_diff[64];                    // rq_seq < last_seq
     wire        seq_same   = (seq_diff[63:0] == 64'd0);
-    wire        seq_next   = (seq_diff[63:0] == 64'd1);
+    wire        seq_next   = (seq_diff == 65'd1);          // never 0 after a wrap
     wire        seq_in_win;                                   // behind by < WINDOW
     generate
         if (WINDOW > 1) begin : g_seq_win
@@ -521,7 +521,7 @@ module fcapz_udp_reg_iface #(
                 S_LOAD: begin
                     ld <= ld + 4'd1;
                     case (ld)
-                        4'd2:  {rq_version, rq_op, rq_flags} <= rqf_q[31:8];
+                        4'd2:  {rq_version, rq_op, rq_flags, rq_status} <= rqf_q;
                         4'd3:  rq_session[63:32] <= rqf_q;
                         4'd4:  rq_session[31:0]  <= rqf_q;
                         4'd5:  rq_seq[63:32]     <= rqf_q;
@@ -552,7 +552,7 @@ module fcapz_udp_reg_iface #(
                     if (rq_version != 8'd1) begin
                         sr_status <= ST_BAD_VERSION;
                         state     <= S_BUILD;
-                    end else if ((rq_flags & 8'hFD) != 8'd0 ||
+                    end else if ((rq_flags & 8'hFD) != 8'd0 || rq_status != 8'd0 ||
                                  (rq_flags[1] && rq_op != OP_OPEN) || !op_known) begin
                         sr_status <= ST_BAD_OPCODE;
                         state     <= S_BUILD;
@@ -560,7 +560,8 @@ module fcapz_udp_reg_iface #(
                         sr_status <= ST_BAD_LENGTH;
                         state     <= S_BUILD;
                     end else if (rq_op == OP_OPEN) begin
-                        if (rq_addr != 16'd0 || rq_count != 16'd0) begin
+                        if (rq_addr != 16'd0 || rq_count != 16'd0 ||
+                            rq_session != 64'd0 || rq_seq != 64'd0) begin
                             sr_status <= ST_RANGE;
                             state     <= S_BUILD;
                         end else begin
