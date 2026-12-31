@@ -730,6 +730,10 @@ class Analyzer:
         self._ring_ctrl = 0
         self._ring_armed = False
         self._ring_gen: int | None = None
+        # Counts moves to another core (select_instance): a stream armed
+        # before a move is not this analyzer's to poll, release or stop, even
+        # where the new slot's session and CAPTURE_GEN match its own.
+        self._core_moves = 0
         # CAPTURE_GEN at the start of the readout in progress (_read_window).
         self._readout_gen: int | None = None
         # The segment the readout in progress selected (None: no segments).
@@ -806,6 +810,7 @@ class Analyzer:
                 self._armed_from = None
                 self._ring_ctrl = 0
                 self._ring_armed = False
+                self._core_moves += 1
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
@@ -3434,6 +3439,7 @@ class Analyzer:
         owned = False
         session: int | None = None
         stream_gen: int | None = None
+        slot_epoch = self._core_moves  # the core this stream is armed on
         try:
             with self._selected():
                 # Refuse before turning the ring on, and arm in the same
@@ -3480,7 +3486,8 @@ class Analyzer:
             yielded = 0
             while count == 0 or yielded < count:
                 completed = self._stream_wait_window(
-                    ctrl, session, stream_gen, next_seq, timeout, poll_interval
+                    ctrl, session, stream_gen, next_seq, timeout, poll_interval,
+                    slot_epoch,
                 )
                 ready = (completed - next_seq) & _STREAM_SEQ_MASK
                 if ready > nseg:
@@ -3493,6 +3500,7 @@ class Analyzer:
                     ready = min(ready, count - yielded)
                 batch = []
                 with self._selected():
+                    self._check_stream_slot(slot_epoch)
                     for _ in range(ready):
                         result = self._read_capture(next_seq % nseg)
                         result.seq = next_seq
@@ -3510,7 +3518,7 @@ class Analyzer:
             if owned:
                 owned = False
                 try:
-                    self._stream_stop(session, stream_gen)
+                    self._stream_stop(session, stream_gen, slot_epoch)
                 except Exception as exc:  # noqa: BLE001 - the interrupt is raised
                     _log.warning(
                         "could not stop the continuous capture (%s): it runs "
@@ -3532,7 +3540,7 @@ class Analyzer:
             if owned:
                 owned = False
                 try:
-                    self._stream_stop(session, stream_gen)
+                    self._stream_stop(session, stream_gen, slot_epoch)
                 except Exception as exc:  # noqa: BLE001 - the stream's error is raised
                     # _ring_armed is left as it is: still set for a ring this
                     # analyzer owns, cleared if it moved to another slot.
@@ -3543,7 +3551,7 @@ class Analyzer:
             raise
         finally:
             if owned:
-                self._stream_stop(session, stream_gen)
+                self._stream_stop(session, stream_gen, slot_epoch)
 
     def _stream_field(self, ctrl: int, index: int) -> int:
         """STREAM_DATA field *index*, selected in the same operation as the
@@ -3584,7 +3592,15 @@ class Analyzer:
             if time.monotonic() >= deadline:
                 raise CaptureNotReady("the ring's state after the arm never reached JTAG")
 
-    def _stream_stop(self, session: int | None, stream_gen: int | None) -> None:
+    def _check_stream_slot(self, slot_epoch: int | None) -> None:
+        """Raise :class:`CaptureChangedError` if this analyzer moved to
+        another core since the stream with *slot_epoch* was armed."""
+        if slot_epoch is not None and slot_epoch != self._core_moves:
+            raise CaptureChangedError(
+                "the analyzer moved to another slot since this stream's arm")
+
+    def _stream_stop(self, session: int | None, stream_gen: int | None,
+                     slot_epoch: int | None = None) -> None:
         """Turn the ring off and reset the core, unless another controller
         has armed or reset it since this stream did (the session in
         ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved) or took the seam lock:
@@ -3592,15 +3608,18 @@ class Analyzer:
         The check reads only, and the check, the write and the reset run in
         one scope, so no other client of this transport comes in between."""
         try:
-            self._stream_stop_own(session, stream_gen)
+            self._stream_stop_own(session, stream_gen, slot_epoch)
         except LockLostError:
             # Not raised: it would replace the error the stream ended with.
             self._ring_ctrl = 0
             self._ring_armed = False
 
-    def _stream_stop_own(self, session: int | None, stream_gen: int | None) -> None:
+    def _stream_stop_own(self, session: int | None, stream_gen: int | None,
+                         slot_epoch: int | None = None) -> None:
         """:meth:`_stream_stop`, raising :class:`LockLostError`."""
         with self._selected():
+            if slot_epoch is not None and slot_epoch != self._core_moves:
+                return  # the analyzer is on another core now: not this ring
             self._check_lock_held()
             status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
             gen = self._capture_gen()
@@ -3615,7 +3634,7 @@ class Analyzer:
 
     def _stream_wait_window(
         self, ctrl: int, session: int, stream_gen: int | None, next_seq: int,
-        timeout: float, poll_interval: float,
+        timeout: float, poll_interval: float, slot_epoch: int | None = None,
     ) -> int:
         """Poll until window *next_seq* has completed; return the count.
         Polling writes ``STREAM_CTRL``, so not once the core was armed or
@@ -3623,6 +3642,7 @@ class Analyzer:
         deadline = time.monotonic() + timeout
         while True:
             with self._selected():
+                self._check_stream_slot(slot_epoch)
                 gen = self._capture_gen() if stream_gen is not None else None
                 if gen != stream_gen:
                     raise CaptureChangedError(
