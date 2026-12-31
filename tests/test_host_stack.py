@@ -4171,7 +4171,27 @@ class StreamSegmentsTests(unittest.TestCase):
         with self.assertLogs("fcapz.analyzer", "WARNING"):
             with self.assertRaises(Unknown):
                 next(analyzer.stream_segments(count=1))
-        self.assertTrue(analyzer._ring_armed)
+        self.assertTrue(analyzer._ring_armed)   # still on: the next arm stops it
+
+    def test_a_failed_cleanup_leaves_another_slots_ring_alone(self):
+        """A stream paused while the analyzer moved to another slot: when the
+        link then fails, the cleanup failing too must not mark the new slot's
+        ring as this analyzer's."""
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        analyzer._ring_armed = False   # as select_instance() leaves it
+
+        def gone(*args, **kw):
+            raise RuntimeError("not connected")
+
+        t.read_reg = gone
+        t.write_reg = gone
+        with self.assertLogs("fcapz.analyzer", "WARNING"):
+            with self.assertRaises(RuntimeError):
+                next(stream)
+        self.assertFalse(analyzer._ring_armed)
 
     def test_configure_turns_a_leftover_ring_off(self):
         t = _RingTransport()

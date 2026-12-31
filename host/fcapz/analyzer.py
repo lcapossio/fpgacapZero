@@ -3534,7 +3534,8 @@ class Analyzer:
                 try:
                     self._stream_stop(session, stream_gen)
                 except Exception as exc:  # noqa: BLE001 - the stream's error is raised
-                    self._ring_armed = True  # the next arm turns it off
+                    # _ring_armed is left as it is: still set for a ring this
+                    # analyzer owns, cleared if it moved to another slot.
                     _log.warning(
                         "could not stop the continuous capture (%s): it runs "
                         "until the core is configured or reset again", exc
