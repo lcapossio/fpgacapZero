@@ -284,6 +284,13 @@ class UdpRegisterTransport(Transport):
     # ---- connection ----
 
     def connect(self) -> None:
+        # Under the transaction lock too: a reconnect from another thread
+        # must not land between two pages of one capture readout, which
+        # would join two sessions' data with no error.
+        with self.transaction_lock(), self._io_lock:
+            self._connect_locked()
+
+    def _connect_locked(self) -> None:
         self.close()
         with self._io_lock:
             self._forget_hub_state()
@@ -329,7 +336,9 @@ class UdpRegisterTransport(Transport):
             self.read_packed = bool(features & FEATURE_READ_PACKED)
 
     def close(self) -> None:
-        with self._io_lock:
+        # The transaction lock, as for connect(); cancel() stays lock-free
+        # so it can still interrupt a transaction.
+        with self.transaction_lock(), self._io_lock:
             if self._sock is None:
                 return
             try:
@@ -371,6 +380,13 @@ class UdpRegisterTransport(Transport):
             return ConnectionError(
                 f"{self.host}:{self.port} is unreachable: nothing listens on that UDP port")
         return ConnectionError(f"UDP socket failed: {exc}")
+
+    @property
+    def connected(self) -> bool:
+        """Whether the session is still in use: False once :meth:`close`,
+        :meth:`cancel` or a terminal error (``NOT_OWNER``, ``NO_SESSION``,
+        an unknown write outcome) dropped it."""
+        return self._sock is not None
 
     def link_info(self) -> dict | None:
         if self._sock is None:
@@ -507,7 +523,7 @@ class UdpRegisterTransport(Transport):
             except ProtocolError:
                 self.stats["stale_replies"] += 1
                 continue
-            if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
+            if (pkt.version != VERSION or pkt.flags != FLAG_RESPONSE
                     or pkt.opcode != opcode or pkt.seq != seq
                     or pkt.addr != addr or pkt.count != count):
                 self.stats["stale_replies"] += 1
@@ -739,7 +755,7 @@ class UdpRegisterTransport(Transport):
                         self.stats["stale_replies"] += 1
                         continue
                     i = pkt.seq - base - 1
-                    if (pkt.version != VERSION or not pkt.flags & FLAG_RESPONSE
+                    if (pkt.version != VERSION or pkt.flags != FLAG_RESPONSE
                             or pkt.session != session
                             or not low <= i < sent or results[i] is not None
                             or (pkt.opcode, pkt.addr, pkt.count) != requests[i][:3]

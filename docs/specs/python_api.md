@@ -2724,6 +2724,17 @@ cancel() -> None
 
 Abort the request in flight from another thread by closing the socket.
 
+#### `UdpRegisterTransport.connected`
+
+```python
+@property
+connected -> bool
+```
+
+Whether the session is still in use: False once `close`,
+`cancel` or a terminal error (`NOT_OWNER`, `NO_SESSION`,
+an unknown write outcome) dropped it.
+
 #### `UdpRegisterTransport.link_info`
 
 ```python

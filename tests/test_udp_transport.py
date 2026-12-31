@@ -685,6 +685,49 @@ def test_a_block_holds_the_session_against_a_reconnect():
             t.close()
 
 
+@pytest.mark.parametrize("call", ["connect", "close"])
+def test_a_reconnect_waits_for_the_transaction(call):
+    # An analyzer reads a capture in pages under transaction_lock(); a
+    # connect() or close() from another thread between two pages would join
+    # two sessions' samples with no error.  It must wait for the transaction.
+    _, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            paged = threading.Event()
+            state = {"in_txn": False, "seen": None}
+
+            def other():
+                paged.wait(2.0)
+                getattr(t, call)()
+                state["seen"] = state["in_txn"]
+
+            th = threading.Thread(target=other)
+            with t.transaction_lock():
+                state["in_txn"] = True
+                t.read_block(0x100, 8)
+                th.start()
+                paged.set()
+                time.sleep(0.2)            # the other thread tries meanwhile
+                t.read_block(0x120, 8)     # still the first session
+                state["in_txn"] = False
+            th.join(5.0)
+            assert state["seen"] is False
+        finally:
+            t.close()
+
+
+def test_a_reply_with_a_reserved_flag_is_stale():
+    def script(pkt, sent):
+        bad = encode(pkt.opcode, flags=FLAG_RESPONSE | 0x04, session=5, seq=pkt.seq,
+                     addr=pkt.addr, count=pkt.count, payload=(1).to_bytes(4, "big"))
+        return [bad, _reply(pkt)]
+
+    t = _scripted_transport(_Scripted(script), timeout=0.05)
+    assert t.read_reg(0x0100) == 0
+    assert t.stats["stale_replies"] == 1
+
+
 def test_a_close_failure_does_not_hide_busy(monkeypatch):
     import fcapz.udp_transport as udp
 
