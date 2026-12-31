@@ -171,6 +171,111 @@ def test_a_takeover_retry_replaces_an_engine_the_board_refused(tmp_path):
         server.stop()
 
 
+def test_a_client_holding_a_retired_engine_looks_the_target_up_again(tmp_path):
+    """The client's own path: an engine retired between its lookup and its
+    submit sends the job to the replacement."""
+    import queue as _queue
+
+    import udp_fake
+    from fcapz.broker.runtime import _Client
+    from fcapz.udp_transport import UdpRegisterTransport, UdpStatusError
+
+    server = udp_fake.serve(udp_fake.ArtyRegisters())
+    host, port = server.address
+    holder = UdpRegisterTransport(host, port=port, timeout=0.05)
+    holder.connect()
+    rt = Runtime(tmp_path)
+    try:
+        taking = TargetSpec(backend="udp", udp_host=host, udp_port=port, udp_takeover=True)
+        old = rt.engine_for(TargetSpec(backend="udp", udp_host=host, udp_port=port))
+        eio = {"chain": 1, "instance": 1, "op": "read"}
+        with pytest.raises(UdpStatusError, match="BUSY"):
+            old.submit("eio", eio, owner="a").wait(5)
+        lookups = []
+        plain = rt.engine_for
+
+        def engine_for(spec):
+            if not lookups:          # the lookup that raced the retirement
+                lookups.append(plain(spec))
+                return old
+            lookups.append(plain(spec))
+            return lookups[-1]
+
+        rt.engine_for = engine_for
+        client = _Client(rt, None, "c1")
+        client._submit(7, "eio", {"target": taking.to_dict(), "chain": 1,
+                                  "instance": 1, "action": "read"})
+        assert len(lookups) == 2 and lookups[1] is not old
+        events = []
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                events.append(client._out.get(timeout=0.5))
+            except _queue.Empty:
+                continue
+            if "ok" in events[-1]:
+                break
+        assert events[-1]["ok"], events
+    finally:
+        rt.close_engines()
+        holder.close()
+        server.stop()
+
+
+def test_a_session_that_opened_after_busy_is_never_replaced(tmp_path):
+    # BUSY first; then the board is free, OPEN works and the job's core check
+    # fails (an EIO aimed at the ELA slot): the engine holds a live session.
+    import udp_fake
+    from fcapz.udp_transport import UdpRegisterTransport, UdpStatusError
+
+    server = udp_fake.serve(udp_fake.ArtyRegisters())
+    host, port = server.address
+    holder = UdpRegisterTransport(host, port=port, timeout=0.05)
+    holder.connect()
+    rt = Runtime(tmp_path)
+    try:
+        plain = TargetSpec(backend="udp", udp_host=host, udp_port=port)
+        eng = rt.engine_for(plain)
+        with pytest.raises(UdpStatusError, match="BUSY"):
+            eng.submit("eio", {"chain": 1, "instance": 1, "op": "read"},
+                       owner="a").wait(5)
+        assert not eng.status()["connected"]
+        holder.close()
+        with pytest.raises(Exception):
+            eng.submit("eio", {"chain": 1, "instance": 0, "op": "read"},
+                       owner="a").wait(5)
+        assert eng.status()["connected"]
+        assert not eng.retire_if_refused()
+        with pytest.raises(TargetMismatch, match="settings"):
+            rt.engine_for(TargetSpec(backend="udp", udp_host=host, udp_port=port,
+                                     udp_takeover=True))
+        assert eng.submit("eio", {"chain": 1, "instance": 1, "op": "read"},
+                          owner="a").wait(5)["value"] is not None
+    finally:
+        rt.close_engines()
+        holder.close()
+        server.stop()
+
+
+def test_an_error_before_open_is_not_a_refusal(tmp_path):
+    # A wrong chain fails before any OPEN: nothing refused this engine.
+    import udp_fake
+
+    server = udp_fake.serve(udp_fake.ArtyRegisters())
+    host, port = server.address
+    rt = Runtime(tmp_path)
+    try:
+        eng = rt.engine_for(TargetSpec(backend="udp", udp_host=host, udp_port=port))
+        with pytest.raises(ValueError):
+            eng.submit("eio", {"chain": 2, "instance": 1, "op": "read"},
+                       owner="a").wait(5)
+        assert not eng.status()["connected"]
+        assert not eng.retire_if_refused()
+    finally:
+        rt.close_engines()
+        server.stop()
+
+
 def test_a_failed_core_check_on_an_open_link_is_not_a_refusal(tmp_path):
     # An EIO job aimed at the ELA slot fails its identity check while the UDP
     # session is up: the engine is not replaceable.
