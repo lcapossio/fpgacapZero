@@ -9,12 +9,18 @@ requests and gates every other job on its outputs.  Pushes to main and
 manual runs pass ``--all`` and run everything, so a gap in the map below
 is caught on main even when a pull request skipped the job.
 
-It fails open: a change to the CI itself, to ``pyproject.toml`` or to a
-``conftest.py``, a file that no rule knows, or a diff that cannot be read
-runs every job.
+Every rule fails open.  A job lists the files known *not* to affect it
+(``safe``); any other file runs it, so a new directory, config file or
+file type runs the job until someone marks it safe.  ``needs`` overrides
+``safe`` for the files a job must always see.  A change to the CI itself or
+to shared build and test configuration, a deletion or file-type change that
+is not plainly a deletion, or a diff that cannot be read runs every job;
+deletions and type changes also run ``docs_build``, whose strict build fails
+on a link to a missing file.  The workflow itself skips a job only on an
+explicit ``false``, so a selector that writes nothing runs everything.
 
 Patterns use :func:`fnmatch.fnmatchcase`, where ``*`` also matches ``/``:
-``rtl/*`` is everything under ``rtl/`` and ``*.py`` is every Python file.
+``rtl/*`` is everything under ``rtl/`` and ``*.md`` is every Markdown file.
 
 Usage
 -----
@@ -33,73 +39,146 @@ import os
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from typing import NamedTuple
 
-# Any of these selects every job.
+# Any of these selects every job: the CI, and configuration that changes how
+# Python packages install, pytest collects, or git checks files out.
 RUN_ALL = (
     ".github/workflows/*",
     "tools/ci_changes.py",
     "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "MANIFEST.in",
     "conftest.py",
-    "tests/conftest.py",
+    "*/conftest.py",
+    "pytest.ini",
+    "*/pytest.ini",
+    "tox.ini",
+    ".gitattributes",
+    "*/.gitattributes",
+    ".gitignore",
 )
 
-# Job output name -> the files it reads.  Keep in step with ci.yml.
-JOBS: dict[str, tuple[str, ...]] = {
-    "version_sync": ("VERSION", "rtl/*", "tools/sync_version.py"),
-    "lint_python": ("*.py",),
-    "install_smoke": ("host/*", "VERSION"),
-    "test_host": (
-        "host/*",
-        "tests/*",
-        "rtl/*",
-        "tb/*",
-        "sim/*",
-        "examples/*",
-        "tools/*",
-        "third_party/*",
-        "scripts/*",
-        "VERSION",
-        "README.md",  # tests/test_docs_sync.py
-        "core.json",  # tests/test_core_manifest_rtl.py
-    ),
-    "frontend_build": ("web/frontend/*", "host/fcapz/web/static/*"),
-    "docs_build": (
-        "docs/*",
-        "mkdocs.yml",
-        "README.md",
-        "CHANGELOG.md",
-        "host/*",  # gen_docs.py CLI tables and API reference
-        "rtl/*",  # tests/test_docs_sync.py checks snippets against rtl/
-        "VERSION",
-        "tools/gen_docs.py",
-        "tools/mkdocs_hooks.py",
-        "tests/test_docs_sync.py",
-        "tests/test_gen_docs.py",
-        "tests/test_mkdocs_hooks.py",
-    ),
-    "lint_rtl": (
-        "rtl/*",
-        "sim/*",
-        "tb/*",
-        # run_sim.py and run_yosys_synth.py build some example sources.
-        "examples/*.v",
-        "examples/*.sv",
-        "examples/*.vh",
-        "examples/*.svh",
-        "examples/*.vhd",
-    ),
-    "hdl_parity": ("rtl/*", "sim/*"),
-    "sim": ("rtl/*", "sim/*", "tb/*"),
-}
-
-# Files no job reads.  Listed so they do not count as unknown.
-NO_JOB = (
-    "LICENSE",
+# Read only by the manual build (or by nothing).
+DOCS_ONLY = (
+    "docs/*",
+    "mkdocs.yml",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
-    ".gitignore",
-    ".gitattributes",
+    "LICENSE",
     ".github/FUNDING.yml",
 )
+FRONTEND_SRC = ("web/frontend/*",)
+# Test modules and their helpers; tests/conftest.py is in RUN_ALL.
+HOST_TESTS = (
+    "tests/test_*.py",
+    "tests/fixtures/*",
+    "tests/broker_fake.py",
+    "tests/burst_primes.py",
+)
+DOCS_TESTS = (
+    "tests/test_docs_sync.py",
+    "tests/test_gen_docs.py",
+    "tests/test_mkdocs_hooks.py",
+)
+# Example files that no RTL lint, synthesis or simulation script reads.  HDL
+# sources and examples/brs_100_gw1nr9/sources.txt are read, so not listed.
+EXAMPLE_NON_HDL = tuple(
+    f"examples/*.{ext}"
+    for ext in (
+        "md", "py", "tcl", "xdc", "sdc", "pdc", "qsf", "qpf", "cfg", "xml",
+        "svg", "png", "c", "h", "S", "ld", "patch", "isf",
+    )
+)  # fmt: skip
+# Files Ruff never reads (it reads *.py, *.pyi, *.ipynb, Ruff configuration
+# and ignore files).
+NON_PYTHON = (
+    *(
+        f"*.{ext}"
+        for ext in (
+            "md", "v", "sv", "vh", "svh", "vhd", "tcl", "xdc", "sdc", "pdc",
+            "qsf", "qpf", "cst", "lpf", "cfg", "xml", "svg", "png", "css",
+            "html", "ts", "tsx", "js", "mjs", "json", "yml", "c", "h", "S",
+            "ld", "patch", "isf", "txt",
+        )
+    ),
+    "LICENSE",
+    "*/LICENSE",
+    "VERSION",
+)  # fmt: skip
+
+
+class Rule(NamedTuple):
+    safe: tuple[str, ...]
+    needs: tuple[str, ...] = ()
+
+
+# Job output name -> rule.  Keep in step with ci.yml.
+JOBS: dict[str, Rule] = {
+    # tools/sync_version.py --check: VERSION, rtl/ constants, core.json.
+    "version_sync": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + ("host/*", "sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "README.md"),
+    ),
+    "lint_python": Rule(safe=NON_PYTHON),
+    # pip install -e . reads pyproject.toml, VERSION, README.md and host/.
+    "install_smoke": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + ("rtl/*", "sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*")
+        + ("core.json",),
+    ),
+    # The whole suite; docs-build runs the tests that read docs/.
+    "test_host": Rule(safe=DOCS_ONLY + FRONTEND_SRC),
+    # npm test and build in web/frontend/, which writes host/fcapz/web/static/.
+    "frontend_build": Rule(
+        needs=FRONTEND_SRC + ("host/fcapz/web/static/*",),
+        safe=DOCS_ONLY
+        + ("host/*", "rtl/*", "sim/*", "tb/*", "tests/*", "examples/*", "third_party/*")
+        + ("scripts/*", "tools/*", "VERSION", "README.md", "core.json"),
+    ),
+    # gen_docs.py (host/), mkdocs + tools/mkdocs_hooks.py, and the docs tests,
+    # which check snippets against rtl/ and the CLI.  Links into sim/, tb/,
+    # examples/ only need the target to exist: deletions are handled apart.
+    "docs_build": Rule(
+        needs=DOCS_TESTS,
+        safe=FRONTEND_SRC
+        + HOST_TESTS
+        + ("sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "core.json"),
+    ),
+    # Verilator/yosys lint, yosys synthesis (reads examples/brs_100_gw1nr9/),
+    # Icarus testbenches (read examples/arty_a7/ sources).
+    "lint_rtl": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + EXAMPLE_NON_HDL
+        + ("host/*", "third_party/*", "scripts/*", "tools/*.py", "README.md"),
+    ),
+    # run_hdl_parity.py and the formal manifests: rtl/ and sim/.
+    "hdl_parity": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + ("host/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py")
+        + ("README.md",),
+    ),
+    # cocotb over rtl/, sim/, tb/; tb/cocotb reads VERSION and drives host/
+    # (tiny_uart_host); pip install -e .[hdl] reads README.md.
+    "sim": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + ("examples/*", "third_party/*", "scripts/*", "tools/*.py", "core.json"),
+    ),
+}
+
+# git --name-status letters handled per file; any other runs everything.
+_KNOWN_STATUS = ("A", "M", "D", "T")
 
 
 def _matches(path: str, patterns: tuple[str, ...]) -> bool:
@@ -107,49 +186,52 @@ def _matches(path: str, patterns: tuple[str, ...]) -> bool:
 
 
 def select_jobs(changes: list[tuple[str, str]]) -> tuple[dict[str, bool], str]:
-    """Return ``({job: run}, reason)`` for ``(status, path)`` pairs.
-
-    ``status`` is git's ``--name-status`` letter; ``D`` (deleted) also runs
-    ``docs_build``, whose strict build fails on a link to a missing file.
-    """
+    """Return ``({job: run}, reason)`` for ``(status, path)`` pairs."""
     if not changes:
         return dict.fromkeys(JOBS, False), "no files changed"
     selected = dict.fromkeys(JOBS, False)
     for status, path in changes:
         if _matches(path, RUN_ALL):
             return dict.fromkeys(JOBS, True), f"{path} changes CI or shared config"
-        known = _matches(path, NO_JOB)
-        for job, patterns in JOBS.items():
-            if _matches(path, patterns):
+        if status[:1] not in _KNOWN_STATUS:
+            return dict.fromkeys(JOBS, True), f"{path} has git status {status!r}"
+        for job, rule in JOBS.items():
+            if _matches(path, rule.needs) or not _matches(path, rule.safe):
                 selected[job] = True
-                known = True
-        if status.startswith("D"):
+        if status[:1] in ("D", "T"):
             selected["docs_build"] = True
-        if not known:
-            return dict.fromkeys(JOBS, True), f"{path} matches no rule"
     return selected, f"{len(changes)} file(s) changed"
 
 
 def parse_name_status(text: str) -> list[tuple[str, str]]:
+    """Parse ``git diff --name-status`` output, newline- or NUL-separated."""
+    if "\0" in text:
+        fields = [f for f in text.split("\0") if f]
+        records = []
+        i = 0
+        while i < len(fields):
+            status = fields[i]
+            width = 2 if status[:1] in "RC" else 1
+            records.append([status, *fields[i + 1 : i + 1 + width]])
+            i += 1 + width
+    else:
+        records = [line.split("\t") for line in text.splitlines() if line.strip()]
     changes = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        status, _, rest = line.partition("\t")
+    for status, *paths in records:
         # Renames and copies carry two paths; count the old one as deleted.
-        paths = rest.split("\t")
         if status[:1] in "RC" and len(paths) == 2:
             if status[:1] == "R":
                 changes.append(("D", paths[0]))
             changes.append(("A", paths[1]))
         else:
-            changes.append((status, paths[-1]))
+            # A quoted (unusual) path matches no safe pattern: it fails open.
+            changes.append((status, paths[-1] if paths else ""))
     return changes
 
 
 def _git_diff(base: str, head: str) -> str:
     return subprocess.run(
-        ["git", "diff", "--name-status", "--no-renames", base, head],
+        ["git", "diff", "-z", "--name-status", "--no-renames", base, head],
         check=True,
         capture_output=True,
         text=True,

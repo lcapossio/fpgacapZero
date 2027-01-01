@@ -25,36 +25,57 @@ def _run(*paths: str, status: str = "M") -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("paths", "expected"),
+    ("path", "expected"),
     [
-        (("docs/specs/register_map.md",), {"docs_build"}),
-        (("CHANGELOG.md",), {"docs_build"}),
-        (("mkdocs.yml",), {"docs_build"}),
-        (("web/frontend/src/App.tsx",), {"frontend_build"}),
-        (("LICENSE", "CONTRIBUTING.md"), set()),
-        (("examples/arty_a7/build.tcl",), {"test_host"}),
-        (("examples/arty_a7/hw_test.py",), {"test_host", "lint_python"}),
-        (("examples/arty_a7/fcapz_axi_guard.v",), {"test_host", "lint_rtl"}),
-        (("examples/brs_100_gw1nr9/top.vhd",), {"test_host", "lint_rtl"}),
-        (("tb/cocotb/core_test.py",), {"test_host", "lint_python", "lint_rtl", "sim"}),
+        ("docs/specs/register_map.md", {"docs_build"}),
+        ("CHANGELOG.md", {"docs_build"}),
+        ("mkdocs.yml", {"docs_build"}),
+        ("web/frontend/src/App.tsx", {"frontend_build"}),
+        ("examples/arty_a7/build.tcl", {"test_host"}),
+        ("examples/arty_a7/hw_test.py", {"test_host", "lint_python"}),
+        ("tests/test_transport.py", {"test_host", "lint_python"}),
+        ("tests/test_docs_sync.py", {"test_host", "lint_python", "docs_build"}),
+        ("tb/cocotb/core_test.py", {"test_host", "lint_python", "lint_rtl", "sim"}),
         (
-            ("rtl/fcapz_ela.v",),
+            "rtl/fcapz_ela.v",
             {"version_sync", "test_host", "docs_build", "lint_rtl", "hdl_parity", "sim"},
         ),
         (
-            ("host/fcapz/cli.py",),
-            {"lint_python", "install_smoke", "test_host", "docs_build"},
+            "host/fcapz/web/static/index.html",
+            {"install_smoke", "test_host", "docs_build", "frontend_build", "sim"},
         ),
-        (
-            ("host/fcapz/web/static/index.html",),
-            {"install_smoke", "test_host", "docs_build", "frontend_build"},
-        ),
-        (("tests/test_docs_sync.py",), {"lint_python", "test_host", "docs_build"}),
-        (("core.json",), {"test_host"}),
     ],
 )
-def test_paths_select_jobs(paths, expected):
-    assert _run(*paths) == expected
+def test_paths_select_jobs(path, expected):
+    assert _run(path) == expected
+
+
+# Inputs a job reads that an allow-list once missed: each must select the job.
+@pytest.mark.parametrize(
+    ("path", "job"),
+    [
+        ("host/fcapz/transport.py", "sim"),  # tb/cocotb/ela_tiny_uart_host_test.py
+        ("VERSION", "sim"),  # tb/cocotb/core_test.py reads it
+        ("README.md", "sim"),  # pip install -e . reads the readme
+        ("README.md", "install_smoke"),
+        ("core.json", "version_sync"),  # sync_version.py --check renders it
+        ("examples/brs_100_gw1nr9/sources.txt", "lint_rtl"),  # run_yosys_synth.py
+        ("examples/arty_a7/fcapz_axi_guard.v", "lint_rtl"),  # run_sim.py
+        ("tools/inspect.py", "docs_build"),  # would shadow inspect in gen_docs.py
+        ("host/fcapz/transport.pyi", "lint_python"),
+        ("examples/demo.ipynb", "lint_python"),
+        ("host/ruff.toml", "lint_python"),
+        ("host/fcapz/cli.py", "docs_build"),  # CLI tables
+        ("web/frontend/package-lock.json", "frontend_build"),
+    ],
+)
+def test_job_inputs_select_the_job(path, job):
+    assert job in _run(path)
+
+
+@pytest.mark.parametrize("job", sorted(ALL))
+def test_unknown_files_run_every_job(job):
+    assert job in _run("some_new_dir/file.xyz")
 
 
 @pytest.mark.parametrize(
@@ -64,18 +85,29 @@ def test_paths_select_jobs(paths, expected):
         ".github/workflows/release.yml",
         "tools/ci_changes.py",
         "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
         "conftest.py",
         "tests/conftest.py",
-        "some_new_top_level_file.txt",  # unknown files fail open
+        "examples/conftest.py",
+        "tests/pytest.ini",
+        ".gitattributes",
+        ".gitignore",
     ],
 )
 def test_run_everything(path):
     assert _run("docs/index.md", path) == ALL
 
 
-def test_deleting_any_file_runs_the_docs_build():
-    # mkdocs --strict fails on a link to a file that no longer exists.
-    assert _run("examples/arty_a7/old_notes.txt", status="D") == {"test_host", "docs_build"}
+@pytest.mark.parametrize("status", ["D", "T"])
+def test_deletion_or_type_change_runs_the_docs_build(status):
+    # mkdocs --strict fails on a link to a file that no longer exists, and a
+    # file replaced by a dangling symlink shows as a type change.
+    assert _run("CONTRIBUTING.md", status=status) == {"docs_build"}
+
+
+def test_unknown_status_runs_everything():
+    assert _run("docs/index.md", status="U") == ALL
 
 
 def test_rename_counts_old_path_as_deleted():
@@ -84,16 +116,32 @@ def test_rename_counts_old_path_as_deleted():
     assert ("A", "LICENSE.txt") in changes
 
 
+def test_nul_separated_output():
+    text = "M\0docs/a b.md\0D\0rtl/x\ty.v\0A\0host/\u00e9.py\0"
+    assert ci_changes.parse_name_status(text) == [
+        ("M", "docs/a b.md"),
+        ("D", "rtl/x\ty.v"),
+        ("A", "host/\u00e9.py"),
+    ]
+
+
 def test_no_changes_runs_nothing():
     assert _run() == set()
 
 
 def test_workflow_gates_match_the_script():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    gated = set(re.findall(r"needs\.changes\.outputs\.(\w+) == 'true'", text))
+    # Skip only on an explicit 'false', so missing outputs run the job.
+    gated = set(
+        re.findall(
+            r"if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.(\w+) != 'false' \}\}",
+            text,
+        )
+    )
     declared = set(re.findall(r"^      (\w+): \$\{\{ steps\.select\.outputs\.\1 \}\}$", text, re.M))
     assert gated == ALL
     assert declared == ALL
+    assert "== 'true'" not in text
 
 
 def test_github_output(tmp_path, monkeypatch, capsys):

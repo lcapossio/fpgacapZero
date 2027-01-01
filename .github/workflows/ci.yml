@@ -20,7 +20,9 @@ jobs:
   # ── Change detection ──────────────────────────────────────────────
   # Pull requests run only the jobs their files need (map and fail-open
   # rules: tools/ci_changes.py). Pushes to main and manual runs run
-  # everything, which also catches a gap in that map after merge.
+  # everything, which also catches a gap in that map after merge. Jobs skip
+  # only on an explicit 'false', so a selector that fails or writes nothing
+  # runs them all.
   changes:
     name: Select jobs for the changed files
     runs-on: ubuntu-latest
@@ -53,7 +55,7 @@ jobs:
   version-sync:
     name: VERSION and HDL constants in sync
     needs: changes
-    if: needs.changes.outputs.version_sync == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.version_sync != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +69,7 @@ jobs:
   lint-python:
     name: Python lint (ruff)
     needs: changes
-    if: needs.changes.outputs.lint_python == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.lint_python != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +85,7 @@ jobs:
   install-smoke:
     name: pip install -e . + import fcapz
     needs: changes
-    if: needs.changes.outputs.install_smoke == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.install_smoke != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +116,7 @@ jobs:
   test-host:
     name: Host unit tests (pytest)
     needs: changes
-    if: needs.changes.outputs.test_host == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.test_host != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -149,7 +151,7 @@ jobs:
   frontend-build:
     name: Frontend build + static drift
     needs: changes
-    if: needs.changes.outputs.frontend_build == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.frontend_build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -178,7 +180,7 @@ jobs:
   docs-build:
     name: HTML manual build (mkdocs --strict)
     needs: changes
-    if: needs.changes.outputs.docs_build == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.docs_build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -204,7 +206,7 @@ jobs:
   lint-rtl:
     name: Strict RTL lint (Verilator, yosys check)
     needs: changes
-    if: needs.changes.outputs.lint_rtl == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.lint_rtl != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -238,7 +240,7 @@ jobs:
   hdl-parity:
     name: HDL static parity
     needs: changes
-    if: needs.changes.outputs.hdl_parity == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.hdl_parity != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -273,7 +275,7 @@ jobs:
   sim:
     name: RTL simulation (cocotb ${{ matrix.hdl }}) [${{ matrix.shard }}]
     needs: changes
-    if: needs.changes.outputs.sim == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.sim != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30  # a hung bus would otherwise run for six hours
     strategy:
