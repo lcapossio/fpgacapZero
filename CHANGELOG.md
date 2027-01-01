@@ -260,6 +260,12 @@ the DATA window.
   empty from any register state once both clocks run.  It starts empty
   without a reset on a flow that keeps register initial values; on one
   that drops them (Libero), reset both sides after power-up.
+- **EJTAG-UART: a byte that meets the RX FIFO still flushing after a reset
+  no longer sets `RX_OVERFLOW`.**  With the FIFO flush above, a byte that
+  arrived after `fifo_rst` fell but before the flush finished (TCK paused
+  between scans) was dropped and flagged as an overflow that the next
+  session saw.  It is now dropped as part of the reset.  `uart_rst` also
+  resets the RX FIFO's TCK side, so a power-on reset reaches both sides.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file

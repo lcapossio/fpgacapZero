@@ -4392,7 +4392,9 @@ async def fcapz_ejtaguart_reset_gated_tck(dut):
     writer's flush handshake crosses to TCK), so check that the 4 scans
     finish both: no FIFO left busy, no RX_OVERFLOW from a byte dropped
     while the writer waited, no byte from before the RESET read after it,
-    and every byte written after the scans read back in order.
+    and every byte written after the scans read back in order.  Then
+    sweep how many TCK edges follow the RESET scan before TCK pauses for a
+    few byte times, so the pause lands at every point of the flush.
     """
     gate = {"on": False}
     cocotb.start_soon(_gated_tck(dut, gate))
@@ -4405,16 +4407,23 @@ async def fcapz_ejtaguart_reset_gated_tck(dut):
         await RisingEdge(dut.uart_clk)
     dut.uart_rst.value = 0
 
-    async def scan(cmd: int, byte: int = 0) -> int:
+    async def scan(cmd: int, byte: int = 0, trail: int = 2) -> int:
         gate["on"] = True
         out = await dr_scan_32(dut, uart_cmd(cmd, byte))
-        for _ in range(2):
+        for _ in range(trail):
             await RisingEdge(dut.tck)
         gate["on"] = False
         return out
 
-    async def close() -> None:
-        await scan(UART_CMD_RESET)
+    pause_states = set()    # (fifo_rst, RX writer busy) seen mid-pause
+
+    async def close(trail: int = 2, pause_ns: int = 0) -> None:
+        await scan(UART_CMD_RESET, trail=trail)
+        if pause_ns:
+            await Timer(pause_ns // 2, unit="ns")
+            pause_states.add((int(dut.fifo_rst.value),
+                              int(dut.u_rx_fifo.wr_rst_busy.value)))
+        await Timer(pause_ns - pause_ns // 2 + 1, unit="ns")
         for _ in range(4):
             await scan(UART_CMD_NOP)
 
@@ -4433,7 +4442,9 @@ async def fcapz_ejtaguart_reset_gated_tck(dut):
             await Timer(700, unit="ns")
 
     byte_ns = 10 * UART_BIT_PERIOD_NS
-    for trial in range(8):
+    # (TCK edges after the RESET scan, TCK pause before the NOP scans)
+    trials = [(2, 0)] * 8 + [(trail, 5 * byte_ns // 2) for trail in range(13)]
+    for trial, (trail, pause_ns) in enumerate(trials):
         first = len(sent)
         stream["on"] = True
         task = cocotb.start_soon(send_stream())
@@ -4441,7 +4452,7 @@ async def fcapz_ejtaguart_reset_gated_tck(dut):
         # against the byte stream each trial.
         await Timer(4 * byte_ns + trial * byte_ns // 8, unit="ns")
         t_reset = now_ns()
-        await close()
+        await close(trail, pause_ns)
         t_closed = now_ns()
         for fifo in (dut.u_rx_fifo, dut.u_tx_fifo):
             assert not int(fifo.wr_rst_busy.value), f"trial {trial}: FIFO writer busy after close"
@@ -4467,4 +4478,8 @@ async def fcapz_ejtaguart_reset_gated_tck(dut):
         must = [v for v, t in trial_sent if t > t_closed]
         assert len(got) >= len(must), \
             f"trial {trial}: read {got}, missing bytes sent after close {must}"
-        dut._log.info(f"trial {trial}: {len(trial_sent)} sent, {len(got)} read after close")
+        dut._log.info(f"trial {trial} (trail {trail}, pause {pause_ns} ns): "
+                      f"{len(trial_sent)} sent, {len(got)} read after close")
+    # The sweep must pause TCK while the RX writer waits on its flush with
+    # fifo_rst already low: the case a byte could be dropped unflagged.
+    assert (0, 1) in pause_states, f"pause states seen: {sorted(pause_states)}"

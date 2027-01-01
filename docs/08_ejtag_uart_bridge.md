@@ -206,9 +206,11 @@ Sends `RESET`, then 4 NOP scans, then closes the transport.  The
 FIFO reset hold counter and both FIFO flushes run on TCK, which only
 toggles during scans; the 4 NOP scans finish the hold and the RX
 FIFO's write-side flush, so bytes that arrive over the UART after
-`close()` are kept.  The RX FIFO drains one stored byte per TCK
-cycle, so a deep, full one finishes draining during the next
-session's first scans, which see it empty until then.
+`close()` are kept.  A byte that arrives while a flush is still
+waiting for TCK is dropped as part of the reset, without setting
+`RX_OVERFLOW`.  The RX FIFO drains one stored byte per TCK cycle, so
+a deep, full one finishes draining during the next session's first
+scans, which see it empty until then.
 
 ## CLI usage
 

@@ -204,7 +204,7 @@ module fcapz_ejtaguart #(
     wire [7:0]  rx_fifo_rdata;
     wire        rx_fifo_empty;
     wire [RX_AW:0] rx_fifo_rd_count;
-    wire        rx_fifo_wr_rst_busy_unused;
+    wire        rx_fifo_wr_rst_busy;
     wire        rx_fifo_rd_rst_busy_unused;
 
     reg         rx_rd_pulse;
@@ -221,14 +221,17 @@ module fcapz_ejtaguart #(
         .wr_data (rx_fifo_wr_data_r),
         .wr_full (rx_fifo_full),
         .rd_clk  (tck),
-        .rd_rst  (fifo_rst),  // synchronous to tck (rd_clk domain)
+        // fifo_rst is synchronous to tck.  uart_rst asserts it too, so a
+        // power-on reset reaches both sides (needed where register initial
+        // values are dropped); the FIFO synchronizes its release to tck.
+        .rd_rst  (fifo_rst | uart_rst),
         .rd_en   (rx_rd_pulse),
         .rd_data (rx_fifo_rdata),
         .rd_empty(rx_fifo_empty),
         .rd_rst_busy(rx_fifo_rd_rst_busy_unused),
         .rd_count(rx_fifo_rd_count),
         .wr_count(),
-        .wr_rst_busy(rx_fifo_wr_rst_busy_unused)
+        .wr_rst_busy(rx_fifo_wr_rst_busy)
     );
 
     wire rx_ready = !rx_fifo_empty;
@@ -519,7 +522,10 @@ module fcapz_ejtaguart #(
                         if (!rx_fifo_full) begin
                             rx_fifo_wr_en_r   <= 1'b1;
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        end else begin
+                        end else if (!rx_fifo_wr_rst_busy) begin
+                            // A byte that meets the FIFO still flushing
+                            // after a reset is part of that reset: dropped
+                            // without an overflow.
                             rx_overflow_uart <= 1'b1;
                         end
 

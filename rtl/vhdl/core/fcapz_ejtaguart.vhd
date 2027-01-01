@@ -119,12 +119,13 @@ architecture rtl of fcapz_ejtaguart is
     signal rx_fifo_rdata : std_logic_vector(7 downto 0);
     signal rx_fifo_empty : std_logic;
     signal rx_fifo_rd_count : std_logic_vector(RX_AW downto 0);
-    signal rx_fifo_wr_rst_busy_unused : std_logic;
+    signal rx_fifo_wr_rst_busy : std_logic;
     signal rx_fifo_rd_rst_busy_unused : std_logic;
     signal rx_rd_pulse : std_logic := '0';
     signal rx_fifo_wr_en_r : std_logic := '0';
     signal rx_fifo_wr_data_r : std_logic_vector(7 downto 0) := (others => '0');
     signal rx_fifo_wr_rst : std_logic;
+    signal rx_fifo_rd_rst : std_logic;
 
     signal rx_ready : std_logic;
     signal config_byte : std_logic_vector(7 downto 0);
@@ -177,6 +178,10 @@ begin
     tx_fifo_wr_rst <= fifo_rst or uart_rst;
     tx_fifo_rd_rst <= rx_fifo_rst_sync2 or uart_rst;
     rx_fifo_wr_rst <= rx_fifo_rst_sync2 or uart_rst;
+    -- fifo_rst is synchronous to tck.  uart_rst asserts it too, so a
+    -- power-on reset reaches both sides (needed where register initial
+    -- values are dropped); the FIFO synchronizes its release to tck.
+    rx_fifo_rd_rst <= fifo_rst or uart_rst;
 
     tx_free_32 <= to_unsigned(TX_FIFO_DEPTH, 32) - resize(unsigned(tx_fifo_wr_count), 32);
     tx_free_sat <= x"FF" when tx_free_32 > to_unsigned(255, 32)
@@ -222,9 +227,9 @@ begin
             wr_en => rx_fifo_wr_en_r,
             wr_data => rx_fifo_wr_data_r,
             wr_full => rx_fifo_full,
-            wr_rst_busy => rx_fifo_wr_rst_busy_unused,
+            wr_rst_busy => rx_fifo_wr_rst_busy,
             rd_clk => tck,
-            rd_rst => fifo_rst,
+            rd_rst => rx_fifo_rd_rst,
             rd_en => rx_rd_pulse,
             rd_data => rx_fifo_rdata,
             rd_empty => rx_fifo_empty,
@@ -454,7 +459,10 @@ begin
                         if rx_fifo_full = '0' then
                             rx_fifo_wr_en_r <= '1';
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        else
+                        elsif rx_fifo_wr_rst_busy = '0' then
+                            -- A byte that meets the FIFO still flushing
+                            -- after a reset is part of that reset: dropped
+                            -- without an overflow.
                             rx_overflow_uart <= '1';
                         end if;
 
