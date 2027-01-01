@@ -58,7 +58,7 @@ class CocotbTarget:
     top: str | None = None
     test_module: str | None = None
     # Drives the Python host stack (host/fcapz): --suite host runs these
-    # alone and --skip-host leaves them out, so CI can run them on host/
+    # alone and --no-host leaves them out, so CI can run them on host/
     # changes without the rest of the RTL suite.
     drives_host: bool = False
 
@@ -505,7 +505,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--suite", choices=("all", "smoke", "manual", "host"), default="all",
                         help="host: only the targets that drive host/fcapz "
                              "(needs --core tiny --hdl verilog)")
-    parser.add_argument("--skip-host", action="store_true",
+    parser.add_argument("--no-host", action="store_true",
                         help="leave out the targets that drive host/fcapz")
     parser.add_argument("--sim", default=None)
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
@@ -566,6 +566,8 @@ def selected_targets(args: argparse.Namespace) -> tuple[CocotbTarget, ...]:
     if args.parameter or args.testcase:
         raise SystemExit("--parameter and --testcase are only supported with --suite manual")
     if args.suite == "host":
+        if args.no_host:
+            raise SystemExit("--suite host and --no-host select nothing together")
         if args.core != "tiny" or args.hdl != "verilog":
             raise SystemExit("--suite host needs --core tiny --hdl verilog")
         return tuple(t for t in TINY_TARGETS if t.drives_host)
@@ -579,8 +581,10 @@ def selected_targets(args: argparse.Namespace) -> tuple[CocotbTarget, ...]:
         targets = targets if args.suite == "all" else targets[:1]
     else:
         targets = TARGETS if args.suite == "all" else SMOKE_TARGETS
-    if args.skip_host:
+    if args.no_host:
         targets = tuple(t for t in targets if not t.drives_host)
+    if not targets:
+        raise SystemExit("no cocotb targets left to run")
     return targets
 
 

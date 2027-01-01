@@ -134,7 +134,12 @@ jobs:
       - name: Install package (dev + GUI deps for mocked Qt tests, MCP SDK)
         run: pip install -e ".[dev,gui,mcp]"
       - name: Run full unit test suite
-        run: pytest tests/ -v --tb=short
+        # docs-build runs the docs tests (tools/ci_changes.py DOCS_TESTS).
+        run: >-
+          pytest tests/ -v --tb=short
+          --ignore=tests/test_docs_sync.py
+          --ignore=tests/test_gen_docs.py
+          --ignore=tests/test_mkdocs_hooks.py
       - name: Run JTAG readback pipeline regression tests
         run: |
           pytest \
@@ -305,7 +310,7 @@ jobs:
         run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean --skip-ela --require-protocol-coverage
       - name: Run cocotb RTL regression (ELA shard)
         if: matrix.shard == 'ela'
-        run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean --skip-host ela
+        run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean --no-host ela
 
       - name: Run AXI-Lite ELA simulation
         if: matrix.shard == 'ela'

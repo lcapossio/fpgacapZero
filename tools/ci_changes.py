@@ -115,13 +115,17 @@ class Rule(NamedTuple):
 
 
 # Job output name -> rule.  Keep in step with ci.yml.
+# Only host/fcapz/ is safe, never all of host/: pip install -e puts host/ on
+# sys.path, so a new top-level package there (say host/cocotbext/) would
+# shadow an installed one in every job that installs the project.
 JOBS: dict[str, Rule] = {
     # tools/sync_version.py --check: VERSION, rtl/ constants, core.json.
     "version_sync": Rule(
         safe=DOCS_ONLY
         + FRONTEND_SRC
         + HOST_TESTS
-        + ("host/*", "sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "README.md"),
+        + ("host/fcapz/*", "sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*")
+        + ("README.md",),
     ),
     "lint_python": Rule(safe=NON_PYTHON),
     # pip install -e . reads pyproject.toml, VERSION, README.md and host/.
@@ -132,13 +136,14 @@ JOBS: dict[str, Rule] = {
         + ("rtl/*", "sim/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*")
         + ("core.json",),
     ),
-    # The whole suite; docs-build runs the tests that read docs/.
-    "test_host": Rule(safe=DOCS_ONLY + FRONTEND_SRC),
+    # The whole suite but the docs tests, which docs-build runs (ci.yml
+    # passes --ignore for each).
+    "test_host": Rule(safe=DOCS_ONLY + FRONTEND_SRC + DOCS_TESTS),
     # npm test and build in web/frontend/, which writes host/fcapz/web/static/.
     "frontend_build": Rule(
         needs=FRONTEND_SRC + ("host/fcapz/web/static/*",),
         safe=DOCS_ONLY
-        + ("host/*", "rtl/*", "sim/*", "tb/*", "tests/*", "examples/*", "third_party/*")
+        + ("host/fcapz/*", "rtl/*", "sim/*", "tb/*", "tests/*", "examples/*", "third_party/*")
         + ("scripts/*", "tools/*", "VERSION", "README.md", "core.json"),
     ),
     # gen_docs.py (host/), mkdocs + tools/mkdocs_hooks.py, and the docs tests,
@@ -157,24 +162,24 @@ JOBS: dict[str, Rule] = {
         + FRONTEND_SRC
         + HOST_TESTS
         + EXAMPLE_NON_HDL
-        + ("host/*", "third_party/*", "scripts/*", "tools/*.py", "README.md"),
+        + ("host/fcapz/*", "third_party/*", "scripts/*", "tools/*.py", "README.md"),
     ),
     # run_hdl_parity.py and the formal manifests: rtl/ and sim/.
     "hdl_parity": Rule(
         safe=DOCS_ONLY
         + FRONTEND_SRC
         + HOST_TESTS
-        + ("host/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py")
+        + ("host/fcapz/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py")
         + ("README.md",),
     ),
     # cocotb over rtl/, sim/, tb/ with the host-driven targets left out
-    # (--skip-host); tb/cocotb/core_test.py reads VERSION, and
+    # (--no-host); tb/cocotb/core_test.py reads VERSION, and
     # pip install -e .[hdl] reads README.md.
     "sim": Rule(
         safe=DOCS_ONLY
         + FRONTEND_SRC
         + HOST_TESTS
-        + ("host/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py", "core.json"),
+        + ("host/fcapz/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py", "core.json"),
     ),
     # The cocotb targets that drive host/fcapz (--suite host): sim's inputs
     # plus host/.

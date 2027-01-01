@@ -35,7 +35,7 @@ def _run(*paths: str, status: str = "M") -> set[str]:
         ("examples/arty_a7/build.tcl", {"test_host"}),
         ("examples/arty_a7/hw_test.py", {"test_host", "lint_python"}),
         ("tests/test_transport.py", {"test_host", "lint_python"}),
-        ("tests/test_docs_sync.py", {"test_host", "lint_python", "docs_build"}),
+        ("tests/test_docs_sync.py", {"lint_python", "docs_build"}),
         ("tb/cocotb/core_test.py", {"test_host", "lint_python", "lint_rtl", "sim", "sim_host"}),
         (
             "rtl/fcapz_ela.v",
@@ -83,6 +83,13 @@ def test_paths_select_jobs(path, expected):
         ("host/ruff.toml", "lint_python"),
         ("host/fcapz/cli.py", "docs_build"),  # CLI tables
         ("web/frontend/package-lock.json", "frontend_build"),
+        # pip install -e puts host/ on sys.path: a new package there shadows
+        # an installed one (cocotbext) in every job that installs the project.
+        ("host/cocotbext/__init__.py", "sim"),
+        ("host/cocotbext/__init__.py", "lint_rtl"),
+        ("host/cocotbext/__init__.py", "hdl_parity"),
+        ("host/cocotbext/__init__.py", "version_sync"),
+        ("host/cocotbext/__init__.py", "frontend_build"),
     ],
 )
 def test_job_inputs_select_the_job(path, job):
@@ -178,11 +185,11 @@ def test_unreadable_diff_runs_everything(tmp_path, monkeypatch, capsys):
 
 
 def test_host_targets_are_split_from_the_sim_shards(monkeypatch):
-    # sim skips host/ changes because its shards pass --skip-host and the
+    # sim skips host/ changes because its shards pass --no-host and the
     # sim-host job runs the rest; each target that imports host/fcapz must be
-    # marked, or --skip-host would keep it in a job that ignores host/.
+    # marked, or --no-host would keep it in a job that ignores host/.
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "--skip-host ela" in text
+    assert "--no-host ela" in text
     assert "--core tiny --suite host" in text
     monkeypatch.syspath_prepend(str(ROOT / "sim"))
     spec = importlib.util.spec_from_file_location(
@@ -198,3 +205,52 @@ def test_host_targets_are_split_from_the_sim_shards(monkeypatch):
         source = (ROOT / "tb" / "cocotb" / f"{module}.py").read_text(encoding="utf-8")
         imports_host = re.search(r"^\s*(from|import) fcapz\b", source, re.M) is not None
         assert target.drives_host == imports_host, target.name
+
+
+def _load_ela(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "sim"))
+    spec = importlib.util.spec_from_file_location(
+        "run_cocotb_ela", ROOT / "sim" / "run_cocotb_ela.py"
+    )
+    ela = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "run_cocotb_ela", ela)
+    spec.loader.exec_module(ela)
+    return ela
+
+
+def test_docs_tests_run_in_docs_build_only():
+    # test-host ignores the docs tests, so docs-only PRs can skip it; each
+    # one must then run in docs-build.
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ignored = set(re.findall(r"--ignore=(tests/\S+\.py)", text))
+    assert ignored == set(ci_changes.DOCS_TESTS)
+    docs_step = re.search(r"^\s*run: pytest (tests/test_docs\S+.*)$", text, re.M)
+    assert docs_step is not None
+    assert set(docs_step.group(1).split()) >= set(ci_changes.DOCS_TESTS)
+    assert "test_host" not in _run("docs/10_cli_reference.md")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--core", "tiny", "--suite", "host", "--no-host"],
+        ["--core", "full", "--suite", "host"],
+        ["--core", "tiny", "--hdl", "vhdl", "--suite", "host"],
+    ],
+)
+def test_host_suite_rejects_empty_or_unsupported_selections(monkeypatch, argv):
+    ela = _load_ela(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["run_cocotb_ela.py", *argv])
+    with pytest.raises(SystemExit):
+        ela.selected_targets(ela.parse_args())
+
+
+def test_host_suite_and_no_host_split_the_tiny_targets(monkeypatch):
+    ela = _load_ela(monkeypatch)
+    picked = {}
+    for flag in ("--suite=host", "--no-host"):
+        monkeypatch.setattr(sys, "argv", ["run_cocotb_ela.py", "--core", "tiny", flag])
+        picked[flag] = {t.name for t in ela.selected_targets(ela.parse_args())}
+    assert picked["--suite=host"]
+    assert not picked["--suite=host"] & picked["--no-host"]
+    assert picked["--suite=host"] | picked["--no-host"] == {t.name for t in ela.TINY_TARGETS}

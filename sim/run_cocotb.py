@@ -834,8 +834,8 @@ def run_ela(args: argparse.Namespace, hdl: str) -> None:
         ]
         if args.clean:
             cmd.append("--clean")
-        if args.skip_host:
-            cmd.append("--skip-host")
+        if args.no_host:
+            cmd.append("--no-host")
         subprocess.check_call(cmd, cwd=ROOT)
 
 
@@ -933,7 +933,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--skip-ela", action="store_true",
                         help="run only non-ELA cocotb replacements")
-    parser.add_argument("--skip-host", action="store_true",
+    parser.add_argument("--no-host", action="store_true",
                         help="leave out the ELA targets that drive host/fcapz "
                              "(CI runs them in their own job)")
     parser.add_argument("--require-protocol-coverage", action="store_true",
@@ -957,11 +957,14 @@ def main() -> None:
 
     hdls = ("verilog", "vhdl") if args.hdl == "both" else (args.hdl,)
     explicit_targets = bool(args.target)
+    runs_ela = (not args.target or ELA_TARGET in requested) and not args.skip_ela
+    if not runs_ela and all(name == ELA_TARGET for name in requested):
+        raise SystemExit(f"--skip-ela leaves no target to run from {list(requested)}")
 
     for hdl in hdls:
         if args.sim is not None and ((hdl == "verilog") != (args.sim == "icarus")):
             raise SystemExit(f"--sim {args.sim} is not supported for --hdl {hdl}")
-        if (not args.target or ELA_TARGET in requested) and not args.skip_ela:
+        if runs_ela:
             run_ela(args, hdl)
 
         skipped: list[str] = []
