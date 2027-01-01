@@ -261,3 +261,24 @@ def test_grounded_reply_validates_measured_facts():
     history = "Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted. Throughput decreased."
     assert render(history, "history", "increased") == (history, False)
     assert "0/32" in render(history, "history", "decreased")[0]
+
+def test_raw_reply_prompt_supplies_measurements_without_a_diagnostic_label():
+    from raw_reply_prompt import measurements
+
+    status="Control 1. Source stopped: False. Receiver paused: True."
+    assert measurements(status)=="Endpoint controls: sender enabled; receiver paused."
+    facts="Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0."
+    raw=measurements(facts)
+    assert "transfers 20/32" in raw and "TREADY high 20/32" in raw
+    assert "limiting throughput" not in raw
+    history="Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted. Throughput decreased."
+    assert measurements(history)=="Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted."
+
+def test_raw_reply_format_includes_measured_control_flags():
+    from raw_reply_prompt import header, measurements
+
+    facts="The source is pacing its output. 4 of 32 clocks transferred. TVALID 4/32; TREADY 32/32."
+    raw=measurements(facts,control=56,format_version=2)
+    assert "sender enabled" in raw and "receiver enabled" in raw
+    assert "pacing 7" in raw and "transfers 4" in raw
+    assert "pacing its output" not in raw and header(facts,2)=="Diagnosis:"

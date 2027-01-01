@@ -291,16 +291,22 @@ class Demo:
         prompt_question = question + (
             " Answer in one short sentence using only the measurements." if facts else ""
         )
-        ids = chat_prefix(self.port, prompt_question, facts, () if facts else tuple(self.history))
-        if len(ids) + 32 > 128:
-            ids = chat_prefix(self.port, prompt_question, facts)
-        if len(ids) + 24 > 128:
-            ids = chat_prefix(self.port, question, facts)
-        if len(ids) + 24 > 128 and " ELA confirmed " in facts:
-            facts = facts.split(" ELA confirmed ", 1)[0]
-            ids = chat_prefix(self.port, question, facts)
-        if len(ids) + 16 > 128:
-            raise ValueError("The question and evidence exceed the FPGA context budget.")
+        if getattr(self, "raw_vocab_tuned", False):
+            from raw_reply_prompt import prefix
+            ids = prefix(self.port, question, facts, tuple(self.history),
+                         control=getattr(self, "reply_control", None),
+                         format_version=getattr(self, "raw_reply_format", 1))
+        else:
+            ids = chat_prefix(self.port, prompt_question, facts, () if facts else tuple(self.history))
+            if len(ids) + 32 > 128:
+                ids = chat_prefix(self.port, prompt_question, facts)
+            if len(ids) + 24 > 128:
+                ids = chat_prefix(self.port, question, facts)
+            if len(ids) + 24 > 128 and " ELA confirmed " in facts:
+                facts = facts.split(" ELA confirmed ", 1)[0]
+                ids = chat_prefix(self.port, question, facts)
+            if len(ids) + 16 > 128:
+                raise ValueError("The question and evidence exceed the FPGA context budget.")
         progress("Bonsai is explaining the result…")
         start = time.monotonic()
         result = self.complete(ids)
@@ -367,6 +373,7 @@ class Demo:
 
     def message(self, question, progress):
         self.pending = None
+        self.reply_control = None
         result, calls = {}, []
         facts = ""
         # A learned policy makes the first decision. The evidence guard constrains changes.
@@ -430,6 +437,7 @@ class Demo:
                 facts = "No saved captures yet."
             self.activity(progress, 0, self.capture_source, LABELS[action], facts)
         if obs is not None:
+            self.reply_control = obs.control
             # Interpret handshake counts independently of text generation.
             facts = (
                 f"{finding(obs)} TVALID {obs.valid}/{obs.cycles}; TREADY {obs.ready}/{obs.cycles}."

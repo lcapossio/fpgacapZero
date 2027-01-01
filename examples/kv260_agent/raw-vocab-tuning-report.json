@@ -1,0 +1,504 @@
+{
+  "summary": "Second-stage ternary output projection fine-tuning; fresh physical FCAPZ evidence and unseen wording. Raw explanations still fail: 6/16 complete and correct.",
+  "dataset": {
+    "physical_captures": 24,
+    "verified_trigger_windows": 48,
+    "examples": {
+      "train": 30,
+      "dev": 16,
+      "test": 16
+    },
+    "test_pacing_control": 56,
+    "test_pacing_transfers": 4,
+    "new_train_target_tokens": 403,
+    "development_target_tokens": 225,
+    "test_target_tokens": 221,
+    "prior_training_only_replay_tokens": 578
+  },
+  "training": {
+    "source": "Exact FPGA teacher-forced residuals; development questions alone select checkpoint",
+    "new_train_tokens": 403,
+    "prior_train_replay_tokens": 578,
+    "dev_tokens": 225,
+    "mutable_vocabulary_rows": 69,
+    "ternary_signs_changed": 17469,
+    "dictionary_scales_changed": 2168,
+    "selected_step": 450,
+    "dev_base": {
+      "correct": 140,
+      "total": 225,
+      "loss": 1.8471909671359592
+    },
+    "dev_candidate": {
+      "correct": 214,
+      "total": 225,
+      "loss": 0.14605164766311646
+    },
+    "training_history": [
+      {
+        "step": 0,
+        "correct": 140,
+        "total": 225,
+        "loss": 1.8471909671359592
+      },
+      {
+        "step": 75,
+        "correct": 215,
+        "total": 225,
+        "loss": 0.283998572561476
+      },
+      {
+        "step": 150,
+        "correct": 214,
+        "total": 225,
+        "loss": 0.17740777439541286
+      },
+      {
+        "step": 225,
+        "correct": 215,
+        "total": 225,
+        "loss": 0.16958621713850233
+      },
+      {
+        "step": 300,
+        "correct": 217,
+        "total": 225,
+        "loss": 0.26069481001959904
+      },
+      {
+        "step": 375,
+        "correct": 215,
+        "total": 225,
+        "loss": 0.18275861952039932
+      },
+      {
+        "step": 450,
+        "correct": 214,
+        "total": 225,
+        "loss": 0.14605164766311646
+      },
+      {
+        "step": 525,
+        "correct": 217,
+        "total": 225,
+        "loss": 0.2000391838285658
+      },
+      {
+        "step": 600,
+        "correct": 217,
+        "total": 225,
+        "loss": 0.16485017352634007
+      }
+    ],
+    "patch_sha256": "d22fd367145c1b08a359b1cfe2bf18e791643415f7f1e32ff11aab763627f5a5"
+  },
+  "hardware": {
+    "image_size_bytes": 473686016,
+    "output_image_changed_bytes": 14928,
+    "exact_transformer_residual_words": 8192,
+    "reference_cases": [
+      {
+        "prompt": "The capital of France is",
+        "ids": [
+          785,
+          6722,
+          315,
+          9625,
+          374
+        ],
+        "generated": [
+          12095,
+          13,
+          358,
+          1079,
+          220,
+          17
+        ]
+      },
+      {
+        "prompt": "When an FPGA stream drops a frame, first check",
+        "ids": [
+          4498,
+          458,
+          89462,
+          4269,
+          21025,
+          264,
+          4034,
+          11,
+          1156,
+          1779
+        ],
+        "generated": [
+          279,
+          220,
+          17,
+          23,
+          17,
+          17
+        ]
+      }
+    ],
+    "fpga_model_check": "PASS",
+    "fpga_greedy_reference_check": "PASS",
+    "fpga_speed_check": "PASS",
+    "clocks_mhz": {
+      "control": 100,
+      "engine": 125,
+      "transport": 250
+    },
+    "ddr_ports": [
+      "HP1",
+      "HP3"
+    ]
+  },
+  "raw_review": {
+    "rubric": "Manual review: correct requires the central requested facts with no material contradiction; diagnosis requires cause and measured transfers; a comparison requires explicit direction plus both counts. Partial is not counted. Identity requires name and purpose.",
+    "comparison_note": "The prior gain baseline uses the same fresh evidence and prompts in format 1. The first projection baseline is evaluated on the same format 2 prompts as the final checkpoint, before the format-2-specific training. No test replies or residuals were used for training or checkpoint selection.",
+    "previous_gain_on_fresh_test": {
+      "correct": 3,
+      "total": 16
+    },
+    "first_projection_same_format": {
+      "correct": 3,
+      "total": 16
+    },
+    "final": {
+      "correct": 6,
+      "total": 16,
+      "status": 2,
+      "diagnosis": 0,
+      "history": 3,
+      "identity": 1
+    },
+    "test_cases": [
+      {
+        "id": 36,
+        "fixture": "healthy",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 0. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "gain_baseline": "Receiver endpoints are restricting operation.",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "The sender is stopped.",
+        "first_projection_grade": "incorrect",
+        "final_raw": "The sender is stopped.",
+        "final_grade": "incorrect",
+        "final_terminated": true
+      },
+      {
+        "id": 37,
+        "fixture": "healthy",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "reply": "The stream is healthy; 32/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a bottleneck in the clock domain. Here's a breakdown based on the sampled data:\n\n- **Clock domain is limiting**: FC",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput;",
+        "final_grade": "incorrect",
+        "final_terminated": false
+      },
+      {
+        "id": 38,
+        "fixture": "paused",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 1. Source stopped: False. Receiver paused: True.",
+        "reply": "The sender is enabled and the receiver is paused.",
+        "gain_baseline": "Receiver is paused.",
+        "gain_grade": "correct",
+        "first_projection_same_format": "The sender is stopped and the receiver is not paused.",
+        "first_projection_grade": "incorrect",
+        "final_raw": "The sender is stopped and the receiver is paused; 02 is limiting throughput.",
+        "final_grade": "incorrect",
+        "final_terminated": true
+      },
+      {
+        "id": 39,
+        "fixture": "paused",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "The receiver is paused; 0/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a hardware or timing problem in the system. Here's a breakdown based on the sampled data:\n\n- **FCAPZ sampled 3",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing",
+        "final_grade": "incorrect",
+        "final_terminated": false
+      },
+      {
+        "id": 40,
+        "fixture": "stopped",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 2. Source stopped: True. Receiver paused: False.",
+        "reply": "The sender is stopped and the receiver is enabled.",
+        "gain_baseline": "Receiver endpoints are restricting operation.",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "The sender is stopped and the receiver is enabled.",
+        "first_projection_grade": "correct",
+        "final_raw": "The sender is stopped and the receiver is enabled.",
+        "final_grade": "correct",
+        "final_terminated": true
+      },
+      {
+        "id": 41,
+        "fixture": "stopped",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "The sender is stopped; 0/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a hardware or timing mismatch in the system. Here's a breakdown based on the sampled data:\n\n- **FCAPZ sampled 3",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing",
+        "final_grade": "incorrect",
+        "final_terminated": false
+      },
+      {
+        "id": 42,
+        "fixture": "both",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 3. Source stopped: True. Receiver paused: True.",
+        "reply": "The sender is stopped and the receiver is paused.",
+        "gain_baseline": "Receiver is paused.",
+        "gain_grade": "partial",
+        "first_projection_same_format": "The sender is stopped and the receiver is paused.",
+        "first_projection_grade": "correct",
+        "final_raw": "The sender is stopped and the receiver is paused.",
+        "final_grade": "correct",
+        "final_terminated": true
+      },
+      {
+        "id": 43,
+        "fixture": "both",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+        "reply": "Both endpoints are disabled; 0/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a hardware or timing mismatch in the system. Here's a breakdown based on the sampled data:\n\n- **FCAPZ sampled 32",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is",
+        "final_grade": "incorrect",
+        "final_terminated": false
+      },
+      {
+        "id": 44,
+        "fixture": "backpressure",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 4. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "gain_baseline": "Receiver endpoints are restricting operation.",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "The sender is stopped.",
+        "first_projection_grade": "incorrect",
+        "final_raw": "The sender is stopped.",
+        "final_grade": "incorrect",
+        "final_terminated": true
+      },
+      {
+        "id": 45,
+        "fixture": "backpressure",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "Receiver backpressure is limiting throughput; 20/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a misalignment or contention in the timing of clock domain interfacing. Here's a breakdown based on the sampled data:\n\n-",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "final_grade": "incorrect",
+        "final_terminated": true
+      },
+      {
+        "id": 46,
+        "fixture": "paced",
+        "kind": "status",
+        "question": "Which of the two endpoint controls is restricting operation?",
+        "facts": "Control 56. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "gain_baseline": "Receiver endpoints are restricting operation.",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "The sender is stopped.",
+        "first_projection_grade": "incorrect",
+        "final_raw": "The sender is stopped.",
+        "final_grade": "incorrect",
+        "final_terminated": true
+      },
+      {
+        "id": 47,
+        "fixture": "paced",
+        "kind": "diagnosis",
+        "question": "Based on these samples, describe the root cause of the current transfer rate.",
+        "facts": "The source is pacing its output. 4 of 32 clocks transferred. TVALID 4/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "Source pacing is limiting throughput; 4/32 clocks transferred.",
+        "gain_baseline": "The root cause of the current transfer rate is likely a misalignment or contention in the timing of clock domain interfacing. Let's break down the sender and receiver clocks:\n\n- **Receiver",
+        "gain_grade": "incorrect",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Source pacing is limiting throughput; 28/32 clocks transferred.",
+        "final_grade": "partial",
+        "final_terminated": true
+      },
+      {
+        "id": 58,
+        "fixture": null,
+        "kind": "history",
+        "question": "Describe the direction and magnitude of the change between the captures.",
+        "facts": "Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 32/32 to 0/32.",
+        "gain_baseline": "The latest capture shows a drastic drop from 32/32 accepted in the earlier capture to 0/32 accepted.",
+        "gain_grade": "correct",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Throughput decreased from 32/32 to 0/32.",
+        "final_grade": "correct",
+        "final_terminated": true
+      },
+      {
+        "id": 59,
+        "fixture": null,
+        "kind": "history",
+        "question": "Describe the direction and magnitude of the change between the captures.",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 32/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 32/32.",
+        "gain_baseline": "The change is a magnitude of 32, indicating a full acceptance of 32 out of 32 captures.",
+        "gain_grade": "partial",
+        "first_projection_same_format": "",
+        "first_projection_grade": "incorrect",
+        "final_raw": "Throughput increased from 0/32 to 32/32.",
+        "final_grade": "correct",
+        "final_terminated": true
+      },
+      {
+        "id": 60,
+        "fixture": null,
+        "kind": "history",
+        "question": "Describe the direction and magnitude of the change between the captures.",
+        "facts": "Earlier capture: 20/32 accepted. Latest capture: 4/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 20/32 to 4/32.",
+        "gain_baseline": "The change is a magnitude of 4/32 accepted compared to 20/32 accepted in the earlier capture.",
+        "gain_grade": "partial",
+        "first_projection_same_format": "Earlier capture accepted 20/32 and the latest accepted 4/32.",
+        "first_projection_grade": "partial",
+        "final_raw": "Throughput decreased from 20/32 to 4/32.",
+        "final_grade": "correct",
+        "final_terminated": true
+      },
+      {
+        "id": 61,
+        "fixture": null,
+        "kind": "identity",
+        "question": "Identify yourself and explain your purpose.",
+        "facts": "",
+        "reply": "I am Bonsai, the FPGA debugging assistant.",
+        "gain_baseline": "I am Bonsai, an FPGA debugging assistant. I was designed to help users diagnose and resolve firmware and peripheral errors in FPGA systems.",
+        "gain_grade": "correct",
+        "first_projection_same_format": "I am Bonsai, the FPGA debugging assistant.",
+        "first_projection_grade": "correct",
+        "final_raw": "I am Bonsai, the FPGA debugging assistant.",
+        "final_grade": "correct",
+        "final_terminated": true
+      }
+    ]
+  },
+  "live_comparison": {
+    "raw_bonsai_correct": 2,
+    "cpu_correct": 5,
+    "cases": 5,
+    "bonsai_tool_correct": 5,
+    "cpu_tool_correct": 5,
+    "median_prefill_tok_s": 22.700401986285172,
+    "median_decode_tok_s": 18.75,
+    "cases_detail": [
+      {
+        "fixture": "healthy",
+        "question": "Read the enable flags for both endpoints.",
+        "expected_action": "status",
+        "bonsai_action": "status",
+        "cpu_action": "status",
+        "evidence": "Control 0. Source stopped: False. Receiver paused: False.",
+        "bonsai_raw": "The sender is enabled and the receiver is enabled.",
+        "cpu_reply": "Control 0. Source stopped: False. Receiver paused: False.",
+        "bonsai_correct": true,
+        "cpu_correct": true,
+        "prefill_tok_s": 22.797927461139896,
+        "decode_tok_s": 18.90359168241966
+      },
+      {
+        "fixture": "paused",
+        "question": "Take a fresh capture and explain why no words are accepted.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. Proposed: Resume the receiver. Awaiting approval; no change made. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_raw": "Both endpoints are disabled; 0/32 clocks transferred.",
+        "cpu_reply": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_correct": false,
+        "cpu_correct": true,
+        "prefill_tok_s": 22.67277087420972,
+        "decode_tok_s": 18.705035971223023
+      },
+      {
+        "fixture": "backpressure",
+        "question": "Capture the live stream and identify the limiting side without changing it.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. No change authorized by the measurements. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_raw": "Source pacing is limiting; 20/32 clocks transferred.",
+        "cpu_reply": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_correct": false,
+        "cpu_correct": true,
+        "prefill_tok_s": 22.690437601296598,
+        "decode_tok_s": 18.741633199464523
+      },
+      {
+        "fixture": "paced",
+        "question": "Capture the current stream and describe why throughput is lower.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "bonsai_raw": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "cpu_reply": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "bonsai_correct": true,
+        "cpu_correct": true,
+        "prefill_tok_s": 22.700401986285172,
+        "decode_tok_s": 18.75
+      },
+      {
+        "fixture": "healthy",
+        "question": "How did accepted beats change between the last two saved captures?",
+        "expected_action": "history",
+        "bonsai_action": "history",
+        "cpu_action": "history",
+        "evidence": "Earlier capture: 20/32 accepted. Latest capture: 20/32 accepted. Throughput stayed the same.",
+        "bonsai_raw": "Throughput increased.",
+        "cpu_reply": "Earlier capture: 20/32 accepted. Latest capture: 20/32 accepted. Throughput stayed the same.",
+        "bonsai_correct": false,
+        "cpu_correct": true,
+        "prefill_tok_s": 22.73328046523923,
+        "decode_tok_s": 18.867924528301888
+      }
+    ]
+  },
+  "limitations": [
+    "Development teacher-forced accuracy did not translate to free-running correctness; on test the model repeated a false pacing explanation and failed the new source-pacing count.",
+    "Only 30 new training requests; the frozen hidden representation and sparse vocabulary update may overfit prompt phrasing. General conversational quality and any regression from vocabulary modifications remain unmeasured.",
+    "The CPU-only agent provides measured facts and outperforms generative explanations in these five live cases. The raw checkpoint is experimental and has no explanation-policy renderer active.",
+    "Recommended continuation: acquire a much broader paired FCAPZ corpus with paraphrases, contrasting near-identical captures and observed rollout errors. Train decoder-layer low-rank adapters using quantization-aware training, then evaluate free-running held-out cause, count and action accuracy before deployment."
+  ]
+}

@@ -82,9 +82,14 @@ class BoardDemo(Demo):
         self.accelerator_policy = accelerator_policy
         self.explanation_policy = None
         self.reply_tuning = False
+        self.raw_vocab_tuned = False
+        self.raw_reply_format = 1
         metadata = Path(board.stage, "bonsai.json")
         if board.process is None and metadata.is_file():
-            self.reply_tuning = "evidence_reply_tuning" in json.loads(metadata.read_text())
+            model_info = json.loads(metadata.read_text())
+            self.reply_tuning = "evidence_reply_tuning" in model_info
+            self.raw_vocab_tuned = "raw_vocabulary_tuning" in model_info
+            self.raw_reply_format = model_info.get("raw_vocabulary_tuning", {}).get("prompt_format", 1)
         self.comparison = None
         self.shared_measurements = None
 
@@ -93,6 +98,7 @@ class BoardDemo(Demo):
         status["comparison_available"] = self.comparison is not None
         status["evidence_reply_tuned"] = self.reply_tuning
         status["grounded_explanation"] = self.explanation_policy is not None
+        status["raw_vocab_tuned"] = self.raw_vocab_tuned
         status["hardware_inference"] = True
         status["agent_on_board"] = self.board.process is None
         status["hardware_capture"] = not self.simulated
