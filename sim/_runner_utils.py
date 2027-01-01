@@ -10,6 +10,7 @@ run_verilator_ela_coverage.py.
 
 from __future__ import annotations
 
+import os
 import platform
 import shlex
 import subprocess
@@ -56,7 +57,13 @@ def relaunch_in_wsl(root: Path, argv: list[str]) -> int:
         shlex.quote(windows_to_wsl_path(root)),
         " ".join(shlex.quote(arg) for arg in script_args),
     )
-    return subprocess.call(["wsl.exe", "-e", "bash", "-lc", script], cwd=root)
+    # wsl.exe passes on only the variables WSLENV names: add the FCAPZ_ ones
+    # (test knobs such as FCAPZ_FIFO_SEED).
+    env = dict(os.environ)
+    names = [n for n in env.get("WSLENV", "").split(":") if n]
+    names += [k for k in env if k.startswith("FCAPZ_") and k not in names]
+    env["WSLENV"] = ":".join(names)
+    return subprocess.call(["wsl.exe", "-e", "bash", "-lc", script], cwd=root, env=env)
 
 
 def check_results(results_xml: Path, testcases: str | Collection[str]) -> None:
