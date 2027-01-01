@@ -206,7 +206,7 @@ returns its own at `MGR_VERSION` (`0xF000`) on its chain, while
 [15:0]  = CORE_ID  (16-bit ASCII, constant per-core)
 ```
 
-| Core | Where | `core_id` ASCII | Value | Full register, any 0.5.x release |
+| Core | Where | `core_id` ASCII | Value | Full register, any 0.6.x release |
 |---|---|---|---|---|
 | ELA | `VERSION`, `0x0000` | `"LA"` (Logic Analyzer) | `0x4C41` | `0x0006_4C41` |
 | EIO | `VERSION`, `0x0000` | `"IO"` (Embedded I/O) | `0x494F` | `0x0006_494F` |
@@ -426,17 +426,18 @@ which publishes the release to PyPI:
    environment, which can be given required reviewers on GitHub.
 3. **GitHub Release** — after the PyPI upload, creates the release
    for the tag, with the tag's `CHANGELOG.md` section as its notes and
-   the sdist and wheel attached.  Rerunning the job updates a release
-   that already exists.
+   the sdist and wheel attached.  If it fails after the PyPI upload,
+   rerun the failed jobs only (a full rerun would upload to PyPI
+   again); the job then updates the release that already exists.
 
 For a dry run, start the workflow by hand (`workflow_dispatch`,
 "Run workflow" on the Actions tab) **from a branch such as `main`**,
 with "Publish to TestPyPI" left ticked: it builds the distributions,
 skipping the tag check, and publishes to TestPyPI only, which needs its
-own trusted publisher registered on test.pypi.org.  Do not pick a `v*`
-tag in the "Use workflow from" menu: the workflow's PyPI job keys on
-the ref being a `v*` tag, not on how the run started, so a manual run
-on a tag publishes to the real PyPI as well.
+own trusted publisher registered on test.pypi.org.  Only a pushed tag
+publishes to the real PyPI and creates the GitHub Release: a manual
+run started on a `v*` tag goes to TestPyPI alone (releases up to
+0.5.2 published it to PyPI as well).
 
 ### 10. Check the published package
 

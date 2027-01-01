@@ -57,7 +57,8 @@ jobs:
           echo "tag matches VERSION: $ver"
           # The GitHub Release job takes its notes from this section, so
           # check it here, before anything reaches PyPI.
-          if ! grep -q "^## \[${ver}\]" CHANGELOG.md; then
+          # A literal prefix match: a regex would let the dots match anything.
+          if ! awk -v h="## [${ver}]" 'index($0, h) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '## [${ver}]' section"
             exit 1
           fi
@@ -78,7 +79,8 @@ jobs:
     name: Publish to PyPI
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A tag push only: a manual run started on a v* tag goes to TestPyPI alone.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: release          # optional gate; add required reviewers on GitHub
     permissions:
       id-token: write             # mint the OIDC token for Trusted Publishing
@@ -111,12 +113,13 @@ jobs:
 
   # ── 3. GitHub Release (tag pushes, after PyPI) ─────────────────────
   # Notes are the tag's CHANGELOG section; the sdist and wheel are attached.
-  # Rerunning the job updates the existing release instead of failing.
+  # Rerunning the job updates the existing release instead of failing; rerun
+  # failed jobs only, since a full rerun would upload to PyPI again.
   github-release:
     name: Create GitHub Release
     needs: publish-pypi
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write             # create the release and upload assets
     steps:
@@ -158,6 +161,8 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" --title "$tag" --notes-file release-notes.md
             gh release upload "$tag" dist/* --clobber
+            # A run that died mid-upload can leave the release as a draft.
+            gh release edit "$tag" --draft=false
           else
             gh release create "$tag" dist/* --verify-tag --title "$tag" \
               --notes-file release-notes.md
