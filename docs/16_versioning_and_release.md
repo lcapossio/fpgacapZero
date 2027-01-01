@@ -416,13 +416,18 @@ Pushing a `v*` tag runs
 which publishes the release to PyPI:
 
 1. **Build** — checks that the tag matches `VERSION` (`v0.3.1` needs
-   `0.3.1`; a mismatch fails the job and nothing is published), then
-   builds the sdist and wheel and runs `twine check`.
+   `0.3.1`) and that `CHANGELOG.md` has a `## [0.3.1]` section; either
+   failure stops the job and nothing is published.  Then it builds the
+   sdist and wheel and runs `twine check`.
 2. **Publish** — uploads both to PyPI through Trusted Publishing:
    GitHub Actions mints a short-lived OIDC token that PyPI checks
    against the publisher registered for this repo and workflow.  No
    API token is stored anywhere.  The job runs in the `release`
    environment, which can be given required reviewers on GitHub.
+3. **GitHub Release** — after the PyPI upload, creates the release
+   for the tag, with the tag's `CHANGELOG.md` section as its notes and
+   the sdist and wheel attached.  Rerunning the job updates a release
+   that already exists.
 
 For a dry run, start the workflow by hand (`workflow_dispatch`,
 "Run workflow" on the Actions tab) **from a branch such as `main`**,
@@ -436,9 +441,8 @@ on a tag publishes to the real PyPI as well.
 ### 10. Check the published package
 
 Confirm the new version is on PyPI, for example with
-`pip install fpgacapzero==0.3.1` in a fresh environment.  The
-workflow does not create a GitHub Release; the tag and the
-CHANGELOG section are the release record.
+`pip install fpgacapzero==0.3.1` in a fresh environment, and that
+the GitHub Release for the tag shows the CHANGELOG section.
 
 ## Common release-procedure pitfalls
 
@@ -447,7 +451,7 @@ CHANGELOG section are the release record.
 | `python tools/sync_version.py --check` fails after editing VERSION | Forgot to re-run the generator without `--check` | `python tools/sync_version.py` (no `--check`) |
 | `fcapz.__version__` returns the old version after editing VERSION | Python is importing an installed, non-editable copy of `fcapz` (for example a wheel in `site-packages`), which finds no `VERSION` file beside it and reports its own metadata | Check `python -c "import fcapz; print(fcapz.__file__)"`; run with `PYTHONPATH=host`, or replace the copy with `pip install -e .` |
 | `fcapz.__version__ == "0+unknown"` | Neither read path worked: no `VERSION` file beside the package and no installed metadata | Run `pip install -e .` from the repo root |
-| Release workflow fails at "Verify tag matches VERSION" | The pushed tag is not `v` + the `VERSION` contents | Delete the tag (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`), fix `VERSION` or the tag, and tag again |
+| Release workflow fails at "Verify tag matches VERSION and CHANGELOG" | The pushed tag is not `v` + the `VERSION` contents, or `CHANGELOG.md` has no section for it | Delete the tag (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`), fix `VERSION`, the CHANGELOG or the tag, and tag again |
 | Hardware integration tests fail with `version_minor` mismatch after a release | Forgot to rebuild the bitstream | `python examples/arty_a7/build.py` |
 | `parse_version` raises `does not fit in 8 bits` | A version component is >255 | Don't.  We're not at v256.0.0 yet. |
 
