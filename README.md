@@ -1,11 +1,14 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-logo.png" alt="fpgacapZero logo" width="180">
+  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-logo.png" alt="fpgacapZero logo" width="200">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-banner.png" alt="fpgacapZero: open-source, vendor-agnostic FPGA debug cores. Logic analyzer, embedded I/O, JTAG-to-AXI, AXI monitor and an MCP server for AI agents, next to a waveform capture of AXI read signals. Install with pip install fpgacapzero" width="400">
 </p>
 
 # fpgacapZero (fcapz)
 
 [![CI](https://github.com/lcapossio/fpgacapZero/actions/workflows/ci.yml/badge.svg)](https://github.com/lcapossio/fpgacapZero/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/lcapossio/fpgacapZero/blob/main/LICENSE)
+[![Docs](https://img.shields.io/badge/docs-user_manual-2fd3ff.svg)](https://lcapossio.github.io/fpgacapZero/)
 [![Sponsor](https://img.shields.io/github/sponsors/lcapossio?logo=githubsponsors&label=Sponsor)](https://github.com/sponsors/lcapossio)
 
 Open-source FPGA debug cores — in **native Verilog and VHDL** — that you drop
