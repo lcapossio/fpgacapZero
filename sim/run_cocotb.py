@@ -550,6 +550,20 @@ TARGETS: tuple[Target, ...] = (
          SIM / "xpm_fifo_async_stub.vhd",
          TB_COCOTB / "fcapz_async_fifo_equiv_wrap.vhd"),
     ),
+    # The portable FIFO against a reference scoreboard: clock ratios,
+    # clock stops, one-sided resets (tb/cocotb/async_fifo_scoreboard_test.py).
+    *(
+        Target(
+            f"fcapz_async_fifo_scoreboard_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_scoreboard",
+            {"DATA_W": 32, "DEPTH": depth},
+            (*_VHDL_UTIL_PKG, RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd"),
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16, 64)
+    ),
     Target(
         "fcapz_ejtagaxi",
         "fcapz_ejtagaxi",
