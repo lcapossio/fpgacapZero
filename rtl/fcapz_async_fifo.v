@@ -227,9 +227,11 @@ end else begin : gen_behavioral
     // entry, so the other domain always syncs a valid gray value (the
     // binary pointers reload from the gray ones on reset).  A reset
     // flushes the FIFO by draining it:
-    //   rd_rst:  the reader takes the write pointer it sees as drain_to and
-    //            pops every entry before it, one a cycle (up to DEPTH),
-    //            with rd_empty held.  Words written after it stay.
+    //   rd_rst:  the reader takes the write pointer as of its first clock
+    //            edge after release as drain_to and pops every entry
+    //            before it, one a cycle (up to DEPTH), with rd_empty held.
+    //            Words written after that edge stay; one written between
+    //            the release and that edge is dropped.
     //   wr_rst:  if the FIFO is not already empty as the writer sees it,
     //            the writer stops (full) and asks the reader to do the same
     //            drain; it writes again once the reader has taken drain_to,

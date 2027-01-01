@@ -255,7 +255,9 @@ the DATA window.
   reader has drained, which needs the read clock.  `wr_rst_busy` and
   `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
   writer waits.  Each side acts on its reset from the third edge of its
-  clock after release, so a short pulse or a stopped clock is handled.
+  clock after release, so a short pulse or a stopped clock is handled; a
+  read-side reset also drops a word written before the first read-clock
+  edge after its release.
   Both resets, together or one after the other, bring the FIFO back to
   empty from any register state once both clocks run.  It starts empty
   without a reset on a flow that keeps register initial values; on one

@@ -10,7 +10,8 @@ several clock ratios, stops either clock in the middle of it, and resets
 either side alone or both, then checks that:
 
   * words come out in order, unchanged, and never twice;
-  * a word is dropped only by a reset that came after it was written;
+  * a word is dropped only by a reset that came after it was written, or
+    by a read reset whose release had no read clock edge since;
   * a reset really flushes: a word written well before it is not read
     well after it;
   * every word written after the last reset comes out;
@@ -315,10 +316,12 @@ class Bench:
 
         for s, t_next in sorted(nxt.items()):
             w = self.writes[s - 1][1]
-            # rd_rst takes drain_to on the third read edge after release,
-            # so it may drop words written up to then; wr_rst keeps the
-            # writer busy, so it drops only words written before it.
-            if not any(w <= r["release_t"] + (3 * r["rd"] if r["kind"] != "wr" else 0)
+            # rd_rst drops the words written before the first read edge
+            # after its release (drain_to is the write pointer as of that
+            # edge); wr_rst keeps the writer busy, so it drops only words
+            # written before it.
+            if not any(w <= r["release_t"] + (self.rclk.slowest(r["assert_t"], r["release_t"] + r["rd"])
+                                              if r["kind"] != "wr" else 0)
                        and t_next > r["assert_t"] for r in self.resets):
                 self.error(f"word {s} (written at {w} ps) lost with no reset to drop it")
 
