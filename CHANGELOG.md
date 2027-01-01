@@ -7,6 +7,63 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.6.0] — 2027-01-01
+
+### ⚠ Breaking changes
+
+Rebuild your bitstreams: the cores now report version 0.6, and several
+fixes below only take effect in rebuilt RTL.  0.6 hosts still read 0.5
+bitstreams.
+
+**1. `Analyzer.configure` refuses settings the core does not keep.**  It
+used to write them and capture as if they were not there.  Each of these now
+raises `ValueError`:
+
+| Setting | Needs the core built with |
+|---|---|
+| nonzero `decimation` | `DECIM_EN=1` |
+| `ext_trigger_mode` other than disabled | `EXT_TRIG_EN=1` |
+| `probe_sel` | a probe mux (`PROBE_MUX_W` > 0) |
+| an explicit `sequence` | `TRIG_STAGES` > 1 |
+| nonzero `trigger_delay` / `trigger_holdoff` | `fcapz_ela`, not `fcapz_ela_tiny` |
+
+The first four are refused before any write.  A delay or holdoff is read back
+after it is written, and a slot reset that cleared it raises
+`ManagerResetError` instead.
+
+Drop the setting, or rebuild the core with the option.  Scripts that relied on
+the old behavior got captures that ignored the setting, so removing it keeps
+what they actually captured.
+
+**2. A never-reset ELA no longer fires on the first `ARM`.**  The ELA now
+powers up in its reset state.  An `ARM` with no trigger written waits for the
+default trigger (probe bits 31:0 equal to 0) instead of firing at once; so
+does the arm after a soft reset with `STARTUP_ARM`.  The host's `configure()`
+writes the trigger, so this only changes designs or drivers that arm a fresh
+core without writing one: write the trigger registers before the first `ARM`.
+With `TRIG_STAGES` > 1, write the sequencer tables or reset the core before
+the first `ARM`.
+
+**3. Readouts raise instead of returning another client's data.**  `arm()`,
+`capture()`, `capture_segment()` and `reset(startup_arm=True)` raise
+`CaptureChangedError` when a reset or another client changed the core under
+them, and `LockLostError` when a claimed lock was taken away; both are
+`RuntimeError` subclasses.  `capture_segment()` raises `CaptureNotReady`
+(a `TimeoutError`) for an unfinished capture and `ValueError` for a segment
+the core does not have.  Code that catches `RuntimeError` around a capture
+keeps working; code that caught nothing now sees the error instead of wrong
+samples.  Retry with `configure()` + `arm()`.
+
+**4. Positional `fcapz_ela` instances under Icarus Verilog.**  The new AXI
+ports come last, so a positional instance keeps its meaning, but Icarus
+refuses one that does not connect all 24 ports.  Connect `fcapz_ela` by name.
+
+**5. The web server refuses `program`, `quartus_stp` and `probe_file`, and
+opens only serial ports the machine lists.**  The web UI never sent them;
+a script driving `/api/rpc` or `/api/ws` with them gets an in-band error.
+Program the FPGA with the CLI (`fcapz --program`) or the desktop GUI.
+`hw_server` hosts must be a host name or IPv4 address.
+
 ### Added
 
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the

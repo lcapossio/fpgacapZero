@@ -119,7 +119,7 @@ the same `{major, minor, core_id}` layout as the ELA:
 
 ```
 [31:24] = FCAPZ_VERSION_MAJOR  (= 0x00 in v0.5.0)
-[23:16] = FCAPZ_VERSION_MINOR  (= 0x05)
+[23:16] = FCAPZ_VERSION_MINOR  (= 0x06)
 [15:0]  = FCAPZ_EIO_CORE_ID   = ASCII "IO" = 0x494F
 ```
 
@@ -390,7 +390,7 @@ exercise EIO end-to-end:
 | `test_output_roundtrip_all_bits` | every bit position works |
 | `test_write_zero_outputs` | clears all bits |
 
-Two newer board examples on `main` (unreleased, added after 0.5.2) also
+Two newer board examples (added in 0.6.0) also
 cover EIO in their hardware tests, as reported in their READMEs: the
 Terasic DE0-Nano ([`examples/de0_nano`](../examples/de0_nano/), Cyclone IV E
 over USB-Blaster) and the Digilent Arty S7-25

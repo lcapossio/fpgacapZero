@@ -56,10 +56,9 @@ Notes on the table above:
 
 - **`--host` with `hw_server`** must be a host name or an IPv4 address
   (XSDB takes no IPv6 literal), and the port a whole number in
-  `1..65535`; anything else is refused before XSDB runs (on `main`,
-  unreleased).
-- **Gowin `.fs` programming with `--backend ftdi`** is on `main`,
-  unreleased (not in 0.5.2).  It loads a GW1NR-9C's SRAM (the flash is
+  `1..65535`; anything else is refused before XSDB runs (since 0.6.0).
+- **Gowin `.fs` programming with `--backend ftdi`** is available
+  from 0.6.0.  It loads a GW1NR-9C's SRAM (the flash is
   never written), and the FPGA must be the only device on the JTAG
   chain.
 
@@ -248,7 +247,7 @@ Output (formatted JSON to stdout):
 ```json
 {
   "version_major": 0,
-  "version_minor": 5,
+  "version_minor": 6,
   "core_id": 19521,
   "sample_width": 8,
   "depth": 1024,

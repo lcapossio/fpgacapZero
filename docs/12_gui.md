@@ -93,7 +93,7 @@ The leftmost (or topmost, depending on layout) panel.  Holds:
 | **Quartus hardware** / **FTDI adapter** | Optional Quartus hardware name for USB-Blaster (e.g. `DE25-Nano [USB-1]`), or FTDI channel description or serial (e.g. `Embedded FlashPro5 A`, or `usb:...` for a libusb channel); leave empty to auto-select: a USB-Blaster when exactly one is present, an FTDI channel A when exactly one recognised adapter (FlashPro, Digilent, KV260) is; name generic FTDI adapters |
 | **quartus_stp** | Optional path to `quartus_stp` / `quartus_stp.exe` for USB-Blaster when Quartus is not on `PATH` |
 | **[Scan]** | hw_server: lists XSDB JTAG targets. OpenOCD: lists tap names via `jtag names`. Click to fill the **TAP** field instead of typing it |
-| **Bitfile** | Optional path to a `.bit` file, used when **Program on connect** is checked: hw_server runs `fpga -file <bitfile>` and waits for the readiness probe before declaring "connected"; FTDI configures an AMD/Xilinx 7-series FPGA over JTAG (a `.bit` or `.bin`), or, on `main` (unreleased, not in 0.5.2), loads a Gowin GW1NR-9C's SRAM from a `.fs` (the flash is not touched; the FPGA must be alone on the JTAG chain) |
+| **Bitfile** | Optional path to a `.bit` file, used when **Program on connect** is checked: hw_server runs `fpga -file <bitfile>` and waits for the readiness probe before declaring "connected"; FTDI configures an AMD/Xilinx 7-series FPGA over JTAG (a `.bit` or `.bin`), or, since 0.6.0, loads a Gowin GW1NR-9C's SRAM from a `.fs` (the flash is not touched; the FPGA must be alone on the JTAG chain) |
 | **IR table** | Dropdown: `AMD/Xilinx 7-series` (default), `UltraScale+`, `Gowin`, `Microchip PolarFire`, `Lattice ECP5`, or `Auto from IDCODE (FTDI)`, which the FTDI backend selects by itself.  Maps to the `IR_TABLE_*` presets in [chapter 14](14_transports.md) |
 | **Burst readout** | The bitstream's burst path: single chain (default), two chain (legacy USER2) or none (register window).  OpenOCD reads by burst for the PolarFire preset only; FTDI follows the detected family |
 | **[Connect] / [Disconnect]** | Open or close the underlying transport |
@@ -104,7 +104,7 @@ The leftmost (or topmost, depending on layout) panel.  Holds:
 > TAP = your tap name or `auto`, IR table = **Gowin**. The ELA tab
 > works immediately, and **EIO is auto-discovered and attached** on connect (see
 > the EIO panel below) — no USER chain or mux offset to enter. OpenOCD only
-> attaches to an already loaded image. On `main` (unreleased), a GW1NR-9C can
+> attaches to an already loaded image. Since 0.6.0, a GW1NR-9C can
 > also be programmed directly: Backend = FTDI, a `.fs` as **Bitfile**, and
 > **Program on connect** checked loads its SRAM (the FPGA must be alone on the
 > JTAG chain; see [chapter 14](14_transports.md#ftdimpssetransport)).
@@ -116,7 +116,7 @@ When you click **Connect**:
 2. Calls `transport.connect()`, which spawns `xsdb`, talks to
    OpenOCD, starts `quartus_stp` or opens the FTDI channel.  The GUI
    programs the FPGA only for the `hw_server` and FTDI backends (FTDI:
-   AMD/Xilinx 7-series, and on `main`, unreleased, Gowin GW1NR-9C SRAM
+   AMD/Xilinx 7-series, and since 0.6.0 Gowin GW1NR-9C SRAM
    from a `.fs`), when **Program on connect** is checked and a bitfile
    is set.
 3. Reads the USER1 register window with `Analyzer.probe_optional()`.

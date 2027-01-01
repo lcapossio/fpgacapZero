@@ -212,9 +212,9 @@ For a direct FTDI cable (FlashPro5, Digilent, the KV260 carrier), use
 description or serial, or as `usb:<description>` / `usb:<serial>` for a
 libusb channel, and `tck_mhz` sets the clock
 (default 6). `program` configures an AMD/Xilinx 7-series FPGA with a `.bit`
-or `.bin`, or (unreleased, on `main`; the FPGA must be alone on the chain)
+or `.bin`, or (since 0.6.0; the FPGA must be alone on the chain)
 loads a Gowin GW1NR-9C's SRAM from a `.fs`, over JTAG first.
-On `main` (unreleased) the web server refuses `program`, `quartus_stp` and
+Since 0.6.0 the web server refuses `program`, `quartus_stp` and
 `probe_file`, and opens only listed serial ports (see
 [chapter 18](18_web_interface.md#the-api-behind-it)).
 On every backend, EIO, AXI and UART side
@@ -420,8 +420,8 @@ is the richer OpenOCD variant that also probes each tap for an fcapz ELA.
 
 Response: `{"ok": true, "backend": "openocd", "targets": ["GW1NR-9C.tap"]}`
 
-For `hw_server` the address is checked before XSDB starts (unreleased, on
-`main`): `host` must be a host name or an IPv4 address (XSDB does not parse
+For `hw_server` the address is checked before XSDB starts (since
+0.6.0): `host` must be a host name or an IPv4 address (XSDB does not parse
 IPv6 literals) and `port` a whole number in 1..65535, and the two go to XSDB as
 one braced `{tcp:host:port}` URL. The same check applies to a hw_server
 `connect`. A scan whose XSDB connection fails returns an error rather than an
@@ -502,7 +502,7 @@ Response:
   "schema_version": "1.2",
   "probe": {
     "version_major": 0,
-    "version_minor": 5,
+    "version_minor": 6,
     "core_id": 19521,
     "sample_width": 8,
     "depth": 1024,
@@ -542,11 +542,11 @@ Response:
   "cores": [
     {"type": "ela", "name": "Embedded Logic Analyzer", "core_id": 19521,
      "chain": 1, "base_addr": 0, "instance": null, "version_major": 0,
-     "version_minor": 5,
+     "version_minor": 6,
      "info": {"sample_width": 8, "depth": 64, "num_channels": 6}},
     {"type": "eio", "name": "Embedded I/O", "core_id": 18767,
      "chain": 1, "base_addr": 32768, "instance": null, "version_major": 0,
-     "version_minor": 5,
+     "version_minor": 6,
      "info": {"in_w": 2, "out_w": 6}}
   ]
 }
@@ -861,7 +861,7 @@ Present → the bridge identity plus the `chain` it was found on; absent →
   "present": true, "chain": 4,
   "bridge_id": 19032, "core_id": 19032,
   "legacy_id": false, "legacy_raw_id": null,
-  "version_major": 0, "version_minor": 5,
+  "version_major": 0, "version_minor": 6,
   "addr_w": 32, "data_w": 32, "fifo_depth": 16
 }
 ```
@@ -890,9 +890,9 @@ Response includes the cached `fifo_depth`:
   "core_id": 19032,
   "legacy_id": false,
   "legacy_raw_id": null,
-  "version": 346712,
+  "version": 412248,
   "version_major": 0,
-  "version_minor": 5,
+  "version_minor": 6,
   "addr_w": 32,
   "data_w": 32,
   "fifo_depth": 16

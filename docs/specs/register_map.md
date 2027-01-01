@@ -87,7 +87,7 @@ describes the idle clocks between scans.
 
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
-| `0x0000` | VERSION | RO | Core identity and version: `[31:24]` major, `[23:16]` minor, `[15:0]` ASCII core ID `"LA"` (`0x4C41`). Hosts verify `VERSION[15:0]` before trusting any other ELA register. The 0.5.x releases report `0x0005_4C41` (the word carries major and minor only, not the patch level). |
+| `0x0000` | VERSION | RO | Core identity and version: `[31:24]` major, `[23:16]` minor, `[15:0]` ASCII core ID `"LA"` (`0x4C41`). Hosts verify `VERSION[15:0]` before trusting any other ELA register. The 0.6.x releases report `0x0006_4C41` (the word carries major and minor only, not the patch level). |
 | `0x0004` | CTRL | RW | Control register; see [CTRL](#regmap-ctrl). |
 | `0x0008` | STATUS | RO | Capture status; see [STATUS](#regmap-status). |
 | `0x000C` | SAMPLE_W | RO | Sample width in bits. |
@@ -602,7 +602,7 @@ access the same EIO register offsets.
 
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
-| `0x0000` | VERSION | RO | `{major[7:0], minor[7:0], core_id[15:0]}` where `core_id` is ASCII `"IO"` (`0x494F`). Same encoding scheme as ELA VERSION. Hosts verify `VERSION[15:0]`. The 0.5.x releases report `0x0005_494F`. |
+| `0x0000` | VERSION | RO | `{major[7:0], minor[7:0], core_id[15:0]}` where `core_id` is ASCII `"IO"` (`0x494F`). Same encoding scheme as ELA VERSION. Hosts verify `VERSION[15:0]`. The 0.6.x releases report `0x0006_494F`. |
 | `0x0004` | EIO_IN_W | RO | Input probe width in bits. |
 | `0x0008` | EIO_OUT_W | RO | Output probe width in bits. |
 | `0x0010 + i*4` | IN[i] | RO | `probe_in` bits `[(i+1)*32-1 : i*32]`, synchronized to `jtag_clk` through a 2-FF synchronizer. |

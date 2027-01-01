@@ -76,8 +76,8 @@ Constructor parameters:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `host` | `"127.0.0.1"` | hw_server host: a host name or IPv4 address, no IPv6 literal (checked before it reaches XSDB on `main`, unreleased) |
-| `port` | `3121` | hw_server TCP port, a whole number in `1..65535` (checked on `main`, unreleased) |
+| `host` | `"127.0.0.1"` | hw_server host: a host name or IPv4 address, no IPv6 literal (checked before it reaches XSDB since 0.6.0) |
+| `port` | `3121` | hw_server TCP port, a whole number in `1..65535` (checked since 0.6.0) |
 | `fpga_name` | `"xc7a100t"` | JTAG target name (XSDB filter pattern); validated against TCL-safe regex |
 | `xsdb_path` | `None` | full path to xsdb if not on PATH |
 | `bitfile` | `None` | if set, `connect()` runs `fpga -file <bitfile>` and waits for FPGA readiness; validated against TCL-safe regex |
@@ -205,7 +205,7 @@ check).
 info = a.probe()
 # {
 #   "version_major": 0,
-#   "version_minor": 5,
+#   "version_minor": 6,
 #   "core_id": 19521,           # 0x4C41 = "LA"
 #   "sample_width": 8,
 #   "depth": 1024,
@@ -615,9 +615,9 @@ info = bridge.connect()
 #   "core_id": 0x4A58,
 #   "legacy_id": False,
 #   "legacy_raw_id": None,
-#   "version": 0x00054A58,
+#   "version": 0x00064A58,
 #   "version_major": 0,
-#   "version_minor": 5,
+#   "version_minor": 6,
 #   "addr_w": 32,
 #   "data_w": 32,
 #   "fifo_depth": 16,
@@ -673,9 +673,9 @@ info = uart.connect()
 #   "core_id": 0x4A55,
 #   "legacy_id": False,
 #   "legacy_raw_id": None,
-#   "version": 0x00054A55,
+#   "version": 0x00064A55,
 #   "version_major": 0,
-#   "version_minor": 5,
+#   "version_minor": 6,
 # }
 
 uart.send(b"Hello\n")

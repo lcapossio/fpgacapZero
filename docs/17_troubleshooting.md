@@ -101,7 +101,7 @@ error, so the message tells you which one to fix:
 - `fpga_name contains unsafe characters for TCL` — the `fpga_name=` /
   `--tap` target filter does.
 - `hw_server host is not a host name or IPv4 address` or
-  `hw_server port must be ...` (on `main`, unreleased) — the `host` /
+  `hw_server port must be ...` (since 0.6.0) — the `host` /
   `--host` must be a host name or IPv4 address (no IPv6 literal) and the
   port a whole number in 1..65535.
 

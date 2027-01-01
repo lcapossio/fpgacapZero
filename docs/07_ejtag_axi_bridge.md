@@ -228,9 +228,9 @@ print(info)
 #   "core_id": 0x4A58,
 #   "legacy_id": False,
 #   "legacy_raw_id": None,
-#   "version": 0x00054A58,
+#   "version": 0x00064A58,
 #   "version_major": 0,
-#   "version_minor": 5,
+#   "version_minor": 6,
 #   "addr_w": 32,
 #   "data_w": 32,
 #   "fifo_depth": 16,            # <-- cached from FEATURES register

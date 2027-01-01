@@ -127,7 +127,7 @@ Expected output:
 ```json
 {
   "version_major": 0,
-  "version_minor": 5,
+  "version_minor": 6,
   "core_id": 19521,
   "sample_width": 8,
   "depth": 1024,

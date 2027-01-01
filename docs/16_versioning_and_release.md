@@ -69,7 +69,7 @@ CI fails the build if any of the three has drifted from
 ### `VERSION`
 
 ```
-0.5.2
+0.6.0
 ```
 
 One line, semver `MAJOR.MINOR.PATCH`.  Each component must fit in
@@ -114,9 +114,9 @@ Auto-generated.  **Never edit by hand.**  Contents:
 `define FCAPZ_VERSION_VH
 
 `define FCAPZ_VERSION_MAJOR  8'h00
-`define FCAPZ_VERSION_MINOR  8'h05
-`define FCAPZ_VERSION_PATCH  8'h02
-`define FCAPZ_VERSION_STRING "0.5.2"
+`define FCAPZ_VERSION_MINOR  8'h06
+`define FCAPZ_VERSION_PATCH  8'h00
+`define FCAPZ_VERSION_STRING "0.6.0"
 
 // Per-core 16-bit ASCII identifiers, packed into VERSION[15:0] of
 // each core's identity register.  Constant per-core; never zero.
@@ -208,12 +208,12 @@ returns its own at `MGR_VERSION` (`0xF000`) on its chain, while
 
 | Core | Where | `core_id` ASCII | Value | Full register, any 0.5.x release |
 |---|---|---|---|---|
-| ELA | `VERSION`, `0x0000` | `"LA"` (Logic Analyzer) | `0x4C41` | `0x0005_4C41` |
-| EIO | `VERSION`, `0x0000` | `"IO"` (Embedded I/O) | `0x494F` | `0x0005_494F` |
-| EJTAG-AXI | CONFIG offset `0x0000` | `"JX"` (EJTAG-AXI bridge) | `0x4A58` | `0x0005_4A58` |
-| EJTAG-UART | CONFIG offset `0x0000` | `"JU"` (EJTAG-UART bridge) | `0x4A55` | `0x0005_4A55` |
+| ELA | `VERSION`, `0x0000` | `"LA"` (Logic Analyzer) | `0x4C41` | `0x0006_4C41` |
+| EIO | `VERSION`, `0x0000` | `"IO"` (Embedded I/O) | `0x494F` | `0x0006_494F` |
+| EJTAG-AXI | CONFIG offset `0x0000` | `"JX"` (EJTAG-AXI bridge) | `0x4A58` | `0x0006_4A58` |
+| EJTAG-UART | CONFIG offset `0x0000` | `"JU"` (EJTAG-UART bridge) | `0x4A55` | `0x0006_4A55` |
 | AXI monitor | `AXI_MON_ID`, `0x00E8` (its ELA reports `"LA"` at `0x0000`) | `"AM"` (AXI Monitor) | `0x414D` | Not the packed layout: `[31:16]` `"AM"`, `[15:8]` protocol, `[7:0]` capability flags ([chapter 19](19_axi_monitor.md#detecting-it)) |
-| Core manager | `MGR_VERSION`, `0xF000` | `"CM"` (Core Manager) | `0x434D` | `0x0005_434D` |
+| Core manager | `MGR_VERSION`, `0xF000` | `"CM"` (Core Manager) | `0x434D` | `0x0006_434D` |
 
 All cores use the unified `{major, minor, core_id}` identity word (the
 AXI monitor's extra `AXI_MON_ID` register is the one exception). ELA

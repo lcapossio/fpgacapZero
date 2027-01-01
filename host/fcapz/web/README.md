@@ -51,8 +51,8 @@ separate number): `connect`, `probe`, `configure`, `arm`, `capture`,
 `eio_connect` / `eio_read` / `eio_write`, `axi_*`, `uart_*`. The web
 endpoints differ from stdio RPC in a few ways, listed in the manual's
 [web API policy](../../../docs/18_web_interface.md#the-api-behind-it):
-`openocd_*` commands are answered only for loopback clients, and (unreleased,
-on `main`) a non-null `program`, `quartus_stp` or `probe_file` is refused, even
+`openocd_*` commands are answered only for loopback clients, and (since
+0.6.0) a non-null `program`, `quartus_stp` or `probe_file` is refused, even
 an empty string, and a serial `connect` opens only a port the OS lists.
 **Command errors are in-band** (`{"ok": false, "error": ..., "type": ...}`), so
 a bad command still returns HTTP 200 — matching the line-protocol semantics;

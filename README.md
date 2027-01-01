@@ -36,7 +36,7 @@ real board.
 
 Five RTL cores with JTAG access. The ELA also supports a serial TAP bridge,
 and an [SPI adapter](https://github.com/lcapossio/fpgacapZero/blob/main/docs/04_rtl_integration.md#using-an-spi-register-bus)
-reaches the ELA and EIO from Python, through your own SPI port (on `main`).
+reaches the ELA and EIO from Python, through your own SPI port (since 0.6.0).
 
 - **ELA — Embedded Logic Analyzer** — capture internal signals into a waveform
   with flexible triggers, and export to **VCD / CSV / JSON**. For small parts,
@@ -50,7 +50,7 @@ reaches the ELA and EIO from Python, through your own SPI port (on `main`).
 - **EJTAG-UART** — a JTAG-to-UART console bridge.
 - **ELA and EIO on AXI** — the same two cores as slaves on your own bus
   (`fcapz_ela_axi`, `fcapz_eio_axil`), with a capture-done interrupt and a
-  sample port for DMA. On `main`, not yet released.
+  sample port for DMA (since 0.6.0).
 
 Plus a host stack: a **browser-based web interface** (`fcapz-web`) with an
 embedded **Surfer** waveform viewer that you can reach from the local machine or
@@ -159,7 +159,7 @@ A few details:
 - **Direct FTDI** is validated through FTDI's D2XX driver. The libusb driver
   (`pip install "fpgacapzero[usb]"`) and multi-device chains shipped in 0.5.2;
   libusb is validated for raw JTAG scans only, not yet a full session. Loading
-  a Gowin GW1NR-9C `.fs` into SRAM over FTDI is on `main`, unreleased.
+  a Gowin GW1NR-9C `.fs` into SRAM over FTDI shipped in 0.6.0.
 - **Zynq UltraScale+ MPSoC** (Kria `xck24` / `xck26`, `xczu*`): the host picks
   the PS TAP's chain mode from the tap name, so all four USER chains work with
   no extra setup.
@@ -190,7 +190,7 @@ Then open **http://127.0.0.1:7373** in your browser: connect to the board, arm
 an ELA capture with the run controls, set triggers, and inspect the result in
 the embedded **Surfer** waveform viewer — EIO and JTAG-AXI live there too. It
 runs over the same JSON-RPC commands as the rest of the stack and can be exposed
-across the network with a bearer token. On `main` (unreleased) the web server
+across the network with a bearer token. Since 0.6.0 the web server
 also refuses request fields that name a server-side file or program
 (`program`, `quartus_stp`, `probe_file`: send probes inline and start the
 server with `--quartus-stp`), checks the browser `Origin` on every RPC route,
@@ -257,7 +257,7 @@ and JTAG. Working examples with DMA are in the [Arty A7 README](https://github.c
 | AMD/Xilinx `hw_server` backend | ✅ Hardware-validated on Arty A7, Arty S7-25 and Kria KV260 (Zynq UltraScale+ MPSoC) |
 | OpenOCD backend | ✅ Hardware-validated on Gowin BRS-100 and the PolarFire SoC Discovery Kit; AMD/Xilinx/OpenOCD path still less exercised than `hw_server` |
 | Quartus USB-Blaster (`quartus_stp`) backend | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E, Quartus II 13.1) |
-| Direct FTDI backend (`--backend ftdi`, D2XX or libusb) | ✅ Hardware-validated over D2XX on the PolarFire SoC Discovery Kit's embedded FlashPro5, the Arty A7 (including 7-series programming) and the Kria KV260 (multi-device JTAG chain); libusb (`fpgacapzero[usb]`) validated for raw JTAG scans only, full sessions not yet; Gowin GW1NR-9C `.fs` SRAM programming on the BRS-100 (on `main`, unreleased) |
+| Direct FTDI backend (`--backend ftdi`, D2XX or libusb) | ✅ Hardware-validated over D2XX on the PolarFire SoC Discovery Kit's embedded FlashPro5, the Arty A7 (including 7-series programming) and the Kria KV260 (multi-device JTAG chain); libusb (`fpgacapzero[usb]`) validated for raw JTAG scans only, full sessions not yet; Gowin GW1NR-9C `.fs` SRAM programming on the BRS-100 (since 0.6.0) |
 | Serial TAP bridge (`--backend serial`, `fcapz_ela_uart`) | ✅ Hardware-validated on Forgix (Efinix Trion T8F49, over its configuration pins) |
 | AMD/Xilinx 7-series wrappers | ✅ Hardware-validated on Arty A7-100T and Arty S7-25 (Spartan-7; ELA + EIO) |
 | Gowin wrapper | ✅ Hardware-validated on BRS-100-GW1NR9 |
