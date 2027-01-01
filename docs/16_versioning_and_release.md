@@ -69,7 +69,7 @@ CI fails the build if any of the three has drifted from
 ### `VERSION`
 
 ```
-0.5.2
+0.6.0
 ```
 
 One line, semver `MAJOR.MINOR.PATCH`.  Each component must fit in
@@ -114,9 +114,9 @@ Auto-generated.  **Never edit by hand.**  Contents:
 `define FCAPZ_VERSION_VH
 
 `define FCAPZ_VERSION_MAJOR  8'h00
-`define FCAPZ_VERSION_MINOR  8'h05
-`define FCAPZ_VERSION_PATCH  8'h02
-`define FCAPZ_VERSION_STRING "0.5.2"
+`define FCAPZ_VERSION_MINOR  8'h06
+`define FCAPZ_VERSION_PATCH  8'h00
+`define FCAPZ_VERSION_STRING "0.6.0"
 
 // Per-core 16-bit ASCII identifiers, packed into VERSION[15:0] of
 // each core's identity register.  Constant per-core; never zero.
@@ -206,14 +206,14 @@ returns its own at `MGR_VERSION` (`0xF000`) on its chain, while
 [15:0]  = CORE_ID  (16-bit ASCII, constant per-core)
 ```
 
-| Core | Where | `core_id` ASCII | Value | Full register, any 0.5.x release |
+| Core | Where | `core_id` ASCII | Value | Full register, any 0.6.x release |
 |---|---|---|---|---|
-| ELA | `VERSION`, `0x0000` | `"LA"` (Logic Analyzer) | `0x4C41` | `0x0005_4C41` |
-| EIO | `VERSION`, `0x0000` | `"IO"` (Embedded I/O) | `0x494F` | `0x0005_494F` |
-| EJTAG-AXI | CONFIG offset `0x0000` | `"JX"` (EJTAG-AXI bridge) | `0x4A58` | `0x0005_4A58` |
-| EJTAG-UART | CONFIG offset `0x0000` | `"JU"` (EJTAG-UART bridge) | `0x4A55` | `0x0005_4A55` |
+| ELA | `VERSION`, `0x0000` | `"LA"` (Logic Analyzer) | `0x4C41` | `0x0006_4C41` |
+| EIO | `VERSION`, `0x0000` | `"IO"` (Embedded I/O) | `0x494F` | `0x0006_494F` |
+| EJTAG-AXI | CONFIG offset `0x0000` | `"JX"` (EJTAG-AXI bridge) | `0x4A58` | `0x0006_4A58` |
+| EJTAG-UART | CONFIG offset `0x0000` | `"JU"` (EJTAG-UART bridge) | `0x4A55` | `0x0006_4A55` |
 | AXI monitor | `AXI_MON_ID`, `0x00E8` (its ELA reports `"LA"` at `0x0000`) | `"AM"` (AXI Monitor) | `0x414D` | Not the packed layout: `[31:16]` `"AM"`, `[15:8]` protocol, `[7:0]` capability flags ([chapter 19](19_axi_monitor.md#detecting-it)) |
-| Core manager | `MGR_VERSION`, `0xF000` | `"CM"` (Core Manager) | `0x434D` | `0x0005_434D` |
+| Core manager | `MGR_VERSION`, `0xF000` | `"CM"` (Core Manager) | `0x434D` | `0x0006_434D` |
 
 All cores use the unified `{major, minor, core_id}` identity word (the
 AXI monitor's extra `AXI_MON_ID` register is the one exception). ELA
@@ -281,9 +281,9 @@ version-sync:
       run: python tools/sync_version.py --check
 ```
 
-It checks both generated files, `rtl/fcapz_version.vh` and
-`rtl/vhdl/pkg/fcapz_pkg.vhd`.  If you bump `VERSION` and forget to
-commit them, CI fails this job in <10 seconds with the actionable
+It checks the generated files, `rtl/fcapz_version.vh`,
+`rtl/vhdl/pkg/fcapz_pkg.vhd` and `core.json`.  If you bump `VERSION`
+and forget to commit them, CI fails this job in <10 seconds with the actionable
 message above.  It runs in parallel with the other jobs, which do not
 wait for it, so other jobs can still pass or fail on the same push.
 
@@ -394,7 +394,7 @@ pytest examples/arty_a7/test_hw_integration.py
 ### 8. Commit and push
 
 ```bash
-git add VERSION rtl/fcapz_version.vh rtl/vhdl/pkg/fcapz_pkg.vhd CHANGELOG.md
+git add VERSION rtl/fcapz_version.vh rtl/vhdl/pkg/fcapz_pkg.vhd core.json CHANGELOG.md
 git add docs/ README.md   # examples refreshed for tests/test_docs_sync.py
 # plus any tb/ or tests/ version fixes from step 4; bitstreams are not committed
 git commit -m "Release v0.3.1"
@@ -416,29 +416,40 @@ Pushing a `v*` tag runs
 which publishes the release to PyPI:
 
 1. **Build** — checks that the tag matches `VERSION` (`v0.3.1` needs
-   `0.3.1`; a mismatch fails the job and nothing is published), then
-   builds the sdist and wheel and runs `twine check`.
+   `0.3.1`) and that `CHANGELOG.md` has a `## [0.3.1]` section; either
+   failure stops the job and nothing is published.  Then it builds the
+   sdist and wheel and runs `twine check`.
 2. **Publish** — uploads both to PyPI through Trusted Publishing:
    GitHub Actions mints a short-lived OIDC token that PyPI checks
    against the publisher registered for this repo and workflow.  No
    API token is stored anywhere.  The job runs in the `release`
    environment, which can be given required reviewers on GitHub.
+3. **GitHub Release** — after the PyPI upload, creates the release
+   for the tag, with the tag's `CHANGELOG.md` section as its notes and
+   the sdist and wheel attached.  If it fails after the PyPI upload,
+   rerun the failed jobs only (a full rerun would upload to PyPI
+   again); the job then updates the release that already exists.  If
+   the PyPI upload itself stopped after one file, a rerun stops on the
+   file already there: upload the missing one with `twine` and a PyPI
+   API token, then run
+   the GitHub Release step by hand (`gh release create`).
 
 For a dry run, start the workflow by hand (`workflow_dispatch`,
 "Run workflow" on the Actions tab) **from a branch such as `main`**,
 with "Publish to TestPyPI" left ticked: it builds the distributions,
 skipping the tag check, and publishes to TestPyPI only, which needs its
-own trusted publisher registered on test.pypi.org.  Do not pick a `v*`
-tag in the "Use workflow from" menu: the workflow's PyPI job keys on
-the ref being a `v*` tag, not on how the run started, so a manual run
-on a tag publishes to the real PyPI as well.
+own trusted publisher registered on test.pypi.org.  Only a pushed tag
+publishes to the real PyPI and creates the GitHub Release: a manual
+run started on a `v*` tag from 0.6.0 on goes to TestPyPI alone.  A
+manual run runs the workflow as it was at the chosen ref, so on
+`v0.4.6` through `v0.5.2` it still runs the real PyPI job: never
+start one there.
 
 ### 10. Check the published package
 
 Confirm the new version is on PyPI, for example with
-`pip install fpgacapzero==0.3.1` in a fresh environment.  The
-workflow does not create a GitHub Release; the tag and the
-CHANGELOG section are the release record.
+`pip install fpgacapzero==0.3.1` in a fresh environment, and that
+the GitHub Release for the tag shows the CHANGELOG section.
 
 ## Common release-procedure pitfalls
 
@@ -447,7 +458,7 @@ CHANGELOG section are the release record.
 | `python tools/sync_version.py --check` fails after editing VERSION | Forgot to re-run the generator without `--check` | `python tools/sync_version.py` (no `--check`) |
 | `fcapz.__version__` returns the old version after editing VERSION | Python is importing an installed, non-editable copy of `fcapz` (for example a wheel in `site-packages`), which finds no `VERSION` file beside it and reports its own metadata | Check `python -c "import fcapz; print(fcapz.__file__)"`; run with `PYTHONPATH=host`, or replace the copy with `pip install -e .` |
 | `fcapz.__version__ == "0+unknown"` | Neither read path worked: no `VERSION` file beside the package and no installed metadata | Run `pip install -e .` from the repo root |
-| Release workflow fails at "Verify tag matches VERSION" | The pushed tag is not `v` + the `VERSION` contents | Delete the tag (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`), fix `VERSION` or the tag, and tag again |
+| Release workflow fails at "Verify tag matches VERSION and CHANGELOG" | The pushed tag is not `v` + the `VERSION` contents, or `CHANGELOG.md` has no section for it | Delete the tag (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`), fix `VERSION`, the CHANGELOG or the tag, and tag again |
 | Hardware integration tests fail with `version_minor` mismatch after a release | Forgot to rebuild the bitstream | `python examples/arty_a7/build.py` |
 | `parse_version` raises `does not fit in 8 bits` | A version component is >255 | Don't.  We're not at v256.0.0 yet. |
 

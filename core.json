@@ -1,6 +1,6 @@
 {
   "name": "fpgacapZero",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "manifest_note": "Source manifest for FuseSoC-style and external build tooling; keep in sync when adding or removing RTL files. The files list contains Verilog sources. The files_vhdl list contains the VHDL sources for the AXI ELA and EIO in analysis order.",
   "description": "Open-source, vendor-agnostic FPGA debug cores: Embedded Logic Analyzer (ELA) for waveform capture and Embedded I/O (EIO) for runtime read/write of fabric signals, all over JTAG. Includes single-instantiation wrappers for Xilinx 7-series/UltraScale, Lattice ECP5, Intel/Altera, and Gowin.",
   "author": "Leonardo Capossio - bard0 design - <hello@bard0.com>",

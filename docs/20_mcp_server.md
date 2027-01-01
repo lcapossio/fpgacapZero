@@ -183,8 +183,8 @@ Two fields reach past the JTAG cable and are therefore confined by default:
   network. Passing this allowlist is not the only check: the hw_server
   transport itself takes only a host name or an IPv4 address (XSDB does not
   parse IPv6 literals) and a whole port in 1..65535, so `::1` is usable with
-  OpenOCD but not with hw_server. In the current source (unreleased, on
-  `main`) that transport check refuses such a host up front.
+  OpenOCD but not with hw_server. Since 0.6.0 that transport check
+  refuses such a host up front.
 
 Both appear in `fcapz_status` under `capabilities` (`probe_root`,
 `allowed_hosts`) so an agent can see the policy rather than discover it by

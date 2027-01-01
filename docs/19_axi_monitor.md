@@ -274,7 +274,7 @@ decoded onto the wrong addresses. See
 ## From the web UI
 
 See [chapter 18](18_web_interface.md) for the web server itself, including
-what it refuses from a browser.  On `main` (unreleased) a web request that
+what it refuses from a browser.  Since 0.6.0 a web request that
 names a `probe_file` is refused, since it would make the server read a file:
 load a `.prob` in the browser and send its probe definitions inline as
 `probes`.  The monitor's own probe map needs no file at all.

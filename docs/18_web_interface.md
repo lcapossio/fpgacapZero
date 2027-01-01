@@ -65,8 +65,8 @@ and `npm run dev` proxies `/api`), so a random website cannot drive the board;
 enable it only if you serve the frontend from a different origin, with
 `--cors-origin`. CORS does not apply to WebSockets, and it only hides the
 reply to a simple cross-site `POST`, so `/api/ws` and `/api/rpc` check the
-request's `Origin` themselves (the `/api/rpc` check is unreleased, on `main`;
-0.5.2 checks only the WebSocket): it must be the server's own origin (scheme,
+request's `Origin` themselves (the `/api/rpc` check came in 0.6.0; older
+releases check only the WebSocket): it must be the server's own origin (scheme,
 host and port), a `--cors-origin`, or a loopback page connecting from loopback (the
 dev proxy). A client that sends no `Origin` — a script rather than a browser —
 is governed by the token as before. When bound to a loopback address the server also rejects
@@ -250,7 +250,7 @@ expose the **same** command set:
 Every command and field is exactly the contract in
 [chapter 11](11_rpc_server.md): `connect`, `probe`, `capture`, `eio_*`,
 `axi_*`, `uart_*`, with these exceptions, which hold for every client. The
-first four are unreleased (on `main`); 0.5.2 accepts these fields and opens
+first four came in 0.6.0; 0.5.2 and earlier accept these fields and open
 any serial port name:
 
 - A request with a non-null `program` (even an empty string) is refused,
@@ -268,7 +268,7 @@ any serial port name:
   access has its own rule for remote clients (both described
   [above](#reaching-it-from-another-machine)).
 
-Also unreleased, on every front end: a hw_server `host` must be a host name or
+Also since 0.6.0, on every front end: a hw_server `host` must be a host name or
 an IPv4 address (XSDB does not parse IPv6 literals in its URL) and its `port` a
 whole number in 1..65535, and a hw_server `scan_targets` whose connection fails
 reports an error instead of an empty target list.

@@ -10,7 +10,8 @@
 #   1. bump the VERSION file (source of truth; CI's version-sync guard keeps
 #      the RTL constants in step)
 #   2. git tag vX.Y.Z && git push origin vX.Y.Z   (tag must match VERSION)
-#   3. this workflow builds, checks, and publishes the sdist + wheel
+#   3. this workflow builds, checks, and publishes the sdist + wheel, then
+#      creates the GitHub Release from the tag's CHANGELOG section
 #
 # A manual run (workflow_dispatch) publishes to TestPyPI instead, for dry runs
 # (requires a separate trusted publisher registered on test.pypi.org).
@@ -44,7 +45,7 @@ jobs:
 
       # On a tag build, the tag (vX.Y.Z) must match the VERSION file so the
       # published version is never a surprise.
-      - name: Verify tag matches VERSION
+      - name: Verify tag matches VERSION and CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -54,6 +55,13 @@ jobs:
             exit 1
           fi
           echo "tag matches VERSION: $ver"
+          # The GitHub Release job takes its notes from this section, so
+          # check it here, before anything reaches PyPI.
+          # A literal prefix match: a regex would let the dots match anything.
+          if ! awk -v h="## [${ver}]" 'index($0, h) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${ver}]' section"
+            exit 1
+          fi
 
       - name: Build
         run: |
@@ -71,7 +79,8 @@ jobs:
     name: Publish to PyPI
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A tag push only: a manual run started on a v* tag goes to TestPyPI alone.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: release          # optional gate; add required reviewers on GitHub
     permissions:
       id-token: write             # mint the OIDC token for Trusted Publishing
@@ -101,3 +110,60 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+
+  # ── 3. GitHub Release (tag pushes, after PyPI) ─────────────────────
+  # Notes are the tag's CHANGELOG section; the sdist and wheel are attached.
+  # Rerunning the job updates the existing release instead of failing; rerun
+  # failed jobs only, since a full rerun would upload to PyPI again.
+  github-release:
+    name: Create GitHub Release
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write             # create the release and upload assets
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python - "${GITHUB_REF_NAME#v}" <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          lines = open("CHANGELOG.md", encoding="utf-8").read().splitlines()
+          head = re.compile(r"^## \[" + re.escape(ver) + r"\]")
+          start = next((i for i, l in enumerate(lines) if head.match(l)), None)
+          if start is None:
+              sys.exit(f"::error::CHANGELOG.md has no '## [{ver}]' section")
+          end = next((i for i in range(start + 1, len(lines))
+                      if lines[i].startswith("## [")), len(lines))
+          notes = "\n".join(lines[start + 1:end]).strip() + "\n"
+          # GitHub caps a release body at 125,000 characters.
+          url = ("https://github.com/lcapossio/fpgacapZero/blob/"
+                 f"v{ver}/CHANGELOG.md")
+          limit = 120_000
+          if len(notes) > limit:
+              cut = notes.rfind("\n- ", 0, limit)
+              notes = (notes[:cut if cut > 0 else limit].rstrip()
+                       + f"\n\n_Truncated: the full list is in [CHANGELOG.md]({url})._\n")
+          notes += f"\nInstall: `pip install fpgacapzero=={ver}`\n"
+          open("release-notes.md", "w", encoding="utf-8").write(notes)
+          print(f"{len(notes)} characters of notes")
+          PY
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$tag" --notes-file release-notes.md
+            gh release upload "$tag" dist/* --clobber
+            # A run that died mid-upload can leave the release as a draft.
+            gh release edit "$tag" --draft=false
+          else
+            gh release create "$tag" dist/* --verify-tag --title "$tag" \
+              --notes-file release-notes.md
+          fi

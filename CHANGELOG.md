@@ -7,6 +7,92 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.6.0] — 2027-01-01
+
+### ⚠ Breaking changes
+
+Rebuild your bitstreams: the cores now report version 0.6, and several
+fixes below only take effect in rebuilt RTL.  0.6 hosts still read 0.5
+bitstreams.
+
+**1. `Analyzer.configure` refuses settings the core does not keep.**  It
+used to write them and capture as if they were not there.  Each of these now
+raises `ValueError`:
+
+| Setting | Needs the core built with |
+|---|---|
+| nonzero `decimation` | `DECIM_EN=1` |
+| `ext_trigger_mode` other than disabled | `EXT_TRIG_EN=1` |
+| nonzero `probe_sel` | a probe mux (`PROBE_MUX_W` > 0) |
+| an explicit `sequence` | `TRIG_STAGES` > 1 |
+| nonzero `trigger_delay` / `trigger_holdoff` | `fcapz_ela`, not `fcapz_ela_tiny` |
+
+The first four are refused before the core's capture settings are written.
+A delay or holdoff is read back after it is written, and a slot reset that
+cleared it raises `ManagerResetError` instead.
+
+Drop the setting, or rebuild the core with the option.  Scripts that relied on
+the old behavior got captures that ignored the setting, so removing it keeps
+what they actually captured.
+
+**2. A never-reset ELA no longer fires on the first `ARM`.**  It now powers up
+in its reset state.  This changes every Verilog ELA, and a VHDL ELA built with
+a nonzero `WIDE_TRIG` and `SAMPLE_W` > 32; other VHDL ELAs already waited.  An `ARM`
+with no trigger written waits for the default trigger (probe bits 31:0 equal
+to 0, combined with `trigger_in` when `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT`
+is 1 or 2) instead of firing at once; so does the arm after a soft reset with
+`STARTUP_ARM`.  The host's `configure()` writes the trigger, so this only
+changes designs or drivers that arm a fresh core without writing one: write
+the trigger registers before the first `ARM`.  With `TRIG_STAGES` > 1, write
+the sequencer tables or reset the core before the first `ARM`.
+
+**3. Readouts raise instead of returning another client's data.**  `arm()`,
+`capture()`, `capture_segment()`, and `reset()` with
+`CaptureConfig.startup_arm` set, raise `CaptureChangedError` when a reset or
+another client changed the core under them.  That check needs the core's
+`CAPTURE_GEN` counter, which `fcapz_ela` has and `fcapz_ela_tiny` does not:
+on a tiny ELA the host only sees a change that moved the capture's status,
+length or start pointer, and it has no lock, so two clients should share
+one only through the broker.  An analyzer that claimed the
+lock raises `LockLostError` when it is taken away, before it configures,
+resets or arms the core or reads a segment.  Both are `RuntimeError`
+subclasses.  `capture_segment()` raises `CaptureNotReady`
+(a `TimeoutError`) for an unfinished capture and `ValueError` for a segment
+the core does not have; 0.5.2 returned samples for both.  Code that catches
+`RuntimeError` around `arm()` and `capture()` keeps working, but around
+`capture_segment()` it must also catch `TimeoutError` and `ValueError`; code
+that caught nothing now sees the error instead of wrong samples.  Retry with `configure()` + `arm()`; after a `LockLostError`,
+`claim()` the lock again first.
+
+**4. Positional `fcapz_ela` instances under Icarus Verilog.**  The new AXI
+ports come last, so a positional instance keeps its meaning, but Icarus
+refuses one that does not connect all 24 ports.  Connect `fcapz_ela` by name.
+
+**5. `fcapz_ela_ecp5` has no `DATA_CHAIN` parameter** (Verilog and VHDL).
+The ECP5 has one `JTAGG`, so bursts now share `CTRL_CHAIN`.  Remove a
+`DATA_CHAIN` override, which now fails elaboration; in a positional parameter
+list, the parameters after it move up by one.
+
+**6. `fcapz_ela.v` and `fcapz_ela_uart.v` include `fcapz_build_id.vh`.**  A
+project that copies a fixed list of RTL files must add `rtl/fcapz_build_id.vh`
+next to them, or preprocessing fails, even without a build ID.
+
+**7. RPC `list_cores` reports an ELA with an AXI monitor as `axi_mon` only.**
+0.5.2 listed an `ela` entry and an `axi_mon` entry for the same chain.  A
+client that looks for `type == "ela"` should accept `axi_mon` there as well;
+`probe` still returns the capture core's geometry.
+
+**8. The web server refuses `program`, `quartus_stp` and `probe_file`, and
+opens only serial ports the machine lists.**  The web UI never sent them;
+a script driving `/api/rpc` or `/api/ws` with them gets an in-band error.
+Program the FPGA with the CLI (`fcapz --program`) or the desktop GUI.
+`/api/rpc` also checks `Origin` now, as `/api/ws` did.
+
+**9. More inputs are refused up front.**  A `hw_server` host must look like a
+host name or IPv4 address and its port must be in 1..65535; the CLI refuses `--timeout nan`; and
+`QuartusStpTransport.read_sample_block()` refuses a base address other than
+the DATA window.
+
 ### Added
 
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
@@ -584,7 +670,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `id-token: write`.
 - **Documentation brought up to date.**  Release labels (libusb and
   multi-device FTDI chains shipped in 0.5.2; the web hardening and Gowin
-  programming above are unreleased), copyable commands that no longer
+  programming above are new in 0.6.0), copyable commands that no longer
   parsed, the waveform, register-map and transport specs, troubleshooting
   advice and the RPC, web, MCP and GUI references now match the code.
 - **The VHDL PolarFire ELA wrappers build in Libero.**

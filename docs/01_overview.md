@@ -50,7 +50,7 @@ configuration uses zero overhead for unused features):
   time in the same buffer.
 - **Segmented memory** — auto-rearm after each segment fills, so a
   single capture run can record 4, 8, or 16 separate trigger events.
-- **Continuous capture** (new in v0.5.2) — a segmented ELA can run as a
+- **Continuous capture** (since v0.5.2) — a segmented ELA can run as a
   ring that wraps and refills each segment once the host has read it,
   so the host streams window after window.
 - **Runtime probe mux** — observe a wide bus and runtime-select which
@@ -268,7 +268,7 @@ TAP bridge for boards with no JTAG to the fabric:
   chain of several devices (the KV260's ARM DAP and FPGA) it picks the
   one device whose family it recognises, provided every IR length can be
   worked out, and keeps the others in BYPASS; anything ambiguous needs the Python API's `tap=` / `ir_lengths=`, which the CLI, RPC, MCP, GUI and web interface do not expose.  Programs AMD/Xilinx 7-series
-  FPGAs, and (on `main`, unreleased) loads a Gowin `.fs` into the SRAM
+  FPGAs, and (since 0.6.0) loads a Gowin `.fs` into the SRAM
   of a GW1NR-9C that is alone on its chain.  Hardware-validated over D2XX
   on the PolarFire SoC Discovery Kit, the Arty A7 and the Kria KV260.
   libusb (`pip install "fpgacapzero[usb]"`) and multi-device chains

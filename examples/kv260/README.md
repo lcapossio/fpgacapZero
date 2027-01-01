@@ -73,7 +73,7 @@ python -m pytest examples/kv260/test_hw_integration.py -v
 ```
 
 That one-time programming step is `hw_server` only, and it is not
-something a web client can repeat: on `main` (unreleased), the web
+something a web client can repeat: since 0.6.0, the web
 endpoints refuse a non-null `program` field.  Program the board from the
 CLI or a local RPC session instead.
 

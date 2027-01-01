@@ -72,7 +72,7 @@ needs its extra from the steps below before it runs):
 ```bash
 $ fcapz --help                          # CLI tool on your PATH
 $ python -c "import fcapz; print(fcapz.__version__)"
-0.5.2
+0.6.0
 $ python -m fcapz.cli --help            # equivalent to `fcapz`
 ```
 
@@ -261,7 +261,7 @@ or vendor server.  It covers the embedded FlashPro5 on Microchip PolarFire
 boards, Digilent's FTDI-based cables (the Arty A7's onboard one), the Kria
 KV260 carrier, and any FT2232H/FT4232H JTAG adapter, which you name with
 `--hardware`.  With `--program` it loads an AMD/Xilinx 7-series bitstream,
-or (on `main`, unreleased) a Gowin `.fs` into the SRAM of a GW1NR-9C that
+or (since 0.6.0) a Gowin `.fs` into the SRAM of a GW1NR-9C that
 is alone on its JTAG chain.
 
 1. **Get a driver.**  By default the transport uses FTDI's D2XX
@@ -342,7 +342,7 @@ Expected output (the exact `version_minor` will match
 ```json
 {
   "version_major": 0,
-  "version_minor": 5,
+  "version_minor": 6,
   "core_id": 19521,
   "sample_width": 8,
   "depth": 1024,

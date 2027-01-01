@@ -163,7 +163,7 @@ spec you implement against if you're adding a new backend.
 Drives Vivado's `hw_server` daemon via `xsdb` (the AMD/Xilinx system
 debugger console).  This is the **default for AMD/Xilinx boards** and
 hardware-validated on Arty A7-100T (direct FTDI is too).  The Arty S7-25
-example added after 0.5.2 (unreleased, PR #85) also runs over it: its
+example added in 0.6.0 (PR #85) also runs over it: its
 contributor reported its 3 hardware tests (probe, capture, EIO) passing.
 
 ```python
@@ -202,8 +202,8 @@ What `connect()` does:
    Tcl word.  The host and port are checked when the transport is
    constructed: a host that is not a DNS name or an IPv4 address (XSDB
    takes no IPv6 literal) or a port that is not a whole number in
-   `1..65535` is refused.  Both the braces and the checks are on `main`,
-   unreleased; 0.5.2 sends `tcp:HOST:PORT` unchecked.  See
+   `1..65535` is refused.  Both the braces and the checks came in
+   0.6.0; 0.5.2 and earlier send `tcp:HOST:PORT` unchecked.  See
    [TCL injection prevention](#tcl-injection-prevention).
 3. If `bitfile` is set: waits for a live FPGA target (step 4), selects the
    **configuration target** (see below), then sends `fpga -file {BITFILE}`
@@ -926,15 +926,15 @@ CLI: `fcapz --backend ftdi probe`.  `--hardware` names the channel,
   a slow clock) goes in pieces of that length, or of half the channel's
   USB timeout when that is shorter, each waited for, so no USB transfer
   outlasts `timeout_ms`; a cancel between pieces returns the TAP to
-  Run-Test/Idle first.  On `main` (unreleased) programming and long idle
-  clocks use the same capped piece; in 0.5.2 they use a quarter second,
+  Run-Test/Idle first.  Since 0.6.0 programming and long idle clocks
+  use the same capped piece; 0.5.2 and earlier use a quarter second,
   without the USB-timeout cap.  A programming piece also holds at most
   64 KiB of bitstream (about 87 ms of TCK at 6 MHz).  The
   Arty A7's `xc7a100t` loads in 1.2 s at 30 MHz and 5.2 s at 6 MHz.
   Single-die UltraScale takes the same sequence but is not
   hardware-validated.
 
-  On `main` (unreleased, not in 0.5.2), a Gowin GW1NR-9C (IDCODE
+  Since 0.6.0, a Gowin GW1NR-9C (IDCODE
   `0x1100481B`) takes a `.fs` instead, loaded into
   SRAM only: the flash is never written, so a power cycle boots the flash
   image again.  The sequence is the one Gowin's programmer uses on that
@@ -1344,7 +1344,7 @@ fcapz --tap 'xc7a100t"; exec rm -rf /' probe
 dies at the host with a clear error instead of executing arbitrary
 TCL inside Vivado's xsdb session.
 
-On `main` (unreleased), the `hw_server` host and port are checked the
+Since 0.6.0, the `hw_server` host and port are checked the
 same way, by `hw_server_url()`, both in the constructor and in the
 target scan (`list_xilinx_hw_server_targets()`, behind the GUI's
 **Scan** button and RPC `scan_targets`): the host must be a DNS name or
@@ -1502,7 +1502,7 @@ line), but the delta is not documented until somebody benchmarks it.
 **Quartus USB-Blaster:** hardware probe/capture is validated on the
 DE25-Nano (Agilex 5); see [`specs/transport_api.md`](specs/transport_api.md) for
 the tested Quartus edition.  The DE0-Nano (Cyclone IV E) example added
-after 0.5.2 (unreleased, PR #85) runs over it with Quartus II 13.1: its
+in 0.6.0 (PR #85) runs over it with Quartus II 13.1: its
 contributor reported its 3 hardware tests (probe, capture, EIO) passing.  Latency depends heavily on Quartus Tcl
 startup and USB-Blaster speed; `QuartusStpTransport` keeps one
 `quartus_stp` process alive and batches composite reads under one

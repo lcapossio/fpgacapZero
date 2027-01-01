@@ -254,7 +254,7 @@ In the web GUI (`fcapz-web`, see
 [docs/18_web_interface.md](../../docs/18_web_interface.md)), pick the
 **serial** backend, pick the board's port from the **Serial port**
 suggestions (**Rescan ports** refreshes them), and keep **Baud** at its
-`1000000` default.  On `main` (unreleased), the web server opens only a
+`1000000` default.  Since 0.6.0, the web server opens only a
 port the OS lists, so pick the board's entry rather than typing a path.
 
 ## Fitting the core in a T8

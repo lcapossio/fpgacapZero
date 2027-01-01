@@ -61,7 +61,7 @@ validates the PolarFire wrapper. The Kria KV260 test
 `_xilinxus` JTAG-UART and AXI bridge, and the `_xilinx7` multi-core manager
 (4-stage sequencer, storage qualification, relational compares) and AXI
 monitor, all on `xck26` over hw_server's `-register` mode. Two contributed
-board examples on `main` (unreleased) add ELA/EIO results: the Arty S7-25
+board examples (since 0.6.0) add ELA/EIO results: the Arty S7-25
 ([`examples/arty_s7`](../examples/arty_s7/)) for the `_xilinx7` wrapper over
 `hw_server`, and the DE0-Nano ([`examples/de0_nano`](../examples/de0_nano/))
 for the `_intel` wrapper over Quartus II 13.1 and the onboard USB-Blaster;
@@ -143,9 +143,9 @@ the project version and per-core ASCII identifiers as `\`define`s:
 
 ```verilog
 `define FCAPZ_VERSION_MAJOR   8'h00
-`define FCAPZ_VERSION_MINOR   8'h05
-`define FCAPZ_VERSION_PATCH   8'h02
-`define FCAPZ_VERSION_STRING  "0.5.2"
+`define FCAPZ_VERSION_MINOR   8'h06
+`define FCAPZ_VERSION_PATCH   8'h00
+`define FCAPZ_VERSION_STRING  "0.6.0"
 `define FCAPZ_ELA_CORE_ID     16'h4C41   // "LA" — Logic Analyzer
 `define FCAPZ_EIO_CORE_ID     16'h494F   // "IO" — Embedded I/O
 `define FCAPZ_ELA_VERSION_REG {`FCAPZ_VERSION_MAJOR, `FCAPZ_VERSION_MINOR, `FCAPZ_ELA_CORE_ID}
