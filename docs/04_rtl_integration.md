@@ -70,6 +70,11 @@ remaining families (ECP5, standalone UltraScale / UltraScale+) see the
 [vendor support matrix](01_overview.md#vendor-support-matrix); a family with
 no board result there is RTL-implemented and lint-clean only.
 
+For an Intel Verilog ELA, add [`rtl/fcapz_intel.qip`](../rtl/fcapz_intel.qip)
+as a Quartus `QIP_FILE`. The [MiSTer DE10-Nano example](../examples/mister_de10_nano/README.md)
+uses it to build menu-loadable Template and NES debug images with matching
+probe maps.
+
 > [!NOTE]
 > **Why the UltraScale wrapper is a "thin shim"**: AMD's BSCANE2
 > primitive is byte-identical between 7-series, UltraScale, and

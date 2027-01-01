@@ -1,0 +1,14 @@
+{
+  "format": "fpgacapzero.probes.v1",
+  "core": "ela",
+  "probes": [
+    {"name": "joypad_latch", "width": 1, "lsb": 0},
+    {"name": "joypad_aux_out", "width": 2, "lsb": 1},
+    {"name": "joypad1_clock", "width": 1, "lsb": 3},
+    {"name": "joypad2_clock", "width": 1, "lsb": 4},
+    {"name": "joypad1_data", "width": 5, "lsb": 5},
+    {"name": "joypad2_data", "width": 5, "lsb": 10},
+    {"name": "reset_nes", "width": 1, "lsb": 15}
+  ],
+  "sample_width": 16
+}

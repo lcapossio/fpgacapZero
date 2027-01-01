@@ -10,7 +10,7 @@
 // Port A: read + write (sample_clk domain)
 // Port B: read-only    (jtag_clk domain)
 
-module dpram #(
+module fcapz_dpram #(
     parameter WIDTH = 8,
     parameter DEPTH = 1024
 ) (
