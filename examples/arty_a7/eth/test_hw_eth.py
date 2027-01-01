@@ -110,6 +110,8 @@ class ArtyEthTests(unittest.TestCase):
         found = {(core["type"], core["instance"]) for core in cores}
         expect(found, {("manager", None), ("ela", 0), ("ela", 1), ("eio", 2)}, "cores found")
         expect(self.t.read_packed, True, "READ_PACKED in the OPEN reply")
+        expect(self.t.batch_op, True, "BATCH in the OPEN reply")
+        expect(self.t.stream_read, True, "STREAM_READ in the OPEN reply")
 
     def test_eio(self):
         eio = EioController(self.t, chain=1, instance=EIO_SLOT)
@@ -141,8 +143,8 @@ class ArtyEthTests(unittest.TestCase):
             expect(samples[pre] & 0xFF, value, "sample at the trigger")
 
     def test_deep_capture(self):
-        """All 16384 samples (two DATA_OFFSET pages), read with READ_PACKED and
-        then with whole words."""
+        """All 16384 samples (two DATA_OFFSET pages), read with STREAM_READ,
+        with READ_PACKED requests, and with whole words."""
         analyzer = Analyzer(self.t, chain=1, instance=0)
         analyzer.attach()
         pre = 8000
@@ -151,21 +153,95 @@ class ArtyEthTests(unittest.TestCase):
             trigger=TriggerConfig("value_match", 0x1234, 0xFFFF),
             sample_width=SAMPLE_W, depth=DEPTH))
         times = {}
-        for packed in (True, False):
-            self.t.read_packed = packed
+        for mode in ("stream", "packed", "whole"):
+            self.t.stream_read = mode == "stream"
+            self.t.read_packed = mode != "whole"
             try:
                 analyzer.arm()
+                before = self.t.stats["requests"]
                 start = time.perf_counter()
                 samples = analyzer.capture(timeout=30.0).samples
-                times[packed] = time.perf_counter() - start
+                times[mode] = (time.perf_counter() - start, self.t.stats["requests"] - before)
             finally:
-                self.t.read_packed = True
+                self.t.read_packed = self.t.stream_read = True
             expect(len(samples), DEPTH, "captured samples")
             expect(samples[pre], 0x1234, "sample at the trigger")
             wanted = [(0x1234 - pre + i) & 0xFFFF for i in range(DEPTH)]
             expect(samples, wanted, "captured counter")
-        print(f"\n{DEPTH} x {SAMPLE_W}-bit capture: {times[True] * 1e3:.0f} ms packed, "
-              f"{times[False] * 1e3:.0f} ms whole words")
+        print(f"\n{DEPTH} x {SAMPLE_W}-bit capture: " + ", ".join(
+            f"{secs * 1e3:.0f} ms and {reqs} requests {mode}"
+            for mode, (secs, reqs) in times.items()))
+
+    def test_stream_rate(self):
+        """The 16-bit ELA's DATA window, 15000 samples, read again and again
+        straight from the window: every sample checked, and the rate
+        streamed against READ_PACKED requests."""
+        analyzer = Analyzer(self.t, chain=1, instance=0)
+        analyzer.attach()
+        analyzer.configure(CaptureConfig(
+            pretrigger=0, posttrigger=DEPTH - 1,
+            trigger=TriggerConfig("value_match", 0, 0),
+            sample_width=SAMPLE_W, depth=DEPTH))
+        analyzer.arm()
+        analyzer.capture(timeout=30.0)
+        self.t.write_reg(MGR_ACTIVE, 0)
+        n = 15000
+        self.t.stream_read = False
+        try:
+            reference = self.t.read_window_packed(0x0100, n, SAMPLE_W)
+        finally:
+            self.t.stream_read = True
+        expect({(b - a) & 0xFFFF for a, b in zip(reference, reference[1:])}, {1},
+               "steps between samples")
+        rates = {}
+        for stream in (True, False):
+            self.t.stream_read = stream
+            try:
+                before = self.t.stats["requests"]
+                start = time.perf_counter()
+                for _ in range(20):
+                    expect(self.t.read_window_packed(0x0100, n, SAMPLE_W) == reference,
+                           True, "samples read again")
+                rates[stream] = (20 * n * 2 / (time.perf_counter() - start),
+                                 self.t.stats["requests"] - before)
+            finally:
+                self.t.stream_read = True
+        expect(rates[True][1], 20, "one STREAM_READ a window")
+        print(f"\n{n} x {SAMPLE_W}-bit reads: {rates[True][0] / 1e6:.2f} MB/s of samples "
+              f"streamed, {rates[False][0] / 1e6:.2f} MB/s with "
+              f"{rates[False][1] // 20} READ_PACKED requests a window")
+
+    def test_batch(self):
+        """Writes and reads in one request: an EIO write and read-back, each
+        write counted once, and a selector write with the reads it selects."""
+        rng = random.Random(5)
+        before = self.t.stats["requests"]
+        for _ in range(200):
+            word = rng.getrandbits(32)
+            got = self.t.run_batch([("w", MGR_ACTIVE, EIO_SLOT), ("w", EIO_OUTPUT, word),
+                                    ("r", EIO_OUTPUT), ("r", 0x0010)])
+            expect(got, [word, word ^ EIO_XOR], "EIO output and input in a batch")
+        expect(self.t.stats["requests"] - before, 200, "one request a batch")
+        count = self.t.read_reg(MGR_SELECT_COUNT)
+        got = self.t.run_batch([("w", MGR_ACTIVE, k & 1) for k in range(20)]
+                               + [("r", MGR_SELECT_COUNT)])
+        expect((got[0] - count) & 0xFFFF, 20, "writes counted by MGR_SELECT_COUNT")
+        self.t.write_reg(MGR_ACTIVE, 0)
+        expect(self.t.read_regs_after_write(MGR_ACTIVE, EIO_SLOT, [MGR_ACTIVE, EIO_OUTPUT]),
+               [EIO_SLOT, word], "selector write and its reads")
+        # 48 reads in one request against one request each.
+        addrs = [0x0000 + 4 * (k % 8) for k in range(48)]
+        start = time.perf_counter()
+        for _ in range(50):
+            batched = self.t.read_regs_pipelined_user1(addrs)
+        one = time.perf_counter() - start
+        start = time.perf_counter()
+        for _ in range(5):
+            single = [self.t.read_reg(a) for a in addrs]
+        each = (time.perf_counter() - start) * 10
+        expect(batched, single, "batched reads")
+        print(f"\n48 reads: {one / 50 * 1e6:.0f} us batched, {each / 50 * 1e6:.0f} us "
+              "one request each")
 
     def test_wide_captures(self):
         """100-bit samples (four words each, 13 bytes sent) and 48-bit
@@ -345,6 +421,33 @@ class ArtyEthLossTests(unittest.TestCase):
             wanted = [(samples[500] - 500 + i) % (1 << SAMPLE_W) for i in range(1024)]
             expect(samples, wanted, "captured counter")
             expect(samples[500] & 0xFF, value, "sample at the trigger")
+
+    def test_batch_under_loss(self):
+        before = self.t.read_reg(MGR_SELECT_COUNT)
+        for i in range(100):
+            got = self.t.run_batch([("w", MGR_ACTIVE, EIO_SLOT), ("w", EIO_OUTPUT, i),
+                                    ("r", EIO_OUTPUT), ("w", MGR_ACTIVE, 0)])
+            expect(got, [i], "EIO output in a batch")
+        after = self.t.read_reg(MGR_SELECT_COUNT)
+        expect((after - before) & 0xFFFF, 200, "batched writes counted once each")
+        self.assertGreater(self.t.stats["retries"], 0)
+
+    def test_deep_stream_under_loss(self):
+        """Whole 16384-sample windows streamed with 15% of datagrams lost:
+        the lost packets are read again."""
+        analyzer = Analyzer(self.t, chain=1, instance=0)
+        analyzer.attach()
+        for index in range(4):
+            value = (0x3000 + 0x1111 * index) & 0xFFFF
+            analyzer.configure(CaptureConfig(
+                pretrigger=100, posttrigger=DEPTH - 101,
+                trigger=TriggerConfig("value_match", value, 0xFFFF),
+                sample_width=SAMPLE_W, depth=DEPTH))
+            analyzer.arm()
+            samples = analyzer.capture(timeout=30.0).samples
+            expect(samples, [(value - 100 + i) & 0xFFFF for i in range(DEPTH)],
+                   "captured counter")
+        self.assertGreater(self.t.stats.get("stream_recovered", 0), 0)
 
     def test_continuous_under_loss(self):
         # 5% each way, a window each second.  Each lost datagram costs a 20 ms

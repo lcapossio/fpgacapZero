@@ -16,7 +16,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   most once in a session, retried until it is answered, however many
   datagrams are lost. A write whose session ends before its reply arrives is
   reported as having an unknown outcome and is never resent. Several
-  requests can be in flight. `READ_PACKED` sends only the bytes a sample or timestamp uses. The
+  requests can be in flight. `READ_PACKED` sends only the bytes a sample or
+  timestamp uses, and `STREAM_READ` answers one request for a whole window
+  with as many replies as it takes, lost ones re-read by the host. `BATCH`
+  runs a list of register reads and writes as one request. The
   CLI (`--udp`), RPC, web GUI and MCP reach a board through
   `UdpRegisterTransport`, for captures (narrow, wide, timestamped and
   continuous) and EIO alike. Both modules have VHDL twins, which pass the

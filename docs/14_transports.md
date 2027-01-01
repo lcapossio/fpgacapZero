@@ -782,6 +782,10 @@ target allows (4 for the RTL default; `link_info()["window"]`). The analyzer
 reads captures with `READ_PACKED` when the target offers it
 (`link_info()["read_packed"]`): each sample and timestamp sends only the bytes
 its width needs, so a 16-bit capture moves half the data of whole words.
+A window longer than one reply is one `STREAM_READ` when the target offers it
+(`link_info()["stream_read"]`), with any lost reply read again, and
+`run_batch` sends a list of reads and writes as `BATCH` requests
+(`link_info()["batch"]`), falling back to single requests.
 Wide, timestamped and continuous (`stream_segments`) captures work the same
 way. The bus is chain 1, so use
 `EioController(transport, chain=1)`; behind a core manager it finds the EIO

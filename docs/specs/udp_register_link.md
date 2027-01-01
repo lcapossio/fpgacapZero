@@ -99,15 +99,15 @@ authentication.
 
 | Code | Name | Request | Reply payload |
 |---:|---|---|---|
-| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, bit 8 `READ_PACKED` runs, other bits 0. |
+| `0x01` | `OPEN` | `addr`=0, `count`=0, payload 8 bytes: host nonce. | 16 bytes: host nonce echoed (8), `max_range_words` (2), `range_limit` (2), `features` (4): bits 7:0 the reply window, bit 8 `READ_PACKED` runs, bit 9 `BATCH` runs, bit 10 `STREAM_READ` runs, other bits 0. |
 | `0x02` | `CLOSE` | `addr`=0, `count`=0, no payload. Ends the session when it runs; its reply still goes out. | none |
 | `0x10` | `READ` | `count`=1, any 16-bit `addr` (unaligned allowed, see below), no payload. | 4 bytes: the word. |
 | `0x11` | `WRITE` | `count`=1, payload 4 bytes: the word. | none |
 | `0x12` | `READ_RANGE` | `addr` 4-byte aligned, `count` 1..`max_range_words`, no payload. Reads `addr`, `addr+4`, ... | `4*count` bytes, words in address order. |
-| `0x13` | `BATCH` | Reserved for mixed operation lists. | |
+| `0x13` | `BATCH` | `addr`=0, `count` operations (at least 1), payload 4 to 200 bytes, a multiple of 4: the operation list (see [BATCH](#udp-batch)). | 4 bytes for each `READ` of the list, in list order. |
 | `0x14` | `READ_PACKED` | `addr` 4-byte aligned, `count` samples (at least 1), payload 4 bytes: `{16'd0, W, L}`, W words per sample (1..16), L bytes of each sample's last word (1..4). Reads `count`×W words from `addr` up. | Each sample's bytes in address order: 4 from each of its first W-1 words, the low L of its last, each word's bytes top first. `count`×(4(W-1)+L) bytes, padded with zeros to a multiple of 4. |
-| `0x20` | `STREAM_READ` | Reserved for multi-packet reads. | |
-| `0x21` | `STREAM_RECOVER` | Reserved for re-reading lost stream packets. | |
+| `0x20` | `STREAM_READ` | As `READ_PACKED`, `count` the total samples, payload 8 bytes: `{16'd0, W, L}`, then `{16'd0, S}`, S samples per reply (1..2047). | ceil(`count`/S) replies, each laid out as a `READ_PACKED` reply (see [STREAM_READ](#udp-stream)). |
+| `0x21` | `STREAM_RECOVER` | Reserved. A host re-reads lost stream replies with `READ_PACKED`. | |
 
 `READ` must pass all 16 address bits through unchanged. `CoreManager.probe()`
 reads the unaligned address `0xF001` on purpose to tell a core manager from a
@@ -133,6 +133,42 @@ at or above `range_limit`, or the padded reply payload is over
 4×`max_range_words` bytes. A target that does not run it (features bit 8 clear)
 answers `BAD_OPCODE`. The opcode keeps the protocol at version 1: a host checks
 bit 8 before it sends one.
+
+<a id="udp-batch"></a>
+
+`BATCH` runs a list of single-word operations as one request, so a selector
+write and the reads it selects, or a handful of scattered registers, cost one
+round trip. Each operation is a word `{kind, 8'd0, addr}`: kind `0x10` is a
+`READ` of the 16-bit `addr` (unaligned allowed, as for `READ`); kind `0x11` is a
+`WRITE` of `addr`, followed by one word of data. The list holds at most 50
+words. The target checks the whole list before it runs any of it, and answers
+`RANGE` if `addr` is not 0, a kind is unknown, a reserved byte is set, a `WRITE`
+has no data word, or the list does not hold exactly `count` operations; a
+length outside 36 to 232 bytes or not a multiple of 4 is `BAD_LENGTH`. The
+operations then run in list order, one register access at a time, with the
+same timing as single `READ`s and `WRITE`s. The reply is cached and replayed
+like any other, so a retried `BATCH` runs nothing again. A target without
+features bit 9 answers `BAD_OPCODE`, and the host falls back to single
+requests.
+
+<a id="udp-stream"></a>
+
+`STREAM_READ` is one `READ_PACKED` of `count` samples (up to 65535) answered by
+several replies of at most S samples each, sent back to back without waiting
+for the host: a full 16384-sample window costs one request. Its range checks
+are those of `READ_PACKED` over all `count` samples, plus S between 1 and 2047
+with S samples' bytes at most 4×`max_range_words`. Every reply has opcode
+`0x20`, the request's `session` and `seq`, status `OK`, and in `addr` and
+`count` the address of its first sample and its number of samples (the last
+reply may be short), so the host places each reply without any transfer state.
+Only the last reply is cached: a retry of the request replays that one reply
+and runs nothing. The host keeps every reply that arrives and re-reads the
+missing ones with ordinary `READ_PACKED` requests, which is safe because a
+`STREAM_READ` is only sent for windows whose reads have no side effects (ELA
+sample and timestamp windows). If no reply arrives at all, the host resends
+the request: either the request was lost and now runs, or it ran and the last
+reply is replayed, and the rest is re-read. A target without features bit 10
+(which it sets only with bit 8) answers `BAD_OPCODE`.
 
 `READ_RANGE` exists for the ELA DATA and timestamp windows, which the analyzer
 already keeps below `0xF000`. A host that wants a block at or above
@@ -321,6 +357,8 @@ provides the ports below.
 | `SESSION_TIMEOUT` | 5 s worth of clocks | Idle time after which another endpoint may OPEN. |
 | `WINDOW` | 4 | Requests a host may keep in flight: 1, 2, 4 or 8. Each costs 512 words of reply RAM and a 16-word request slot. Reported in the OPEN reply. |
 | `PACKED_EN` | 1 | Run `READ_PACKED` (OPEN features bit 8). 0 answers it with `BAD_OPCODE`. |
+| `BATCH_EN` | 1 | Run `BATCH` (features bit 9). It makes each request slot 64 words, in block RAM, instead of 16 in LUT RAM. 0 answers it with `BAD_OPCODE`. |
+| `STREAM_EN` | 1 | Run `STREAM_READ` (features bit 10), if `PACKED_EN` is 1. It adds two 512-word stream buffers to the reply RAM. 0 answers it with `BAD_OPCODE`. |
 
 ### Ports
 
@@ -335,14 +373,21 @@ provides the ports below.
 ### Behaviour
 
 - **Three stages.** Receive, the request engine and transmit run at once.
-  Receive writes each datagram's first 40 bytes (all a version 1 request can
-  have), its length and its source into a queue of `WINDOW` slots of 16 words
-  in distributed RAM, and commits it only if it passes checks 1 to 5. The
+  Receive writes each datagram's first 40 bytes (232 with `BATCH_EN`, all a
+  version 1 request can have), its length and its source into a queue of
+  `WINDOW` slots of 16 words in distributed RAM (64 words in block RAM with
+  `BATCH_EN`), and commits it only if it passes checks 1 to 5. The
   engine takes one queued request at a time, checks it, runs it and writes the
   whole reply into the reply RAM; transmit sends queued replies in order. A
   `READ_PACKED` feeds each word it reads into a packer, one kept byte a clock,
   which writes whole payload words; the range check multiplies an 11-bit
   `count` (a larger one cannot fit a reply) by W and by the sample's bytes.
+  A `BATCH` keeps its queue slot until it has run, reading its operation list
+  from the slot one word at a time: one pass to check it, one to run it.
+  A `STREAM_READ` packs its replies one after another. Every reply but the
+  last is built in one of two 512-word stream buffers after the `WINDOW`
+  slots, in turn, each waiting until the transmitter has sent the reply
+  last built there; the last reply is built and cached in the request's slot.
   Nothing reaches the register bus before a whole datagram has arrived and
   passed every check.
 - **Register timing.** One access at a time on `clk`. A read raises `reg_rd_en`
@@ -432,7 +477,16 @@ New class in `host/fcapz/udp_transport.py`, modelled on
   that is 25 to 32 bits modulo 32) or the width is over 512 bits. The
   target's capabilities are read under the transport's locks, so a
   reconnect to a different target in another thread cannot leave a read
-  built for the old one.
+  built for the old one. When the samples need more than one reply and the
+  target has features bit 10, the read is one `STREAM_READ` of up to 2047
+  samples a reply, with lost replies re-read by `READ_PACKED`
+  (`stats["stream_recovered"]` counts them).
+- `run_batch(ops)`: a list of `("r", addr)` and `("w", addr, value)`, run in
+  order as `BATCH` requests of at most 50 words each; returns the values read.
+  `read_regs_after_write` (a selector write and its reads, in one `BATCH` when
+  it fits) and `read_regs_pipelined_user1` use it. Without features bit 9
+  they are single requests. A `BATCH` with writes whose outcome is not known
+  raises the "outcome unknown" error, as a `WRITE` does.
 - One register bus, chain 1. No burst path: `bursts_data_window()` stays false.
 - Retries, reply validation and the "outcome unknown" error follow the
   [host rules](#udp-sessions).
@@ -559,8 +613,18 @@ New directory `examples/arty_a7/eth/`:
   read) takes about 15 ms and 94 requests, the sample readout 3 of them.
 - **Line rate:** about **93.6 Mbit/s** (11.7 MB/s) of register data at
   100 Mbit/s. emacZero has measured 95.16 Mbit/s of UDP from the FPGA on this
-  board. Streamed reads would remove the per-block round trip, which the
-  window already hides for long blocks.
+  board.
+- **Streamed reads:** one `STREAM_READ` of 15000 16-bit samples (21 replies)
+  takes a median 3.2 ms, 9.5 MB/s of samples; the same window in 21
+  `READ_PACKED` requests, four in flight, takes about the same, because the
+  window already hides the round trips. What `STREAM_READ` saves is requests
+  (the Arty's 16384-sample capture takes 36 requests in all, against 57 with
+  `READ_PACKED` and 80 in whole words), not time. Each reply after the first
+  adds about 142 µs against 123 µs of wire time: emacZero's MII transmit path
+  (`mii_tx_saf`) stores a whole frame before sending it, so each reply waits
+  about 15 µs to load after the one before has gone out.
+- **Batched registers:** 48 register reads take 735 µs in one `BATCH`
+  against about 15.6 ms as single `READ`s.
 - **Packed samples:** `READ_PACKED` sends only a sample's bytes. The Arty's
   16384 x 16-bit capture reads in about 9 ms packed against 13 ms in whole
   words (the rest of each figure is the requests around the readout); a
@@ -584,12 +648,17 @@ The adapter in the Arty build (Vivado, xc7a100t, 100 MHz system clock):
 
 | Module | LUTs | FFs | Block RAM |
 |---|---|---|---|
-| `fcapz_udp_reg_iface`, `WINDOW`=4 | 2451 (80 as LUT RAM) | 1338 | 2 RAMB36 (reply window), 2 DSP48 |
+| `fcapz_udp_reg_iface`, `WINDOW`=4 | 2594 (36 as LUT RAM) | 1422 | 4 RAMB36 (reply window and stream buffers), 1 RAMB18 (request queue), 2 DSP48 |
 | `fcapz_udp_tx_frame` | 166 | 213 | none |
 
 `READ_PACKED` costs about 500 LUTs, 60 FFs and the two DSP48s, which multiply
 the sample count by the bytes and words a sample takes: the same build before
 it was 1955 LUTs, 1278 FFs and no DSP. `PACKED_EN`=0 leaves it out.
+`BATCH` and `STREAM_READ` together cost about 120 LUTs, 80 FFs, the RAMB18
+(the request queue grows from 16 to 64 words a slot and moves out of LUT RAM)
+and two RAMB36: the reply RAM grows from 2048 to 3072 words, which Vivado
+builds from four 4K×9 RAMB36, one more than the words need. `BATCH_EN`=0 and
+`STREAM_EN`=0 leave them out.
 
 Most of the flip-flops hold the request being run and the session state. The
 request queue and the per-slot request CRCs are LUT RAM. The reply window
@@ -639,13 +708,18 @@ proven equivalent to the Verilog for all time
 (`sim/parity/fcapz_udp_reg_iface.yml`) passes the port and register checks
 but its induction did not finish within an hour, so the adapter's twin
 rests on the cocotb tests alone: Verilog and VHDL give identical results
-in all five configurations.
+in all six configurations.
 
 What exists now:
 
 - `tb/fcapz_udp_reg_iface_tb.sv`, with vectors from `tb/gen_udp_reg_vectors.py`
   (the software responder is the reference model), at `RD_WAIT` 2 and 3, at
-  `WINDOW` 1, 4 and 8, and with `PACKED_EN`=0: `READ_PACKED` over many sample
+  `WINDOW` 1, 4 and 8, with `PACKED_EN`=0, and with `BATCH_EN` and
+  `STREAM_EN` 0: `BATCH` lists of reads and writes (up to 50 reads, and 25
+  writes with their data), replayed, malformed and of bad lengths;
+  `STREAM_READ` of many sizes, ending exactly at the range limit, retried
+  (the last reply replayed), refused, stalled by transmit, and reset part way;
+  `READ_PACKED` over many sample
   widths and counts (up to full replies, and ending exactly at the range
   limit), its range errors, a packed reply replayed, and resets while it
   packs; items 1 and 2, a reused `seq`, a second client, a
@@ -703,13 +777,25 @@ What exists now:
   keeps a newer session's state, a malformed `WRITE` reply reported as
   unknown, a `WRITE` that never went out reported as a plain failure, and
   block reads under 15% loss each
-  way that match and run each register read exactly once.
+  way that match and run each register read exactly once; `BATCH` results,
+  splitting, the fallback without features bit 9, writes run once under
+  30% loss and an unanswered `BATCH` with writes reported as unknown;
+  `STREAM_READ` as one request, refused with its status, the fallback
+  without bit 10, and a first try whose replies are all lost (the retry
+  replays the last, the rest re-read with `READ_PACKED`). The responder's
+  `BATCH` and `STREAM_READ` checks are tested directly, and the analyzer's
+  packed captures run with and without streaming.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every
   counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and
   takeover, `NO_SESSION`, a bad-CRC drop, and an OPEN to 255.255.255.255
   that gets no reply (the host NIC's counter confirms the broadcast went out).
-  A 16384-sample capture read packed and in whole words; 100-bit captures
+  A 16384-sample capture streamed, read packed and read in whole words;
+  a 15000-sample window streamed 20 times and compared; 200 `BATCH`es of an
+  EIO write and read-back, 20 batched selector writes counted once by
+  `MGR_SELECT_COUNT`, and 48 reads batched against single `READ`s; under
+  15% loss, 100 `BATCH`es with writes counted once and four full
+  16384-sample windows streamed (14 replies re-read); 100-bit captures
   with 48-bit timestamps, every sample and timestamp step checked;
   continuous capture with 60 consecutive raw windows and no gap, 200 windows
   with every clock stored (the rate), and 8 windows under 5% loss each way.
@@ -734,8 +820,8 @@ ties `rx_bcast` low).
 
 | Item | Why deferred | Kept open by |
 |---|---|---|
-| `STREAM_READ` / `STREAM_RECOVER` | Needs transfer IDs, capture identity checks, held segment ownership and host reassembly. Measure version 1 first. | Reserved opcodes and flags. |
-| `BATCH` (mixed operation lists) | Needs request storage and partial-completion rules. | Reserved opcode. |
+| `STREAM_RECOVER` (a re-read of named stream replies) | `READ_PACKED` re-reads lost replies well enough while `STREAM_READ` is used only on windows without read side effects. | Reserved opcode. |
+| `STREAM_READ` of windows with read side effects | Needs replies that the target can resend without reading again. | The host sends it only for ELA sample and timestamp windows. |
 | More than one simultaneous client | Needs master identity on the register seam. | Single owner per session. |
 | SoC software agent (KV260 and similar) | Same protocol, software target. | Software responder module. |
 | Exporting the IPv4 destination from emacZero's `net_rx` | Belongs in emacZero. | `rx_bcast` input. |

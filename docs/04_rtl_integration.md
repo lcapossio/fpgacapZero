@@ -365,7 +365,10 @@ their constraints. Set `RD_WAIT` to 2, or to 3 for an ELA built
 with `SEAM_RD_PIPE=1`, which wide ELAs on a fast clock need. `WINDOW` (1, 2,
 4 or 8, default 4) sets how many requests a host keeps in flight. Each one
 costs 2 KiB of block RAM. `PACKED_EN=1` (the default) adds `READ_PACKED`,
-which sends only the bytes each sample uses. The
+which sends only the bytes each sample uses; `STREAM_EN=1` adds `STREAM_READ`,
+one request for a whole window (2 KiB more block RAM), and `BATCH_EN=1`
+adds `BATCH`, several register accesses in one request (the request queue
+moves to block RAM). The
 [UDP register link spec](specs/udp_register_link.md#udp-rtl) lists every
 parameter and port, and the resources they cost.
 

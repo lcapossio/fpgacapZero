@@ -70,7 +70,10 @@ fcapz --udp 192.168.137.200 capture --trigger-value 0x1234 --trigger-mask 0xFFFF
 
 Captures are read with `READ_PACKED`, which sends only the bytes each sample
 and timestamp uses: half the data of whole register words for slot 0's
-16-bit samples, 13 bytes of 16 for slot 1's 100-bit samples.
+16-bit samples, 13 bytes of 16 for slot 1's 100-bit samples. A window
+longer than one reply goes out as one `STREAM_READ`, answered by as many
+replies as it takes, and `BATCH` runs several register accesses in one
+request.
 
 The web GUI, RPC and MCP reach the board the same way (backend `udp`); see
 the spec's [host section](../../../docs/specs/udp_register_link.md#udp-host).
