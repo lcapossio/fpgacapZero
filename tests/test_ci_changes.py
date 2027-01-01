@@ -82,6 +82,8 @@ def test_paths_select_jobs(path, expected):
         ("examples/demo.ipynb", "lint_python"),
         ("host/ruff.toml", "lint_python"),
         ("host/fcapz/cli.py", "docs_build"),  # CLI tables
+        ("README.md", "docs_build"),  # test_docs_sync.py checks its CLI examples
+        ("VERSION", "docs_build"),  # test_docs_sync.py, mkdocs site name
         ("web/frontend/package-lock.json", "frontend_build"),
         # pip install -e puts host/ on sys.path: a new package there shadows
         # an installed one (cocotbext) in every job that installs the project.
