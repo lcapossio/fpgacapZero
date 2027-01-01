@@ -16,13 +16,14 @@
 // whenever rd_empty=0, without asserting rd_en first.  Asserting
 // rd_en pops the current head and advances to the next entry.
 //
-// Reset: wr_rst resets write-domain state, rd_rst resets read-domain
-// state.  Both are active-high async.  For clean CDC, each reset
-// should be synchronous to its respective clock domain.  The XPM
-// version has a single reset: either input resets the whole FIFO,
-// synchronized to wr_clk inside.  wr_rst_busy / rd_rst_busy cover it
-// (rd_rst_busy from rd_rst on, even if wr_clk is stopped), and the FIFO
-// reads full / empty on a busy side.
+// Reset: wr_rst and rd_rst are active-high, asserted asynchronously;
+// each should be released synchronously to its own clock.  Either one
+// flushes the whole FIFO, and the side that is busy with it reads full /
+// empty, with wr_rst_busy / rd_rst_busy high.  The behavioral version
+// flushes by draining (see gen_behavioral): words written after the
+// reset are kept.  The XPM version has a single reset: either input
+// resets the whole FIFO, synchronized to wr_clk inside (rd_rst_busy from
+// rd_rst on, even if wr_clk is stopped).
 //
 // Parameters:
 //   DATA_W  - data width in bits (default 32)
@@ -213,6 +214,27 @@ end else begin : gen_behavioral
     // =================================================================
     //  Behavioral gray-coded pointer implementation
     // =================================================================
+    //
+    // Storage is read synchronously, one entry ahead of the reader, into
+    // rd_q: head_valid says rd_q holds the head.  The RAM reads only an
+    // entry the reader already sees written (its address straight from
+    // fetch_bin, with a read enable), so it is never read at an address the
+    // writer may be writing, and every vendor can map it to block or LUT
+    // RAM.  The writer sees the consumed pointer (rptr_gray), never the
+    // fetch pointer, so the entry held in rd_q stays counted until popped.
+    //
+    // No pointer is ever reset or made to jump: each moves by one entry, so
+    // the other domain always syncs a valid gray value.  A reset flushes the
+    // FIFO by draining it:
+    //   rd_rst:  the reader takes the write pointer it sees as drain_to and
+    //            pops every entry before it, one a cycle (up to DEPTH),
+    //            with rd_empty held.  Words written after it stay.
+    //   wr_rst:  if the FIFO is not already empty as the writer sees it,
+    //            the writer stops (full) and asks the reader to do the same
+    //            drain; it writes again once the reader has taken drain_to,
+    //            so no word written after the reset is dropped.  This one
+    //            needs rd_clk; an empty FIFO needs neither clock.
+    // wr_rst_busy / rd_rst_busy are high while that is going on.
 
     // ---- Gray code helpers -----------------------------------------
     function [AW:0] bin2gray;
@@ -238,92 +260,170 @@ end else begin : gen_behavioral
     // ---- Write side (wr_clk) ---------------------------------------
     reg [AW:0] wptr_bin;        // binary write pointer
     reg [AW:0] wptr_gray;       // gray-coded write pointer (read by rd_clk)
+    reg        wr_snap;         // wr_rst seen, flush not yet asked for
+    reg        flush_req;       // asks the reader to drain (level)
 
     // ---- Read side (rd_clk) ----------------------------------------
-    reg [AW:0] rptr_gray;       // gray-coded read pointer
-    wire [AW:0] rptr_bin = gray2bin(rptr_gray);
+    reg [AW:0] fetch_bin;       // next entry to read out of the RAM
+    reg [AW:0] rptr_gray;       // consumed pointer (read by wr_clk)
+    reg        head_valid;      // rd_q holds the head
+    reg [DATA_W-1:0] rd_q;
+    reg        rd_snap;         // rd_rst seen, drain_to not yet taken
+    reg        rd_drain;        // popping up to drain_to
+    reg [AW:0] drain_to;        // gray
+    reg        flush_ack;
 
-    // Sync read pointer into write domain
+    // ---- Synchronizers ---------------------------------------------
     (* ASYNC_REG = "TRUE" *) reg [AW:0] rptr_sync1_w, rptr_sync2_w;
+    (* ASYNC_REG = "TRUE" *) reg        fack_sync1_w, fack_sync2_w;
+    (* ASYNC_REG = "TRUE" *) reg [AW:0] wptr_sync1_r, wptr_sync2_r;
+    (* ASYNC_REG = "TRUE" *) reg        freq_sync1_r, freq_sync2_r;
 
-    always @(posedge wr_clk or posedge wr_rst) begin
-        if (wr_rst) begin
-            rptr_sync1_w <= {(AW+1){1'b0}};
-            rptr_sync2_w <= {(AW+1){1'b0}};
-        end else begin
-            rptr_sync1_w <= rptr_gray;
-            rptr_sync2_w <= rptr_sync1_w;
-        end
+    always @(posedge wr_clk) begin
+        rptr_sync1_w <= rptr_gray;
+        rptr_sync2_w <= rptr_sync1_w;
+        fack_sync1_w <= flush_ack;
+        fack_sync2_w <= fack_sync1_w;
     end
 
+    always @(posedge rd_clk) begin
+        wptr_sync1_r <= wptr_gray;
+        wptr_sync2_r <= wptr_sync1_r;
+        freq_sync1_r <= flush_req;
+        freq_sync2_r <= freq_sync1_r;
+    end
+
+    // ---- Write side ------------------------------------------------
     // Full: gray-coded MSBs differ, rest matches
-    assign wr_full = (wptr_gray == {~rptr_sync2_w[AW:AW-1],
-                                     rptr_sync2_w[AW-2:0]});
+    wire wr_full_ptr = (wptr_gray == {~rptr_sync2_w[AW:AW-1],
+                                       rptr_sync2_w[AW-2:0]});
+    wire wr_seen_empty = (wptr_gray == rptr_sync2_w);
+    // The writer is busy from wr_rst until the reader has taken drain_to
+    // (or, on an empty FIFO, for the one cycle it takes to see that).
+    wire wr_snap_go = wr_snap && !flush_req && !fack_sync2_w;
+    wire wr_busy    = wr_snap || (flush_req && !fack_sync2_w);
+    wire wr_push    = wr_en && !wr_full_ptr && !wr_busy;
+
+    assign wr_full     = wr_full_ptr || wr_busy;
+    assign wr_rst_busy = wr_busy;
+
+    always @(posedge wr_clk or posedge wr_rst) begin
+        if (wr_rst)
+            wr_snap <= 1'b1;
+        else if (wr_snap_go)
+            wr_snap <= 1'b0;
+    end
+
+    always @(posedge wr_clk) begin
+        if (wr_snap_go && !wr_seen_empty)
+            flush_req <= 1'b1;
+        else if (flush_req && fack_sync2_w)
+            flush_req <= 1'b0;
+    end
 
     // The memory is written in a block of its own with no reset, so that
-    // synthesis can map it to RAM (a write under an asynchronous reset is
-    // not a RAM pattern: Vivado turns it into flip-flops, or fails on a deep
-    // FIFO).  It writes exactly when the pointer block below advances.
+    // synthesis can map it to RAM.
     always @(posedge wr_clk) begin
-        if (wr_en && !wr_full && !wr_rst)
+        if (wr_push)
             mem[wptr_bin[AW-1:0]] <= wr_data;
     end
 
-    always @(posedge wr_clk or posedge wr_rst) begin
-        if (wr_rst) begin
-            wptr_bin  <= {(AW+1){1'b0}};
-            wptr_gray <= {(AW+1){1'b0}};
-        end else if (wr_en && !wr_full) begin
-            wptr_bin  <= wptr_bin + 1;
-            wptr_gray <= bin2gray(wptr_bin + 1);
+    always @(posedge wr_clk) begin
+        if (wr_push) begin
+            wptr_bin  <= wptr_bin + 1'b1;
+            wptr_gray <= bin2gray(wptr_bin + 1'b1);
         end
     end
 
-    // Sync write pointer into read domain
-    (* ASYNC_REG = "TRUE" *) reg [AW:0] wptr_sync1_r, wptr_sync2_r;
+    // ---- Read side -------------------------------------------------
+    wire rd_busy   = rd_snap || rd_drain;
+    wire available = (bin2gray(fetch_bin) != wptr_sync2_r);
+    wire at_target = (rptr_gray == drain_to);
+    wire rd_pop    = head_valid && (rd_busy ? (rd_drain && !at_target)
+                                            : rd_en);
+    wire rd_issue  = (!head_valid || rd_pop) && available;
+    wire rd_take   = rd_snap || (freq_sync2_r && !flush_ack);
+
+    always @(posedge rd_clk) begin
+        if (rd_issue)
+            rd_q <= mem[fetch_bin[AW-1:0]];
+    end
+
+    always @(posedge rd_clk) begin
+        if (rd_issue)
+            fetch_bin <= fetch_bin + 1'b1;
+        if (rd_pop)
+            rptr_gray <= bin2gray(fetch_bin);
+        if (!head_valid || rd_pop)
+            head_valid <= available;
+    end
 
     always @(posedge rd_clk or posedge rd_rst) begin
-        if (rd_rst) begin
-            wptr_sync1_r <= {(AW+1){1'b0}};
-            wptr_sync2_r <= {(AW+1){1'b0}};
-        end else begin
-            wptr_sync1_r <= wptr_gray;
-            wptr_sync2_r <= wptr_sync1_r;
-        end
+        if (rd_rst)
+            rd_snap <= 1'b1;
+        else
+            rd_snap <= 1'b0;
     end
 
-    assign rd_empty = (rptr_gray == wptr_sync2_r);
-
-    // FWFT: rd_data always shows head of FIFO
-    assign rd_data = mem[rptr_bin[AW-1:0]];
-
-    always @(posedge rd_clk or posedge rd_rst) begin
-        if (rd_rst) begin
-            rptr_gray <= {(AW+1){1'b0}};
-        end else if (rd_en && !rd_empty) begin
-            rptr_gray <= bin2gray(rptr_bin + 1);
+    always @(posedge rd_clk) begin
+        if (rd_take) begin
+            drain_to <= wptr_sync2_r;
+            rd_drain <= 1'b1;
+        end else if (at_target) begin
+            rd_drain <= 1'b0;
         end
+        if (freq_sync2_r && !flush_ack)
+            flush_ack <= 1'b1;
+        else if (!freq_sync2_r && flush_ack)
+            flush_ack <= 1'b0;
     end
+
+    assign rd_data     = rd_q;
+    assign rd_empty    = !head_valid || rd_busy;
+    assign rd_rst_busy = rd_busy;
 
     // ---- Approximate count (rd_clk domain) -------------------------
+    // Entries the reader can pop now: the head and those written behind it.
     wire [AW:0] wptr_bin_rd = gray2bin(wptr_sync2_r);
-    assign rd_count = wptr_bin_rd - rptr_bin;
+    assign rd_count = rd_empty ? {(AW+1){1'b0}}
+                               : wptr_bin_rd - fetch_bin + 1'b1;
 
     // ---- Approximate count (wr_clk domain) -------------------------
+    // Never less than the true count: the rd_q entry and any being
+    // drained still count until popped.  DEPTH while the writer is busy
+    // with a reset, as wr_full is, so free space from it (DEPTH -
+    // wr_count) is never more than will be taken.
+    localparam [AW:0] FULL_COUNT = DEPTH;
     wire [AW:0] rptr_bin_wr = gray2bin(rptr_sync2_w);
-    assign wr_count = wptr_bin - rptr_bin_wr;
-    assign wr_rst_busy = 1'b0;
-    assign rd_rst_busy = 1'b0;
+    assign wr_count = wr_busy ? FULL_COUNT : wptr_bin - rptr_bin_wr;
 
-    // ---- Initial values (for simulation) ---------------------------
+    // ---- Initial values --------------------------------------------
+    // All zero is an empty FIFO with nothing in flight, so a device that
+    // powers every register up at zero needs no reset.  The two snap flags
+    // start at 1, their async-set value, because many FPGA flip-flops
+    // cannot power up at a value other than their async one.  That start
+    // is a reset of an empty FIFO: busy for a cycle or two, no clock of
+    // the other side needed.
     initial begin
         wptr_bin     = {(AW+1){1'b0}};
         wptr_gray    = {(AW+1){1'b0}};
+        wr_snap      = 1'b1;
+        flush_req    = 1'b0;
+        fetch_bin    = {(AW+1){1'b0}};
         rptr_gray    = {(AW+1){1'b0}};
+        head_valid   = 1'b0;
+        rd_snap      = 1'b1;
+        rd_drain     = 1'b0;
+        drain_to     = {(AW+1){1'b0}};
+        flush_ack    = 1'b0;
         rptr_sync1_w = {(AW+1){1'b0}};
         rptr_sync2_w = {(AW+1){1'b0}};
+        fack_sync1_w = 1'b0;
+        fack_sync2_w = 1'b0;
         wptr_sync1_r = {(AW+1){1'b0}};
         wptr_sync2_r = {(AW+1){1'b0}};
+        freq_sync1_r = 1'b0;
+        freq_sync2_r = 1'b0;
     end
 
 end

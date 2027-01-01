@@ -230,14 +230,28 @@ the DATA window.
 
 ### Fixed
 
-- **The portable async FIFO maps to LUT RAM.**  With `ASYNC_FIFO_IMPL=0`,
-  the Verilog FIFO wrote its memory inside the async-reset pointer block, so
-  Vivado and Yosys built it from flip-flops, and Vivado could not build a
-  deep one at all (512 x 131 failed with Synth 8-3391).  The write now sits
-  in a block of its own, in Verilog and VHDL.  Vivado, and Yosys for ECP5,
-  Gowin, Nexus, Xilinx 7 (openXC7) and Cyclone V, now use LUT RAM.  Quartus
-  and the Yosys iCE40 and Efinix flows still use registers, because the
-  first-word-fall-through read is asynchronous.
+- **The portable async FIFO maps to RAM on every vendor.**  With
+  `ASYNC_FIFO_IMPL=0`, the Verilog FIFO wrote its memory inside the
+  async-reset pointer block, so Vivado and Yosys built it from flip-flops,
+  and Vivado could not build a deep one at all (512 x 131 failed with
+  Synth 8-3391).  Quartus and the Yosys iCE40, GateMate and Efinix flows
+  used flip-flops in both languages, because the read was asynchronous.
+  The write now sits in a block of its own, and the read goes through a
+  register: the FIFO fetches the head one read-clock cycle ahead, only from
+  entries the writer has finished.  Every flow now uses block or LUT RAM,
+  in Verilog and VHDL.  The first word reaches `rd_data` one read-clock
+  cycle later than before.  Where a small FIFO goes to LUT RAM, the read
+  register adds `DATA_W` flip-flops.
+- **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
+  or `rd_rst` alone reset only that side's pointer, so the FIFO could hand
+  out words it had already delivered, or count more than `DEPTH` entries.
+  Either reset now flushes the whole FIFO by draining it: words written
+  before the reset are dropped (with `rd_rst`, a word written in its last
+  few read-clock cycles may stay), words written after it are kept.  A
+  `wr_rst` on a FIFO that is not empty holds the writer full until the
+  reader has drained, which needs the read clock.  `wr_rst_busy` and
+  `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
+  writer waits.  The FIFO also starts empty without a reset.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file

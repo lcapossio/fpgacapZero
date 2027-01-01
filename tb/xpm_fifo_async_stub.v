@@ -59,9 +59,28 @@ module xpm_fifo_async #(
 
     localparam AW = $clog2(FIFO_WRITE_DEPTH);
 
+    // Like XPM, report reset busy for some cycles after rst, and for as
+    // long as the behavioral FIFO is still flushing (it drains, which can
+    // take a few cycles), a cycle late as XPM's busy is.
+    wire behav_wr_busy, behav_rd_busy;
+    reg [2:0] wr_busy_cnt = 3'd0;
+    reg [2:0] rd_busy_cnt = 3'd0;
+    reg [1:0] rd_rst_seen = 2'b00;
+    reg       wr_busy_q = 1'b0;
+    reg       rd_busy_q = 1'b0;
+    always @(posedge wr_clk) begin
+        wr_busy_cnt <= rst ? 3'd6 : (wr_busy_cnt != 3'd0 ? wr_busy_cnt - 3'd1 : 3'd0);
+        wr_busy_q   <= behav_wr_busy || rst || wr_busy_cnt != 3'd0;
+    end
+    always @(posedge rd_clk) begin
+        rd_rst_seen <= {rd_rst_seen[0], rst};
+        rd_busy_cnt <= rd_rst_seen[1] ? 3'd6 : (rd_busy_cnt != 3'd0 ? rd_busy_cnt - 3'd1 : 3'd0);
+        rd_busy_q   <= behav_rd_busy || rd_rst_seen[1] || rd_busy_cnt != 3'd0;
+    end
+    assign wr_rst_busy  = wr_busy_q;
+    assign rd_rst_busy  = rd_busy_q;
+
     // Tie off unused outputs
-    assign wr_rst_busy  = 1'b0;
-    assign rd_rst_busy  = 1'b0;
     assign almost_full  = 1'b0;
     assign almost_empty = 1'b0;
     assign data_valid   = 1'b0;
@@ -90,7 +109,9 @@ module xpm_fifo_async #(
         .rd_en    (rd_en),
         .rd_data  (dout),
         .rd_empty (empty),
-        .rd_count (rd_data_count[AW:0])
+        .rd_count (rd_data_count[AW:0]),
+        .wr_rst_busy (behav_wr_busy),
+        .rd_rst_busy (behav_rd_busy)
     );
 
 endmodule
