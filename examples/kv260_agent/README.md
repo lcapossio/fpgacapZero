@@ -469,3 +469,70 @@ and one shared accelerator router); the eight raw-language replies yielded
 5/8 for Bonsai and 8/8 for the deterministic CPU system. The selected model
 is experimental. End the FFN sweeps. The next distinct experiment is attention
 adaptation with matched equal-count and different-cause evidence.
+
+## Matched-evidence attention LoRA
+
+`collect_attention_pairs.py` acquires new independent FCAPZ parents for
+matched questions. A group contains the six stream conditions and an
+additional pacing count where available. The backpressure/pacing pair has
+the same accepted count and window length, with opposite TVALID/TREADY
+limitations. The paused/stopped/both triple has zero accepted transfers.
+Both-disabled captures include the case where a pending AXI valid beat must
+hold. Shorter windows are contiguous crops of separately captured parents;
+their prompts contain the measured crop counts without claiming a cropped
+trigger. The parent identities, control fields, and full captured words are
+retained in the evidence file.
+
+`prepare_attention_rows.py` creates disjoint question families and physical
+capture splits using the existing format-2 diagnosis prompt. Cache the new
+fit rows using `bonsai_decoder_features.cpp` and the gain-tuned checkpoint,
+then invoke the preparation script with `--prior-rows` and `--prior-cache`
+to merge non-diagnosis replay anchors from the prior fit cache.
+
+`train_attention_qat.py` freezes the deployed FFN patch, output projection,
+gain and all unselected attention matrices. It trains rank-16 Q/V LoRA in
+layer 26 using the same ternary group-scale dictionary as the FPGA. The
+objective combines weighted answer-token CE with a symmetric margin at the
+first differing target token for identical-question positive pairs, the
+zero-transfer triple, and same-cause count contrasts. The simulator records
+V clipping and development group scores. `audit_attention_dev.py` compares
+simulated baseline token decisions with the actual physical baseline using
+the deployed FFN patch and the same head.
+
+Use the original FFN-tuned stage for both training and export. To extend a
+layer-26 checkpoint while retaining it exactly, pass `--layers 26 27`,
+`--initial-patch <layer26/attention-lora.npz>` and `--freeze-warm` to the
+trainer. Export the resulting composite attention patch against the same
+original FFN-tuned stage.
+
+`stage_attention_qat.py` verifies and rewrites only the Q/V spans for active
+layers, preserves the earlier FFN changes, and generates the independent
+integer parity reference. The existing `swap_decoder_spans.py` verifies
+the complete image and individual spans during a quiesced model change.
+Select a checkpoint from raw physical development replies before decoding
+the sealed test. `verify_attention_live.py` repeats identical questions on
+opposite root causes and exercises status, history, identity and the
+self-accelerator inspection route.
+
+The measured report is `attention-qat-report.json`. We collected 264 physical
+parents with 490 matched probe windows, used 168 new training diagnoses and
+64 prior replay examples, and selected layer 26 step 120 on physical
+development replies. Layer 27's extension improved matched positive pairs
+on development but reduced overall diagnosis quality and clean termination.
+It was rejected before opening the holdout.
+
+On 64 held-out questions the selected model improved from 24 to 43 correct
+replies, including diagnoses from 16/54 to 35/54 and complete matched
+backpressure/pacing pairs from 0/8 to 5/8. Correct accepted/total ratios rose
+from 40/54 to 52/54. Zero-transfer triples remained at 1/8. The model still
+misdiagnoses some healthy streams and short-window captures.
+
+Ten new interactive requests produced 10/10 expected initial actions for
+Bonsai and 8/10 for the CPU policy. Both scored 6/9 strict factual replies.
+Bonsai captured opposite handshake conditions and selected distinct probes
+when the CPU chose status on both requests. The raw receiver-backpressure
+explanation was incorrect despite correct probe selection. The accelerator
+counter snapshot is shared and separately verified. The selected image is
+473,686,016 bytes with 414,967 changed bytes, and passed integer, decoding
+and speed checks on the KV260 with the existing HP1/HP3 configuration and
+100/125/250 MHz control, engine and transport clocks.

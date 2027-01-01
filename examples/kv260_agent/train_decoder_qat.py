@@ -98,12 +98,15 @@ class Block(nn.Module):
                               11 - calibration[name + "_s"][layer].astype(int))
             self.register_buffer(name + "_factor", torch.from_numpy(factor.astype(np.float32))[None, :, None, None])
 
+    def attention_projection(self, x, name, adapted):
+        return linear(x, getattr(self, name))
+
     def forward(self, x, cos, sin, adapted):
         batch, n, _ = x.shape
         normalized = a8(rms(x, self.attn_norm, self.eps))
-        q = q11(linear(normalized, self.attn_q)).reshape(batch, n, 16, 128).transpose(1, 2)
-        k = q11(linear(normalized, self.attn_k)).reshape(batch, n, 8, 128).transpose(1, 2)
-        v = q11(linear(normalized, self.attn_v)).reshape(batch, n, 8, 128).transpose(1, 2)
+        q = q11(self.attention_projection(normalized, "attn_q", adapted)).reshape(batch, n, 16, 128).transpose(1, 2)
+        k = q11(self.attention_projection(normalized, "attn_k", adapted)).reshape(batch, n, 8, 128).transpose(1, 2)
+        v = q11(self.attention_projection(normalized, "attn_v", adapted)).reshape(batch, n, 8, 128).transpose(1, 2)
 
         def rope(value):
             half = value.shape[-1] // 2
@@ -115,7 +118,7 @@ class Block(nn.Module):
         v = fixed_kv(v, self.vq_factor)
         attention = F.scaled_dot_product_attention(q, k.repeat_interleave(2, dim=1),
                                                    v.repeat_interleave(2, dim=1), is_causal=True)
-        x = q11(x + q11(linear(a8(q11(attention.transpose(1, 2).reshape(batch, n, 2048))), self.attn_output)))
+        x = q11(x + q11(self.attention_projection(a8(q11(attention.transpose(1, 2).reshape(batch, n, 2048))), "attn_output", adapted)))
         post = a8(rms(x, self.ffn_norm, self.eps))
         gate = q11(linear(post, self.ffn_gate))
         up = q11(linear(post, self.ffn_up))
@@ -124,9 +127,10 @@ class Block(nn.Module):
 
 
 class Decoder(nn.Module):
-    def __init__(self, args, tensors, calibration, unpack):
+    def __init__(self, args, tensors, calibration, unpack, blocks=None):
         super().__init__()
-        self.blocks = nn.ModuleList([Block(layer, tensors, calibration, unpack, args.rank) for layer in (26, 27)])
+        self.blocks = nn.ModuleList(blocks if blocks is not None else
+                                    [Block(layer, tensors, calibration, unpack, args.rank) for layer in (26, 27)])
         self.eps = float(calibration["eps_int"]) / 2048**2
         info = json.loads((args.stage / "bonsai.json").read_text())
         gain = np.fromfile(args.stage / "image.bin", dtype="<i2", count=2048, offset=info["generics"]["FIN_OFF0"])

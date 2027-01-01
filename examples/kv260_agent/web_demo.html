@@ -305,7 +305,7 @@
   const controlButtons = [...document.querySelectorAll('button:not([data-topology-port]):not(#open-finding), input')];
   const stateText = {standby:'KV260 standing by', starting:'Starting the KV260…', ready:'KV260 live', restoring:'Restoring the camera…', ended:'Camera restored', error:'Board session unavailable', disconnected:'Disconnected from the KV260'};
   const fixtureText = {healthy:'Sender and receiver running', paused:'Receiver paused', stopped:'Sender stopped', both:'Sender stopped and receiver paused', backpressure:'Periodic receiver backpressure', paced:'Source pacing', mystery:'Hidden fault — ask Bonsai to investigate'};
-  let comparisonAvailable = false, compareMode = true, evidenceReplyTuned = false, groundedExplanation = false, rawVocabTuned = false, decoderLoraTuned = false;
+  let comparisonAvailable = false, compareMode = true, evidenceReplyTuned = false, groundedExplanation = false, rawVocabTuned = false, decoderLoraTuned = false, attentionLoraTuned = false;
   let state = 'starting', busy = false, fixture = 'healthy', proposal = null, managed = false;
   let simulated = false, hardwareInference = false, hardwareCapture = false, modelPanels = false, models = [];
   let boardBusy = false, recoverableOperations = false, proposalExpired = false;
@@ -712,6 +712,7 @@
       groundedExplanation = Boolean(info.grounded_explanation);
       rawVocabTuned = Boolean(info.raw_vocab_tuned);
       decoderLoraTuned = Boolean(info.decoder_lora_tuned);
+      attentionLoraTuned = Boolean(info.attention_lora_tuned);
       $('#comparison-toggle').hidden = !comparisonAvailable;
       $('#comparison-toggle').setAttribute('aria-pressed', String(compareMode));
       $('#self-debug').hidden = !info.accelerator_debug;
@@ -815,7 +816,7 @@
     panel=element('section','','compare-panel');
     panel.dataset.agent=name;
     panel.append(element('h3',name === 'bonsai' ? 'Bonsai 1.7B · FPGA' : 'CPU-only · Cortex-A53'),
-      element('p',name === 'bonsai' ? (decoderLoraTuned ? 'Ternary decoder LoRA · raw generated replies' : rawVocabTuned ? 'Fine-tuned ternary output projection · raw generated replies' : groundedExplanation ? 'Evidence-tuned model + validated explanation selection' : evidenceReplyTuned ? 'Evidence-tuned language model + measurements' : 'Learned language representation + measurements') : 'Trained lexical policy + measurements'),
+      element('p',name === 'bonsai' ? (attentionLoraTuned ? 'Ternary attention LoRA · raw generated replies' : decoderLoraTuned ? 'Ternary decoder LoRA · raw generated replies' : rawVocabTuned ? 'Fine-tuned ternary output projection · raw generated replies' : groundedExplanation ? 'Evidence-tuned model + validated explanation selection' : evidenceReplyTuned ? 'Evidence-tuned language model + measurements' : 'Learned language representation + measurements') : 'Trained lexical policy + measurements'),
       element('p','Waiting…','compare-progress'));
     grid.append(panel);
     return panel;
