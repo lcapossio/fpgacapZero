@@ -238,10 +238,13 @@ the DATA window.
   used flip-flops in both languages, because the read was asynchronous.
   The write now sits in a block of its own, and the read goes through a
   register: the FIFO fetches the head one read-clock cycle ahead, only from
-  entries the writer has finished.  Every flow now uses block or LUT RAM,
-  in Verilog and VHDL.  The first word reaches `rd_data` one read-clock
-  cycle later than before.  Where a small FIFO goes to LUT RAM, the read
-  register adds `DATA_W` flip-flops.
+  entries the writer has finished.  Vivado, Quartus (Pro and Lite) and the
+  Yosys flows for iCE40, ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and
+  Intel now all use block or LUT RAM, in Verilog and VHDL; other vendor
+  tools were not run.  The first word reaches `rd_data` one read-clock
+  cycle later than before.  The read register adds `DATA_W` flip-flops
+  where a small FIFO goes to LUT RAM, and at every size on Quartus, which
+  keeps it out of the RAM block.
 - **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
   or `rd_rst` alone reset only that side's pointer, so the FIFO could hand
   out words it had already delivered, or count more than `DEPTH` entries.
@@ -251,7 +254,10 @@ the DATA window.
   `wr_rst` on a FIFO that is not empty holds the writer full until the
   reader has drained, which needs the read clock.  `wr_rst_busy` and
   `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
-  writer waits.  The FIFO also starts empty without a reset.
+  writer waits.  Both resets together bring the FIFO back to empty from
+  any register state.  It starts empty without a reset on a flow that
+  keeps register initial values; on one that drops them (Libero), pulse
+  both resets after power-up with both clocks running.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file

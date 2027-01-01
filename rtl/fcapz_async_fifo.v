@@ -223,9 +223,10 @@ end else begin : gen_behavioral
     // RAM.  The writer sees the consumed pointer (rptr_gray), never the
     // fetch pointer, so the entry held in rd_q stays counted until popped.
     //
-    // No pointer is ever reset or made to jump: each moves by one entry, so
-    // the other domain always syncs a valid gray value.  A reset flushes the
-    // FIFO by draining it:
+    // No gray pointer is ever reset or made to jump: each moves by one
+    // entry, so the other domain always syncs a valid gray value (the
+    // binary pointers reload from the gray ones on reset).  A reset
+    // flushes the FIFO by draining it:
     //   rd_rst:  the reader takes the write pointer it sees as drain_to and
     //            pops every entry before it, one a cycle (up to DEPTH),
     //            with rd_empty held.  Words written after it stay.
@@ -234,7 +235,10 @@ end else begin : gen_behavioral
     //            drain; it writes again once the reader has taken drain_to,
     //            so no word written after the reset is dropped.  This one
     //            needs rd_clk; an empty FIFO needs neither clock.
-    // wr_rst_busy / rd_rst_busy are high while that is going on.
+    // wr_rst_busy / rd_rst_busy are high while that is going on.  From
+    // any register state, wr_rst and rd_rst together (both clocks running)
+    // bring the FIFO back to empty: a flow that drops initial values
+    // (Libero) needs that pulse after power-up.
 
     // ---- Gray code helpers -----------------------------------------
     function [AW:0] bin2gray;
@@ -328,8 +332,13 @@ end else begin : gen_behavioral
             mem[wptr_bin[AW-1:0]] <= wr_data;
     end
 
+    // While wr_snap is set the binary pointer reloads from the gray one,
+    // so a reset brings them back in step from any power-up value (a flow
+    // that drops initial values) or after a reset asserted mid-write.
     always @(posedge wr_clk) begin
-        if (wr_push) begin
+        if (wr_snap) begin
+            wptr_bin  <= gray2bin(wptr_gray);
+        end else if (wr_push) begin
             wptr_bin  <= wptr_bin + 1'b1;
             wptr_gray <= bin2gray(wptr_bin + 1'b1);
         end
@@ -339,9 +348,9 @@ end else begin : gen_behavioral
     wire rd_busy   = rd_snap || rd_drain;
     wire available = (bin2gray(fetch_bin) != wptr_sync2_r);
     wire at_target = (rptr_gray == drain_to);
-    wire rd_pop    = head_valid && (rd_busy ? (rd_drain && !at_target)
-                                            : rd_en);
-    wire rd_issue  = (!head_valid || rd_pop) && available;
+    wire rd_pop    = !rd_snap && head_valid
+                     && (rd_busy ? (rd_drain && !at_target) : rd_en);
+    wire rd_issue  = !rd_snap && (!head_valid || rd_pop) && available;
     wire rd_take   = rd_snap || (freq_sync2_r && !flush_ack);
 
     always @(posedge rd_clk) begin
@@ -349,13 +358,21 @@ end else begin : gen_behavioral
             rd_q <= mem[fetch_bin[AW-1:0]];
     end
 
+    // On rd_snap the reader drops its head and refetches from the
+    // consumed pointer, so a reset brings fetch_bin and head_valid back in
+    // step with rptr_gray from any power-up value.
     always @(posedge rd_clk) begin
-        if (rd_issue)
-            fetch_bin <= fetch_bin + 1'b1;
-        if (rd_pop)
-            rptr_gray <= bin2gray(fetch_bin);
-        if (!head_valid || rd_pop)
-            head_valid <= available;
+        if (rd_snap) begin
+            fetch_bin  <= gray2bin(rptr_gray);
+            head_valid <= 1'b0;
+        end else begin
+            if (rd_issue)
+                fetch_bin <= fetch_bin + 1'b1;
+            if (rd_pop)
+                rptr_gray <= bin2gray(fetch_bin);
+            if (!head_valid || rd_pop)
+                head_valid <= available;
+        end
     end
 
     always @(posedge rd_clk or posedge rd_rst) begin

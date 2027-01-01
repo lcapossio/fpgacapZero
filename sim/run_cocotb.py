@@ -564,6 +564,20 @@ TARGETS: tuple[Target, ...] = (
         )
         for depth in (4, 16, 64)
     ),
+    # Both resets recover the portable FIFO from random register contents
+    # (flows that drop initial values, such as Libero).  Verilog only: under
+    # GHDL a cocotb write to a process-driven signal holds like a force.
+    *(
+        Target(
+            f"fcapz_async_fifo_powerup_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_random_powerup",
+            {"DATA_W": 32, "DEPTH": depth},
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16)
+    ),
     Target(
         "fcapz_ejtagaxi",
         "fcapz_ejtagaxi",

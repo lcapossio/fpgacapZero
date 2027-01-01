@@ -380,7 +380,9 @@ begin
             variable wptr_next : unsigned(AW downto 0);
         begin
             if rising_edge(wr_clk) then
-                if wr_push = '1' then
+                if wr_snap = '1' then
+                    wptr_bin <= gray2bin(wptr_gray);
+                elsif wr_push = '1' then
                     wptr_next := wptr_bin + to_unsigned(1, AW + 1);
                     wptr_bin <= wptr_next;
                     wptr_gray <= bin2gray(wptr_next);
@@ -392,9 +394,10 @@ begin
         rd_busy   <= rd_snap or rd_drain;
         available <= '1' when bin2gray(fetch_bin) /= wptr_sync2_r else '0';
         at_target <= '1' when rptr_gray = drain_to else '0';
-        rd_pop    <= head_valid and (rd_drain and not at_target) when rd_busy = '1'
+        rd_pop    <= '0' when rd_snap = '1'
+                     else head_valid and (rd_drain and not at_target) when rd_busy = '1'
                      else head_valid and rd_en;
-        rd_issue  <= (not head_valid or rd_pop) and available;
+        rd_issue  <= (not head_valid or rd_pop) and available and not rd_snap;
         rd_take   <= rd_snap or (freq_sync2_r and not flush_ack);
 
         p_rd_mem : process(rd_clk)
@@ -409,14 +412,19 @@ begin
         p_rd : process(rd_clk)
         begin
             if rising_edge(rd_clk) then
-                if rd_issue = '1' then
-                    fetch_bin <= fetch_bin + to_unsigned(1, AW + 1);
-                end if;
-                if rd_pop = '1' then
-                    rptr_gray <= bin2gray(fetch_bin);
-                end if;
-                if head_valid = '0' or rd_pop = '1' then
-                    head_valid <= available;
+                if rd_snap = '1' then
+                    fetch_bin  <= gray2bin(rptr_gray);
+                    head_valid <= '0';
+                else
+                    if rd_issue = '1' then
+                        fetch_bin <= fetch_bin + to_unsigned(1, AW + 1);
+                    end if;
+                    if rd_pop = '1' then
+                        rptr_gray <= bin2gray(fetch_bin);
+                    end if;
+                    if head_valid = '0' or rd_pop = '1' then
+                        head_valid <= available;
+                    end if;
                 end if;
             end if;
         end process;

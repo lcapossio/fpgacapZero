@@ -64,15 +64,15 @@ def _probe(dut, name):
 
 
 class Bench:
-    def __init__(self, dut, seed):
+    def __init__(self, dut, seed, clocks=None):
         self.dut = dut
         self.rng = random.Random(seed)
         self.data_w = len(dut.wr_data)
         self.aw = len(dut.wr_count) - 1
         self.depth = 1 << self.aw
         self.mask = (1 << self.data_w) - 1
-        self.wclk = Clock(dut.wr_clk, 10_000)
-        self.rclk = Clock(dut.rd_clk, 14_000)
+        self.wclk, self.rclk = clocks or (Clock(dut.wr_clk, 10_000),
+                                          Clock(dut.rd_clk, 14_000))
 
         self.writes = []         # (data, time) per sequence number - 1
         self.delivered = []      # (seq, time)
@@ -92,11 +92,16 @@ class Bench:
 
         self.issue = _probe(dut, "rd_issue")
         self.fetch = _probe(dut, "fetch_bin")
-        self.issues = 0
+        self.snap = _probe(dut, "rd_snap")
+        self.head = _probe(dut, "head_valid")
+        self.next_fetch = 0      # sequence index (0-based) of the next RAM read
+        self.ram_reads = 0
         self.rd_edges = [-1, -1, -1]
         if os.environ.get("FCAPZ_FIFO_PROBE", "1") == "1":
-            assert self.issue is not None and self.fetch is not None, \
-                "rd_issue / fetch_bin not found in the FIFO"
+            assert None not in (self.issue, self.fetch, self.snap, self.head), \
+                "rd_issue / fetch_bin / rd_snap / head_valid not found in the FIFO"
+        # The FIFO need not start at pointer 0 (see async_fifo_random_powerup).
+        self.fetch_base = int(self.fetch.value) if self.fetch is not None else 0
 
     def error(self, msg):
         if len(self.errors) < 20:
@@ -208,20 +213,29 @@ class Bench:
             dut.rd_en.value = int(want)
 
             issue = None
+            rewind = 0
             if self.issue is not None:
                 await Timer(1, unit="ps")
                 issue = int(self.issue.value)
+                if int(self.snap.value):
+                    # rd_snap: the reader drops its head and refetches it.
+                    rewind = int(self.head.value)
+                    if issue:
+                        self.error("RAM read while rd_snap is set")
                 if issue:
                     fetch = int(self.fetch.value)
-                    if fetch != self.issues % (2 << self.aw):
-                        self.error(f"fetch_bin {fetch} after {self.issues} RAM reads")
+                    want_fetch = (self.fetch_base + self.next_fetch) % (2 << self.aw)
+                    if fetch != want_fetch:
+                        self.error(f"fetch_bin {fetch}, expected {want_fetch}")
 
             await RisingEdge(dut.rd_clk)
             now = _now()
             self.rd_edges = (self.rd_edges + [now])[-3:]
+            self.next_fetch -= rewind
             if issue:
-                pos = self.issues
-                self.issues += 1
+                pos = self.next_fetch
+                self.next_fetch += 1
+                self.ram_reads += 1
                 # The write pointer crosses through two flops, so a RAM
                 # read at read edge N may use only an entry written before
                 # read edge N-2.
@@ -311,7 +325,7 @@ class Bench:
             self.error("reset busy at the end")
         self.dut._log.info(
             f"DEPTH={self.depth}: {len(self.writes)} written, {len(self.delivered)} read, "
-            f"{len(self.resets)} resets, {self.issues} RAM reads")
+            f"{len(self.resets)} resets, {self.ram_reads} RAM reads")
         assert not self.errors, f"{len(self.errors)} errors, first: {self.errors[0]}"
 
 
@@ -416,3 +430,76 @@ async def async_fifo_scoreboard(dut):
     await tb.traffic(100 * 31_000)
     await tb.drain_all()
     tb.finish()
+
+
+# Every register of the behavioural FIFO except the memory.
+STATE = ("wptr_bin", "wptr_gray", "wr_snap", "flush_req", "fetch_bin",
+         "rptr_gray", "head_valid", "rd_q", "rd_snap", "rd_drain", "drain_to",
+         "flush_ack", "rptr_sync1_w", "rptr_sync2_w", "fack_sync1_w",
+         "fack_sync2_w", "wptr_sync1_r", "wptr_sync2_r", "freq_sync1_r",
+         "freq_sync2_r")
+
+
+@cocotb.test()
+async def async_fifo_random_powerup(dut):
+    """Both resets bring the FIFO back to empty from any register state.
+
+    Libero drops register initial values, so there the FIFO powers up with
+    whatever its flip-flops hold.  Each trial loads random values into every
+    register, pulses wr_rst and rd_rst, waits for the busy flags to fall,
+    checks the FIFO is empty, then runs scoreboarded traffic.
+    """
+    seed = int(os.environ.get("FCAPZ_FIFO_SEED", "20270101")) + 1
+    rng = random.Random(seed)
+    dut._log.info(f"seed {seed}")
+    for name in ("wr_rst", "rd_rst", "wr_en", "rd_en", "wr_data"):
+        getattr(dut, name).value = 0
+    wclk, rclk = Clock(dut.wr_clk, 10_000), Clock(dut.rd_clk, 14_000)
+    cocotb.start_soon(wclk.drive())
+    cocotb.start_soon(rclk.drive())
+    regs = {name: _probe(dut, name) for name in STATE}
+    assert None not in regs.values(), "FIFO registers not found"
+
+    errors = []
+    for trial in range(12):
+        wclk.period, rclk.period = RATIOS[trial % len(RATIOS)]
+        slow = max(wclk.period, rclk.period)
+        await FallingEdge(dut.wr_clk)
+        for sig in regs.values():
+            sig.value = rng.getrandbits(len(sig))
+        dut.wr_rst.value = 1
+        dut.rd_rst.value = 1
+        await Timer(2 * slow + rng.randint(0, slow), unit="ps")
+        order = [("wr_rst", dut.wr_clk), ("rd_rst", dut.rd_clk)]
+        rng.shuffle(order)
+        for name, clk in order:
+            await FallingEdge(clk)
+            getattr(dut, name).value = 0
+        limit = _now() + (4 * (2 << (len(dut.wr_count) - 1)) + 40) * slow
+        while int(dut.wr_rst_busy.value) or int(dut.rd_rst_busy.value):
+            if _now() > limit:
+                errors.append(f"trial {trial}: reset still busy")
+                break
+            await Timer(slow, unit="ps")
+        await Timer(8 * slow, unit="ps")
+        if not int(dut.rd_empty.value) or int(dut.wr_count.value) \
+                or int(dut.rd_count.value) or int(dut.wr_full.value):
+            errors.append(f"trial {trial}: not empty after the reset: "
+                          f"rd_empty={dut.rd_empty.value} wr_full={dut.wr_full.value} "
+                          f"wr_count={int(dut.wr_count.value)}")
+
+        tb = Bench(dut, rng.getrandbits(32), clocks=(wclk, rclk))
+        tasks = [cocotb.start_soon(tb.writer()), cocotb.start_soon(tb.reader())]
+        await tb.traffic(80 * slow)
+        await tb.drain_all()
+        tb.check_history(final=True)
+        for task in tasks:
+            task.cancel()
+        dut.wr_en.value = 0
+        dut.rd_en.value = 0
+        errors += [f"trial {trial}: {e}" for e in tb.errors]
+        dut._log.info(f"trial {trial}: {len(tb.writes)} written, "
+                      f"{len(tb.delivered)} read, {len(tb.errors)} errors")
+    for e in errors[:20]:
+        dut._log.error(e)
+    assert not errors, f"{len(errors)} errors, first: {errors[0]}"
