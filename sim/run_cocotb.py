@@ -274,6 +274,7 @@ TARGETS: tuple[Target, ...] = (
         ("fcapz_udp_reg_iface_w1", {"WINDOW": 1}),
         ("fcapz_udp_reg_iface_w8", {"WINDOW": 8}),
         ("fcapz_udp_reg_iface_nopacked", {"PACKED_EN": 0}),
+        ("fcapz_udp_reg_iface_nobatch", {"BATCH_EN": 0, "STREAM_EN": 0}),
     )),
     Target(
         "fcapz_udp_tx_frame",

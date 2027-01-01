@@ -9,8 +9,9 @@ library work;
 use work.fcapz_util_pkg.all;
 
 -- VHDL counterpart of rtl/fcapz_udp_reg_iface.v: the UDP register link of
--- docs/specs/udp_register_link.md.  OPEN, CLOSE, READ, WRITE, READ_RANGE and
--- (with PACKED_EN) READ_PACKED.  Sessions, strict request ordering and a
+-- docs/specs/udp_register_link.md.  OPEN, CLOSE, READ, WRITE, READ_RANGE,
+-- (with PACKED_EN) READ_PACKED, (with BATCH_EN) BATCH and (with STREAM_EN
+-- and PACKED_EN) STREAM_READ.  Sessions, strict request ordering and a
 -- cache of the last WINDOW replies make each request run at most once; a
 -- host can keep up to WINDOW requests in flight, and retry any of them whose
 -- reply it lost.
@@ -33,7 +34,12 @@ entity fcapz_udp_reg_iface is
         -- reply RAM and a 16-word request slot each; reported in the OPEN reply.
         WINDOW          : positive range 1 to 8 := 4;
         -- 1: run READ_PACKED (OPEN reply features bit 8).  0 refuses it.
-        PACKED_EN       : natural range 0 to 1 := 1
+        PACKED_EN       : natural range 0 to 1 := 1;
+        -- 1: run BATCH (features bit 9).  Request slots grow to 64 words.
+        BATCH_EN        : natural range 0 to 1 := 1;
+        -- 1: run STREAM_READ (features bit 10); needs PACKED_EN.  Adds 1024
+        -- words of reply RAM for the two stream buffers.
+        STREAM_EN       : natural range 0 to 1 := 1
     );
     port (
         clk            : in  std_logic;
@@ -83,7 +89,9 @@ architecture rtl of fcapz_udp_reg_iface is
     constant OP_READ        : unsigned(7 downto 0) := x"10";
     constant OP_WRITE       : unsigned(7 downto 0) := x"11";
     constant OP_READ_RANGE  : unsigned(7 downto 0) := x"12";
+    constant OP_BATCH       : unsigned(7 downto 0) := x"13";
     constant OP_READ_PACKED : unsigned(7 downto 0) := x"14";
+    constant OP_STREAM_READ : unsigned(7 downto 0) := x"20";
 
     constant ST_OK           : unsigned(7 downto 0) := x"00";
     constant ST_BAD_VERSION  : unsigned(7 downto 0) := x"01";
@@ -97,8 +105,31 @@ architecture rtl of fcapz_udp_reg_iface is
     constant ST_SEQ_CONFLICT : unsigned(7 downto 0) := x"09";
     constant ST_BUSY         : unsigned(7 downto 0) := x"0A";
 
-    constant RAM_DEPTH : positive := WINDOW * 512;
+    constant BAT       : boolean := BATCH_EN /= 0;
+    constant STR       : boolean := STREAM_EN /= 0 and PACKED_EN /= 0;
+    function ext_words(b : boolean) return natural is
+    begin
+        if b then
+            return 1024;
+        end if;
+        return 0;
+    end function;
+    constant RAM_DEPTH : positive := WINDOW * 512 + ext_words(STR);
     constant RAM_AW    : positive := fcapz_clog2(RAM_DEPTH);
+    constant EXT_BASE  : unsigned(12 downto 0) := to_unsigned(WINDOW * 512, 13);  -- the stream buffers
+    -- Request slot: 16 words (the 40 bytes of any other request, then four
+    -- words of length and source), or 64 with BATCH_EN (232 bytes, then the
+    -- same four words at 58..61).
+    function pick(b : boolean; t, f : natural) return natural is
+    begin
+        if b then
+            return t;
+        end if;
+        return f;
+    end function;
+    constant RQ_SW    : positive := pick(BAT, 6, 4);
+    constant RQ_META  : unsigned(5 downto 0) := to_unsigned(pick(BAT, 58, 10), 6);
+    constant RQ_BYTES : natural := pick(BAT, 232, 40);
     -- Slot and queue index mask: WINDOW - 1 in three bits.
     constant WMASK     : unsigned(2 downto 0) := to_unsigned((WINDOW - 1) mod 8, 3);
     constant RQ_DEPTH  : unsigned(4 downto 0) := to_unsigned(WINDOW mod 16, 5);
@@ -143,6 +174,14 @@ architecture rtl of fcapz_udp_reg_iface is
     constant S_PK_CHK  : unsigned(4 downto 0) := to_unsigned(18, 5);  -- READ_PACKED's range check
     constant S_PK_BYTE : unsigned(4 downto 0) := to_unsigned(19, 5);  -- one byte of a read word into the packer
     constant S_PK_LAST : unsigned(4 downto 0) := to_unsigned(20, 5);  -- the packer's last, partial word
+    constant S_BV_I    : unsigned(4 downto 0) := to_unsigned(21, 5);  -- BATCH check: ask for the next word
+    constant S_BV_C    : unsigned(4 downto 0) := to_unsigned(22, 5);  --   and check it
+    constant S_BX_I    : unsigned(4 downto 0) := to_unsigned(23, 5);  -- BATCH run: ask for the next op
+    constant S_BX_C    : unsigned(4 downto 0) := to_unsigned(24, 5);  --   and start it
+    constant S_BX_D0   : unsigned(4 downto 0) := to_unsigned(25, 5);  --   a write: ask for its data word
+    constant S_BX_D    : unsigned(4 downto 0) := to_unsigned(26, 5);  --   and write it
+    constant S_BX_WG   : unsigned(4 downto 0) := to_unsigned(27, 5);  --   one idle clock after a write
+    constant S_ST_PKT  : unsigned(4 downto 0) := to_unsigned(28, 5);  -- STREAM_READ: set up the next packet
 
     constant T_IDLE : unsigned(1 downto 0) := "00";
     constant T_META : unsigned(1 downto 0) := "01";
@@ -202,13 +241,11 @@ architecture rtl of fcapz_udp_reg_iface is
     -- ================================================================
     -- Receive: datagrams into the request queue
     -- ================================================================
-    -- Request slot words: 0..9 the datagram's first 40 bytes, 10 its length,
-    -- 11 source IP, 12 {source port, MAC[47:32]}, 13 MAC[31:0].
-    -- Small enough for LUT RAM; a block RAM here would cost more than it holds.
-    type rq_mem_t is array (0 to WINDOW * 16 - 1) of std_logic_vector(31 downto 0);
-    signal rq_mem : rq_mem_t;
+    -- Request slot words: from 0 the datagram's first RQ_BYTES bytes, then
+    -- at RQ_META its length, source IP, {source port, MAC[47:32]} and
+    -- MAC[31:0].  Without BATCH_EN a slot is small enough for LUT RAM, where
+    -- a block RAM would cost more than it holds; with it, block RAM.
     attribute ram_style : string;
-    attribute ram_style of rq_mem : signal is "distributed";
     signal rqf_q   : std_logic_vector(31 downto 0);
     signal rq_head : unsigned(2 downto 0);
     signal rq_tail : unsigned(2 downto 0);
@@ -239,8 +276,19 @@ architecture rtl of fcapz_udp_reg_iface is
     signal rq_pop          : std_logic;
 
     signal rqf_we : std_logic;
-    signal rqf_wa : unsigned(SW + 3 downto 0);
+    signal rqf_wa : unsigned(SW + RQ_SW - 1 downto 0);
     signal rqf_wd : std_logic_vector(31 downto 0);
+
+    -- The engine reads word ld while it loads a request (words 10 to 14 of
+    -- ld are the slot's four words from RQ_META), and word bw of a batch.
+    signal bw      : unsigned(5 downto 0);
+    signal ld_word : unsigned(5 downto 0);
+    signal rq_word : unsigned(5 downto 0);
+    signal rq_ra   : unsigned(SW + RQ_SW - 1 downto 0);
+    -- A batch keeps its slot until its reply is queued: its operations are
+    -- read from there.
+    signal rq_hold  : std_logic;
+    signal enq_done : std_logic;
 
     -- ================================================================
     -- Request engine
@@ -302,16 +350,42 @@ architecture rtl of fcapz_udp_reg_iface is
     signal b_idx      : unsigned(3 downto 0);
     signal b_n        : unsigned(3 downto 0);
     signal b_ram      : std_logic;               -- 1: a run request, into its reply slot
+    signal b_ext      : std_logic;               -- 1: a stream packet, into a stream buffer
+    signal b_exti     : std_logic;               --    which one
     signal mc         : unsigned(2 downto 0);
     signal scr_ptr    : unsigned(2 downto 0);    -- next scratch area
-    signal enq_scr    : std_logic;               -- the reply to queue: scratch area or slot
+    signal enq_scr    : std_logic;               -- the reply to queue: scratch area, slot
+    signal enq_ext    : std_logic;               -- or stream buffer
     signal enq_idx    : unsigned(2 downto 0);
+    -- Header word 6 of the reply: the request's addr and count, or a
+    -- stream packet's.
+    signal h_addr     : unsigned(15 downto 0);
+    signal h_count    : unsigned(15 downto 0);
 
     signal cur_addr : unsigned(15 downto 0);
     signal rem_w    : unsigned(10 downto 0);     -- words left to read
     signal wptr     : unsigned(8 downto 0);
     signal wcnt     : unsigned(3 downto 0);
     signal cap      : std_logic_vector(31 downto 0);
+
+    -- ---- BATCH ----
+    -- Payload words from 8 on: an op word {kind, 8'd0, addr} (kind READ or
+    -- WRITE), and after a WRITE its data word.  Checked whole (S_BV_*)
+    -- before the first op runs (S_BX_*).
+    signal bt_end   : unsigned(5 downto 0);      -- words of the request
+    signal bt_ops   : unsigned(5 downto 0);
+    signal bt_data  : std_logic;
+    signal bt_bad   : std_logic;
+    signal bt_waddr : unsigned(15 downto 0);
+
+    -- ---- STREAM_READ ----
+    -- Payload: the READ_PACKED word, then {16'd0, samples per packet}.
+    signal st_per  : unsigned(10 downto 0);
+    signal st_rem  : unsigned(15 downto 0);      -- samples not yet in a packet
+    signal pkt_rem : unsigned(10 downto 0);      -- samples left in this packet
+    signal st_x    : std_logic;                  -- the stream buffer for the next packet
+    signal st_fin  : std_logic;                  -- the last packet
+    signal st_n    : unsigned(15 downto 0);
 
     -- ---- READ_PACKED ----
     -- Payload word: {16'd0, words per sample (1..16), bytes of its last word
@@ -327,40 +401,53 @@ architecture rtl of fcapz_udp_reg_iface is
     signal pk_bc    : unsigned(1 downto 0);      -- bytes in pk_acc
     signal pk_acc   : std_logic_vector(23 downto 0);
     signal pk_bad   : std_logic;
-    signal pk_bytes : unsigned(17 downto 0);     -- payload bytes before padding
-    signal pk_words : unsigned(15 downto 0);     -- words to read
+    signal pk_bytes : unsigned(17 downto 0);     -- payload bytes (of a packet) before padding
+    signal pk_words : unsigned(20 downto 0);     -- words to read (in the whole stream)
     signal pk_pw    : unsigned(8 downto 0);      -- payload words
     signal pk_byte  : std_logic_vector(7 downto 0);
     signal pk_full  : std_logic_vector(31 downto 0);
     signal pk_tail  : std_logic_vector(31 downto 0);
-    signal pk_end   : unsigned(17 downto 0);
+    signal pk_end   : unsigned(23 downto 0);
+    signal pk_st    : std_logic;
+    -- Multiplier inputs: READ_PACKED's count for both products; a stream's
+    -- samples per packet for the bytes and its whole count for the words.
+    signal pk_mb    : unsigned(10 downto 0);
+    signal pk_mw    : unsigned(15 downto 0);
+    -- Whether the word just read is the last of this reply.
+    signal pk_samp_end : std_logic;
+    signal pk_lastw    : std_logic;
+    -- After it: a stream packet that is not the last goes out uncommitted.
+    signal pk_next     : unsigned(4 downto 0);
 
     -- Where this reply's words go, and its four trailing words.
-    signal wbase  : unsigned(11 downto 0);
-    signal wmeta  : unsigned(11 downto 0);
+    signal wbase  : unsigned(12 downto 0);
+    signal wmeta  : unsigned(12 downto 0);
     signal nwords : unsigned(8 downto 0);
 
     -- ---- reply RAM ----
     signal ram_we    : std_logic;
-    signal ram_waddr : unsigned(11 downto 0);
-    signal ram_raddr : unsigned(11 downto 0);
+    signal ram_waddr : unsigned(12 downto 0);
+    signal ram_raddr : unsigned(12 downto 0);
     signal ram_wdata : std_logic_vector(31 downto 0);
     signal ram_q     : std_logic_vector(31 downto 0);
 
     -- ---- transmit queue: {scratch, slot or area} per reply ----
     signal tstate   : unsigned(1 downto 0);      -- the transmitter, below
-    type desc_mem_t is array (0 to 3) of std_logic_vector(3 downto 0);
+    type desc_mem_t is array (0 to 3) of std_logic_vector(4 downto 0);  -- {stream buffer, scratch, index}
     signal desc_mem : desc_mem_t;
     signal desc_wp  : unsigned(1 downto 0);
     signal desc_rp  : unsigned(1 downto 0);
     signal desc_cnt : unsigned(2 downto 0);
     type slot_pend_t is array (0 to WINDOW - 1) of unsigned(2 downto 0);
     signal slot_pend : slot_pend_t;              -- queued or sending replies per slot
+    type ext_pend_t is array (0 to 1) of unsigned(2 downto 0);
+    signal ext_pend  : ext_pend_t;               -- and per stream buffer
     signal desc_full : std_logic;
 
     -- Request lengths for check 6.
     signal want_len : unsigned(12 downto 0);
     signal op_known : std_logic;
+    signal len_ok   : std_logic;
 
     signal range_end : unsigned(17 downto 0);
     signal range_bad : std_logic;
@@ -381,8 +468,9 @@ architecture rtl of fcapz_udp_reg_iface is
     -- ================================================================
     signal tm          : unsigned(2 downto 0);
     signal t_scr       : std_logic;
+    signal t_ext       : std_logic;
     signal t_idx       : unsigned(2 downto 0);
-    signal t_base      : unsigned(11 downto 0);
+    signal t_base      : unsigned(12 downto 0);
     signal tx_nwords   : unsigned(8 downto 0);
     signal tx_idx      : unsigned(8 downto 0);
     signal tx_b        : unsigned(1 downto 0);
@@ -392,15 +480,17 @@ architecture rtl of fcapz_udp_reg_iface is
     signal tx_dst_ip_r   : std_logic_vector(31 downto 0);
     signal tx_dst_port_r : std_logic_vector(15 downto 0);
 
-    signal desc_head : std_logic_vector(3 downto 0);
-    signal desc_base : unsigned(11 downto 0);
-    signal t_meta_a    : unsigned(11 downto 0);
+    signal desc_head : std_logic_vector(4 downto 0);
+    signal desc_base : unsigned(12 downto 0);
+    signal t_meta_a    : unsigned(12 downto 0);
     signal desc_push : std_logic;
     signal desc_pop  : std_logic;
     signal tx_valid_i : std_logic;
     signal tx_last_i  : std_logic;
     signal pend_dec  : std_logic;
     signal pend_inc  : std_logic;
+    signal ext_dec   : std_logic;
+    signal ext_inc   : std_logic;
 begin
     assert WINDOW = 1 or WINDOW = 2 or WINDOW = 4 or WINDOW = 8
         report "WINDOW must be 1, 2, 4 or 8" severity failure;
@@ -422,7 +512,8 @@ begin
     rx_len_now <= resize(rx_i, 13) + 1;
     rq_tail_i <= rq_tail(SW - 1 downto 0) and WMASK(SW - 1 downto 0);
     rq_head_i <= rq_head(SW - 1 downto 0) and WMASK(SW - 1 downto 0);
-    rq_pop    <= to_sl(state = S_LOAD and ld = 14);
+    rq_pop    <= to_sl((state = S_LOAD and ld = 14 and not (BAT and rq_op = OP_BATCH)) or
+                       (enq_done = '1' and rq_hold = '1'));
 
     -- Writes go to the tail slot, which only a commit moves, and a commit
     -- happens only after the last byte of the datagram before.  Byte 0 never
@@ -430,40 +521,65 @@ begin
     process (all)
     begin
         rqf_we <= '0';
-        rqf_wa <= rq_tail_i & to_unsigned(10, 4);
+        rqf_wa <= rq_tail_i & RQ_META(RQ_SW - 1 downto 0);
         rqf_wd <= x"00000" & std_logic_vector(rx_idx);
         if cmt_ok = '1' then
             rqf_we <= '1';
         elsif rx_take = '1' then
-            if rx_i < 40 and rx_i(1 downto 0) = "11" then
+            if rx_i < RQ_BYTES and rx_i(1 downto 0) = "11" then
                 rqf_we <= '1';
-                rqf_wa <= rq_tail_i & rx_i(5 downto 2);
+                rqf_wa <= rq_tail_i & rx_i(RQ_SW + 1 downto 2);
                 rqf_wd <= rx_w & rx_data;
             elsif rx_i = 4 then
                 rqf_we <= '1';
-                rqf_wa <= rq_tail_i & to_unsigned(11, 4);
+                rqf_wa <= rq_tail_i & (RQ_META(RQ_SW - 1 downto 0) + 1);
                 rqf_wd <= rx_src_ip;
             elsif rx_i = 5 then
                 rqf_we <= '1';
-                rqf_wa <= rq_tail_i & to_unsigned(12, 4);
+                rqf_wa <= rq_tail_i & (RQ_META(RQ_SW - 1 downto 0) + 2);
                 rqf_wd <= rx_src_port & rx_src_mac(47 downto 32);
             elsif rx_i = 6 then
                 rqf_we <= '1';
-                rqf_wa <= rq_tail_i & to_unsigned(13, 4);
+                rqf_wa <= rq_tail_i & (RQ_META(RQ_SW - 1 downto 0) + 3);
                 rqf_wd <= rx_src_mac(31 downto 0);
             end if;
         end if;
     end process;
 
-    process (clk)
+    ld_word <= resize(ld, 6) when ld < 10 else RQ_META + resize(ld, 6) - 10;
+    rq_word <= bw when BAT and state /= S_LOAD else ld_word;
+    rq_ra   <= rq_head_i & rq_word(RQ_SW - 1 downto 0);
+
+    g_rq_bram : if BAT generate
+        type rq_mem_t is array (0 to WINDOW * 64 - 1) of std_logic_vector(31 downto 0);
+        signal rq_mem : rq_mem_t;
     begin
-        if rising_edge(clk) then
-            if rqf_we = '1' then
-                rq_mem(to_integer(rqf_wa)) <= rqf_wd;
+        process (clk)
+        begin
+            if rising_edge(clk) then
+                if rqf_we = '1' then
+                    rq_mem(to_integer(rqf_wa)) <= rqf_wd;
+                end if;
+                rqf_q <= rq_mem(to_integer(rq_ra));
             end if;
-            rqf_q <= rq_mem(to_integer(rq_head_i & ld));
-        end if;
-    end process;
+        end process;
+    end generate;
+
+    g_rq_lutram : if not BAT generate
+        type rq_mem_t is array (0 to WINDOW * 16 - 1) of std_logic_vector(31 downto 0);
+        signal rq_mem : rq_mem_t;
+        attribute ram_style of rq_mem : signal is "distributed";
+    begin
+        process (clk)
+        begin
+            if rising_edge(clk) then
+                if rqf_we = '1' then
+                    rq_mem(to_integer(rqf_wa)) <= rqf_wd;
+                end if;
+                rqf_q <= rq_mem(to_integer(rq_ra));
+            end if;
+        end process;
+    end generate;
 
     process (clk)
     begin
@@ -556,14 +672,28 @@ begin
     pk_full <= pk_acc & pk_byte;
     pk_tail <= pk_acc(7 downto 0) & x"000000" when pk_bc = 1 else
                pk_acc(15 downto 0) & x"0000" when pk_bc = 2 else pk_acc & x"00";
-    pk_end  <= ("00" & rq_addr) + (pk_words & "00");
+    pk_end  <= resize(rq_addr, 24) + ('0' & pk_words & "00");
+    pk_st   <= to_sl(STR and rq_op = OP_STREAM_READ);
+    pk_mb   <= st_per when pk_st = '1' else rq_count(10 downto 0);
+    pk_mw   <= rq_count when pk_st = '1' else resize(rq_count(10 downto 0), 16);
+    pk_samp_end <= to_sl(pk_wi = pk_w - 1);
+    pk_lastw    <= (pk_samp_end and to_sl(pkt_rem = 1)) when pk_st = '1' else to_sl(rem_w = 1);
+    pk_next     <= S_META when b_ext = '1' else S_FIN;
 
-    wbase  <= slot & to_unsigned(0, 9) when b_ram = '1' else "00011" & scr_ptr & "0000";
-    wmeta  <= wbase + 376 when b_ram = '1' else wbase + 12;
-    nwords <= resize(b_n, 9) when b_ram = '0' else
+    bt_end <= rq_len(7 downto 2);
+    st_per <= rq_payload(10 downto 0);
+    st_fin <= to_sl(st_rem <= resize(st_per, 16));
+    st_n   <= st_rem when st_fin = '1' else resize(st_per, 16);
+
+    wbase  <= EXT_BASE + unsigned'("000" & b_exti & "000000000") when b_ext = '1' else
+              '0' & slot & to_unsigned(0, 9) when b_ram = '1' else
+              "000011" & scr_ptr & "0000";
+    wmeta  <= wbase + 376 when b_ram = '1' or b_ext = '1' else wbase + 12;
+    nwords <= resize(b_n, 9) when b_ram = '0' and b_ext = '0' else
               to_unsigned(9, 9) when rq_op = OP_READ else
               8 + rq_count(8 downto 0) when rq_op = OP_READ_RANGE else
-              8 + pk_pw when rq_op = OP_READ_PACKED else to_unsigned(8, 9);
+              8 + pk_pw when rq_op = OP_READ_PACKED else
+              8 + wptr when rq_op = OP_BATCH or rq_op = OP_STREAM_READ else to_unsigned(8, 9);
 
     u_reply_ram : entity work.dpram
         generic map (WIDTH => 32, DEPTH => RAM_DEPTH)
@@ -591,14 +721,15 @@ begin
             when 3  => wq_b <= std_logic_vector(sr_session(31 downto 0));
             when 4  => wq_b <= std_logic_vector(rq_seq(63 downto 32));
             when 5  => wq_b <= std_logic_vector(rq_seq(31 downto 0));
-            when 6  => wq_b <= std_logic_vector(unsigned'(rq_addr & rq_count));
+            when 6  => wq_b <= std_logic_vector(unsigned'(h_addr & h_count));
             when 7  => wq_b <= (others => '0');                          -- CRC, written last
             when 8  => wq_b <= std_logic_vector(rq_payload(63 downto 32));  -- OPEN: nonce echo
             when 9  => wq_b <= std_logic_vector(rq_payload(31 downto 0));
             when 10 => wq_b <= std_logic_vector(unsigned'(MAX_RANGE_W16 & RANGE_LIM17(15 downto 0)));
-            -- features: READ_PACKED, the window
+            -- features: STREAM_READ, BATCH, READ_PACKED, the window
             when others =>
-                wq_b <= x"00000" & "000" & to_sl(PACKED_EN /= 0) & std_logic_vector(WINDOW8);
+                wq_b <= x"00000" & '0' & to_sl(STR) & to_sl(BAT) & to_sl(PACKED_EN /= 0) &
+                        std_logic_vector(WINDOW8);
         end case;
     end process;
 
@@ -612,11 +743,19 @@ begin
             when OP_READ_PACKED =>
                 want_len <= to_unsigned(36, 13);
                 op_known <= to_sl(PACKED_EN /= 0);
+            when OP_STREAM_READ =>
+                want_len <= to_unsigned(40, 13);
+                op_known <= to_sl(STR);
+            when OP_BATCH =>           -- any whole number of words, 1 to 50
+                want_len <= (others => '0');
+                op_known <= to_sl(BAT);
             when others =>
                 want_len <= (others => '0');
                 op_known <= '0';
         end case;
     end process;
+    len_ok <= to_sl(rq_len >= 36 and rq_len <= RQ_BYTES and rq_len(1 downto 0) = "00")
+                  when rq_op = OP_BATCH else to_sl(rq_len = want_len);
 
     range_end <= ("00" & rq_addr) + (rq_count & "00");
     range_bad <= to_sl(rq_count = 0 or rq_count > MAX_RANGE_W16 or
@@ -651,7 +790,13 @@ begin
                 last_seq   <= (others => '0');
                 has_reply  <= '0';
                 scr_ptr    <= (others => '0');
+                rq_hold    <= '0';
+                bw         <= (others => '0');
+                st_rem     <= (others => '0');
             else
+                if rq_pop = '1' and state /= S_LOAD then
+                    rq_hold <= '0';
+                end if;
                 case state is
                     when S_IDLE =>
                         if rq_cnt /= 0 then
@@ -685,6 +830,7 @@ begin
                                 rq_src_mac(47 downto 32) <= rqf_q(15 downto 0);
                             when 14 =>
                                 rq_src_mac(31 downto 0) <= rqf_q;
+                                rq_hold                 <= to_sl(BAT and rq_op = OP_BATCH);
                                 state                   <= S_DEC;
                             when others => null;
                         end case;
@@ -694,6 +840,9 @@ begin
                         b_idx     <= (others => '0');
                         b_n       <= to_unsigned(8, 4);
                         b_ram     <= '0';
+                        b_ext     <= '0';
+                        h_addr    <= rq_addr;
+                        h_count   <= rq_count;
                         mc        <= (others => '0');
                         crc       <= x"FFFFFFFF";
                         sum       <= (others => '0');
@@ -704,7 +853,7 @@ begin
                               (rq_flags(1) = '1' and rq_op /= OP_OPEN) or op_known = '0' then
                             sr_status <= ST_BAD_OPCODE;
                             state     <= S_BUILD;
-                        elsif rq_len /= want_len then
+                        elsif len_ok = '0' then
                             sr_status <= ST_BAD_LENGTH;
                             state     <= S_BUILD;
                         elsif rq_op = OP_OPEN then
@@ -782,19 +931,35 @@ begin
                                 b_ram <= '1';
                                 state <= S_SLOTW;
                             end if;
-                        elsif rq_op = OP_READ_PACKED then
-                            -- Products of an 11-bit count: a larger one is
-                            -- refused anyway (at least a byte per sample).
+                        elsif rq_op = OP_READ_PACKED or rq_op = OP_STREAM_READ then
+                            -- Products of an 11-bit count (for a stream, its
+                            -- samples per packet): a larger one is refused
+                            -- anyway (at least a byte per sample).
                             pk_w     <= pk_w8(4 downto 0);
                             pk_l     <= pk_l8(2 downto 0);
-                            pk_bad   <= to_sl(rq_payload(63 downto 48) /= 0 or
-                                              pk_w8 = 0 or pk_w8 > 16 or
-                                              pk_l8 = 0 or pk_l8 > 4 or
-                                              rq_count = 0 or rq_count(15 downto 11) /= 0 or
-                                              rq_addr(1 downto 0) /= "00");
-                            pk_bytes <= rq_count(10 downto 0) * pk_sb;
-                            pk_words <= rq_count(10 downto 0) * pk_w8(4 downto 0);
+                            if pk_st = '1' then
+                                pk_bad <= to_sl(rq_payload(63 downto 48) /= 0 or
+                                                pk_w8 = 0 or pk_w8 > 16 or
+                                                pk_l8 = 0 or pk_l8 > 4 or
+                                                rq_count = 0 or rq_addr(1 downto 0) /= "00" or
+                                                rq_payload(31 downto 11) /= 0 or
+                                                rq_payload(10 downto 0) = 0);
+                            else
+                                pk_bad <= to_sl(rq_payload(63 downto 48) /= 0 or
+                                                pk_w8 = 0 or pk_w8 > 16 or
+                                                pk_l8 = 0 or pk_l8 > 4 or
+                                                rq_count = 0 or rq_addr(1 downto 0) /= "00" or
+                                                rq_count(15 downto 11) /= 0);
+                            end if;
+                            pk_bytes <= pk_mb * pk_sb;
+                            pk_words <= pk_mw * pk_w8(4 downto 0);
                             state    <= S_PK_CHK;
+                        elsif rq_op = OP_BATCH then
+                            bw      <= to_unsigned(8, 6);
+                            bt_ops  <= (others => '0');
+                            bt_data <= '0';
+                            bt_bad  <= to_sl(rq_addr /= 0);
+                            state   <= S_BV_I;
                         else  -- OP_READ_RANGE
                             if range_bad = '1' then
                                 sr_status <= ST_RANGE;
@@ -810,19 +975,83 @@ begin
                         else
                             pk_pw <= pk_bytes(10 downto 2);
                         end if;
-                        if pk_bad = '1' or pk_end > ('0' & RANGE_LIM17) or
+                        if pk_bad = '1' or pk_end > resize(RANGE_LIM17, 24) or
                            pk_bytes > (MAX_RANGE_W16 & "00") then
                             sr_status <= ST_RANGE;
                             state     <= S_BUILD;
+                        elsif pk_st = '1' then
+                            st_rem   <= rq_count;
+                            st_x     <= '0';
+                            cur_addr <= rq_addr;
+                            state    <= S_ST_PKT;
                         else
                             b_ram <= '1';
                             state <= S_SLOTW;
                         end if;
 
+                    -- The next packet of a stream: its samples, and where it is
+                    -- built (the last in the reply slot, where it stays as the
+                    -- cached reply; the others in the stream buffers in turn).
+                    when S_ST_PKT =>
+                        h_addr  <= cur_addr;
+                        h_count <= st_n;
+                        pkt_rem <= st_n(10 downto 0);
+                        st_rem  <= st_rem - st_n;
+                        b_ram   <= st_fin;
+                        b_ext   <= not st_fin;
+                        b_exti  <= st_x;
+                        if st_fin = '0' then
+                            st_x <= not st_x;
+                        end if;
+                        b_idx   <= (others => '0');
+                        mc      <= (others => '0');
+                        crc     <= x"FFFFFFFF";
+                        sum     <= (others => '0');
+                        state   <= S_SLOTW;
+
+                    -- BATCH check: every op word has a known kind and a zero
+                    -- reserved byte, every WRITE its data word, and there are
+                    -- count ops.  Word bw is read in S_BV_I, checked in S_BV_C.
+                    when S_BV_I =>
+                        if bw = bt_end then
+                            if bt_bad = '1' or bt_data = '1' or resize(bt_ops, 16) /= rq_count then
+                                sr_status <= ST_RANGE;
+                                state     <= S_BUILD;
+                            else
+                                b_ram <= '1';
+                                state <= S_SLOTW;
+                            end if;
+                        else
+                            state <= S_BV_C;
+                        end if;
+
+                    when S_BV_C =>
+                        bw    <= bw + 1;
+                        state <= S_BV_I;
+                        if bt_data = '1' then
+                            bt_data <= '0';
+                        else
+                            bt_ops <= bt_ops + 1;
+                            if rqf_q(23 downto 16) /= x"00" or
+                               (unsigned(rqf_q(31 downto 24)) /= OP_READ and
+                                unsigned(rqf_q(31 downto 24)) /= OP_WRITE) then
+                                bt_bad <= '1';
+                            end if;
+                            if unsigned(rqf_q(31 downto 24)) = OP_WRITE then
+                                bt_data <= '1';
+                            end if;
+                        end if;
+
                     -- Only a replay can still hold the slot: the host sends seq q
-                    -- only after the reply to q - WINDOW.
+                    -- only after the reply to q - WINDOW.  A stream buffer is held
+                    -- by the packet before the one before.
                     when S_SLOTW =>
-                        if slot_pend(to_integer(slot_i)) = 0 then
+                        if b_ext = '1' then
+                            if (b_exti = '0' and ext_pend(0) = 0) or
+                               (b_exti = '1' and ext_pend(1) = 0) then
+                                state <= S_BUILD;
+                            end if;
+                        elsif slot_pend(to_integer(slot_i)) = 0 then
                             state <= S_BUILD;
                         end if;
 
@@ -832,11 +1061,11 @@ begin
                         crc       <= crc_next;
                         sum       <= sum_next;
                         ram_we    <= '1';
-                        ram_waddr <= wbase + resize(b_idx, 12);
+                        ram_waddr <= wbase + resize(b_idx, 13);
                         ram_wdata <= feed_word;
                         b_idx     <= b_idx + 1;
                         if b_idx = b_n - 1 then
-                            if b_ram = '1' then
+                            if b_ram = '1' or b_ext = '1' then
                                 state <= S_RUN;
                             else
                                 state <= S_META;
@@ -844,7 +1073,9 @@ begin
                         end if;
 
                     when S_RUN =>
-                        cur_addr <= rq_addr;
+                        if pk_st = '0' then
+                            cur_addr <= rq_addr;     -- a stream's runs on
+                        end if;
                         wptr     <= (others => '0');
                         if rq_op = OP_READ then
                             rem_w <= to_unsigned(1, 11);
@@ -852,16 +1083,52 @@ begin
                         elsif rq_op = OP_READ_RANGE then
                             rem_w <= resize(rq_count(8 downto 0), 11);
                             state <= S_RD_ISS;
-                        elsif rq_op = OP_READ_PACKED then
+                        elsif rq_op = OP_READ_PACKED or rq_op = OP_STREAM_READ then
                             rem_w <= pk_words(10 downto 0);
                             pk_wi <= (others => '0');
                             pk_bc <= (others => '0');
                             state <= S_RD_ISS;
+                        elsif rq_op = OP_BATCH then
+                            bw    <= to_unsigned(8, 6);
+                            state <= S_BX_I;
                         elsif rq_op = OP_WRITE then
                             state <= S_WR;
                         else
                             state <= S_FIN;   -- CLOSE
                         end if;
+
+                    -- BATCH run: the ops in order, each as its own request would
+                    -- run it, and one idle clock after each write.
+                    when S_BX_I =>
+                        if bw = bt_end then
+                            state <= S_FIN;
+                        else
+                            state <= S_BX_C;
+                        end if;
+
+                    when S_BX_C =>
+                        bw <= bw + 1;
+                        if unsigned(rqf_q(31 downto 24)) = OP_READ then
+                            cur_addr <= unsigned(rqf_q(15 downto 0));
+                            rem_w    <= to_unsigned(1, 11);
+                            state    <= S_RD_ISS;
+                        else
+                            bt_waddr <= unsigned(rqf_q(15 downto 0));
+                            state    <= S_BX_D0;
+                        end if;
+
+                    when S_BX_D0 =>
+                        state <= S_BX_D;
+
+                    when S_BX_D =>
+                        bw          <= bw + 1;
+                        reg_addr_r  <= bt_waddr;
+                        reg_wdata_r <= rqf_q;
+                        reg_wr_en_r <= '1';
+                        state       <= S_BX_WG;
+
+                    when S_BX_WG =>
+                        state <= S_BX_I;
 
                     when S_RD_ISS =>
                         reg_addr_r  <= cur_addr;
@@ -873,12 +1140,12 @@ begin
                     when S_RD_WAIT =>
                         if wcnt = RD_WAIT then
                             cap <= reg_rdata;
-                            if pk_wi = pk_w - 1 then
+                            if pk_samp_end = '1' then
                                 pk_nb <= pk_l;
                             else
                                 pk_nb <= to_unsigned(4, 3);
                             end if;
-                            if rq_op = OP_READ_PACKED then
+                            if rq_op = OP_READ_PACKED or pk_st = '1' then
                                 state <= S_PK_BYTE;
                             else
                                 state <= S_RD_FEED;
@@ -892,11 +1159,13 @@ begin
                         sum       <= sum_next;
                         ram_we    <= '1';
                         ram_wdata <= cap;
-                        ram_waddr <= wbase + 8 + resize(wptr, 12);
+                        ram_waddr <= wbase + 8 + resize(wptr, 13);
                         wptr      <= wptr + 1;
                         cur_addr  <= cur_addr + 4;
                         rem_w     <= rem_w - 1;
-                        if rem_w = 1 then
+                        if rq_op = OP_BATCH then
+                            state <= S_BX_I;
+                        elsif rem_w = 1 then
                             state <= S_FIN;
                         else
                             state <= S_RD_ISS;
@@ -913,21 +1182,22 @@ begin
                             sum       <= sum_next;
                             ram_we    <= '1';
                             ram_wdata <= pk_full;
-                            ram_waddr <= wbase + 8 + resize(wptr, 12);
+                            ram_waddr <= wbase + 8 + resize(wptr, 13);
                             wptr      <= wptr + 1;
                         end if;
                         if pk_nb = 1 then
                             cur_addr <= cur_addr + 4;
-                            if pk_wi = pk_w - 1 then
-                                pk_wi <= (others => '0');
+                            if pk_samp_end = '1' then
+                                pk_wi   <= (others => '0');
+                                pkt_rem <= pkt_rem - 1;
                             else
                                 pk_wi <= pk_wi + 1;
                             end if;
                             rem_w <= rem_w - 1;
-                            if rem_w /= 1 then
+                            if pk_lastw = '0' then
                                 state <= S_RD_ISS;
                             elsif pk_bc = 3 then
-                                state <= S_FIN;
+                                state <= pk_next;
                             else
                                 state <= S_PK_LAST;
                             end if;
@@ -939,9 +1209,9 @@ begin
                         sum       <= sum_next;
                         ram_we    <= '1';
                         ram_wdata <= pk_tail;
-                        ram_waddr <= wbase + 8 + resize(wptr, 12);
+                        ram_waddr <= wbase + 8 + resize(wptr, 13);
                         wptr      <= wptr + 1;
-                        state     <= S_FIN;
+                        state     <= pk_next;
 
                     when S_WR =>
                         reg_addr_r  <= rq_addr;
@@ -981,8 +1251,11 @@ begin
                             when others =>
                                 ram_waddr <= wmeta + 3;
                                 ram_wdata <= rq_src_mac(31 downto 0);
-                                enq_scr   <= not b_ram;
-                                if b_ram = '1' then
+                                enq_scr   <= not b_ram and not b_ext;
+                                enq_ext   <= b_ext;
+                                if b_ext = '1' then
+                                    enq_idx <= "00" & b_exti;
+                                elsif b_ram = '1' then
                                     enq_idx <= slot;
                                 else
                                     enq_idx <= scr_ptr;
@@ -999,12 +1272,17 @@ begin
                             state <= S_META;
                         end if;
 
+                    -- A stream packet that is not the last goes on to the next.
                     when S_ENQ =>
                         if desc_full = '0' then
                             if enq_scr = '1' then
                                 scr_ptr <= scr_ptr + 1;
                             end if;
-                            state <= S_IDLE;
+                            if b_ext = '1' then
+                                state <= S_ST_PKT;
+                            else
+                                state <= S_IDLE;
+                            end if;
                         end if;
 
                     when others =>
@@ -1023,10 +1301,12 @@ begin
     -- Transmit: queued replies, each from its RAM image
     -- ================================================================
     desc_head <= desc_mem(to_integer(desc_rp));
-    desc_base <= "00011" & unsigned(desc_head(2 downto 0)) & "0000" when desc_head(3) = '1' else
-                 (unsigned(desc_head(2 downto 0)) and WMASK) & to_unsigned(0, 9);
+    desc_base <= EXT_BASE + unsigned'("000" & desc_head(0) & "000000000") when desc_head(4) = '1' else
+                 "000011" & unsigned(desc_head(2 downto 0)) & "0000" when desc_head(3) = '1' else
+                 '0' & (unsigned(desc_head(2 downto 0)) and WMASK) & to_unsigned(0, 9);
     t_meta_a    <= t_base + 12 when t_scr = '1' else t_base + 376;
     desc_push <= to_sl(state = S_ENQ and desc_full = '0');
+    enq_done  <= desc_push and not b_ext;
     -- Not while the engine writes a reply's last words (S_META): a replay
     -- rewrites the MAC words of a reply that may be queued.
     desc_pop  <= to_sl(tstate = T_IDLE and desc_cnt /= 0 and state /= S_META);
@@ -1043,8 +1323,10 @@ begin
     tx_dst_mac  <= tx_dst_mac_r;
     tx_dst_ip   <= tx_dst_ip_r;
     tx_dst_port <= tx_dst_port_r;
-    pend_dec   <= tx_last_i and tx_ready and not t_scr;
-    pend_inc   <= desc_push and not enq_scr;
+    pend_dec   <= tx_last_i and tx_ready and not t_scr and not t_ext;
+    pend_inc   <= desc_push and not enq_scr and not enq_ext;
+    ext_dec    <= tx_last_i and tx_ready and t_ext;
+    ext_inc    <= desc_push and enq_ext;
 
     process (clk)
     begin
@@ -1055,7 +1337,7 @@ begin
                 desc_cnt <= (others => '0');
             else
                 if desc_push = '1' then
-                    desc_mem(to_integer(desc_wp)) <= enq_scr & std_logic_vector(enq_idx);
+                    desc_mem(to_integer(desc_wp)) <= enq_ext & enq_scr & std_logic_vector(enq_idx);
                     desc_wp <= desc_wp + 1;
                 end if;
                 if desc_pop = '1' then
@@ -1078,6 +1360,15 @@ begin
                         - unsigned'("00" & to_sl(pend_dec = '1' and t_idx = k));
                 end if;
             end loop;
+            for k in 0 to 1 loop
+                if rst = '1' then
+                    ext_pend(k) <= (others => '0');
+                else
+                    ext_pend(k) <= ext_pend(k)
+                        + unsigned'("00" & to_sl(ext_inc = '1' and to_integer(enq_idx(0 downto 0)) = k))
+                        - unsigned'("00" & to_sl(ext_dec = '1' and to_integer(t_idx(0 downto 0)) = k));
+                end if;
+            end loop;
         end if;
     end process;
 
@@ -1093,6 +1384,7 @@ begin
                     when T_IDLE =>
                         if desc_pop = '1' then
                             t_scr  <= desc_head(3);
+                            t_ext  <= desc_head(4);
                             t_idx  <= unsigned(desc_head(2 downto 0));
                             t_base <= desc_base;
                             if desc_head(3) = '1' then
@@ -1138,7 +1430,7 @@ begin
                                 else
                                     tx_idx    <= tx_idx + 1;
                                     tx_word   <= ram_q;
-                                    ram_raddr <= t_base + resize(tx_idx, 12) + 2;
+                                    ram_raddr <= t_base + resize(tx_idx, 13) + 2;
                                 end if;
                             else
                                 tx_b <= tx_b + 1;

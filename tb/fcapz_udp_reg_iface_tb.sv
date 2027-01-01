@@ -16,6 +16,8 @@ module fcapz_udp_reg_iface_tb;
     parameter RD_WAIT = 2;
     parameter WINDOW = 4;
     parameter PACKED_EN = 1;
+    parameter BATCH_EN = 1;
+    parameter STREAM_EN = 1;
     localparam [31:0] FORCED_CYCLE_COUNT = 32'h89AB_CDEF;
     localparam integer SESSION_TIMEOUT = 50000;
 
@@ -42,7 +44,7 @@ module fcapz_udp_reg_iface_tb;
 
     fcapz_udp_reg_iface #(
         .RD_WAIT(RD_WAIT), .SESSION_TIMEOUT(SESSION_TIMEOUT), .WINDOW(WINDOW),
-        .PACKED_EN(PACKED_EN)
+        .PACKED_EN(PACKED_EN), .BATCH_EN(BATCH_EN), .STREAM_EN(STREAM_EN)
     ) dut (
         .clk(clk), .rst(rst),
         .rx_data(rx_data), .rx_valid(rx_valid), .rx_last(rx_last), .rx_err(rx_err),
@@ -76,10 +78,17 @@ module fcapz_udp_reg_iface_tb;
     // them (T_META): a replay rewrites the MAC words of its slot.  Words 376
     // to 379 only: slot 0's words from 384 up are the scratch areas.
     always @(posedge clk)
-        if (!rst && dut.ram_we && dut.tstate == 2'd1 && !dut.t_scr &&
-            dut.ram_waddr[11:9] == (dut.t_idx & dut.WMASK) &&
+        if (!rst && dut.ram_we && dut.tstate == 2'd1 && !dut.t_scr && !dut.t_ext &&
+            dut.ram_waddr[12:9] == {1'b0, dut.t_idx & dut.WMASK} &&
             dut.ram_waddr[8:0] >= 9'd376 && dut.ram_waddr[8:0] <= 9'd379)
             fail("reply destination rewritten while being read");
+
+    // A stream buffer is never written while the transmitter sends from it.
+    always @(posedge clk)
+        if (!rst && dut.ram_we && dut.tstate != 2'd0 && dut.t_ext &&
+            dut.ram_waddr >= dut.EXT_BASE &&
+            ((dut.ram_waddr - dut.EXT_BASE) >> 9) == {12'd0, dut.t_idx[0]})
+            fail("stream buffer written while being sent");
 
     // ---- register model ----
     reg [31:0] mem [0:16383];

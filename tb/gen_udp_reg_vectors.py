@@ -9,9 +9,12 @@ which is the reference model of the protocol, so the testbench shares no CRC or
 checksum code with the RTL.
 
     python tb/gen_udp_reg_vectors.py OUT.hex [--window N] [--no-packed]
+        [--no-batch] [--no-stream]
 
-*--window* must match the testbench's WINDOW parameter (default 4), and
-*--no-packed* a testbench built with PACKED_EN=0.
+*--window* must match the testbench's WINDOW parameter (default 4),
+*--no-packed* a testbench built with PACKED_EN=0 (which has no STREAM_READ
+either), and *--no-batch* and *--no-stream* one built with BATCH_EN=0 or
+STREAM_EN=0.
 
 Record format, one byte per line in hex (see the testbench):
   01 REQ     ep opts dst_port[2] udp_len[2] len[2] data...
@@ -19,7 +22,8 @@ Record format, one byte per line in hex (see the testbench):
              opts: bit0 rx_err, bit1 broadcast, bit2 sent without waiting for
              the adapter to go idle, bit3 also no idle clock after the
              datagram before
-  02 REPLY   ep len[2] sum[2] data...   next reply in order, sent to ep
+  02 REPLY   ep len[2] sum[2] data...   next reply in order, sent to ep (a
+                                      STREAM_READ has one per packet)
   03 NOREPLY                          no reply within a while
   04 BUS     wr[2] rd[2]              register pulses since the last BUS
   05 WAIT    cycles[4]
@@ -40,8 +44,8 @@ sys.path.insert(0, str(ROOT / "host"))
 
 from fcapz.udp_responder import UdpRegisterResponder  # noqa: E402
 from fcapz.udp_transport import (  # noqa: E402
-    DEFAULT_PORT, FLAG_TAKEOVER, OP_CLOSE, OP_OPEN, OP_READ, OP_READ_PACKED, OP_READ_RANGE,
-    OP_WRITE, encode,
+    DEFAULT_PORT, FLAG_TAKEOVER, OP_BATCH, OP_CLOSE, OP_OPEN, OP_READ, OP_READ_PACKED,
+    OP_READ_RANGE, OP_STREAM_READ, OP_WRITE, encode,
 )
 
 # Must match the testbench.
@@ -82,9 +86,12 @@ def fold_sum(data: bytes) -> int:
 
 
 class Gen:
-    def __init__(self, window: int = 4, packed: bool = True) -> None:
+    def __init__(self, window: int = 4, packed: bool = True, batch: bool = True,
+                 stream: bool = True) -> None:
         self.window = window
         self.packed_en = packed
+        self.batch_en = batch
+        self.stream_en = stream and packed
         self.out: list[int] = []
         self.clock = 0
         self.regs = TbRegisters()
@@ -99,7 +106,7 @@ class Gen:
             self.regs, max_range_words=MAX_RANGE_WORDS, range_limit=RANGE_LIMIT,
             session_timeout=SESSION_TIMEOUT, clock=lambda: self.clock,
             session_id=lambda nonce: FORCED_CYCLE_COUNT ^ nonce, window=self.window,
-            read_packed=self.packed_en)
+            read_packed=self.packed_en, batch=self.batch_en, stream=self.stream_en)
 
     def u16(self, v: int) -> None:
         self.out += [(v >> 8) & 0xFF, v & 0xFF]
@@ -107,8 +114,9 @@ class Gen:
     def send(self, ep: int, data: bytes, *, err: bool = False, bcast: bool = False,
              nowait: bool = False, b2b: bool = False, dropped: bool = False,
              dst_port: int = DEFAULT_PORT, udp_len: int | None = None,
-             defer: bool = False) -> bytes | None:
-        """Send one datagram; record the expected reply (or silence).
+             defer: bool = False) -> bytes | list[bytes] | None:
+        """Send one datagram; record the expected reply (or silence): a list
+        of them for a STREAM_READ of several packets.
 
         *nowait* sends it without waiting for earlier requests to finish, and
         *b2b* right behind the datagram before; *dropped* says it arrives to a
@@ -124,20 +132,22 @@ class Gen:
         if err or dropped or udp_len != len(data) + 8:
             reply = None
         else:
-            reply = self.resp.handle(data, ENDPOINTS[ep & 0xF], dst_port=dst_port,
-                                     broadcast=bcast)
+            replies = self.resp.handle_all(data, ENDPOINTS[ep & 0xF], dst_port=dst_port,
+                                           broadcast=bcast)
+            reply = None if not replies else replies[0] if len(replies) == 1 else replies
         if not defer:
             self.expect(reply, ep)
         return reply
 
-    def expect(self, reply: bytes | None, ep: int = 0) -> None:
+    def expect(self, reply: bytes | list[bytes] | None, ep: int = 0) -> None:
         if reply is None:
             self.out.append(0x03)
         else:
-            self.out += [0x02, ep]
-            self.u16(len(reply))
-            self.u16(fold_sum(reply))
-            self.out += list(reply)
+            for one in reply if isinstance(reply, list) else [reply]:
+                self.out += [0x02, ep]
+                self.u16(len(one))
+                self.u16(fold_sum(one))
+                self.out += list(one)
         self.bus()
 
     def bus(self) -> None:
@@ -197,9 +207,34 @@ class Gen:
             param = (words << 8) | last
         return self.req(ep, OP_READ_PACKED, addr, count, param.to_bytes(4, "big"), **kw)
 
-    def run(self, ep: int, pkt: bytes, **kw) -> bytes | None:
+    def breq(self, ep: int, ops: list[tuple], count: int | None = None,
+             addr: int = 0, **kw) -> bytes:
+        """A BATCH request: ops are ("r", addr) or ("w", addr, value), or a raw
+        payload word as ("raw", word)."""
+        words = []
+        for op in ops:
+            if op[0] == "r":
+                words.append((OP_READ << 24) | op[1])
+            elif op[0] == "w":
+                words += [(OP_WRITE << 24) | op[1], op[2]]
+            else:
+                words.append(op[1])
+        n = sum(op[0] != "raw" for op in ops) if count is None else count
+        payload = b"".join(w.to_bytes(4, "big") for w in words)
+        return self.req(ep, OP_BATCH, addr, n, payload, **kw)
+
+    def sreq(self, ep: int, addr: int, count: int, words: int, last: int, per: int,
+             param: int | None = None, **kw) -> bytes:
+        """A STREAM_READ request: *count* samples in packets of *per*."""
+        if param is None:
+            param = (words << 8) | last
+        return self.req(ep, OP_STREAM_READ, addr, count,
+                        param.to_bytes(4, "big") + per.to_bytes(4, "big"), **kw)
+
+    def run(self, ep: int, pkt: bytes, **kw) -> bytes | list[bytes] | None:
         reply = self.send(ep, pkt, **kw)
-        if reply and reply[7] == 0 and reply[5] != OP_OPEN:
+        last = reply[-1] if isinstance(reply, list) else reply
+        if last and last[7] == 0 and last[5] != OP_OPEN:
             self.seq[ep] = int.from_bytes(pkt[16:24], "big")
         return reply
 
@@ -207,8 +242,9 @@ class Gen:
         return self.out + [0xFF]
 
 
-def build(window: int = 4, packed: bool = True) -> list[int]:
-    g = Gen(window, packed)
+def build(window: int = 4, packed: bool = True, batch: bool = True,
+          stream: bool = True) -> list[int]:
+    g = Gen(window, packed, batch, stream)
     rnd = random.Random(2026)
     A, B, C = 0, 1, 2
 
@@ -272,6 +308,88 @@ def build(window: int = 4, packed: bool = True) -> list[int]:
     g.run(A, rp)
     g.send(A, rp)
 
+    # BATCH: writes and reads in order, unaligned reads, the largest list
+    # (50 reads, 25 writes), a replay that runs nothing, and every malformed
+    # list.  (BAD_OPCODE throughout on a BATCH_EN=0 build.)
+    g.run(A, g.breq(A, [("w", 0x0120, 0x1111_0001), ("r", 0x0120), ("r", 0xF001),
+                        ("w", 0x0124, 0x2222_0002), ("w", 0x0120, 0x3333_0003),
+                        ("r", 0x0124), ("r", 0x0120), ("r", 0x0123)]))
+    g.run(A, g.breq(A, [("r", 4 * rnd.randrange(0x3C00)) for _ in range(50)]))
+    g.run(A, g.breq(A, [("w", 0x0200 + 4 * k, 0x5000_0000 + k) for k in range(25)]))
+    g.run(A, g.breq(A, [("r", 0x0200 + 4 * k) for k in range(25)]))
+    g.run(A, g.breq(A, [("w", 0x0130, 0xCAFE_0001)]))                 # a write alone
+    bp = g.breq(A, [("w", 0x0134, 0x0BAD_0001), ("r", 0x0134), ("w", 0x0134, 0x0BAD_0002)])
+    g.run(A, bp)
+    g.send(A, bp)                                  # replayed: no write runs again
+    g.run(A, g.req(A, OP_READ, 0x0134, 1))
+    for ops, count, addr in (
+            ([("r", 0x0100)], 2, 0),                             # count too big
+            ([("r", 0x0100), ("r", 0x0104)], 1, 0),              # too small
+            ([("r", 0x0100)], 1, 4),                             # addr not 0
+            ([("raw", 0x1200_0100)], 1, 0),                      # a READ_RANGE op
+            ([("raw", 0x1001_0100)], 1, 0),                      # a reserved bit
+            ([("raw", 0x1080_0100)], 1, 0),                      # its top one
+            ([("r", 0x0100), ("raw", (OP_WRITE << 24) | 0x0100)], 2, 0),  # no data
+            ([("w", 0x0100, 1), ("raw", 0x0000_0000)], 2, 0),    # kind 0
+    ):
+        writes = g.regs.writes
+        g.run(A, g.breq(A, ops, count, addr))
+        assert g.regs.writes == writes
+    for n in (33, 34, 35, 37, 233, 236, 300):        # lengths not a whole list
+        g.run(A, encode(OP_BATCH, session=g.session[A], seq=g.seq[A] + 1, count=1,
+                        payload=bytes(n - 32)))
+
+    # STREAM_READ: one packet, several (the last one short, or full), wide
+    # samples, whole words, a stream that ends exactly at the range limit,
+    # a retry that replays only the last packet, and every range error.
+    # (BAD_OPCODE throughout without it.)
+    for addr, count, words, last, per in (
+            (0x0400, 10, 1, 2, 720), (0x0400, 3000, 1, 2, 720), (0x0800, 2880, 1, 2, 720),
+            (0x1000, 700, 3, 1, 160), (0x2000, 1000, 1, 4, 360), (0x0100, 37, 1, 1, 5),
+            (0x0300, 9, 16, 4, 1)):
+        g.run(A, g.sreq(A, addr, count, words, last, per))
+    g.run(A, g.sreq(A, 0xF000 - 8 * 500, 500, 2, 2, 100))
+    sp = g.sreq(A, 0x0600, 1500, 1, 3, 480)
+    g.run(A, sp)
+    g.send(A, sp)
+    for addr, count, words, last, per, param in (
+            (0x0100, 10, 1, 2, 0, None),          # no samples per packet
+            (0x0100, 10, 1, 2, 0x800, None),      # 2048 per packet
+            (0x0100, 10, 1, 2, 0x10005, None),    # a reserved bit of that word
+            (0x0100, 10, 1, 2, 721, None),        # a packet of 1442 bytes
+            (0x0100, 0, 1, 2, 10, None),          # no samples
+            (0x0102, 10, 1, 2, 10, None),         # unaligned
+            (0x0100, 10, 0, 2, 10, None),         # no words per sample
+            (0x0100, 10, 1, 5, 10, None),         # more than 4 bytes
+            (0x0100, 10, 1, 2, 10, 0x0100_0102),  # a reserved bit
+            (0xEF00, 0x41, 1, 4, 10, None),       # crosses 0xF000
+            (0x0100, 0xFFFF, 16, 4, 10, None),    # far past it
+    ):
+        g.run(A, g.sreq(A, addr, count, words, last, per, param))
+    g.run(A, encode(OP_STREAM_READ, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
+                    count=4, payload=bytes(4)))   # a short payload
+
+    # A BATCH and a STREAM_READ in a window of back-to-back requests: each
+    # waits its turn, and the stream's packets come out before the next reply.
+    if g.batch_en and g.stream_en:
+        first = g.seq[A] + 1
+        pkts = [g.breq(A, [("w", 0x0140, 0xB000_0001), ("r", 0x0140)], seq=first),
+                g.sreq(A, 0x0400, 1500, 1, 2, 720, seq=first + 1),
+                g.req(A, OP_READ_RANGE, 0x0140, 4, seq=first + 2)][:max(g.window, 1)]
+        replies = [g.send(A, p, nowait=k > 0, defer=True) for k, p in enumerate(pkts)]
+        g.seq[A] += len(pkts)
+        for r in replies:
+            g.expect(r, A)
+        # With transmit stalled, a stream fills both stream buffers, then
+        # waits for them; released, every packet comes out in order.
+        g.stall(True)
+        sp = g.sreq(A, 0x0400, 5000, 1, 2, 720)
+        rep = g.send(A, sp, defer=True)
+        g.seq[A] += 1
+        g.wait(20_000)
+        g.stall(False)
+        g.expect(rep, A)
+
     # Header errors.
     pkt = bytearray(g.req(A, OP_READ, 0x0100, 1))
     g.run(A, encode(OP_READ, version=2, session=g.session[A], seq=g.seq[A] + 1,
@@ -280,7 +398,9 @@ def build(window: int = 4, packed: bool = True) -> list[int]:
                     addr=0x100, count=1))
     g.run(A, encode(OP_READ, flags=FLAG_TAKEOVER, session=g.session[A],
                     seq=g.seq[A] + 1, addr=0x100, count=1))
-    g.run(A, encode(0x13, session=g.session[A], seq=g.seq[A] + 1))
+    g.run(A, encode(0x13, session=g.session[A], seq=g.seq[A] + 1))   # a BATCH with no ops
+    g.run(A, encode(0x15, session=g.session[A], seq=g.seq[A] + 1))   # an unknown opcode
+    g.run(A, encode(0x21, session=g.session[A], seq=g.seq[A] + 1))   # STREAM_RECOVER
     g.run(A, encode(OP_READ, session=g.session[A], seq=g.seq[A] + 1, addr=0x100,
                     count=1, payload=bytes(4)))          # too long, valid CRC
     g.run(A, encode(OP_OPEN, addr=4, payload=bytes(8)))  # OPEN with addr
@@ -499,6 +619,18 @@ def build(window: int = 4, packed: bool = True) -> list[int]:
         g.reset_during(A, g.preq(A, 0x0100, 1440, 1, 1), cycles)
         g.open(A, 0x5454_0000_0000_0000 + i)
         g.run(A, g.preq(A, 0x0200, 9, 3, 1))
+    # While a batch checks or runs its list (reads only: whether it ran is
+    # unknown), and while a stream builds and sends its packets.
+    for i, cycles in enumerate((60, 400, 700) if g.batch_en else ()):
+        g.open(A, 0x5555_0000_0000_0000 + i)
+        g.reset_during(A, g.breq(A, [("r", 0x0100 + 4 * k) for k in range(50)]), cycles)
+        g.open(A, 0x5656_0000_0000_0000 + i)
+        g.run(A, g.breq(A, [("r", 0x0200)]))
+    for i, cycles in enumerate((300, 4000, 12000, 30000) if g.stream_en else ()):
+        g.open(A, 0x5757_0000_0000_0000 + i)
+        g.reset_during(A, g.sreq(A, 0x0100, 4000, 1, 2, 720), cycles)
+        g.open(A, 0x5858_0000_0000_0000 + i)
+        g.run(A, g.sreq(A, 0x0200, 30, 1, 2, 7))
     return g.end()
 
 
@@ -508,9 +640,13 @@ def main() -> int:
     ap.add_argument("--window", type=int, default=4, choices=(1, 2, 4, 8))
     ap.add_argument("--no-packed", action="store_true",
                     help="vectors for a build with PACKED_EN=0")
+    ap.add_argument("--no-batch", action="store_true",
+                    help="vectors for a build with BATCH_EN=0")
+    ap.add_argument("--no-stream", action="store_true",
+                    help="vectors for a build with STREAM_EN=0")
     args = ap.parse_args()
     out = Path(args.out)
-    data = build(args.window, not args.no_packed)
+    data = build(args.window, not args.no_packed, not args.no_batch, not args.no_stream)
     out.write_text("".join(f"{b:02x}\n" for b in data))
     print(f"[gen_udp_reg_vectors] {len(data)} bytes -> {out}")
     return 0

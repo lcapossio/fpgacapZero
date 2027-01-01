@@ -38,14 +38,16 @@ from gen_udp_reg_vectors import (  # noqa: E402
     FORCED_CYCLE_COUNT, build, init_word,
 )
 
-# Per target: (RD_WAIT, WINDOW, PACKED_EN); SESSION_TIMEOUT is the
-# generator's.  sim/run_cocotb.py builds each target with these.
+# Per target: (RD_WAIT, WINDOW, PACKED_EN, BATCH_EN, STREAM_EN);
+# SESSION_TIMEOUT is the generator's.  sim/run_cocotb.py builds each target
+# with these.
 CONFIGS = {
-    "fcapz_udp_reg_iface": (2, 4, 1),
-    "fcapz_udp_reg_iface_rdwait3": (3, 4, 1),
-    "fcapz_udp_reg_iface_w1": (2, 1, 1),
-    "fcapz_udp_reg_iface_w8": (2, 8, 1),
-    "fcapz_udp_reg_iface_nopacked": (2, 4, 0),
+    "fcapz_udp_reg_iface": (2, 4, 1, 1, 1),
+    "fcapz_udp_reg_iface_rdwait3": (3, 4, 1, 1, 1),
+    "fcapz_udp_reg_iface_w1": (2, 1, 1, 1, 1),
+    "fcapz_udp_reg_iface_w8": (2, 8, 1, 1, 1),
+    "fcapz_udp_reg_iface_nopacked": (2, 4, 0, 1, 1),
+    "fcapz_udp_reg_iface_nobatch": (2, 4, 1, 0, 0),
 }
 MAX_ERRORS = 20
 
@@ -82,6 +84,7 @@ class Bench:
         self.dut = dut
         self.rd_wait = rd_wait
         self.wmask = window - 1
+        self.ext_base = 512 * window        # the two stream buffers
         self.rng = random.Random(0xACE1_2026)
         self.errors: list[str] = []
         self.mem = [init_word(i) for i in range(16384)]
@@ -157,12 +160,16 @@ class Bench:
 
             # A reply's destination words never change while the transmitter
             # reads them: words 376 to 379 of the slot being sent.
-            if not self.rst and u(dut.tstate) == 1 and u(dut.ram_we) and \
-                    not u(dut.t_scr):
+            # A stream buffer is never written while it is being sent.
+            if not self.rst and u(dut.ram_we) and u(dut.tstate) != 0:
                 waddr = u(dut.ram_waddr)
-                if (waddr >> 9) == (u(dut.t_idx) & self.wmask) and \
+                if u(dut.tstate) == 1 and not u(dut.t_scr) and not u(dut.t_ext) and \
+                        (waddr >> 9) == (u(dut.t_idx) & self.wmask) and \
                         376 <= (waddr & 0x1FF) <= 379:
                     self.fail("reply destination rewritten while being read")
+                if u(dut.t_ext) and waddr >= self.ext_base and \
+                        (waddr - self.ext_base) >> 9 == (u(dut.t_idx) & 1):
+                    self.fail("stream buffer written while being sent")
 
             # ---- register model ----
             wr_en, rd_en = u(dut.reg_wr_en), u(dut.reg_rd_en)
@@ -360,8 +367,8 @@ class Driver:
 @cocotb.test()
 async def udp_register_vectors(dut):
     target = os.environ.get("FCAPZ_COCOTB_TARGET", "fcapz_udp_reg_iface")
-    rd_wait, window, packed = CONFIGS[target]
-    vec = build(window=window, packed=bool(packed))
+    rd_wait, window, packed, batch, stream = CONFIGS[target]
+    vec = build(window=window, packed=bool(packed), batch=bool(batch), stream=bool(stream))
 
     for name in ("rx_data", "rx_valid", "rx_last", "rx_err", "rx_bcast", "rx_src_mac",
                  "rx_src_ip", "rx_src_port", "rx_dst_port", "rx_udp_length", "tx_ready",
@@ -377,9 +384,9 @@ async def udp_register_vectors(dut):
     await ClockCycles(dut.clk, 5)
     nreq, nrep = await Driver(dut, bench, vec).run()
     assert not bench.errors, f"{len(bench.errors)} failures, first: {bench.errors[0]}"
-    dut._log.info("PASS: RD_WAIT=%d WINDOW=%d PACKED_EN=%d, %d requests, %d replies, "
-                  "%d mid-request resets", rd_wait, window, packed, nreq, nrep,
-                  bench.mid_resets)
+    dut._log.info("PASS: RD_WAIT=%d WINDOW=%d PACKED_EN=%d BATCH_EN=%d STREAM_EN=%d, "
+                  "%d requests, %d replies, %d mid-request resets", rd_wait, window, packed,
+                  batch, stream, nreq, nrep, bench.mid_resets)
 
 
 # ---- fcapz_udp_tx_frame ----

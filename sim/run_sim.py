@@ -146,6 +146,11 @@ TESTBENCHES = {
         [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
         {"PACKED_EN": 0},
     ),
+    "fcapz_udp_reg_iface_nobatch": (
+        TB / "fcapz_udp_reg_iface_tb.sv",
+        [RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"],
+        {"BATCH_EN": 0, "STREAM_EN": 0},
+    ),
     "fcapz_udp_eth": (
         TB / "fcapz_udp_eth_tb.sv",
         UDP_ETH_SOURCES,
@@ -492,6 +497,8 @@ TB_VECTORS = {
     "fcapz_udp_reg_iface_w1": (TB / "gen_udp_reg_vectors.py", "--window", "1"),
     "fcapz_udp_reg_iface_w8": (TB / "gen_udp_reg_vectors.py", "--window", "8"),
     "fcapz_udp_reg_iface_nopacked": (TB / "gen_udp_reg_vectors.py", "--no-packed"),
+    "fcapz_udp_reg_iface_nobatch": (TB / "gen_udp_reg_vectors.py", "--no-batch",
+                                    "--no-stream"),
     "fcapz_udp_eth": (TB / "gen_udp_eth_vectors.py",),
     "fcapz_udp_eth_nolink": (TB / "gen_udp_eth_vectors.py",),
 }
