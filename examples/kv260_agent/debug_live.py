@@ -282,6 +282,9 @@ class Demo:
             },
         )
 
+    def refine_evidence_reply(self, facts, ids, reply, calls, progress):
+        return reply
+
     def generate(self, question, facts, calls, progress):
         # Ground diagnostic replies in the current measurements. Preserve recent
         # dialogue context for ordinary conversation when the token budget allows.
@@ -345,6 +348,7 @@ class Demo:
             reply["warning"] = "Clock and resource contention were not measured in this capture."
         elif result.get("stopped_limit") and not text.endswith((".", "!", "?")):
             reply["warning"] = "Bonsai reached its response token limit."
+        reply = self.refine_evidence_reply(facts, ids, reply, calls, progress)
         progress(reply=reply)
         self.history.append((question, facts if reply.get("warning") and facts else text))
         return reply

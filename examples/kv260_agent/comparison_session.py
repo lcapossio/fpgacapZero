@@ -76,6 +76,7 @@ class ComparisonSession:
                                 probe_policy=ProbePolicy(board, probe_policy, board.token_port),
                                 accelerator_ela=main.accelerator_ela,
                                 accelerator_policy=CounterPolicy(board, counter_policy, board.token_port))
+        self.bonsai.explanation_policy = main.explanation_policy
         self.cpu = CpuDemo(board, cpu.CpuPolicy(model), main.audit.with_name("comparison-cpu.jsonl"),
                            stream=main.stream, probe_policy=cpu.CpuProbePolicy(model),
                            accelerator_ela=main.accelerator_ela,

@@ -305,7 +305,7 @@
   const controlButtons = [...document.querySelectorAll('button:not([data-topology-port]):not(#open-finding), input')];
   const stateText = {standby:'KV260 standing by', starting:'Starting the KV260…', ready:'KV260 live', restoring:'Restoring the camera…', ended:'Camera restored', error:'Board session unavailable', disconnected:'Disconnected from the KV260'};
   const fixtureText = {healthy:'Sender and receiver running', paused:'Receiver paused', stopped:'Sender stopped', both:'Sender stopped and receiver paused', backpressure:'Periodic receiver backpressure', paced:'Source pacing', mystery:'Hidden fault — ask Bonsai to investigate'};
-  let comparisonAvailable = false, compareMode = true;
+  let comparisonAvailable = false, compareMode = true, evidenceReplyTuned = false, groundedExplanation = false;
   let state = 'starting', busy = false, fixture = 'healthy', proposal = null, managed = false;
   let simulated = false, hardwareInference = false, hardwareCapture = false, modelPanels = false, models = [];
   let boardBusy = false, recoverableOperations = false, proposalExpired = false;
@@ -708,6 +708,8 @@
         updateInvestigation();
       }
         comparisonAvailable = Boolean(info.comparison_available);
+      evidenceReplyTuned = Boolean(info.evidence_reply_tuned);
+      groundedExplanation = Boolean(info.grounded_explanation);
       $('#comparison-toggle').hidden = !comparisonAvailable;
       $('#comparison-toggle').setAttribute('aria-pressed', String(compareMode));
       $('#self-debug').hidden = !info.accelerator_debug;
@@ -789,6 +791,12 @@
       body.textContent = append && !('waiting' in panel.dataset) ? body.textContent + reply.text : reply.text;
       delete panel.dataset.waiting;
     }
+    if(reply.explanation_policy){
+      let explanation=panel.querySelector('.raw-generation');
+      if(!explanation){explanation=element('details','','raw-generation');panel.append(explanation)}
+      explanation.replaceChildren(element('summary','Evidence-checked reply · raw model output'),element('p',reply.raw_text));
+      if(reply.raw_warning) explanation.append(element('p',reply.raw_warning));
+    }
     if (reply.warning) {
       let warning = panel.querySelector('.reply-warning');
       if (!warning) {
@@ -805,7 +813,7 @@
     panel=element('section','','compare-panel');
     panel.dataset.agent=name;
     panel.append(element('h3',name === 'bonsai' ? 'Bonsai 1.7B · FPGA' : 'CPU-only · Cortex-A53'),
-      element('p',name === 'bonsai' ? 'Learned language representation + measurements' : 'Trained lexical policy + measurements'),
+      element('p',name === 'bonsai' ? (groundedExplanation ? 'Evidence-tuned model + validated explanation selection' : evidenceReplyTuned ? 'Evidence-tuned language model + measurements' : 'Learned language representation + measurements') : 'Trained lexical policy + measurements'),
       element('p','Waiting…','compare-progress'));
     grid.append(panel);
     return panel;
@@ -845,9 +853,19 @@
       panel.append(steps);
       if(r.selected_action && r.selected_action !== r.initial_action) panel.append(element('p','Final action: '+(labels[r.selected_action]||r.selected_action)));
       panel.append(element('p',r.answer||r.replies?.[0]?.text||'No evidence returned'));
-      if(r.answer && name==='bonsai' && r.replies?.[0]?.text && r.replies[0].text!==r.answer){
-        panel.append(element('p','Bonsai reply: '+r.replies[0].text));
-        if(r.replies[0].warning) panel.append(element('p',r.replies[0].warning));
+      const reply=r.replies?.[0];
+      if(name==='bonsai' && reply?.explanation_policy){
+        const selection=reply.explanation_policy;
+        panel.append(element('p','Evidence-checked explanation: '+reply.text));
+        panel.append(element('p','Bonsai selected '+selection.choice+' · '+(selection.accepted?'verified against evidence':'rejected; measured evidence shown')));
+        if(reply.warning) panel.append(element('p',reply.warning));
+        const raw=element('details');
+        raw.append(element('summary','Raw generated model reply'),element('p',reply.raw_text));
+        if(reply.raw_warning) raw.append(element('p',reply.raw_warning));
+        panel.append(raw);
+      } else if(r.answer && name==='bonsai' && reply?.text && reply.text!==r.answer){
+        panel.append(element('p','Bonsai reply: '+reply.text));
+        if(reply.warning) panel.append(element('p',reply.warning));
       }
       if(r.proposal_only) panel.append(element('p','Proposed repair only; comparison is read-only.'));
       const evidence=element('details');

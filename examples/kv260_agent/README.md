@@ -297,3 +297,69 @@ the earlier ablations with `measure_general_ablation.py --data <general-dir>
 --out <report>`. The cached general residuals came from tuned CPU GGUF
 inference; the counter residuals came from the KV260 FPGA. Probe accuracy
 and first-route accuracy do not establish correctness of generated replies.
+
+## Evidence-grounded explanation gain refinement
+
+The explanation update trains the actual Bonsai output-normalization
+weights used by greedy FPGA decoding. The existing ternary matrices,
+accelerator architecture, tool-selection heads and CPU policy are frozen.
+The training examples use separate physical FCAPZ acquisitions in each
+split. Wording is also held out by split.
+
+1. On the KV260, temporarily reserve the instrumented ELA/EIO and run
+   `collect_reply_evidence.py --out reply-evidence.json`. It restores the
+   original fixture control.
+2. On the host, run `prepare_evidence_replies.py --evidence reply-evidence.json
+   --out reply-rows.json` against the local tokenizer.
+3. On the board, reserve the inference socket and run
+   `collect_reply_residuals.py --socket <socket> --rows reply-rows.json
+   --out evidence-residuals.bin --generations evidence-base-generations.json`.
+   The collector uses the identical cached KV prefix and captures each
+   teacher-forced hidden state from the FPGA. The baseline generations
+   are held-out complete replies, separate from the training features.
+4. On the host, run `train_evidence_gain.py` with the rows, residuals, the
+   validated stage, its matching tuned GGUF, the checkpoint's gguf-py
+   directory and the output directory. The optimizer changes 2048 signed
+   Q11 gains; it simulates A8 activation quantization during training and
+   selects using development loss only.
+5. Run `stage_evidence_gain.py` with the same stage and checkpoint,
+   the learned gain file, the matching integer-model calibration, the bn3
+   repository and gguf-py directory. The stage verifies that exactly the
+   4096-byte gain region may differ, validates all existing residual
+   golden words, computes new greedy reference tokens, and generates an
+   updated stage manifest.
+6. Run the standard KV260 supervisor with the candidate stage. It must
+   pass the residual, generation, stop/resume and speed tests. Reserve the
+   inference socket for `generate_evidence_replies.py` to evaluate the
+   same held-out complete replies. Use `review_evidence_replies.py` to
+   decode the paired model outputs for factual review. The live
+   `verify_evidence_tuning_live.py` runs a separate fresh set of requests
+   against the CPU-only comparison agent.
+
+Keep the baseline stage available for rollback. The fixed-point token
+training metric is a teacher-forced approximation to complete reply
+quality; review the free-running explanations against their physical
+evidence before choosing a checkpoint for the public demo.
+
+For the validated explanation-selection head, train on the same
+physical residuals:
+
+```powershell
+python examples/kv260_agent/train_grounded_reply.py --rows reply-rows.json --residuals evidence-residuals.bin --out explanation-policy.npz
+```
+
+Copy `grounded_reply.py` and the matching head to the candidate stage,
+then add `--explanation-policy explanation-policy.npz` when launching
+`debug_fpga_live.py`. The head chooses a diagnosis, history interpretation,
+or endpoint emphasis using Bonsai's actual hidden state. Diagnosis and
+history also use the measured numeric evidence. The console validates the
+chosen class against the measurement before formatting the explanation.
+It retains the raw free-running generated output separately so the operator
+can distinguish improvements to the neural model from evidence validation.
+
+The complete measured results are in `evidence-reply-tuning-report.json`.
+The report distinguishes teacher-forced token scores, manually reviewed
+complete generated answers, learned explanation-selection accuracy and
+the full live CPU-only comparison. A grounded response is a validated
+rendering of measured evidence and does not establish that Bonsai's raw
+generative explanation was correct.

@@ -245,3 +245,19 @@ def test_comparison_reuses_exact_acquisitions_and_rejects_fixture_changes():
     physical.control = 2
     with pytest.raises(RuntimeError, match="changed during"):
         shared.capture(32)
+
+def test_grounded_reply_validates_measured_facts():
+    from grounded_reply import evidence_kind, render
+
+    status = "Control 1. Source stopped: False. Receiver paused: True."
+    assert evidence_kind(status) == "status"
+    answer, accepted = render(status, "status", "receiver")
+    assert accepted and "receiver is paused" in answer.lower() and "sender is running" in answer
+    facts = "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32."
+    assert render(facts, "diagnosis", "backpressure") == (
+        "Receiver backpressure is limiting throughput; 20 of 32 clocks transferred.", True
+    )
+    assert render(facts, "diagnosis", "paced") == (facts, False)
+    history = "Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted. Throughput decreased."
+    assert render(history, "history", "increased") == (history, False)
+    assert "0/32" in render(history, "history", "decreased")[0]

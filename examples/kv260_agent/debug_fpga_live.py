@@ -80,12 +80,19 @@ class BoardDemo(Demo):
         self.probe_policy = probe_policy
         self.accelerator_ela = accelerator_ela
         self.accelerator_policy = accelerator_policy
+        self.explanation_policy = None
+        self.reply_tuning = False
+        metadata = Path(board.stage, "bonsai.json")
+        if board.process is None and metadata.is_file():
+            self.reply_tuning = "evidence_reply_tuning" in json.loads(metadata.read_text())
         self.comparison = None
         self.shared_measurements = None
 
     def status(self):
         status = super().status()
         status["comparison_available"] = self.comparison is not None
+        status["evidence_reply_tuned"] = self.reply_tuning
+        status["grounded_explanation"] = self.explanation_policy is not None
         status["hardware_inference"] = True
         status["agent_on_board"] = self.board.process is None
         status["hardware_capture"] = not self.simulated
@@ -105,6 +112,27 @@ class BoardDemo(Demo):
         if self.board.process is None and not Path(self.board.stage, "bonsai.sock").is_socket():
             status["state"] = "disconnected"
         return status
+
+    def refine_evidence_reply(self, facts, ids, reply, calls, progress):
+        if self.explanation_policy is None or not facts:
+            return reply
+        from grounded_reply import evidence_kind
+        if evidence_kind(facts) is None:
+            return reply
+        progress("Bonsai is selecting a grounded explanation from the measured evidence…")
+        decision = self.explanation_policy.choose(ids, facts)
+        call = {k:v for k,v in decision.items() if k not in ("text","kind","choice","accepted")}
+        call["engine"] = debug_live.ENGINE
+        call["selected_explanation"] = decision["choice"]
+        calls.append(call)
+        reply["raw_text"] = reply["text"]
+        if "warning" in reply:
+            reply["raw_warning"] = reply.pop("warning")
+        reply["text"] = decision["text"]
+        reply["explanation_policy"] = {k:decision[k] for k in ("kind","choice","accepted","confidence")}
+        if not decision["accepted"]:
+            reply["warning"] = "The learned explanation choice disagreed with the capture. Showing measured evidence."
+        return reply
 
     def compare(self, question, progress):
         if self.comparison is None:
@@ -338,6 +366,7 @@ def main():
     p.add_argument("--probe-policy", type=Path, help="learned ELA acquisition head")
     p.add_argument("--accelerator-policy", type=Path, help="learned accelerator ELA acquisition head")
     p.add_argument("--cpu-comparison", type=Path, help="trained CPU-only comparison weights")
+    p.add_argument("--explanation-policy", type=Path, help="learned evidence-grounded explanation selection head")
     p.add_argument("--audit", required=True, type=Path)
     p.add_argument("--token-port", type=int, default=18567)
     p.add_argument("--port", type=int, default=17469)
@@ -384,6 +413,9 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", args.port), SimulationHandler) as server:
             server.demo = BoardDemo(board, policy, args.audit, stream=stream, probe_policy=probe_policy,
                                     accelerator_ela=accelerator_ela, accelerator_policy=accelerator_policy)
+            if args.explanation_policy is not None:
+                from grounded_reply import ExplanationPolicy
+                server.demo.explanation_policy = ExplanationPolicy(board, args.explanation_policy)
             if args.cpu_comparison is not None:
                 if stream is None or probe_policy is None or accelerator_ela is None or not accelerator_ela.has_counters:
                     p.error("Comparison requires the physical two-bank instrumented accelerator")

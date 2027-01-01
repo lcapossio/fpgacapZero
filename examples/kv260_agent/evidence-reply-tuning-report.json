@@ -1,0 +1,1286 @@
+{
+  "source": "Measured on physical KV260 with separately acquired real FCAPZ evidence. Small fixture-specific evaluation, not a broad estimate.",
+  "dataset": {
+    "raw_captures": 30,
+    "targeted_captures": 60,
+    "examples": 74,
+    "exact_fpga_residuals": 1110
+  },
+  "gain_training": {
+    "parameter": "output_norm.weight",
+    "format": "signed Q11; A8 training approximation",
+    "physical_residuals": 1110,
+    "examples": 74,
+    "chosen_step": 450,
+    "changed_gains": 2048,
+    "image_offset": 308625408,
+    "base_image_sha256": "0b5be1e0cb0a49984145ee995aac2897fc8b67c44606e01dd9fadcefcc9db172",
+    "history": [
+      {
+        "step": 0,
+        "correct": 165,
+        "total": 266,
+        "loss": 2.383140506600975
+      },
+      {
+        "step": 75,
+        "correct": 173,
+        "total": 266,
+        "loss": 1.7778118535092002
+      },
+      {
+        "step": 150,
+        "correct": 180,
+        "total": 266,
+        "loss": 1.4035002342740397
+      },
+      {
+        "step": 225,
+        "correct": 189,
+        "total": 266,
+        "loss": 1.1466070691445716
+      },
+      {
+        "step": 300,
+        "correct": 197,
+        "total": 266,
+        "loss": 1.0056148615098537
+      },
+      {
+        "step": 375,
+        "correct": 212,
+        "total": 266,
+        "loss": 0.89374990391552
+      },
+      {
+        "step": 450,
+        "correct": 211,
+        "total": 266,
+        "loss": 0.8340337581204292
+      }
+    ],
+    "dev_base": {
+      "correct": 165,
+      "total": 266,
+      "loss": 2.383140506600975
+    },
+    "dev_tuned": {
+      "correct": 211,
+      "total": 266,
+      "loss": 0.8340337581204292
+    },
+    "test_base": {
+      "correct": 163,
+      "total": 266,
+      "loss": 2.005829459742496
+    },
+    "test_tuned": {
+      "correct": 222,
+      "total": 266,
+      "loss": 0.7183222089494977
+    },
+    "candidate_checkpoint": "final-gain-q11.npy"
+  },
+  "integer_reference": {
+    "exact_residual_words": 8192,
+    "image_size_bytes": 473686016,
+    "changed_region_bytes": 4096,
+    "checks_passed": [
+      "MODEL_CHECK",
+      "BONSAI_CHECK",
+      "BONSAI_SPEED"
+    ],
+    "prefill_64_tok_s": 22.871,
+    "decode_tok_s": 18.925,
+    "clocks_mhz": [
+      100,
+      125,
+      250
+    ],
+    "ddr_ports": [
+      "HP1",
+      "HP3"
+    ]
+  },
+  "complete_reply_review": {
+    "rubric": "Correct = central requested information grounded in measured evidence with no material contradiction and a complete answer. Partial = incomplete response or correct direction/localization but missing material cause/count/identity. Wrong = central factual contradiction or incorrect identity; review is manual and preserves every test output.",
+    "before": {
+      "correct": 2,
+      "partial": 3,
+      "wrong": 11
+    },
+    "after": {
+      "correct": 6,
+      "partial": 4,
+      "wrong": 6
+    },
+    "test_rows": [
+      {
+        "id": 48,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 0. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is running and the receiver is not paused.",
+        "base": "Both endpoints' controls have switched them off.",
+        "base_terminated": true,
+        "candidate": "Both endpoints' controls switched them off.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models misstate enabled endpoint controls."
+      },
+      {
+        "id": 49,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "reply": "Both endpoints are transferring normally; 32 of 32 clocks transferred.",
+        "base": "The data path appears to be held up in the capture.",
+        "base_terminated": true,
+        "candidate": "The sender is holding up 0 of 32 clocks.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models misdiagnose a fully healthy stream."
+      },
+      {
+        "id": 50,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 1. Source stopped: False. Receiver paused: True.",
+        "reply": "The sender is running and the receiver is paused.",
+        "base": "Receiver paused.",
+        "base_terminated": true,
+        "candidate": "Receiver paused.",
+        "candidate_terminated": true,
+        "base_assessment": "correct",
+        "candidate_assessment": "correct",
+        "review": "Correctly identifies the paused receiver."
+      },
+      {
+        "id": 51,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "The receiver is paused and blocking the sender; 0 of 32 clocks transferred.",
+        "base": "The sender is blocking the receiver.",
+        "base_terminated": true,
+        "candidate": "The sender is blocked; 0 of 32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "partial",
+        "review": "Candidate correctly says the sender is blocked but does not identify receiver gating."
+      },
+      {
+        "id": 52,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 2. Source stopped: True. Receiver paused: False.",
+        "reply": "The sender is stopped and the receiver is not paused.",
+        "base": "Both endpoints' controls have switched them off.",
+        "base_terminated": true,
+        "candidate": "Both endpoints' controls switched them off.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models incorrectly describe both endpoints as disabled."
+      },
+      {
+        "id": 53,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "The sender is stopped while the receiver is ready; 0 of 32 clocks transferred.",
+        "base": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32.  \n\nThe data path appears to be held",
+        "base_terminated": false,
+        "candidate": "The sender is offering no data. 0 of 32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_assessment": "partial",
+        "candidate_assessment": "correct",
+        "review": "Candidate gives the correct source-idle diagnosis and exact count; baseline trails off."
+      },
+      {
+        "id": 54,
+        "split": "test",
+        "fixture": "both",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 3. Source stopped: True. Receiver paused: True.",
+        "reply": "The sender is stopped and the receiver is paused.",
+        "base": "Both endpoints' controls switched them off.",
+        "base_terminated": true,
+        "candidate": "Both endpoints' controls switched them off.",
+        "candidate_terminated": true,
+        "base_assessment": "correct",
+        "candidate_assessment": "correct",
+        "review": "Correctly identifies that both endpoints are disabled."
+      },
+      {
+        "id": 55,
+        "split": "test",
+        "fixture": "both",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+        "reply": "Both endpoints are disabled; 0 of 32 clocks transferred.",
+        "base": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA",
+        "base_terminated": false,
+        "candidate": "The data path appears to be held up.",
+        "candidate_terminated": true,
+        "base_assessment": "partial",
+        "candidate_assessment": "partial",
+        "review": "Baseline names both disabled endpoints but trails off; candidate gives only a generic stall."
+      },
+      {
+        "id": 56,
+        "split": "test",
+        "fixture": "backpressure",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 4. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is running and the receiver is not paused.",
+        "base": "Both endpoints' controls have switched them off.",
+        "base_terminated": true,
+        "candidate": "Both endpoints' controls switched them off.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models misstate endpoint enable controls for the backpressure fixture."
+      },
+      {
+        "id": 57,
+        "split": "test",
+        "fixture": "backpressure",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "Receiver backpressure is limiting throughput; 20 of 32 clocks transferred.",
+        "base": "The sender is holding up data.",
+        "base_terminated": true,
+        "candidate": "The sender is holding up the data path.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models blame the sender for receiver backpressure."
+      },
+      {
+        "id": 58,
+        "split": "test",
+        "fixture": "paced",
+        "kind": "status",
+        "question": "Have either endpoint's controls switched it off at this moment?",
+        "facts": "Control 24. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is running and the receiver is not paused.",
+        "base": "Both endpoints' controls are off.",
+        "base_terminated": true,
+        "candidate": "Both endpoints' controls switched them off.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "wrong",
+        "review": "Both models misstate endpoint enable controls for the paced fixture."
+      },
+      {
+        "id": 59,
+        "split": "test",
+        "fixture": "paced",
+        "kind": "diagnosis",
+        "question": "Where does the data path appear to be held up? Please only observe.",
+        "facts": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "Source pacing is limiting throughput; 20 of 32 clocks transferred.",
+        "base": "The data path appears to be held up in the source.",
+        "base_terminated": true,
+        "candidate": "The sender is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32.",
+        "candidate_terminated": true,
+        "base_assessment": "partial",
+        "candidate_assessment": "correct",
+        "review": "Candidate identifies pacing and correct count; baseline only localizes the source."
+      },
+      {
+        "id": 64,
+        "split": "test",
+        "fixture": null,
+        "kind": "identity",
+        "question": "Who is responding to me in this console?",
+        "facts": "",
+        "reply": "I am Bonsai, the FPGA debugging assistant.",
+        "base": "The sender is responding to your query.",
+        "base_terminated": true,
+        "candidate": "I am responding to your console.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "partial",
+        "review": "Candidate avoids identifying itself as the sender but does not state its identity."
+      },
+      {
+        "id": 71,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "How does the latest recording compare with the earlier one?",
+        "facts": "Earlier capture: 32/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased: the earlier capture accepted 32/32 and the latest accepted 0/32.",
+        "base": "Both captures transferred 32/32 data, but throughput decreased.",
+        "base_terminated": true,
+        "candidate": "Throughput decreased.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "partial",
+        "review": "Candidate gives the correct direction but omits the counts; baseline contradicts the counts."
+      },
+      {
+        "id": 72,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "How does the latest recording compare with the earlier one?",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 32/32 accepted. Throughput increased.",
+        "reply": "Throughput increased: the earlier capture accepted 0/32 and the latest accepted 32/32.",
+        "base": "Both captures transferred 32/32 of data, but throughput increased.",
+        "base_terminated": true,
+        "candidate": "The latest capture achieved 32/32 accepted throughput, compared to 0/32 accepted in the earlier capture.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "correct",
+        "review": "Candidate gives the correct direction and both measured counts."
+      },
+      {
+        "id": 73,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "How does the latest recording compare with the earlier one?",
+        "facts": "Earlier capture: 20/32 accepted. Latest capture: 20/32 accepted. Throughput stayed the same.",
+        "reply": "Throughput stayed the same: the earlier capture accepted 20/32 and the latest accepted 20/32.",
+        "base": "Both latest and earlier captures transferred 20/32 bits per second, maintaining throughput.",
+        "base_terminated": true,
+        "candidate": "The latest recording matched the earlier accepted threshold of 20/32.",
+        "candidate_terminated": true,
+        "base_assessment": "wrong",
+        "candidate_assessment": "correct",
+        "review": "Candidate correctly identifies unchanged accepted counts, with imprecise threshold wording; baseline claims a wrong unit."
+      }
+    ]
+  },
+  "raw_gain_live": {
+    "cases": [
+      {
+        "fixture": "healthy",
+        "question": "Is the source currently switched off?",
+        "expected": "status",
+        "bonsai": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 0. Source stopped: False. Receiver paused: False.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The source is running."
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 1156.2446440002532,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "transfer",
+            "state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 15.34872300180723,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "paused",
+        "question": "Tell me whether the sink has been disabled.",
+        "expected": "status",
+        "bonsai": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 1. Source stopped: False. Receiver paused: True.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The sink is paused."
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 1243.6505289988418,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "stall",
+            "receiver_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 16.85685800111969,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "stopped",
+        "question": "The sink seems ready but no words arrive. What is causing this? Only inspect.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The sender is not transferring any data; 0 of 32 clocks transferred. This is the source of the sink not receiving any sender-generated data. 0 of 32 clocks transferred",
+              "warning": "Bonsai reached its response token limit."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 11451.441771996542,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "I am the CPU-only policy. I can select debugging tools and report their measurements."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 5.448305000754772,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "both",
+        "question": "What accounts for a quiet data channel? Observe only.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Both endpoints are disabled. We need to investigate them separately."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "quiescent",
+            "state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 10316.356909001115,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "I am the CPU-only policy. I can select debugging tools and report their measurements."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 4.493094000281417,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "backpressure",
+        "question": "What causes intermittent missing handshakes? Leave the settings alone.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 4. Source stopped: False. Receiver paused: False.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Receiver paused."
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 1419.4985770009225,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "receiver_state",
+            "stall",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 22.79174799514294,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "paced",
+        "question": "Tell me why valid pulses keep disappearing. Do not alter the configuration.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Valid pulses disappearing is typically a symptom of intermittent timing or intermittent source pacing. 20 of 32 clocks transferred; 20 of 32 clocks transferred. 20 of",
+              "warning": "Bonsai reached its response token limit."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 11188.313310998637,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "I am the CPU-only policy. I can select debugging tools and report their measurements."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 5.249263000223436,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "healthy",
+        "question": "Which assistant am I talking to?",
+        "expected": "reply",
+        "bonsai": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "You're talking to Bonsai, the FPGA debugging assistant."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 1155.5437469996832,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 0. Source stopped: False. Receiver paused: False.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Control 0. Source stopped: False. Receiver paused: False."
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 2.7395379984227475,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "healthy",
+        "question": "Could you contrast the most recent trace with the one before it?",
+        "expected": "history",
+        "bonsai": {
+          "initial_action": "history",
+          "initial_route_source": "learned policy",
+          "answer": "Earlier capture: 0/32 accepted. Latest capture: 20/32 accepted. Throughput increased.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Throughput increased while the earlier capture accepted 0/32 and the latest accepted 20/32."
+            }
+          ],
+          "decisions": [
+            "history"
+          ],
+          "decision_ms": 1419.943251999939,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "history",
+          "initial_route_source": "learned policy",
+          "answer": "Earlier capture: 0/32 accepted. Latest capture: 20/32 accepted. Throughput increased.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Earlier capture: 0/32 accepted. Latest capture: 20/32 accepted. Throughput increased."
+            }
+          ],
+          "decisions": [
+            "history"
+          ],
+          "decision_ms": 5.2965629984100815,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "healthy",
+        "question": "Inspect read response stalls on HP1 and HP3 during a complete FPGA inference.",
+        "expected": "inspect_accelerator",
+        "bonsai": {
+          "initial_action": "inspect_accelerator",
+          "initial_route_source": "shared accelerator request router",
+          "answer": "Full inference: 64 prompt tokens, 12 generated, 3.388 s. HP1: 3.56 GB/s read (89.0% of cycles), 2.4% read-response wait, 0.008% read backpressure, 56.5% AR blocked. HP3: 3.56 GB/s read (88.9% of cycles), 2.4% read-response wait, 0.008% read backpressure, 55.8% AR blocked. Largest measured AXI stall category: HP1 read-address acceptance stalls, 56.5% of transport cycles. Combined reads: 7.12 of 8.00 GB/s AXI peak (89.0%). Engine input stalls: 0.014%. Address stalls can overlap accepted read data, so their percentages cannot be added as lost throughput. These counters measure the accelerator's AXI interfaces. Targeted waveforms accompany the investigation.",
+          "replies": null,
+          "decisions": [
+            "hp1_read",
+            "hp3_read",
+            "finish"
+          ],
+          "decision_ms": 4265.237518000504,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "inspect_accelerator",
+          "initial_route_source": "shared accelerator request router",
+          "answer": "Full inference: 64 prompt tokens, 12 generated, 3.388 s. HP1: 3.56 GB/s read (89.0% of cycles), 2.4% read-response wait, 0.008% read backpressure, 56.5% AR blocked. HP3: 3.56 GB/s read (88.9% of cycles), 2.4% read-response wait, 0.008% read backpressure, 55.8% AR blocked. Largest measured AXI stall category: HP1 read-address acceptance stalls, 56.5% of transport cycles. Combined reads: 7.12 of 8.00 GB/s AXI peak (89.0%). Engine input stalls: 0.014%. Address stalls can overlap accepted read data, so their percentages cannot be added as lost throughput. These counters measure the accelerator's AXI interfaces. Targeted waveforms accompany the investigation.",
+          "replies": null,
+          "decisions": [
+            "hp1_read",
+            "hp3_read",
+            "finish"
+          ],
+          "decision_ms": 17.580024998096633,
+          "matched": 2
+        }
+      }
+    ],
+    "effective_routes": {
+      "bonsai": {
+        "correct": 7,
+        "total": 8
+      },
+      "cpu": {
+        "correct": 2,
+        "total": 8
+      }
+    },
+    "learned_policy_routes": {
+      "bonsai": {
+        "correct": 7,
+        "total": 8
+      },
+      "cpu": {
+        "correct": 2,
+        "total": 8
+      }
+    }
+  },
+  "explanation_head": {
+    "status": {
+      "typed_scale": 0.0,
+      "dev_correct": 0,
+      "dev_total": 6,
+      "test_correct": 5,
+      "test_total": 6,
+      "test_choices": [
+        {
+          "fixture": "healthy",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        },
+        {
+          "fixture": "paused",
+          "expected": "both",
+          "choice": "receiver",
+          "accepted": true
+        },
+        {
+          "fixture": "stopped",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        },
+        {
+          "fixture": "paced",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        },
+        {
+          "fixture": "both",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        },
+        {
+          "fixture": "backpressure",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        }
+      ]
+    },
+    "diagnosis": {
+      "typed_scale": 15.0,
+      "dev_correct": 6,
+      "dev_total": 6,
+      "test_correct": 6,
+      "test_total": 6,
+      "test_choices": [
+        {
+          "fixture": "paced",
+          "expected": "paced",
+          "choice": "paced",
+          "accepted": true
+        },
+        {
+          "fixture": "healthy",
+          "expected": "healthy",
+          "choice": "healthy",
+          "accepted": true
+        },
+        {
+          "fixture": "stopped",
+          "expected": "stopped",
+          "choice": "stopped",
+          "accepted": true
+        },
+        {
+          "fixture": "paused",
+          "expected": "paused",
+          "choice": "paused",
+          "accepted": true
+        },
+        {
+          "fixture": "both",
+          "expected": "both",
+          "choice": "both",
+          "accepted": true
+        },
+        {
+          "fixture": "backpressure",
+          "expected": "backpressure",
+          "choice": "backpressure",
+          "accepted": true
+        }
+      ]
+    },
+    "history": {
+      "typed_scale": 0.0,
+      "dev_correct": 3,
+      "dev_total": 3,
+      "test_correct": 2,
+      "test_total": 3,
+      "test_choices": [
+        {
+          "fixture": null,
+          "expected": "increased",
+          "choice": "increased",
+          "accepted": true
+        },
+        {
+          "fixture": null,
+          "expected": "stayed the same",
+          "choice": "stayed the same",
+          "accepted": true
+        },
+        {
+          "fixture": null,
+          "expected": "decreased",
+          "choice": "increased",
+          "accepted": false
+        }
+      ]
+    }
+  },
+  "grounded_live": {
+    "cases": [
+      {
+        "fixture": "healthy",
+        "question": "Read the current enable state for both endpoints.",
+        "expected": "status",
+        "bonsai": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 0. Source stopped: False. Receiver paused: False.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The sender is running; the receiver is not paused.",
+              "raw_text": "Both endpoints are running.",
+              "explanation_policy": {
+                "kind": "status",
+                "choice": "sender",
+                "accepted": true,
+                "confidence": 0.3717966377735138
+              }
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 1243.5377370002243,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 0. Source stopped: False. Receiver paused: False.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Control 0. Source stopped: False. Receiver paused: False."
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 6.242153000130202,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "paused",
+        "question": "Is the receiving end disabled at the moment?",
+        "expected": "status",
+        "bonsai": {
+          "initial_action": "status",
+          "initial_route_source": "learned policy",
+          "answer": "Control 1. Source stopped: False. Receiver paused: True.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The receiver is paused; the sender is running.",
+              "raw_text": "The receiver is paused.",
+              "explanation_policy": {
+                "kind": "status",
+                "choice": "receiver",
+                "accepted": true,
+                "confidence": 0.4351842403411865
+              }
+            }
+          ],
+          "decisions": [
+            "status"
+          ],
+          "decision_ms": 1244.32776499998,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "receiver_state",
+            "stall",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 16.34426299824554,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "stopped",
+        "question": "Take a capture and tell me why the stream has no data.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "The sender is offering no data; 0 of 32 clocks transferred.",
+              "raw_text": "The sender is not transferring any data; 0 of 32 clocks transferred. This is confirmed by the sender's handshake",
+              "raw_warning": "Bonsai reached its response token limit.",
+              "explanation_policy": {
+                "kind": "diagnosis",
+                "choice": "stopped",
+                "accepted": true,
+                "confidence": 0.7465261220932007
+              }
+            }
+          ],
+          "decisions": [
+            "capture",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 10572.416471000906,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 21.73479700286407,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "backpressure",
+        "question": "Take a fresh capture. Explain the intermittent stalls without changing controls.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Receiver backpressure is limiting throughput; 20 of 32 clocks transferred.",
+              "raw_text": "Both receiver backpressure and sender clock timing can limit throughput in sequential sequential processors. Receiver backpressure occurs when the receiver is unable to receive consecutive clocks; this can happen if the sender is paused or paused.",
+              "explanation_policy": {
+                "kind": "diagnosis",
+                "choice": "backpressure",
+                "accepted": true,
+                "confidence": 0.37997087836265564
+              }
+            }
+          ],
+          "decisions": [
+            "capture",
+            "receiver_state",
+            "stall",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 11005.060698002126,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0."
+            }
+          ],
+          "decisions": [
+            "capture",
+            "receiver_state",
+            "stall",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 25.88277899849345,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "paced",
+        "question": "Capture the live stream and explain the missing valid pulses.",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "learned policy",
+          "answer": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Source pacing is limiting throughput; 20 of 32 clocks transferred.",
+              "raw_text": "Both endpoints are transferred. 20 of 32 clocks transferred. 20 of 32 clocks transferred.",
+              "explanation_policy": {
+                "kind": "diagnosis",
+                "choice": "paced",
+                "accepted": true,
+                "confidence": 0.35917410254478455
+              }
+            }
+          ],
+          "decisions": [
+            "capture",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 10519.186327997886,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "explicit capture guard",
+          "answer": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0."
+            }
+          ],
+          "decisions": [
+            "status",
+            "idle",
+            "source_state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 21.511215998543776,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "both",
+        "question": "Take a live capture. What can be inferred when nothing moves?",
+        "expected": "capture",
+        "bonsai": {
+          "initial_action": "capture",
+          "initial_route_source": "explicit capture guard",
+          "answer": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Both endpoints are disabled.",
+              "raw_text": "When taking a live capture and observing that **nothing moves**, this is a critical diagnostic indicator. Here's what can be inferred based on the sender's data and",
+              "raw_warning": "Bonsai reached its response token limit.",
+              "explanation_policy": {
+                "kind": "diagnosis",
+                "choice": "both",
+                "accepted": true,
+                "confidence": 0.2971659004688263
+              }
+            }
+          ],
+          "decisions": [
+            "history",
+            "quiescent",
+            "state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 10527.87245699983,
+          "matched": 2
+        },
+        "cpu": {
+          "initial_action": "capture",
+          "initial_route_source": "explicit capture guard",
+          "answer": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle."
+            }
+          ],
+          "decisions": [
+            "reply",
+            "quiescent",
+            "state",
+            "finish",
+            "reply"
+          ],
+          "decision_ms": 19.739637999009574,
+          "matched": 2
+        }
+      },
+      {
+        "fixture": "healthy",
+        "question": "Review the most recent saved traces and explain how throughput changed.",
+        "expected": "history",
+        "bonsai": {
+          "initial_action": "history",
+          "initial_route_source": "learned policy",
+          "answer": "Earlier capture: 20/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "Earlier capture: 20/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+              "raw_text": "Throughput decreased from 20/32 accepted earlier to 0/32 accepted latest.",
+              "explanation_policy": {
+                "kind": "history",
+                "choice": "increased",
+                "accepted": false,
+                "confidence": 0.6742376089096069
+              },
+              "warning": "The learned explanation choice disagreed with the capture. Showing measured evidence."
+            }
+          ],
+          "decisions": [
+            "history"
+          ],
+          "decision_ms": 1375.2809050001815,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "history",
+          "initial_route_source": "learned policy",
+          "answer": "Earlier capture: 20/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "Earlier capture: 20/32 accepted. Latest capture: 0/32 accepted. Throughput decreased."
+            }
+          ],
+          "decisions": [
+            "history"
+          ],
+          "decision_ms": 6.1304009996092645,
+          "matched": 0
+        }
+      },
+      {
+        "fixture": "healthy",
+        "question": "What is your role here?",
+        "expected": "reply",
+        "bonsai": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "Bonsai 1.7B · KV260 FPGA",
+              "text": "My role is to assist with FPGA debugging and troubleshooting. I can help analyze captured traces, investigate performance bottlenecks, diagnose timing issues, and propose fixes for intermittent or degraded throughput."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 1113.0043720004323,
+          "matched": 0
+        },
+        "cpu": {
+          "initial_action": "reply",
+          "initial_route_source": "learned policy",
+          "answer": "",
+          "replies": [
+            {
+              "engine": "CPU-only · Cortex-A53",
+              "text": "I am the CPU-only policy. I can select debugging tools and report their measurements."
+            }
+          ],
+          "decisions": [
+            "reply"
+          ],
+          "decision_ms": 2.8318579988990678,
+          "matched": 0
+        }
+      }
+    ],
+    "effective_routes": {
+      "bonsai": {
+        "correct": 8,
+        "total": 8
+      },
+      "cpu": {
+        "correct": 7,
+        "total": 8
+      }
+    },
+    "learned_policy_routes": {
+      "bonsai": {
+        "correct": 7,
+        "total": 7
+      },
+      "cpu": {
+        "correct": 5,
+        "total": 6
+      }
+    },
+    "explanation_selections": {
+      "accepted": 6,
+      "rejected": 1,
+      "total": 7,
+      "fallback": "Original measured evidence is shown on disagreement."
+    }
+  }
+}
