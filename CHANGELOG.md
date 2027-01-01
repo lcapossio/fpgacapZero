@@ -37,7 +37,7 @@ what they actually captured.
 
 **2. A never-reset ELA no longer fires on the first `ARM`.**  It now powers up
 in its reset state.  This changes every Verilog ELA, and a VHDL ELA built with
-`WIDE_TRIG=1` and `SAMPLE_W` > 32; other VHDL ELAs already waited.  An `ARM`
+a nonzero `WIDE_TRIG` and `SAMPLE_W` > 32; other VHDL ELAs already waited.  An `ARM`
 with no trigger written waits for the default trigger (probe bits 31:0 equal
 to 0, combined with `trigger_in` when `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT`
 is 1 or 2) instead of firing at once; so does the arm after a soft reset with
