@@ -254,10 +254,12 @@ the DATA window.
   `wr_rst` on a FIFO that is not empty holds the writer full until the
   reader has drained, which needs the read clock.  `wr_rst_busy` and
   `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
-  writer waits.  Both resets together bring the FIFO back to empty from
-  any register state.  It starts empty without a reset on a flow that
-  keeps register initial values; on one that drops them (Libero), pulse
-  both resets after power-up with both clocks running.
+  writer waits.  Each side acts on its reset from the third edge of its
+  clock after release, so a short pulse or a stopped clock is handled.
+  Both resets, together or one after the other, bring the FIFO back to
+  empty from any register state once both clocks run.  It starts empty
+  without a reset on a flow that keeps register initial values; on one
+  that drops them (Libero), reset both sides after power-up.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file

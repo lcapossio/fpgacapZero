@@ -38,8 +38,24 @@ class Clock:
 
     def __init__(self, sig, period_ps):
         self.sig = sig
+        self.history = []       # (time, period) at each change
         self.period = period_ps
         self.run = True
+
+    @property
+    def period(self):
+        return self._period
+
+    @period.setter
+    def period(self, value):
+        self._period = value
+        self.history.append((_now(), value))
+
+    def slowest(self, t0, t1):
+        """The longest period in effect at any time from t0 to t1."""
+        before = [p for t, p in self.history if t <= t0]
+        during = [p for t, p in self.history if t0 < t <= t1]
+        return max(before[-1:] + during)
 
     async def drive(self):
         self.sig.value = 0
@@ -299,22 +315,35 @@ class Bench:
 
         for s, t_next in sorted(nxt.items()):
             w = self.writes[s - 1][1]
-            if not any(w <= r["release_t"] and t_next > r["assert_t"] for r in self.resets):
+            # rd_rst takes drain_to on the third read edge after release,
+            # so it may drop words written up to then; wr_rst keeps the
+            # writer busy, so it drops only words written before it.
+            if not any(w <= r["release_t"] + (3 * r["rd"] if r["kind"] != "wr" else 0)
+                       and t_next > r["assert_t"] for r in self.resets):
                 self.error(f"word {s} (written at {w} ps) lost with no reset to drop it")
 
         for r in self.resets:
             if not r["check"]:
                 continue
+            # The bound is in clock periods: use the slowest period in
+            # effect from the reset to the end of the bound (the test
+            # changes the clock ratio between phases).
             wp, rp = r["wr"], r["rd"]
+            for _ in range(3):
+                end = r["release_t"] + 4 * wp + 4 * rp
+                wp = self.wclk.slowest(r["assert_t"], end)
+                rp = self.rclk.slowest(r["assert_t"], end)
             for seq, d in self.delivered:
                 w = self.writes[seq - 1][1]
                 if r["kind"] == "rd":
                     stale = w < r["release_t"] - (3 * rp + wp) and d > r["assert_t"]
                 else:
-                    stale = w < r["assert_t"] and d > r["release_t"] + 2 * wp + 4 * rp
+                    # flush_req rises on the third write edge after release
+                    stale = w < r["assert_t"] and d > r["release_t"] + 4 * wp + 4 * rp
                 if stale:
                     self.error(f"word {seq} (written {w} ps, read {d} ps) survived "
-                               f"the {r['kind']}_rst at {r['assert_t']}-{r['release_t']} ps")
+                               f"the {r['kind']}_rst at {r['assert_t']}-{r['release_t']} ps "
+                               f"(wr_clk {wp} ps, rd_clk {rp} ps)")
 
     def finish(self):
         self.check_history(final=True)
@@ -433,8 +462,8 @@ async def async_fifo_scoreboard(dut):
 
 
 # Every register of the behavioural FIFO except the memory.
-STATE = ("wptr_bin", "wptr_gray", "wr_snap", "flush_req", "fetch_bin",
-         "rptr_gray", "head_valid", "rd_q", "rd_snap", "rd_drain", "drain_to",
+STATE = ("wptr_bin", "wptr_gray", "wr_snap", "wr_hold", "flush_req", "fetch_bin",
+         "rptr_gray", "head_valid", "rd_q", "rd_snap", "rd_hold", "rd_drain", "drain_to",
          "flush_ack", "rptr_sync1_w", "rptr_sync2_w", "fack_sync1_w",
          "fack_sync2_w", "wptr_sync1_r", "wptr_sync2_r", "freq_sync1_r",
          "freq_sync2_r")
@@ -446,8 +475,11 @@ async def async_fifo_random_powerup(dut):
 
     Libero drops register initial values, so there the FIFO powers up with
     whatever its flip-flops hold.  Each trial loads random values into every
-    register, pulses wr_rst and rd_rst, waits for the busy flags to fall,
-    checks the FIFO is empty, then runs scoreboarded traffic.
+    register, then resets both sides one of these ways: held over several
+    cycles; a pulse shorter than a cycle; with the read or the write clock
+    stopped until after the reset; or one side after the other.  It waits
+    for the busy flags to fall, checks the FIFO is empty, then runs
+    scoreboarded traffic.
     """
     seed = int(os.environ.get("FCAPZ_FIFO_SEED", "20270101")) + 1
     rng = random.Random(seed)
@@ -460,21 +492,48 @@ async def async_fifo_random_powerup(dut):
     regs = {name: _probe(dut, name) for name in STATE}
     assert None not in regs.values(), "FIFO registers not found"
 
+    modes = ("held", "short", "rd_clk_stopped", "wr_clk_stopped",
+             "wr_then_rd", "rd_then_wr")
+
+    async def pulse(names, short):
+        for name in names:
+            getattr(dut, name).value = 1
+        await Timer(rng.randint(300, 3000) if short else 2 * slow + rng.randint(0, slow),
+                    unit="ps")
+        for name in names:
+            getattr(dut, name).value = 0
+
     errors = []
-    for trial in range(12):
-        wclk.period, rclk.period = RATIOS[trial % len(RATIOS)]
+    for trial in range(4 * len(modes)):
+        mode = modes[trial % len(modes)]
+        wclk.period, rclk.period = RATIOS[(trial + trial // len(modes)) % len(RATIOS)]
         slow = max(wclk.period, rclk.period)
         await FallingEdge(dut.wr_clk)
         for sig in regs.values():
             sig.value = rng.getrandbits(len(sig))
-        dut.wr_rst.value = 1
-        dut.rd_rst.value = 1
-        await Timer(2 * slow + rng.randint(0, slow), unit="ps")
-        order = [("wr_rst", dut.wr_clk), ("rd_rst", dut.rd_clk)]
-        rng.shuffle(order)
-        for name, clk in order:
-            await FallingEdge(clk)
-            getattr(dut, name).value = 0
+        if mode == "held":
+            dut.wr_rst.value = 1
+            dut.rd_rst.value = 1
+            await Timer(2 * slow + rng.randint(0, slow), unit="ps")
+            order = [("wr_rst", dut.wr_clk), ("rd_rst", dut.rd_clk)]
+            rng.shuffle(order)
+            for name, clk in order:
+                await FallingEdge(clk)
+                getattr(dut, name).value = 0
+        elif mode == "short":
+            await pulse(("wr_rst", "rd_rst"), short=True)
+        elif mode.endswith("clk_stopped"):
+            clk = rclk if mode.startswith("rd") else wclk
+            clk.run = False
+            await Timer(2 * clk.period, unit="ps")
+            await pulse(("wr_rst", "rd_rst"), short=rng.random() < 0.5)
+            await Timer(rng.randint(0, 5) * slow + rng.randint(1, 999), unit="ps")
+            clk.run = True
+        else:
+            first, second = ("wr_rst", "rd_rst") if mode == "wr_then_rd" else ("rd_rst", "wr_rst")
+            await pulse((first,), short=rng.random() < 0.5)
+            await Timer(rng.randint(0, 20) * slow + 1, unit="ps")
+            await pulse((second,), short=rng.random() < 0.5)
         limit = _now() + (4 * (2 << (len(dut.wr_count) - 1)) + 40) * slow
         while int(dut.wr_rst_busy.value) or int(dut.rd_rst_busy.value):
             if _now() > limit:
@@ -489,7 +548,11 @@ async def async_fifo_random_powerup(dut):
                           f"wr_count={int(dut.wr_count.value)}")
 
         tb = Bench(dut, rng.getrandbits(32), clocks=(wclk, rclk))
-        tasks = [cocotb.start_soon(tb.writer()), cocotb.start_soon(tb.reader())]
+        # The reader first, so it has seen the read edges the RAM-read check
+        # looks back at before the first word is written.
+        tasks = [cocotb.start_soon(tb.reader())]
+        await Timer(3 * rclk.period, unit="ps")
+        tasks.append(cocotb.start_soon(tb.writer()))
         await tb.traffic(80 * slow)
         await tb.drain_all()
         tb.check_history(final=True)
@@ -498,7 +561,7 @@ async def async_fifo_random_powerup(dut):
         dut.wr_en.value = 0
         dut.rd_en.value = 0
         errors += [f"trial {trial}: {e}" for e in tb.errors]
-        dut._log.info(f"trial {trial}: {len(tb.writes)} written, "
+        dut._log.info(f"trial {trial} ({mode}): {len(tb.writes)} written, "
                       f"{len(tb.delivered)} read, {len(tb.errors)} errors")
     for e in errors[:20]:
         dut._log.error(e)

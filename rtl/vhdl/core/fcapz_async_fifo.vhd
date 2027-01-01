@@ -258,10 +258,12 @@ begin
 
         -- Write side (wr_clk).  All zero is an empty FIFO with nothing in
         -- flight, so no register needs a reset.  The snap flags start at
-        -- '1', their async-set value (see the Verilog initial block).
+        -- '1', as do their hold bits: their async-set value (see the
+        -- Verilog initial block).
         signal wptr_bin  : unsigned(AW downto 0) := (others => '0');
         signal wptr_gray : unsigned(AW downto 0) := (others => '0');
         signal wr_snap   : std_logic := '1';
+        signal wr_hold   : std_logic_vector(1 downto 0) := "11";
         signal flush_req : std_logic := '0';
 
         -- Read side (rd_clk)
@@ -270,6 +272,7 @@ begin
         signal head_valid : std_logic := '0';
         signal rd_q       : std_logic_vector(DATA_W - 1 downto 0);
         signal rd_snap    : std_logic := '1';
+        signal rd_hold    : std_logic_vector(1 downto 0) := "11";
         signal rd_drain   : std_logic := '0';
         signal drain_to   : unsigned(AW downto 0) := (others => '0');
         signal flush_ack  : std_logic := '0';
@@ -336,7 +339,9 @@ begin
             (not rptr_sync2_w(AW downto AW - 1)) & rptr_sync2_w(AW - 2 downto 0)
             else '0';
         wr_seen_empty <= '1' when wptr_gray = rptr_sync2_w else '0';
-        wr_snap_go <= wr_snap and not flush_req and not fack_sync2_w;
+        -- wr_snap acts no earlier than the third wr_clk edge after wr_rst
+        -- (see the Verilog).
+        wr_snap_go <= wr_snap and not wr_hold(1) and not flush_req and not fack_sync2_w;
         wr_busy    <= wr_snap or (flush_req and not fack_sync2_w);
         wr_push    <= wr_en and not wr_full_ptr and not wr_busy;
 
@@ -346,8 +351,10 @@ begin
         p_wr_snap : process(wr_clk, wr_rst)
         begin
             if wr_rst = '1' then
+                wr_hold <= "11";
                 wr_snap <= '1';
             elsif rising_edge(wr_clk) then
+                wr_hold <= wr_hold(0) & '0';
                 if wr_snap_go = '1' then
                     wr_snap <= '0';
                 end if;
@@ -429,12 +436,18 @@ begin
             end if;
         end process;
 
+        -- rd_snap stays set for the first three rd_clk edges after rd_rst
+        -- (see the Verilog).
         p_rd_snap : process(rd_clk, rd_rst)
         begin
             if rd_rst = '1' then
+                rd_hold <= "11";
                 rd_snap <= '1';
             elsif rising_edge(rd_clk) then
-                rd_snap <= '0';
+                rd_hold <= rd_hold(0) & '0';
+                if rd_hold(1) = '0' then
+                    rd_snap <= '0';
+                end if;
             end if;
         end process;
 

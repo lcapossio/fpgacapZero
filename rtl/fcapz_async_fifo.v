@@ -235,10 +235,13 @@ end else begin : gen_behavioral
     //            drain; it writes again once the reader has taken drain_to,
     //            so no word written after the reset is dropped.  This one
     //            needs rd_clk; an empty FIFO needs neither clock.
-    // wr_rst_busy / rd_rst_busy are high while that is going on.  From
-    // any register state, wr_rst and rd_rst together (both clocks running)
-    // bring the FIFO back to empty: a flow that drops initial values
-    // (Libero) needs that pulse after power-up.
+    // wr_rst_busy / rd_rst_busy are high while that is going on.  Each
+    // side acts on its reset from the third edge of its clock after
+    // release, so a pulse of any length, or a clock stopped through the
+    // reset, is handled.  From any register state, wr_rst and rd_rst
+    // (together or one after the other) bring the FIFO back to empty once
+    // both clocks run: a flow that drops initial values (Libero) needs
+    // both after power-up.
 
     // ---- Gray code helpers -----------------------------------------
     function [AW:0] bin2gray;
@@ -265,6 +268,7 @@ end else begin : gen_behavioral
     reg [AW:0] wptr_bin;        // binary write pointer
     reg [AW:0] wptr_gray;       // gray-coded write pointer (read by rd_clk)
     reg        wr_snap;         // wr_rst seen, flush not yet asked for
+    reg [1:0]  wr_hold;         // wr_rst released less than 3 edges ago
     reg        flush_req;       // asks the reader to drain (level)
 
     // ---- Read side (rd_clk) ----------------------------------------
@@ -273,6 +277,7 @@ end else begin : gen_behavioral
     reg        head_valid;      // rd_q holds the head
     reg [DATA_W-1:0] rd_q;
     reg        rd_snap;         // rd_rst seen, drain_to not yet taken
+    reg [1:0]  rd_hold;         // rd_rst released less than 3 edges ago
     reg        rd_drain;        // popping up to drain_to
     reg [AW:0] drain_to;        // gray
     reg        flush_ack;
@@ -304,7 +309,10 @@ end else begin : gen_behavioral
     wire wr_seen_empty = (wptr_gray == rptr_sync2_w);
     // The writer is busy from wr_rst until the reader has taken drain_to
     // (or, on an empty FIFO, for the one cycle it takes to see that).
-    wire wr_snap_go = wr_snap && !flush_req && !fack_sync2_w;
+    // wr_snap acts no earlier than the third wr_clk edge after wr_rst, so
+    // the synchronizers have been clocked twice since (a short pulse, or
+    // wr_clk stopped during the reset), and the release is synchronized.
+    wire wr_snap_go = wr_snap && !wr_hold[1] && !flush_req && !fack_sync2_w;
     wire wr_busy    = wr_snap || (flush_req && !fack_sync2_w);
     wire wr_push    = wr_en && !wr_full_ptr && !wr_busy;
 
@@ -312,10 +320,14 @@ end else begin : gen_behavioral
     assign wr_rst_busy = wr_busy;
 
     always @(posedge wr_clk or posedge wr_rst) begin
-        if (wr_rst)
+        if (wr_rst) begin
+            wr_hold <= 2'b11;
             wr_snap <= 1'b1;
-        else if (wr_snap_go)
-            wr_snap <= 1'b0;
+        end else begin
+            wr_hold <= {wr_hold[0], 1'b0};
+            if (wr_snap_go)
+                wr_snap <= 1'b0;
+        end
     end
 
     always @(posedge wr_clk) begin
@@ -375,11 +387,19 @@ end else begin : gen_behavioral
         end
     end
 
+    // rd_snap stays set for the first three rd_clk edges after rd_rst, so
+    // the last drain_to it takes comes through synchronizers clocked twice
+    // since (a short pulse, or rd_clk stopped during the reset), and the
+    // release is synchronized.
     always @(posedge rd_clk or posedge rd_rst) begin
-        if (rd_rst)
+        if (rd_rst) begin
+            rd_hold <= 2'b11;
             rd_snap <= 1'b1;
-        else
-            rd_snap <= 1'b0;
+        end else begin
+            rd_hold <= {rd_hold[0], 1'b0};
+            if (!rd_hold[1])
+                rd_snap <= 1'b0;
+        end
     end
 
     always @(posedge rd_clk) begin
@@ -417,19 +437,22 @@ end else begin : gen_behavioral
     // ---- Initial values --------------------------------------------
     // All zero is an empty FIFO with nothing in flight, so a device that
     // powers every register up at zero needs no reset.  The two snap flags
-    // start at 1, their async-set value, because many FPGA flip-flops
-    // cannot power up at a value other than their async one.  That start
+    // and their hold bits start at 1, their async-set value, because many
+    // FPGA flip-flops cannot power up at a value other than their async
+    // one.  That start
     // is a reset of an empty FIFO: busy for a cycle or two, no clock of
     // the other side needed.
     initial begin
         wptr_bin     = {(AW+1){1'b0}};
         wptr_gray    = {(AW+1){1'b0}};
         wr_snap      = 1'b1;
+        wr_hold      = 2'b11;
         flush_req    = 1'b0;
         fetch_bin    = {(AW+1){1'b0}};
         rptr_gray    = {(AW+1){1'b0}};
         head_valid   = 1'b0;
         rd_snap      = 1'b1;
+        rd_hold      = 2'b11;
         rd_drain     = 1'b0;
         drain_to     = {(AW+1){1'b0}};
         flush_ack    = 1'b0;
