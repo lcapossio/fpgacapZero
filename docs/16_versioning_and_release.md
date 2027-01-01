@@ -442,8 +442,8 @@ own trusted publisher registered on test.pypi.org.  Only a pushed tag
 publishes to the real PyPI and creates the GitHub Release: a manual
 run started on a `v*` tag from 0.6.0 on goes to TestPyPI alone.  A
 manual run runs the workflow as it was at the chosen ref, so on
-`v0.5.2` or older it still runs the real PyPI job: never start one
-there.
+`v0.4.6` through `v0.5.2` it still runs the real PyPI job: never
+start one there.
 
 ### 10. Check the published package
 
