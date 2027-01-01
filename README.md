@@ -333,3 +333,5 @@ development through [GitHub Sponsors](https://github.com/sponsors/lcapossio).
 ## License
 
 Apache License 2.0 — see [LICENSE](https://github.com/lcapossio/fpgacapZero/blob/main/LICENSE) for details.
+
+<!-- mcp-name: io.github.lcapossio/fpgacapzero -->
