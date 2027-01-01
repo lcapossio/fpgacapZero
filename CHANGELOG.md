@@ -52,8 +52,8 @@ the first `ARM`.
 another client changed the core under them.  That check needs the core's
 `CAPTURE_GEN` counter, which `fcapz_ela` has and `fcapz_ela_tiny` does not:
 on a tiny ELA the host only sees a change that moved the capture's status,
-length or start pointer, so two clients sharing one should use the lock or
-the broker.  An analyzer that claimed the
+length or start pointer, and it has no lock, so two clients should share
+one only through the broker.  An analyzer that claimed the
 lock raises `LockLostError` when it is taken away, before it configures,
 resets or arms the core or reads a segment.  Both are `RuntimeError`
 subclasses.  `capture_segment()` raises `CaptureNotReady`
