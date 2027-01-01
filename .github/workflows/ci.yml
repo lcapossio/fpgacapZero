@@ -178,6 +178,10 @@ jobs:
         run: python sim/run_yosys_synth.py --self-test
       - name: Check the clock trees without flattening (issue 108)
         run: python sim/run_yosys_clock_tree.py --self-test
+      # The Ethernet testbenches need emacZero's RTL. Not recursive: emacZero
+      # carries fpgacapZero again as a submodule.
+      - name: Fetch the emacZero submodule
+        run: git submodule update --init --checkout --depth 1 third_party/emaczero
       # The suite's Icarus is newer than apt's (used by the sim jobs) and
       # rejects a signal used before its declaration.
       - name: Elaborate the RTL and run the Icarus testbenches

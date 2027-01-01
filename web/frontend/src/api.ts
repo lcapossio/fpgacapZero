@@ -12,12 +12,17 @@ export interface RpcResponse {
  *  A plain JTAG probe reports nothing (null); the byte-stream TAP bridge
  *  negotiates these on connect. */
 export interface LinkInfo {
-  kind: string;
-  channel: string;
-  proto_version: number;
-  num_chains: number;
-  max_dr_bits: number;
+  // Serial TAP bridge.
+  kind?: string;
+  channel?: string;
+  proto_version?: number;
+  num_chains?: number;
+  max_dr_bits?: number;
   baudrate?: number;
+  // UDP register link ("link": "udp").
+  link?: string;
+  protocol_version?: number;
+  max_range_words?: number;
 }
 
 export interface CoreAddress {

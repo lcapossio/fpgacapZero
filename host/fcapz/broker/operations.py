@@ -60,6 +60,7 @@ from ..analyzer import (
 from ..eio import EioController
 from ..ejtagaxi import EjtagAxiController
 from ..transport import ManagerResetError
+from ..udp_transport import Status, UdpStatusError
 from .coreref import CoreRef, TargetSpec
 from .wire import CoreBusy, ImageChanged, JobCancelled, TargetMismatch
 
@@ -151,6 +152,11 @@ class Job:
 TransportFactory = Callable[[TargetSpec], Any]
 
 
+
+class EngineRetired(RuntimeError):
+    """The engine was replaced, for other settings, after the target refused
+    every open of it: look the target up again."""
+
 class Engine:
     """Runs jobs on one target's transport.  Thread-safe."""
 
@@ -184,6 +190,12 @@ class Engine:
         # a link check reads, whatever chain the failed job named.
         self._proven: Any = None
         self._closed = False
+        # The target refused every open (a UDP OPEN got BUSY) and none has
+        # worked since: another client may replace the engine with other
+        # settings, such as takeover.  Set by retire_if_refused().
+        self._open_refused = False
+        self._opened_once = False
+        self._retired = False
 
     # ---- connection --------------------------------------------------
 
@@ -325,11 +337,23 @@ class Engine:
             if opening:
                 ctrl.connect()
                 self._needs_open = False
+                self._opened_once = True
+                self._open_refused = False
             else:
                 ctrl.attach()
         except Exception as exc:
             # A wrong chain or a missing core is this job's error: only a
             # link that no longer answers takes the connection down.
+            if getattr(self._transport, "connected", None) is True:
+                # The session came up and a core failed on it: this engine
+                # has a live connection now, and is never replaced.
+                self._opened_once = True
+                self._open_refused = False
+            elif (opening and not self._opened_once
+                    and isinstance(exc, UdpStatusError) and exc.status == Status.BUSY):
+                # Only the target's own refusal of OPEN: not a wrong chain
+                # before it, nor a takeover after it.
+                self._open_refused = True
             if not self._link_alive(exc, ctrl, opening=opening):
                 with self._cv:
                     self._stale = True
@@ -373,6 +397,9 @@ class Engine:
             expect_gen=expect_gen, on_event=on_event,
         )
         with self._cv:
+            if self._retired:
+                raise EngineRetired(
+                    f"{self.spec.key()} was opened again with other settings")
             if self._closed:
                 raise RuntimeError("the broker is shutting down")
             self._jobs[job.id] = job
@@ -717,6 +744,18 @@ class Engine:
             self._cv.notify_all()
         return len(jobs)
 
+    def retire_if_refused(self) -> bool:
+        """If the target refused every open of this engine and it runs
+        nothing, retire it (it takes no more jobs) and return True: replacing
+        it, for other settings, takes nothing from anyone."""
+        with self._cv:
+            if (self._open_refused and not self._opened_once
+                    and getattr(self._transport, "connected", None) is not True
+                    and not self._jobs and not self._holders):
+                self._retired = True
+                self._closed = True
+            return self._retired
+
     def active_jobs(self) -> int:
         with self._cv:
             return len(self._jobs)
@@ -733,10 +772,22 @@ class Engine:
             return {
                 "target": self.spec.key(),
                 "image_gen": self.image_gen,
-                "connected": self._transport is not None and not self._stale,
+                "connected": self._connected_locked(),
                 "jobs": len(self._jobs),
                 "cores": cores,
             }
+
+    def _connected_locked(self) -> bool:
+        """Whether the engine holds a working connection.  A transport that
+        reports its own state (UDP: after OPEN, until the session ends) says
+        so; for the others, one that is not stale and has been opened."""
+        t = self._transport
+        if t is None or self._stale:
+            return False
+        own = getattr(t, "connected", None)
+        if own is not None:
+            return bool(own)
+        return not self._needs_open
 
     def close(self, timeout: float = 5.0) -> None:
         """Cancel every job, wait up to *timeout* for them, close the transport."""

@@ -384,6 +384,34 @@ TARGETS = (
         sources=(RTL / "fcapz_spi_reg_iface.v",),
     ),
     LintTarget(
+        name="fcapz_udp_reg_iface",
+        top="fcapz_udp_reg_iface",
+        sources=(RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"),
+    ),
+    LintTarget(
+        name="fcapz_udp_reg_iface_w1",
+        top="fcapz_udp_reg_iface",
+        sources=(RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"),
+        extra_flags=("-GWINDOW=1",),
+    ),
+    LintTarget(
+        name="fcapz_udp_reg_iface_w8",
+        top="fcapz_udp_reg_iface",
+        sources=(RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"),
+        extra_flags=("-GWINDOW=8",),
+    ),
+    LintTarget(
+        name="fcapz_udp_reg_iface_nobatch",
+        top="fcapz_udp_reg_iface",
+        sources=(RTL / "fcapz_udp_reg_iface.v", RTL / "dpram.v"),
+        extra_flags=("-GBATCH_EN=0", "-GSTREAM_EN=0"),
+    ),
+    LintTarget(
+        name="fcapz_udp_tx_frame",
+        top="fcapz_udp_tx_frame",
+        sources=(RTL / "fcapz_udp_tx_frame.v",),
+    ),
+    LintTarget(
         name="fcapz_ela_uart",
         top="fcapz_ela_uart",
         sources=(

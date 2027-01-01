@@ -63,6 +63,7 @@ examples/**/vex/VexRiscv*.v
 # Simulation artifacts
 sim/*.vvp
 sim/*.vcd
+sim/*_vectors.hex
 sim/ghdl/
 *.cf
 

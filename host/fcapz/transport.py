@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from typing import IO, Any, Callable, List, NamedTuple
+from typing import IO, Any, Callable, List, NamedTuple, Sequence
 
 # Character whitelist for the JTAG target filter (XSDB `jtag targets -set
 # -filter {name =~ "..."}`).  This value is interpolated inside a
@@ -574,6 +574,18 @@ class Transport(ABC):
     #: IR, so an IR-table preset is not merely unused there -- it is meaningless.
     transport_kind: str = "jtag"
 
+    #: True when :meth:`read_window_block` returns the words a sequence of
+    #: :meth:`read_reg_stable` calls on the same addresses would, in one
+    #: request per block (the UDP link's ``READ_RANGE``).  The analyzer then
+    #: reads a narrow slot without a burst in blocks instead of one register
+    #: at a time.  False keeps the per-register reads.
+    stable_window_blocks: bool = False
+
+    #: True when :meth:`read_window_packed` sends less than whole words for
+    #: narrow values (the UDP link's ``READ_PACKED``).  The analyzer then
+    #: reads sample and timestamp windows with it.
+    packed_window_reads: bool = False
+
     def link_info(self) -> dict | None:
         """Facts about the link itself, or ``None`` when there are none.
 
@@ -754,6 +766,33 @@ class Transport(ABC):
         with self.transaction_lock():
             self.write_reg(write_addr, value)
             return [int(self.read_reg(addr)) for addr in addrs]
+
+    def prefetch(self, ops: Sequence[tuple]) -> None:
+        """A hint that the caller is about to make *ops*, in order, with
+        nothing of its own between them: ``("r", addr)`` a ``read_reg``,
+        ``("w", addr, value)`` a ``write_reg``, a write followed by reads a
+        :meth:`read_regs_after_write`.  A backend that can run them as one
+        operation may run them now and answer those accesses from the
+        results (the UDP link's ``BATCH``); any other access drops the rest.
+        The base does nothing: the accesses run as they come."""
+        return None
+
+    def scope_check_ops(self, selection: SlotSelection | None) -> list[tuple]:
+        """The accesses a :meth:`slot_scope` on *selection* entered now would
+        make, as :meth:`prefetch` takes them, when they are only the
+        read-back of the slot already cached as selected; else ``[]``."""
+        if selection is None or self.atomic_slot_select or self.standalone_core:
+            return []
+        chain = int(selection.chain)
+        if self._current_chain() not in (None, chain):
+            return []
+        if chain in self.__dict__.get("_fcapz_manager_standalone_chains", ()):
+            return []
+        if chain not in self.__dict__.get("_fcapz_manager_chains", ()):
+            return []
+        if self.__dict__.get("_fcapz_manager_active_cache") != (chain, int(selection.slot)):
+            return []
+        return [("r", int(selection.active_addr))]
 
     def select_manager_instance_cached(
         self,
@@ -1164,6 +1203,16 @@ class Transport(ABC):
         burst reads return zeros.  Transports whose ``read_block`` never
         bursts need not override it."""
         return self.read_block(addr, words)
+
+    def read_window_packed(self, addr: int, words: int, sample_width: int) -> List[int]:
+        """Like :meth:`read_window_block`, for whole samples of
+        *sample_width* bits from *addr* on, ``W = ceil(sample_width / 32)``
+        words each.  The first ``W - 1`` words of a sample come back whole;
+        its last word may come back cut to its low
+        ``ceil((sample_width - 32 * (W - 1)) / 8)`` bytes, which hold the
+        rest of the sample's bits.  A transport that can send only those
+        bytes (the UDP link's ``READ_PACKED``) overrides it."""
+        return self.read_window_block(addr, words)
 
     def bursts_data_window(self, *, timestamp: bool = False) -> bool:
         """Whether ``read_block(0x0100, ...)`` (with *timestamp*,

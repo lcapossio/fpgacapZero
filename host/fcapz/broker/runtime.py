@@ -45,7 +45,7 @@ from typing import Any, Callable
 from .._version import __version__
 from . import wire
 from .coreref import TargetSpec
-from .operations import Engine, Job
+from .operations import Engine, EngineRetired, Job
 
 log = logging.getLogger(__name__)
 
@@ -548,7 +548,8 @@ class _Client:
             self.send({"id": rid, "ok": False, "error": wire.error_dict(exc)})
 
     def _submit(self, rid: Any, op: str, msg: dict[str, Any]) -> None:
-        eng = self.rt.engine_for(TargetSpec.from_dict(msg.get("target") or {}))
+        spec = TargetSpec.from_dict(msg.get("target") or {})
+        eng = self.rt.engine_for(spec)
         params = {k: msg[k] for k in _JOB_FIELDS if k in msg}
         if "action" in params:      # the EIO/AXI operation ("op" is the request's)
             params["op"] = params.pop("action")
@@ -564,12 +565,19 @@ class _Client:
             else:
                 self.send({"id": rid, **ev})
 
-        job = eng.submit(
-            op, params, owner=self.id,
+        kw = dict(
+            owner=self.id,
             queue_timeout=float(msg.get("queue_timeout", 30.0)),
             expect_gen=msg.get("expect_gen"),
             on_event=on_event,
         )
+        try:
+            job = eng.submit(op, params, **kw)
+        except EngineRetired:
+            # Replaced between the lookup and here, for other settings: look
+            # again, which gives the new engine or a settings conflict.
+            eng = self.rt.engine_for(spec)
+            job = eng.submit(op, params, **kw)
         box["job"] = job
         with self._lock:
             self._requests[rid] = (eng, job)
@@ -654,31 +662,50 @@ class Runtime:
         it may be the same cable.
         """
         ident = spec.identity()
-        with self._lock:
-            if self._closing:
-                # Created now, it would open a cable nobody closes.
-                raise RuntimeError("the broker is shutting down")
-            eng = self._engines.get(ident)
-            if eng is not None:
-                if eng.spec.settings() != spec.settings():
-                    raise wire.TargetMismatch(
-                        f"the broker already drives {spec.key()} with other "
-                        f"transport settings ({eng.spec.settings()} vs "
-                        f"{spec.settings()}); use the same options"
-                    )
+        stale: Engine | None = None
+        try:
+            with self._lock:
+                eng = self._engine_for_locked(spec, ident)
+                if eng is None:
+                    # Every open of the old engine failed (say a UDP OPEN
+                    # got BUSY): a retry with other settings, such as
+                    # takeover, replaces it.
+                    stale = self._engines.pop(ident)
+                    eng = self._engine_for_locked(spec, ident)
                 return eng
-            for other in self._engines.values():
-                if other.spec.backend == spec.backend and (
-                    other.spec.auto_selected() or spec.auto_selected()
-                ):
-                    raise wire.TargetMismatch(
-                        f"{spec.key()} and {other.spec.key()} may be the same "
-                        f"{spec.backend} adapter: name it with --hardware the same "
-                        "way in every client"
-                    )
-            eng = Engine(spec, self._factory, authority=self.authority)
-            self._engines[ident] = eng
+        finally:
+            if stale is not None:
+                stale.close()
+
+    def _engine_for_locked(self, spec: TargetSpec, ident: tuple) -> Engine | None:
+        """:meth:`engine_for` under ``_lock``; ``None`` when the engine there
+        has other settings but never opened, for the caller to replace."""
+        if self._closing:
+            # Created now, it would open a cable nobody closes.
+            raise RuntimeError("the broker is shutting down")
+        eng = self._engines.get(ident)
+        if eng is not None:
+            if eng.spec.settings() != spec.settings():
+                if eng.retire_if_refused():
+                    return None
+                raise wire.TargetMismatch(
+                    f"the broker already drives {spec.key()} with other "
+                    f"transport settings ({eng.spec.settings()} vs "
+                    f"{spec.settings()}); use the same options"
+                )
             return eng
+        for other in self._engines.values():
+            if other.spec.backend == spec.backend and (
+                other.spec.auto_selected() or spec.auto_selected()
+            ):
+                raise wire.TargetMismatch(
+                    f"{spec.key()} and {other.spec.key()} may be the same "
+                    f"{spec.backend} adapter: name it with --hardware the same "
+                    "way in every client"
+                )
+        eng = Engine(spec, self._factory, authority=self.authority)
+        self._engines[ident] = eng
+        return eng
 
     def drop_client(self, client: _Client) -> None:
         with self._lock:

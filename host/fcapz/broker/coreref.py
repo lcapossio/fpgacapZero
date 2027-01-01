@@ -34,6 +34,9 @@ TARGET_DEFAULTS: dict[str, Any] = {
     "tck_mhz": 6.0,
     "serial_port": None,
     "baud": 1_000_000,
+    "udp_host": None,
+    "udp_port": 0xFCA0,
+    "udp_takeover": False,
     "two_chain_burst": False,
     "burst": False,
     "no_burst": False,
@@ -87,6 +90,9 @@ class TargetSpec:
     tck_mhz: float = 6.0
     serial_port: str | None = None
     baud: int = 1_000_000
+    udp_host: str | None = None
+    udp_port: int = 0xFCA0
+    udp_takeover: bool = False
     two_chain_burst: bool = False
     burst: bool = False
     no_burst: bool = False
@@ -126,6 +132,8 @@ class TargetSpec:
         b = self.backend
         if b == "serial":
             return (b, str(self.serial_port or "").strip())
+        if b == "udp":
+            return (b, _host(self.udp_host), self.udp_port)
         if b == "ftdi":
             return (b, self.hardware or None)
         if b == "usb_blaster":
@@ -149,6 +157,8 @@ class TargetSpec:
         """The options that are not the identity: how the cable is driven."""
         if self.backend == "serial":
             return (self.baud,)
+        if self.backend == "udp":
+            return (self.udp_takeover,)
         if self.backend == "ftdi":
             return (self.tap, self.tck_mhz, self.burst, self.no_burst, self.two_chain_burst)
         if self.backend == "usb_blaster":

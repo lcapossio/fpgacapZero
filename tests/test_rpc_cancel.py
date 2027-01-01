@@ -386,7 +386,10 @@ class GatewayCancelTests(unittest.TestCase):
         transport = BlockingTransport()
         transport.transport_kind = "bytestream"
         gateway = self._gateway(transport)
-        thread, box = _in_thread(gateway.call, {**_CONNECT, "request_id": "c1"})
+        thread, box = _in_thread(
+            gateway.call,
+            {**_CONNECT, "backend": "serial", "serial_port": "COM9", "request_id": "c1"},
+        )
         self.assertTrue(transport.entered.wait(5))
         resp = gateway.call({"cmd": "cancel", "request_id": "r"}, serial_allowed=False)
         self.assertEqual(resp["type"], "PermissionError")

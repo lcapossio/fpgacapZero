@@ -80,7 +80,11 @@ module fcapz_debug_multi_core #(
         {((NUM_EIOS > 0) ? NUM_EIOS : 1){(EIO_OUT_W + 32'd0)}},
     parameter READBACK_RAM = 1,     // fcapz_ela READBACK_RAM; 0 on iCE40 / Efinix
     parameter [ELA_PORT_COUNT*32-1:0] ELA_BUILD_IDS = 0,
-    parameter SYNC_SAMPLE_RST = 0   // synchronize board reset release in this slot
+    parameter SYNC_SAMPLE_RST = 0,  // synchronize board reset release in this slot
+    // fcapz_ela SEAM_RD_PIPE for every ELA: DATA window reads answer one
+    // register-bus cycle later.  For a fast register bus that can wait
+    // (fcapz_udp_reg_iface with RD_WAIT=3), never for a JTAG front end.
+    parameter SEAM_RD_PIPE = 0
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_rst,
@@ -132,7 +136,7 @@ module fcapz_debug_multi_core #(
         .ELA_REL_COMPARES(ELA_REL_COMPARES), .ELA_DUAL_COMPARES(ELA_DUAL_COMPARES),
         .ELA_USER1_DATA_ENS(ELA_USER1_DATA_ENS), .EIO_IN_WS(EIO_IN_WS), .EIO_OUT_WS(EIO_OUT_WS),
         .READBACK_RAM(READBACK_RAM), .ELA_BUILD_IDS(ELA_BUILD_IDS),
-        .SYNC_SAMPLE_RST(SYNC_SAMPLE_RST), .AXI_MON_EN(0)
+        .SYNC_SAMPLE_RST(SYNC_SAMPLE_RST), .SEAM_RD_PIPE(SEAM_RD_PIPE), .AXI_MON_EN(0)
     ) u_hub (
         .ela_sample_clk(ela_sample_clk), .ela_sample_rst(ela_sample_rst),
         .ela_probe_in(ela_probe_in), .ela_trigger_in(ela_trigger_in),
@@ -216,7 +220,9 @@ module fcapz_debug_multi_axi_core #(
     parameter AXI_MON_NUM_SEGMENTS = NUM_SEGMENTS,
     parameter AXI_MON_TRIG_STAGES = TRIG_STAGES,
     parameter AXI_MON_DECODE_EN = 0,
-    parameter AXI_MON_USER1_DATA_EN = 1
+    parameter AXI_MON_USER1_DATA_EN = 1,
+    parameter SEAM_RD_PIPE = 0      // fcapz_ela SEAM_RD_PIPE for every ELA (last: keeps
+                                    // positional overrides of the others as they were)
 ) (
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_clk,
     input  wire [ELA_PORT_COUNT-1:0] ela_sample_rst,
@@ -492,7 +498,8 @@ module fcapz_debug_multi_axi_core #(
                 .REL_COMPARE(ELA_REL_COMPARE),
                 .DUAL_COMPARE(ELA_DUAL_COMPARE),
                 .USER1_DATA_EN(ELA_USER1_DATA_EN),
-                .READBACK_RAM(READBACK_RAM)
+                .READBACK_RAM(READBACK_RAM),
+                .SEAM_RD_PIPE(SEAM_RD_PIPE)
             ) u_ela (
                 .sample_clk(ela_sample_clk[i]),
                 .sample_rst(ela_reset),
@@ -570,7 +577,8 @@ module fcapz_debug_multi_axi_core #(
                 .DEPTH(AXI_MON_DEPTH), .TRIG_STAGES(AXI_MON_TRIG_STAGES),
                 .NUM_SEGMENTS(AXI_MON_NUM_SEGMENTS), .TIMESTAMP_W(AXI_MON_TIMESTAMP_W),
                 .EXT_TRIG_EN(EXT_TRIG_EN), .DECODE_EN(AXI_MON_DECODE_EN),
-                .USER1_DATA_EN(AXI_MON_USER1_DATA_EN), .READBACK_RAM(READBACK_RAM)
+                .USER1_DATA_EN(AXI_MON_USER1_DATA_EN), .READBACK_RAM(READBACK_RAM),
+                .SEAM_RD_PIPE(SEAM_RD_PIPE)
             ) u_mon (
                 .ACLK(axi_aclk), .ARESETN(~axi_rst),
                 .AWADDR(axi_awaddr), .AWPROT(axi_awprot),

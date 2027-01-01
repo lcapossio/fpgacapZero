@@ -52,7 +52,9 @@ entity fcapz_axi_mon is
         WIDE_TRIG     : natural  := 1;
         -- Decode layer (P2): prepend an 8-bit transaction-events word at the LSB.
         DECODE_EN     : natural  := 0;
-        READBACK_RAM  : natural  := 1
+        READBACK_RAM  : natural  := 1;
+        -- fcapz_ela SEAM_RD_PIPE (last, as in rtl/fcapz_axi_mon.v).
+        SEAM_RD_PIPE  : natural  := 0
     );
     port (
         -- ---- Passive AXI4-Lite monitor tap (inputs only) ----
@@ -225,7 +227,8 @@ begin
             DUAL_COMPARE  => DUAL_COMPARE,
             USER1_DATA_EN => USER1_DATA_EN,
             WIDE_TRIG     => WIDE_TRIG,
-            READBACK_RAM  => READBACK_RAM
+            READBACK_RAM  => READBACK_RAM,
+            SEAM_RD_PIPE  => SEAM_RD_PIPE
         )
         port map (
             sample_clk       => ACLK,

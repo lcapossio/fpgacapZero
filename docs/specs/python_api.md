@@ -907,6 +907,30 @@ For a selector register and the registers it selects, such as
 no other client can move the selector in between; this default is
 separate accesses.
 
+#### `Transport.prefetch`
+
+```python
+prefetch(ops: Sequence[tuple]) -> None
+```
+
+A hint that the caller is about to make *ops*, in order, with
+nothing of its own between them: `("r", addr)` a `read_reg`,
+`("w", addr, value)` a `write_reg`, a write followed by reads a
+`read_regs_after_write`.  A backend that can run them as one
+operation may run them now and answer those accesses from the
+results (the UDP link's `BATCH`); any other access drops the rest.
+The base does nothing: the accesses run as they come.
+
+#### `Transport.scope_check_ops`
+
+```python
+scope_check_ops(selection: SlotSelection | None) -> list[tuple]
+```
+
+The accesses a `slot_scope` on *selection* entered now would
+make, as `prefetch` takes them, when they are only the
+read-back of the slot already cached as selected; else `[]`.
+
 #### `Transport.select_manager_instance_cached`
 
 ```python
@@ -1137,6 +1161,20 @@ Like `read_block`, but always through the register window,
 never a burst.  For a core-manager slot with no burst wiring, whose
 burst reads return zeros.  Transports whose `read_block` never
 bursts need not override it.
+
+#### `Transport.read_window_packed`
+
+```python
+read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
+```
+
+Like `read_window_block`, for whole samples of
+*sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
+words each.  The first `W - 1` words of a sample come back whole;
+its last word may come back cut to its low
+`ceil((sample_width - 32 * (W - 1)) / 8)` bytes, which hold the
+rest of the sample's bits.  A transport that can send only those
+bytes (the UDP link's `READ_PACKED`) overrides it.
 
 #### `Transport.bursts_data_window`
 
@@ -2640,6 +2678,249 @@ Read *words* consecutive 32-bit registers starting at *addr*.
 
 Returns a list of *words* unsigned 32-bit integers.  Raises
 `RuntimeError` if not connected or on I/O failure.
+
+## `fcapz.udp_transport`
+
+### `UdpRegisterTransport`
+
+```python
+UdpRegisterTransport(
+    host: str,
+    port: int = 64672,
+    *,
+    timeout: float = 0.25,
+    retries: int = 8,
+    takeover: bool = False,
+    rcvbuf: int = 4194304,
+    local_addr: tuple[str, int] | None = None,
+) -> None
+```
+
+Subclass of `Transport`.
+
+Reach a register bus behind `rtl/fcapz_udp_reg_iface.v` over UDP.
+
+`connect` opens a session (OPEN); each register access is then one
+request and one reply.  Lost packets are retried: the target runs each
+request at most once and replays its cached reply to a retry.  A block
+read keeps up to `window` READ_RANGE requests in flight, as many as
+the target's OPEN reply allows.  `read_window_packed` reads samples
+narrower than their words with `READ_PACKED` when the target has it
+(`read_packed`), so only their bytes cross the wire; with
+`stream_read` a read of several replies' worth is one
+`STREAM_READ` request, answered with a stream of packets.
+`run_batch` runs a list of reads and writes as one `BATCH`
+request when the target has it (`batch_op`), and so do
+`read_regs_after_write` (atomically) and
+`read_regs_pipelined_user1`.  A write whose reply never arrives
+raises `OutcomeUnknownError` and ends the connection; reconnect,
+and re-read whatever state the write may have changed.
+
+*takeover* sets OPEN's `TAKEOVER` flag, which takes the target from
+another client that still holds a session.  The link has one register bus,
+selected as chain 1, and no burst path.
+
+#### `UdpRegisterTransport.connect`
+
+```python
+connect() -> None
+```
+
+Open the transport connection.
+
+On a transport that is already connected it never leaks the old
+session: the backends close it and reconnect (the FTDI transport
+keeps its open channel).  Controllers sharing a connected transport
+use `attach()` instead.
+
+Raises `RuntimeError` if the backend cannot be reached (e.g. xsdb
+not on PATH, OpenOCD port not listening).  Raises `OSError` or
+`TimeoutError` for socket-level failures.
+
+#### `UdpRegisterTransport.close`
+
+```python
+close() -> None
+```
+
+Close the transport.  Must be idempotent — safe to call multiple times.
+
+#### `UdpRegisterTransport.cancel`
+
+```python
+cancel() -> None
+```
+
+Abort the request in flight from another thread by closing the socket.
+
+#### `UdpRegisterTransport.connected`
+
+```python
+@property
+connected -> bool
+```
+
+Whether a session is open and in use: False before OPEN succeeds,
+and once `close`,
+`cancel` or a terminal error (`NOT_OWNER`, `NO_SESSION`,
+an unknown write outcome) dropped it.
+
+#### `UdpRegisterTransport.link_info`
+
+```python
+link_info() -> dict | None
+```
+
+The negotiated link, or None while no session is open.
+
+#### `UdpRegisterTransport.select_chain`
+
+```python
+select_chain(chain: int) -> None
+```
+
+Select the transport-defined JTAG user chain for later accesses.
+
+For Xilinx/OpenOCD transports this is the BSCANE2 USER chain number
+mapped through the backend's IR table.  For virtual-JTAG transports it
+may be the vendor instance identifier, such as Intel's
+`sld_virtual_jtag` `instance_index`.
+
+Subclasses that support multi-chain access must override this, and
+keep the selected chain in `_active_chain` (or override
+`_current_chain`): `slot_scope` reads it to give an enclosing
+scope back its chain and to write a slot select on the manager's own
+chain.
+Raises `ValueError` if *chain* is invalid for that transport.
+Raises `NotImplementedError` on transports that only support a
+single fixed chain.
+
+#### `UdpRegisterTransport.discovery_chains`
+
+```python
+discovery_chains() -> tuple[int, ...]
+```
+
+Chains `fcapz.discovery.discover_cores` looks at by default.
+
+USER1-4 here; transports narrow it to the chains they can select.
+
+#### `UdpRegisterTransport.read_reg`
+
+```python
+read_reg(addr: int) -> int
+```
+
+Read a 32-bit register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.  Returns the raw 32-bit value (unsigned).
+
+#### `UdpRegisterTransport.write_reg`
+
+```python
+write_reg(addr: int, value: int) -> None
+```
+
+Write *value* (32-bit) to the register at *addr*.
+
+Raises `RuntimeError` if not connected or if the underlying I/O
+fails.
+
+#### `UdpRegisterTransport.run_batch`
+
+```python
+run_batch(ops: Sequence[tuple]) -> List[int]
+```
+
+Run *ops* in order and return what each read returned.
+
+Each op is `("r", addr)` or `("w", addr, value)`.  With
+`batch_op` they go as `BATCH` requests of up to
+`BATCH_MAX_WORDS` payload words each (a read takes one, a write
+two); each request runs whole on the target, with no other request
+in between, and a longer list is split.  Without it, each op is its
+own request.  A lost reply to a request with writes raises
+`OutcomeUnknownError`, as a write does.
+
+#### `UdpRegisterTransport.read_regs_after_write`
+
+```python
+read_regs_after_write(write_addr: int, value: int, addrs: List[int]) -> List[int]
+```
+
+The write and the reads as one `BATCH` when they fit in one,
+so no other client's request runs in between; else as the base
+class does.
+
+#### `UdpRegisterTransport.prefetch`
+
+```python
+prefetch(ops: Sequence[tuple]) -> None
+```
+
+Run *ops* (as `run_batch` takes them) now, as `BATCH`
+requests, and answer this thread's next accesses from them while
+they are those ops in that order: a `read_reg` of the next read's
+address returns what it read, a `write_reg` of the next write
+(address and value) returns at once, having run, and a
+`read_regs_after_write` of the next write and reads returns the
+reads.  Any other access or request, from any thread, drops the rest
+and runs as usual.
+
+Each op still runs on the target once and in order, only sooner, and
+with no other client's request in between.  So a caller lists only
+accesses it is about to make with nothing of its own between them: a
+write it would not have made still runs.  Nothing runs without
+`batch_op`, for fewer than two ops, or when *ops* are what is
+still to come from an earlier prefetch (a nested caller's).
+
+#### `UdpRegisterTransport.read_regs_pipelined_user1`
+
+```python
+read_regs_pipelined_user1(addrs: List[int]) -> List[int]
+```
+
+Read *addrs* in order, in as few `BATCH` requests as they fit
+(one at a time without it).  Addresses may repeat and need not be
+aligned.
+
+#### `UdpRegisterTransport.read_block`
+
+```python
+read_block(addr: int, words: int) -> List[int]
+```
+
+Read *words* consecutive 32-bit registers starting at *addr*.
+
+Returns a list of *words* unsigned 32-bit integers.  Raises
+`RuntimeError` if not connected or on I/O failure.
+
+#### `UdpRegisterTransport.read_window_packed`
+
+```python
+read_window_packed(addr: int, words: int, sample_width: int) -> List[int]
+```
+
+Like `read_window_block`, for whole samples of
+*sample_width* bits from *addr* on, `W = ceil(sample_width / 32)`
+words each; but each sample's last word comes back cut to its low
+`L = ceil((sample_width - 32 * (W - 1)) / 8)` bytes: the bits above
+those `8 * L` are zero, while bits above the sample within its last
+byte come back as read (an ELA reads them as 0).  With `read_packed`, `READ_PACKED`
+sends only those bytes, at most `4 * max_range_words` of them per
+request; without it, when `L` is 4 or when `W` is above 16, this
+is `read_window_block`, with the same cut.
+
+### `OutcomeUnknownError`
+
+```python
+OutcomeUnknownError
+```
+
+Subclass of `ConnectionError`.
+
+A write was sent but its reply never arrived: it may or may not have run.
 
 ## `fcapz.transport`
 

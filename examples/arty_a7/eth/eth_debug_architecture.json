@@ -1,0 +1,230 @@
+{
+  "title": "Proposed fcapz Ethernet debug link - Arty A7 (direct register bus)",
+  "top": "arty_a7_eth_top",
+  "theme": "light",
+  "legend": "right",
+  "grid": {
+    "cell_w": 230,
+    "cell_h": 90,
+    "gutter_x": 150,
+    "gutter_y": 80
+  },
+  "domains": {
+    "mii": {
+      "freq_mhz": 25,
+      "color": "#FFCC80",
+      "border": "#E65100"
+    },
+    "sys": {
+      "freq_mhz": 100,
+      "color": "#90CAF9",
+      "border": "#0D47A1"
+    },
+    "sample": {
+      "freq_mhz": 125,
+      "color": "#A5D6A7",
+      "border": "#1B5E20"
+    }
+  },
+  "blocks": [
+    {
+      "id": "host",
+      "label": "Host PC",
+      "external": true,
+      "side": "left",
+      "row": 0,
+      "col": 0,
+      "sublabel": "UdpRegisterTransport"
+    },
+    {
+      "id": "phy",
+      "label": "DP83848J PHY",
+      "external": true,
+      "row": 0,
+      "col": 1,
+      "sublabel": "onboard 10/100"
+    },
+    {
+      "id": "mac",
+      "label": "eth_mac_sys",
+      "domain": "mii",
+      "domain_b": "sys",
+      "row": 0,
+      "col": 2,
+      "sublabel": "emacZero, MII CDC"
+    },
+    {
+      "id": "net_rx",
+      "label": "net_rx",
+      "domain": "sys",
+      "row": 0,
+      "col": 4,
+      "sublabel": "emacZero; + bcast flag"
+    },
+    {
+      "id": "arp",
+      "label": "arp_responder",
+      "domain": "sys",
+      "row": 1,
+      "col": 1,
+      "sublabel": "emacZero"
+    },
+    {
+      "id": "tx_arb",
+      "label": "tx arbiter",
+      "domain": "sys",
+      "row": 1,
+      "col": 2,
+      "sublabel": "emacZero"
+    },
+    {
+      "id": "framer",
+      "label": "fcapz_udp_tx_frame",
+      "domain": "sys",
+      "row": 1,
+      "col": 3,
+      "sublabel": "NEW: Eth/IPv4/UDP headers"
+    },
+    {
+      "id": "udp_reg",
+      "label": "fcapz_udp_reg_iface",
+      "domain": "sys",
+      "row": 1,
+      "col": 4,
+      "sublabel": "NEW: batched reg ops"
+    },
+    {
+      "id": "core_mgr",
+      "label": "fcapz_core_manager",
+      "domain": "sys",
+      "row": 2,
+      "col": 4
+    },
+    {
+      "id": "ela",
+      "label": "fcapz_ela",
+      "domain": "sample",
+      "domain_b": "sys",
+      "row": 2,
+      "col": 3,
+      "sublabel": "slot 0"
+    },
+    {
+      "id": "eio",
+      "label": "fcapz_eio",
+      "domain": "sys",
+      "row": 3,
+      "col": 4,
+      "sublabel": "slot 1"
+    }
+  ],
+  "edges": [
+    {
+      "from": "host",
+      "to": "phy",
+      "kind": "generic",
+      "width": "UDP",
+      "route": {
+        "mode": "direct"
+      }
+    },
+    {
+      "from": "phy",
+      "to": "mac",
+      "kind": "generic",
+      "width": "MII"
+    },
+    {
+      "from": "mac",
+      "to": "net_rx",
+      "kind": "axi-stream",
+      "width": 8,
+      "route": {
+        "points": [
+          [
+            1026,
+            111
+          ],
+          [
+            1556,
+            111
+          ]
+        ]
+      }
+    },
+    {
+      "from": "mac",
+      "to": "arp",
+      "kind": "axi-stream",
+      "width": 8,
+      "route": {
+        "points": [
+          [
+            826,
+            156
+          ],
+          [
+            826,
+            196
+          ],
+          [
+            531,
+            196
+          ],
+          [
+            531,
+            236
+          ]
+        ]
+      }
+    },
+    {
+      "from": "arp",
+      "to": "tx_arb",
+      "kind": "axi-stream",
+      "width": 8
+    },
+    {
+      "from": "tx_arb",
+      "to": "mac",
+      "kind": "axi-stream",
+      "width": 8
+    },
+    {
+      "from": "core_mgr",
+      "to": "ela",
+      "kind": "generic",
+      "width": "regs"
+    },
+    {
+      "from": "core_mgr",
+      "to": "eio",
+      "kind": "generic",
+      "width": "regs"
+    },
+    {
+      "from": "net_rx",
+      "to": "udp_reg",
+      "kind": "generic",
+      "width": "UDP payload"
+    },
+    {
+      "from": "udp_reg",
+      "to": "core_mgr",
+      "kind": "generic",
+      "width": "regbus 16a/32d"
+    },
+    {
+      "from": "udp_reg",
+      "to": "framer",
+      "kind": "generic",
+      "width": "reply payload"
+    },
+    {
+      "from": "framer",
+      "to": "tx_arb",
+      "kind": "axi-stream",
+      "width": 8
+    }
+  ]
+}

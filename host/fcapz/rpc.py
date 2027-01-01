@@ -32,6 +32,8 @@ from .ejtaguart import EjtagUartController
 from .events import ProbeDefinition, summarize
 from .openocd_launcher import OpenOcdLauncher
 from .probes import load_probe_file
+from .udp_transport import DEFAULT_PORT as UDP_DEFAULT_PORT
+from .udp_transport import UdpRegisterTransport
 from .transport import (
     OpenOcdTransport,
     openocd_burst_default,
@@ -223,6 +225,9 @@ class RpcServer:
         # when a cancel ends one: a cancel naming an older epoch is for a
         # session that is gone, and does nothing.
         self._session_epoch = 0
+        # Sessions ended because their transport dropped them (see
+        # _link_dropped): read by the MCP server to stop reporting them.
+        self.link_drops = 0
         # Optional server-managed OpenOCD (None = the openocd_* commands are
         # disabled and report so). Configured only by the web server launch.
         self._openocd_launcher = openocd_launcher
@@ -283,6 +288,28 @@ class RpcServer:
                 "the serial backend does not support EIO/AXI/UART side "
                 "connections on their own transport: the analyzer holds the "
                 "port exclusively, so a second connection to it cannot be opened"
+            )
+        if req.get("backend") == "udp":
+            raise ValueError(
+                "the UDP link serves one session at a time, which the analyzer "
+                "holds: connect the EIO on the session's board (chain 1, or a "
+                "core-manager instance) instead of opening a second connection"
+            )
+
+    def _session_backend(self, req: Dict[str, Any]) -> Any:
+        """The backend *req* acts on: its own, else the live session's."""
+        if req.get("backend"):
+            return req["backend"]
+        return self._analyzer_target.get("backend") if self._analyzer is not None else None
+
+    def _refuse_udp_bridge(self, req: Dict[str, Any]) -> None:
+        """Raise for a JTAG-bridge command (EJTAG-AXI, EJTAG-UART) on the UDP
+        link: those bridges shift raw DR scans, which a register bus cannot
+        carry."""
+        if self._session_backend(req) == "udp":
+            raise ValueError(
+                f"{req.get('cmd')} drives a JTAG bridge with raw DR scans, which "
+                "the UDP register link does not carry"
             )
 
     def _register_opening(self, handle: Any) -> None:
@@ -402,6 +429,7 @@ class RpcServer:
         self._drop_axi()
         _shut(self._uart if self._uart is not None else self._uart_transport)
         self._analyzer = None
+        self._analyzer_target = {}
         self._eio = None
         self._uart = None
         self._uart_transport = None
@@ -419,6 +447,7 @@ class RpcServer:
     def _open_axi_bridge(
         self, req: Dict[str, Any], *, share_analyzer: bool = False
     ) -> tuple[EjtagAxiController, Transport, Dict[str, Any], bool]:
+        self._refuse_udp_bridge(req)
         self._refuse_serial_side(req)
         shared = (
             share_analyzer
@@ -858,7 +887,7 @@ class RpcServer:
         # client could sensibly pass.  Answer null rather than inventing a
         # sentinel preset name, and do it before honouring an explicit value so
         # an arbitrary string cannot be echoed back unvalidated.
-        if req.get("backend") == "serial":
+        if req.get("backend") in ("serial", "udp"):
             return None
         name = req.get("ir_table")
         if name is not None and str(name).strip():
@@ -919,6 +948,9 @@ class RpcServer:
         backend = str(fields.get("backend", "hw_server"))
         if backend == "serial":
             return (backend, str(fields.get("serial_port", "") or "").strip())
+        if backend == "udp":
+            host = str(fields.get("host", "") or "").strip().lower()
+            return (backend, host, int(fields.get("port", UDP_DEFAULT_PORT)))
         if backend == "ftdi":
             # The adapter, by D2XX description or serial; none is the only one.
             return (backend, fields.get("hardware") or None)
@@ -988,6 +1020,21 @@ class RpcServer:
                 # while the ports are being listed still stops the open.
                 name = resolve_serial_port(name)
             return SerialTapTransport(name, baudrate=validate_baudrate(req.get("baudrate")))
+        if backend == "udp":
+            # Register bus behind rtl/fcapz_udp_reg_iface.v: one bus (chain 1),
+            # one session.  host/port name the board, not a probe daemon.
+            if req.get("program"):
+                raise ValueError(
+                    "program needs a JTAG backend: the UDP link cannot configure the FPGA"
+                )
+            udp_host = str(req.get("host", "") or "").strip()
+            if not udp_host:
+                raise ValueError("udp backend needs the board's host")
+            return UdpRegisterTransport(
+                udp_host,
+                int(req.get("port", UDP_DEFAULT_PORT)),
+                takeover=bool(req.get("takeover", False)),
+            )
         ir = self._ir_table(self._resolved_ir_name(req))
         burst = req.get("burst")
         single_chain_burst = bool(req.get("single_chain_burst", True))
@@ -1326,16 +1373,18 @@ class RpcServer:
             return None
         return getattr(self._analyzer.transport, "transport_kind", "jtag")
 
-    def session_touches_bytestream(self) -> bool:
+    def session_uses_serial_port(self) -> bool:
         """True while the open session, or a transport a running command is
-        still opening, is a byte-stream link: a cancel would end it."""
-        if self.session_transport_kind() == "bytestream":
+        still opening, drives a serial port (the serial backend's TAP
+        bridge): a cancel or a session command would act on that port.
+
+        A UDP session is a byte-stream link too, but it reaches the board
+        over the network, as hw_server and OpenOCD sessions do."""
+        if self._analyzer is not None and self._analyzer_target.get("backend") == "serial":
             return True
         if any(call.serial for call in self._calls):
             return True  # a serial connect, before its transport registers
-        return any(
-            getattr(t, "transport_kind", None) == "bytestream" for t in self._opening
-        )
+        return any(isinstance(t, SerialTapTransport) for t in self._opening)
 
     def would_run(self, req: Dict[str, Any]) -> bool:
         """False for a request :meth:`handle` would refuse before running:
@@ -1432,14 +1481,37 @@ class RpcServer:
                 self._in_flight.setdefault(request_id, []).append(call)
         outer = getattr(self._invocation, "call", None)
         self._invocation.call = call
+        finished = False
         try:
             try:
                 resp = self._handle(req)
             except BaseException:
                 if call.cancelled and call.session:
                     self._end_cancelled_session()
+                elif call.session and self._link_dropped():
+                    # Another client took the board, or a write's outcome is
+                    # unknown: the transport ended the session itself.  End
+                    # this one too, so no client is told it is still
+                    # connected.  Only on a session command: those run one
+                    # at a time, while a stateless one (scan_targets) may run
+                    # beside a reconnect and must not end the new session.
+                    self._end_link_dropped_session()
                 raise
-            if call.cancelled:
+            if call.session and not call.cancelled and self._link_dropped():
+                # The command got by without the link, say a discovery probe
+                # that swallowed the error: it failed all the same.
+                self._end_link_dropped_session()
+                raise ConnectionError(
+                    "the board session ended during this command (another "
+                    "client took the UDP link, or it failed): reconnect"
+                )
+            # Decide and leave the registry in one locked step: a cancel
+            # either came before (and is honoured below) or finds no call.
+            with self._opening_lock:
+                if not call.cancelled:
+                    self._finish_call(call, request_id, cmd)
+                    finished = True
+            if not finished:
                 # The cancel came while this ran, but may have reached a
                 # transport before its connect (which that connect does not
                 # notice), or arrived as the command finished.  Either way
@@ -1451,24 +1523,45 @@ class RpcServer:
             return resp
         finally:
             self._invocation.call = outer
-            with self._opening_lock:
-                self._calls.remove(call)
-                if request_id is not None:
-                    left = self._in_flight.get(request_id, [])
-                    if call in left:
-                        left.remove(call)
-                    if not left:
-                        self._in_flight.pop(request_id, None)
-                        self._finished_ids.append(request_id)
-                if cmd in _EPOCH_CMDS:
-                    self._session_epoch += 1
-                # This call's transports are installed in a session field or
-                # closed by now; either way cancel no longer needs to find
-                # them here.  Other calls' entries stay.
-                if call.opened:
-                    self._opening = tuple(
-                        t for t in self._opening if all(t is not o for o in call.opened)
-                    )
+            if not finished:
+                with self._opening_lock:
+                    self._finish_call(call, request_id, cmd)
+
+    def _finish_call(self, call: _Call, request_id: Any, cmd: Any) -> None:
+        """Take *call* out of the registry cancel searches.  Hold
+        ``_opening_lock``."""
+        self._calls.remove(call)
+        if request_id is not None:
+            left = self._in_flight.get(request_id, [])
+            if call in left:
+                left.remove(call)
+            if not left:
+                self._in_flight.pop(request_id, None)
+                self._finished_ids.append(request_id)
+        if cmd in _EPOCH_CMDS:
+            self._session_epoch += 1
+        # This call's transports are installed in a session field or closed
+        # by now; either way cancel no longer needs to find them here.  Other
+        # calls' entries stay.
+        if call.opened:
+            self._opening = tuple(
+                t for t in self._opening if all(t is not o for o in call.opened)
+            )
+
+    def _link_dropped(self) -> bool:
+        """Whether a session transport (the UDP link) ended its session on
+        its own; transports that cannot say count as connected."""
+        for t in (getattr(self._analyzer, "transport", None),
+                  getattr(self._eio, "_t", None)):
+            if t is not None and getattr(t, "connected", True) is False:
+                return True
+        return False
+
+    def _end_link_dropped_session(self) -> None:
+        """End a session its transport already dropped, and count it in
+        :attr:`link_drops` for the MCP server."""
+        self._end_cancelled_session()
+        self.link_drops += 1
 
     def _end_cancelled_session(self) -> None:
         """Tear down the session a cancel interrupted.
@@ -1790,6 +1883,8 @@ class RpcServer:
             # this uses the bridge's read-only CONFIG identity scan on the
             # shared transport and restores the session's chain. `chains` may
             # override the candidate set. Absent -> {present: False}.
+            if self._session_backend(req) == "udp":
+                return self._ok(present=False)  # no DR scans on a register bus
             raw = req.get("chains")
             chains = tuple(int(c) for c in raw) if raw else (4,)
             found = self._probe_ejtag_axi(analyzer, chains)
@@ -1848,7 +1943,8 @@ class RpcServer:
             return self._ok(**analyzer.status())
 
         if cmd == "eio_connect":
-            chain = int(req.get("chain", 3))
+            # The UDP link has one bus: its EIO is on chain 1, not USER3.
+            chain = int(req.get("chain", 1 if self._session_backend(req) == "udp" else 3))
             base_addr = int(req.get("base_addr", 0))
             instance = req.get("instance")
             # A core-manager slot shares the hub's ACTIVE register with the
@@ -1864,11 +1960,20 @@ class RpcServer:
                 and self._same_target(req)
             )
             target_req = req
-            if instance is not None and self._analyzer is not None and not shared:
-                # Another board, named by the fields given; the rest are the
-                # session's, as for the comparison (BUG-243).
+            if self._analyzer is not None and not shared and (
+                instance is not None or self._same_target(req)
+            ):
+                # Another board named by the fields given, or the session's
+                # board on another chain: the fields left out are the
+                # session's, as for the comparison (BUG-243), not the
+                # hw_server defaults.
                 target_req = self._with_session_target(req)
             if not shared:
+                if req.get("backend") is None and self._session_backend(req) == "udp":
+                    # The chain default above is the UDP one, and the
+                    # comparison read the left-out fields as the session's:
+                    # this is a second UDP connection, never hw_server.
+                    self._refuse_serial_side({"backend": "udp"})
                 self._refuse_serial_side(target_req)
             keep_addressed = self._addressed_eio()
             if not keep_addressed:
@@ -2046,6 +2151,7 @@ class RpcServer:
             return self._ok(words=[f"0x{w:08X}" for w in words])
 
         if cmd == "uart_connect":
+            self._refuse_udp_bridge(req)
             self._refuse_serial_side(req)
             if self._uart is not None:
                 try:

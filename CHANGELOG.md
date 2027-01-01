@@ -9,6 +9,29 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Debug link over Ethernet (UDP).** `fcapz_udp_reg_iface` answers UDP
+  datagrams on port 0xFCA0 and drives an ELA, EIO or managed register bus,
+  behind any MAC and IPv4/UDP stack. `fcapz_udp_tx_frame` builds its reply
+  frames. Sessions, sequence numbers and a reply cache run each request at
+  most once in a session, retried until it is answered, however many
+  datagrams are lost. A write whose session ends before its reply arrives is
+  reported as having an unknown outcome and is never resent. Several
+  requests can be in flight. `READ_PACKED` sends only the bytes a sample or
+  timestamp uses, and `STREAM_READ` answers one request for a whole window
+  with as many replies as it takes, lost ones re-read by the host. `BATCH`
+  runs a list of register reads and writes as one request. The
+  CLI (`--udp`), RPC, web GUI and MCP reach a board through
+  `UdpRegisterTransport`, for captures (narrow, wide, timestamped and
+  continuous) and EIO alike. Both modules have VHDL twins, which pass the
+  same simulation vectors in cocotb; the reply framer's twin is also
+  formally proven equivalent. `examples/arty_a7/eth/` runs it on the Arty A7
+  with the emacZero MAC, a git submodule. The protocol is in
+  `docs/specs/udp_register_link.md`.
+- **`fcapz_debug_multi_core` takes `SEAM_RD_PIPE`**, in Verilog and VHDL, and
+  passes it to every ELA it holds, the AXI monitor's included (`fcapz_axi_mon`
+  takes it as its last parameter), so a fast register bus (the UDP adapter
+  with `RD_WAIT=3`) can read a wide core's DATA window at 100 MHz.  The
+  default of 0 builds the same core as before.
 - **The Gowin ELA wrapper takes `NUM_SEGMENTS`**, in Verilog and VHDL, as the
   Xilinx 7-series, Intel, Efinix and PolarFire wrappers do.  It was fixed at
   one segment.  The default of 1 builds the same core as before.  Contributed

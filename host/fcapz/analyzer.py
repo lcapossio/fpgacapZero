@@ -730,6 +730,10 @@ class Analyzer:
         self._ring_ctrl = 0
         self._ring_armed = False
         self._ring_gen: int | None = None
+        # Counts moves to another core (select_instance): a stream armed
+        # before a move is not this analyzer's to poll, release or stop, even
+        # where the new slot's session and CAPTURE_GEN match its own.
+        self._core_moves = 0
         # CAPTURE_GEN at the start of the readout in progress (_read_window).
         self._readout_gen: int | None = None
         # The segment the readout in progress selected (None: no segments).
@@ -806,6 +810,7 @@ class Analyzer:
                 self._armed_from = None
                 self._ring_ctrl = 0
                 self._ring_armed = False
+                self._core_moves += 1
                 self._hw_timestamp_w = 0
                 self._hw_num_segments = 1
                 self._hw_compare_caps = 0
@@ -2071,7 +2076,7 @@ class Analyzer:
         ts_words_per = (self._hw_timestamp_w + 31) // 32
         ts_word_count = total * ts_words_per
         mask = (1 << self._hw_timestamp_w) - 1
-        window_read = self.transport.read_window_block
+        window_read = self._packed_window_reader(self._hw_timestamp_w)
 
         # Read the timestamps the way the samples were (see _read_data_words):
         # whole, for a core with wide samples, and on the control chain for one
@@ -2098,7 +2103,9 @@ class Analyzer:
                     )
                     return [v & mask for v in raw]
             # No such burst: read the timestamp words directly (just slower).
-            raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
+            raw = self._read_window(
+                ts_base, ts_word_count, window_read, window_read, align=ts_words_per
+            )
             return _join_timestamp_words(raw, ts_words_per, mask)
 
         # read_timestamp_block returns whole timestamps.  Wider than one word
@@ -2126,11 +2133,14 @@ class Analyzer:
                 timestamp_burst, ts_base, total, self._hw_timestamp_w
             )
             return [v & mask for v in raw]
-        raw = self._read_window(ts_base, ts_word_count, window_read, window_read)
+        raw = self._read_window(
+            ts_base, ts_word_count, window_read, window_read, align=ts_words_per
+        )
         return _join_timestamp_words(raw, ts_words_per, mask)
 
     def _read_window(
-        self, addr: int, words: int, read, page_read, *, counts: bool = False
+        self, addr: int, words: int, read, page_read, *, counts: bool = False,
+        align: int = 1,
     ) -> list[int]:
         """Read *words* DATA / timestamp window words from window address *addr*.
 
@@ -2141,7 +2151,8 @@ class Analyzer:
         *page_read*, a reader that never bursts (``read_block(0x0100)`` may),
         and DATA_OFFSET goes back to 0 after.  A core without it is left to
         *read*, which raises :class:`DataWindowError`.  *counts* says that
-        these are run counts (:meth:`_run_counts_in_window`).
+        these are run counts (:meth:`_run_counts_in_window`).  Pages hold a
+        multiple of *align* words, so each starts on a sample of that many.
 
         Before and after each read the registers that move the window are
         read back (:meth:`_check_window_held`): another client's page may
@@ -2166,6 +2177,7 @@ class Analyzer:
             self._check_window_held(0, addr, counts)
             return out
         page = (end - _ADDR_DATA_BASE) // 4
+        page -= page % align
         first = (addr - _ADDR_DATA_BASE) // 4
         out: list[int] = []
         # Once another client has moved DATA_OFFSET or armed the core, it is
@@ -2173,11 +2185,15 @@ class Analyzer:
         # pages by then.
         self._window_dirty[_ADDR_DATA_OFFSET] = 0
         try:
+            held = self._window_held_ops(addr)
             for start in range(0, words, page):
                 self._check_readout_gen()
+                # The page write, once CAPTURE_GEN is checked, and its checks.
+                self._prefetch([("w", _ADDR_DATA_OFFSET, first + start)], held)
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 self._check_window_held(first + start, addr, counts)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
+                self._prefetch(held, self._readout_gen_ops())
                 self._check_window_held(first + start, addr, counts)
             self._check_readout_gen()
         except CaptureChangedError:
@@ -2628,6 +2644,165 @@ class Analyzer:
             return None
         return int(self.transport.read_reg_stable(_ADDR_CAPTURE_GEN)) & 0xFFFF
 
+    # ---- accesses known ahead, for Transport.prefetch ----
+    #
+    # Each *_ops helper lists the accesses a step is about to make, as
+    # Transport.prefetch takes them, or returns None when they depend on
+    # something not read yet.  A wrong list costs one wasted request (the
+    # transport drops it at the first access that differs), never a wrong
+    # value: every access still runs, in order.
+
+    def _prefetch(self, *parts: list[tuple] | None) -> None:
+        """Let the transport run the accesses of *parts*, up to the first
+        one not known (``None``), as one operation."""
+        ops: list[tuple] = []
+        for part in parts:
+            if part is None:
+                break
+            ops += part
+        prefetch = getattr(self.transport, "prefetch", None)
+        if len(ops) > 1 and prefetch is not None:
+            prefetch(ops)
+
+    def _scope_ops(self) -> list[tuple] | None:
+        """The accesses of entering :meth:`_selected`."""
+        selection = self._slot_selection()
+        if selection is None:
+            return []
+        check = getattr(self.transport, "scope_check_ops", None)
+        ops = check(selection) if check is not None else []
+        return ops or None
+
+    def _manager_known(self) -> bool | None:
+        """:meth:`_behind_manager` if known without reading, else None."""
+        if self._manager_override is not None:
+            return self._manager_override
+        if getattr(self.transport, "standalone_core", False):
+            return False
+        return self._manager_found
+
+    def _slot_state_ops(self) -> list[tuple] | None:
+        """The accesses of :meth:`_slot_state`."""
+        behind = self._manager_known()
+        if behind is None:
+            return None
+        if not behind:
+            return []
+        if self._manager_caps is None:
+            return None
+        caps = self._manager_caps[0]
+        if not caps & MGR_CAP_EPOCH_OWNER:
+            return []
+        if self._instance is None:
+            return None  # the slot epoch read depends on MGR_ACTIVE
+        epoch = [("w", _ADDR_MGR_DESC_INDEX, self._instance), ("r", ADDR_MGR_SLOT_EPOCH)]
+        if self.transport.slot_routing_isolated(self._chain, self._instance):
+            return [("r", ADDR_MGR_EPOCH), *epoch]
+        ops = [("r", ADDR_MGR_SELECT_COUNT)] if caps & MGR_CAP_SELECT_COUNT else []
+        return ops + [("r", ADDR_MGR_EPOCH), ("r", _ADDR_MGR_ACTIVE), *epoch]
+
+    def _tlr_ops(self) -> list[tuple] | None:
+        """The accesses of :meth:`_tlr_count`."""
+        behind = self._manager_known()
+        if not behind:
+            return None if behind is None else []
+        if self._manager_caps is None:
+            return None
+        return [("r", ADDR_MGR_TLR_COUNT)] if self._manager_caps[0] & MGR_CAP_TLR_RESET else []
+
+    def _gen_ops(self) -> list[tuple]:
+        """The accesses of :meth:`_capture_gen`."""
+        return ([("r", _ADDR_CAPTURE_GEN)]
+                if self._hw_compare_caps & _COMPARE_CAPS_CAPTURE_GEN else [])
+
+    def _readout_begin_ops(self, seg_idx: int | None, finished: bool) -> list[tuple]:
+        """The accesses of :meth:`_read_capture` up to its window reads:
+        :meth:`_readout_begin`, ``STATUS`` and ``CAPTURE_LEN``."""
+        state = self._slot_state_ops()
+        if state is None or seg_idx is not None or self._has_first_burst_engine():
+            return []
+        ops = state + self._gen_ops()
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            ops.append(("r", _ADDR_DATA_OFFSET))  # a write after it drops the rest
+        if state:
+            ops.append(("r", _ADDR_SEG_START))
+        tlr = self._tlr_ops()
+        if tlr is None:
+            return ops
+        ops += tlr + [("r", _ADDR_STATUS)]
+        if finished and not self._gen_ops():
+            return ops  # then _capture_marks
+        return ops + [("r", _ADDR_CAPTURE_LEN)]
+
+    def _data_words_ops(self, words: int) -> list[tuple] | None:
+        """The accesses of :meth:`_read_data_words` of *words* up to its
+        first window read: the slot's burst wiring
+        (:meth:`_selected_slot_has_burst`), then the first page's
+        ``CAPTURE_GEN`` check, or without pages the window checks."""
+        scope = self._scope_ops()
+        if scope is None or self._has_first_burst_engine():
+            return None
+        ops = scope + scope
+        behind = self._manager_known()
+        if behind is None or (behind and self._manager_caps is None):
+            return ops
+        if behind and self._manager_caps[0] & 0x2:
+            if self._instance is None or self._manager_caps[0] & MGR_CAP_BURST_HEADER:
+                return ops
+            if self._manager_slot_caps.get(self._instance) is None:
+                ops += [("w", _ADDR_MGR_DESC_INDEX, self._instance),
+                        ("r", _ADDR_MGR_DESC_CAPS)]
+        end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
+        if (_ADDR_DATA_BASE + 4 * words > end
+                and self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET):
+            return ops + self._readout_gen_ops()
+        return ops + self._window_held_ops(_ADDR_DATA_BASE)
+
+    def _window_held_ops(self, addr: int) -> list[tuple]:
+        """The accesses of :meth:`_check_window_held` for window *addr*."""
+        ops = [("r", _ADDR_SEG_SEL)] if self._readout_segment is not None else []
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            ops.append(("r", _ADDR_DATA_OFFSET))
+        if addr != _ADDR_DATA_BASE and self._hw_rle_w:
+            ops.append(("r", _ADDR_RLE_CTRL))
+        return ops
+
+    def _readout_gen_ops(self) -> list[tuple]:
+        """The accesses of :meth:`_check_readout_gen`."""
+        return self._gen_ops() if self._readout_gen is not None else []
+
+    def _readout_end_ops(self, readout: _Readout, finished: bool,
+                         marks: tuple | None) -> list[tuple] | None:
+        """The accesses of :meth:`_read_capture` after its sample reads,
+        when it reads no timestamps or run counts: through
+        :meth:`_readout_end`."""
+        if self._hw_timestamp_w or (self._config is not None and self._config.rle
+                                    and self._hw_rle_w):
+            return None
+        scope = self._scope_ops()
+        if scope is None or marks is not None or self._has_first_burst_engine():
+            return None
+        ops = scope + scope
+        if finished and readout.capture_gen is not None:
+            ops.append(("r", _ADDR_STATUS))
+        if not finished:
+            ops.append(("r", _ADDR_STREAM_STATUS))
+        tlr = self._tlr_ops()
+        if tlr is None:
+            return ops
+        ops += tlr
+        if readout.state is not None:
+            ops.append(("r", _ADDR_SEG_START))
+        ops += self._gen_ops()
+        if readout.segment is not None:
+            ops.append(("r", _ADDR_SEG_SEL))
+        if readout.state is not None:
+            state = self._slot_state_ops()
+            if state is None:
+                return ops
+            ops += state
+        return ops
+
     def _write_own_reset(self) -> None:
         """Write the CTRL reset and count it in the expected ``CAPTURE_GEN``."""
         self._uncertain_commands += 1
@@ -2820,15 +2995,18 @@ class Analyzer:
         finished = status & (_STATUS_DONE | _STATUS_CMD_BUSY) == _STATUS_DONE
         return finished, length, start
 
-    def _read_data_block(self, total_words: int) -> list[int]:
+    def _read_data_block(self, total_words: int, sample_width: int = 32) -> list[int]:
         """DATA words from a slot with burst wiring: ``read_block`` when the
-        transport bursts it, else the register window, paged past its end."""
+        transport bursts it, else the register window (packed where the
+        transport can, as whole *sample_width*-bit samples), paged past its
+        end."""
         if self.transport.bursts_data_window():
             return self._segment_held(
                 self.transport.read_block, _ADDR_DATA_BASE, total_words
             )
-        window_block = self.transport.read_window_block
-        return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
+        window_block = self._packed_window_reader(sample_width)
+        return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block,
+                                 align=(sample_width + 31) // 32)
 
     @_selected_transaction
     @_burst_epoch_checked
@@ -2868,15 +3046,29 @@ class Analyzer:
             # The pipelined word path (fast on hw_server; slow per-word on
             # quartus_stp).
             if not has_burst or on_control:
-                window_block = self.transport.read_window_block
-                return self._read_window(_ADDR_DATA_BASE, total_words, window_block, window_block)
-            return self._read_data_block(total_words)
+                window_block = self._packed_window_reader(sw)
+                return self._read_window(
+                    _ADDR_DATA_BASE, total_words, window_block, window_block,
+                    align=(sw + 31) // 32,
+                )
+            return self._read_data_block(total_words, sw)
         if has_burst:
-            return self._read_data_block(total_words)
-        # Narrow, non-burst slot: per-word reads (avoids a burst the slot lacks).
-        return self._read_window(
-            _ADDR_DATA_BASE, total_words, self._read_window_words, self._read_window_words
-        )
+            return self._read_data_block(total_words, sw)
+        # Narrow, non-burst slot: per-word reads (avoids a burst the slot
+        # lacks), or blocks where the transport reads those words the same way.
+        read = self._read_window_words
+        if getattr(self.transport, "stable_window_blocks", False) is True:
+            read = self._packed_window_reader(sw)
+        return self._read_window(_ADDR_DATA_BASE, total_words, read, read)
+
+    def _packed_window_reader(self, width: int):
+        """A ``read(addr, words)`` of window words holding whole *width*-bit
+        values: the transport's ``read_window_packed``, which may send only
+        the values' bytes (the UDP link's ``READ_PACKED``)."""
+        if getattr(self.transport, "packed_window_reads", False) is not True:
+            return self.transport.read_window_block
+        packed = self.transport.read_window_packed
+        return lambda addr, words: packed(addr, words, width)
 
     def _read_window_words(self, addr: int, words: int) -> list[int]:
         """Read window words one register read each."""
@@ -2899,6 +3091,9 @@ class Analyzer:
         """
         if self._config is None:
             raise RuntimeError("call configure() before capture()")
+        scope = self._scope_ops()
+        self._prefetch(scope, [("r", _ADDR_STATUS)], scope, self._readout_begin_ops(
+            0 if self._hw_num_segments > 1 else None, True))
         if not self.wait_done(timeout):
             raise CaptureNotReady("capture did not complete within timeout")
 
@@ -2973,6 +3168,7 @@ class Analyzer:
         this analyzer selected, in a transaction.  With *finished* the whole
         capture must still be done; a ring's windows are read while it runs,
         and carry the segment's ``after_gap``."""
+        self._prefetch(self._readout_begin_ops(seg_idx, finished))
         readout = self._readout_begin(seg_idx)
         read_reg = self.transport.read_reg_stable
         status = int(read_reg(_ADDR_STATUS))
@@ -3030,6 +3226,7 @@ class Analyzer:
         self._window_seen = False
         sw = self._config.sample_width
         words_per_sample = (sw + 31) // 32
+        self._prefetch(self._data_words_ops(total * words_per_sample))
         raw = self._read_data_words(total * words_per_sample)
         mask = (1 << sw) - 1
         if words_per_sample == 1:
@@ -3043,6 +3240,7 @@ class Analyzer:
                     val |= (raw[i + j] & 0xFFFFFFFF) << (j * 32)
                 samples.append(val & mask)
 
+        self._prefetch(self._readout_end_ops(readout, finished, marks))
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         marks_after = None if marks is None else self._capture_marks()
@@ -3410,6 +3608,7 @@ class Analyzer:
         owned = False
         session: int | None = None
         stream_gen: int | None = None
+        slot_epoch = self._core_moves  # the core this stream is armed on
         try:
             with self._selected():
                 # Refuse before turning the ring on, and arm in the same
@@ -3456,7 +3655,8 @@ class Analyzer:
             yielded = 0
             while count == 0 or yielded < count:
                 completed = self._stream_wait_window(
-                    ctrl, session, stream_gen, next_seq, timeout, poll_interval
+                    ctrl, session, stream_gen, next_seq, timeout, poll_interval,
+                    slot_epoch,
                 )
                 ready = (completed - next_seq) & _STREAM_SEQ_MASK
                 if ready > nseg:
@@ -3469,6 +3669,7 @@ class Analyzer:
                     ready = min(ready, count - yielded)
                 batch = []
                 with self._selected():
+                    self._check_stream_slot(slot_epoch)
                     for _ in range(ready):
                         result = self._read_capture(next_seq % nseg)
                         result.seq = next_seq
@@ -3486,7 +3687,7 @@ class Analyzer:
             if owned:
                 owned = False
                 try:
-                    self._stream_stop(session, stream_gen)
+                    self._stream_stop(session, stream_gen, slot_epoch)
                 except Exception as exc:  # noqa: BLE001 - the interrupt is raised
                     _log.warning(
                         "could not stop the continuous capture (%s): it runs "
@@ -3501,9 +3702,25 @@ class Analyzer:
             self._ring_ctrl = 0
             self._ring_armed = False
             raise
+        except Exception:
+            # Stop the ring, but never let that replace the error: after a
+            # write of unknown outcome the link is often gone, and the
+            # cleanup's own "not connected" would hide what happened.
+            if owned:
+                owned = False
+                try:
+                    self._stream_stop(session, stream_gen, slot_epoch)
+                except Exception as exc:  # noqa: BLE001 - the stream's error is raised
+                    # _ring_armed is left as it is: still set for a ring this
+                    # analyzer owns, cleared if it moved to another slot.
+                    _log.warning(
+                        "could not stop the continuous capture (%s): it runs "
+                        "until the core is configured or reset again", exc
+                    )
+            raise
         finally:
             if owned:
-                self._stream_stop(session, stream_gen)
+                self._stream_stop(session, stream_gen, slot_epoch)
 
     def _stream_field(self, ctrl: int, index: int) -> int:
         """STREAM_DATA field *index*, selected in the same operation as the
@@ -3544,7 +3761,15 @@ class Analyzer:
             if time.monotonic() >= deadline:
                 raise CaptureNotReady("the ring's state after the arm never reached JTAG")
 
-    def _stream_stop(self, session: int | None, stream_gen: int | None) -> None:
+    def _check_stream_slot(self, slot_epoch: int | None) -> None:
+        """Raise :class:`CaptureChangedError` if this analyzer moved to
+        another core since the stream with *slot_epoch* was armed."""
+        if slot_epoch is not None and slot_epoch != self._core_moves:
+            raise CaptureChangedError(
+                "the analyzer moved to another slot since this stream's arm")
+
+    def _stream_stop(self, session: int | None, stream_gen: int | None,
+                     slot_epoch: int | None = None) -> None:
         """Turn the ring off and reset the core, unless another controller
         has armed or reset it since this stream did (the session in
         ``STREAM_STATUS`` or ``CAPTURE_GEN`` moved) or took the seam lock:
@@ -3552,15 +3777,18 @@ class Analyzer:
         The check reads only, and the check, the write and the reset run in
         one scope, so no other client of this transport comes in between."""
         try:
-            self._stream_stop_own(session, stream_gen)
+            self._stream_stop_own(session, stream_gen, slot_epoch)
         except LockLostError:
             # Not raised: it would replace the error the stream ended with.
             self._ring_ctrl = 0
             self._ring_armed = False
 
-    def _stream_stop_own(self, session: int | None, stream_gen: int | None) -> None:
+    def _stream_stop_own(self, session: int | None, stream_gen: int | None,
+                         slot_epoch: int | None = None) -> None:
         """:meth:`_stream_stop`, raising :class:`LockLostError`."""
         with self._selected():
+            if slot_epoch is not None and slot_epoch != self._core_moves:
+                return  # the analyzer is on another core now: not this ring
             self._check_lock_held()
             status = int(self.transport.read_reg(_ADDR_STREAM_STATUS))
             gen = self._capture_gen()
@@ -3575,7 +3803,7 @@ class Analyzer:
 
     def _stream_wait_window(
         self, ctrl: int, session: int, stream_gen: int | None, next_seq: int,
-        timeout: float, poll_interval: float,
+        timeout: float, poll_interval: float, slot_epoch: int | None = None,
     ) -> int:
         """Poll until window *next_seq* has completed; return the count.
         Polling writes ``STREAM_CTRL``, so not once the core was armed or
@@ -3583,6 +3811,7 @@ class Analyzer:
         deadline = time.monotonic() + timeout
         while True:
             with self._selected():
+                self._check_stream_slot(slot_epoch)
                 gen = self._capture_gen() if stream_gen is not None else None
                 if gen != stream_gen:
                     raise CaptureChangedError(

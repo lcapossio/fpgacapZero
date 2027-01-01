@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="882" viewBox="0 0 1240 882"
      role="img" aria-labelledby="project-overview-title" aria-describedby="project-overview-description" font-family="Segoe UI, Arial, sans-serif">
   <title id="project-overview-title">fpgacapZero system overview</title>
-  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.</desc>
+  <desc id="project-overview-description">CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. A UDP register adapter behind the design's Ethernet MAC reaches them over the network. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.</desc>
   <defs>
     <linearGradient id="project-overview-background" x2="1" y2="1">
       <stop stop-color="#142035"/><stop offset="1" stop-color="#0b1220"/>
@@ -31,14 +31,14 @@
   <circle cx="202" cy="250" r="3" fill="#bdabff"/>
   <path d="M202 364 L202 447" fill="none" stroke="#6ee5d5" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#project-overview-axi-arrow)"/>
   <path d="M348 317 L378 317 L378 194 L407 194" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
-  <path d="M378 317 L378 368 L407 368" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M378 317 L378 443 L407 443" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
   <circle cx="378" cy="317" r="3" fill="#bdabff"/>
   <path d="M610 194 L639 194 L639 186 L667 186" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
-  <path d="M610 368 L667 368" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M610 443 L667 443" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
   <path d="M799 186 L842 186" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
-  <path d="M799 368 L821 368 L821 211" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
-  <path d="M821 368 L821 502" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
-  <circle cx="821" cy="368" r="3" fill="#bdabff"/>
+  <path d="M799 443 L821 443 L821 211" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M821 443 L821 502" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="821" cy="443" r="3" fill="#bdabff"/>
   <path d="M821 211 L842 211" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
   <path d="M1030 186 L996 186" fill="none" stroke="#91afca" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-signal-arrow)"/>
   <path d="M821 265 L842 265" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
@@ -83,17 +83,17 @@
   <text x="421" y="179" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">Serial TAP transport</text>
   <text x="421" y="201" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">UART byte stream</text>
   <text x="421" y="219" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Forgix is one example</text>
-  <rect x="407" y="324" width="203" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
-  <text x="421" y="350" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">JTAG backends</text>
-  <text x="421" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">hw_server, OpenOCD, FTDI</text>
-  <text x="421" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">USB-Blaster via Quartus</text>
+  <rect x="407" y="399" width="203" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="421" y="425" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">JTAG backends</text>
+  <text x="421" y="447" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">hw_server, OpenOCD, FTDI</text>
+  <text x="421" y="465" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">USB-Blaster via Quartus</text>
   <rect x="667" y="153" width="132" height="70" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="681" y="179" fill="#f3f7ff" font-size="13" font-weight="600" text-anchor="start">UART virtual TAP</text>
   <text x="681" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Serial access to ELA</text>
-  <rect x="667" y="324" width="132" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
-  <text x="681" y="350" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Vendor user TAP</text>
-  <text x="681" y="372" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Direct JTAG</text>
-  <text x="681" y="390" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">ELA/EIO hub</text>
+  <rect x="667" y="399" width="132" height="88" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="681" y="425" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">Vendor user TAP</text>
+  <text x="681" y="447" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Direct JTAG</text>
+  <text x="681" y="465" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">ELA/EIO hub</text>
   <rect x="842" y="153" width="154" height="66" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="856" y="179" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">ELA</text>
   <text x="856" y="201" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Capture, full or tiny</text>
@@ -136,6 +136,16 @@
   <rect x="667" y="251" width="132" height="58" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
   <text x="681" y="274" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">SPI adapter</text>
   <text x="681" y="295" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">ELA/EIO registers</text>
+  <path d="M378 354 L407 354" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="378" cy="354" r="2.5" fill="#bdabff"/>
+  <path d="M610 354 L667 354" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M799 354 L808 354 L808 280" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="407" y="325" width="203" height="58" rx="10" fill="#222740" stroke="#74699d" stroke-width="1.2"/>
+  <text x="421" y="348" fill="#f3f7ff" font-size="17" font-weight="600" text-anchor="start">UDP over Ethernet</text>
+  <text x="421" y="369" fill="#b9c9dc" font-size="13" font-weight="400" text-anchor="start">Host network port</text>
+  <rect x="667" y="325" width="132" height="58" rx="10" fill="#1b3f6a" stroke="#6aadff" stroke-width="1.7"/>
+  <text x="681" y="348" fill="#f3f7ff" font-size="14" font-weight="600" text-anchor="start">UDP adapter</text>
+  <text x="681" y="369" fill="#b9c9dc" font-size="12" font-weight="400" text-anchor="start">Behind your MAC</text>
   <rect x="38" y="577" width="1164" height="268" rx="12" fill="#141f32" stroke="#2e425a" stroke-width="1.2"/>
   <path d="M919 535 L919 625" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-jtag-arrow)"/>
   <path d="M142 657 L142 697" fill="none" stroke="#bdabff" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#project-overview-jtag-arrow)"/>

@@ -12,10 +12,12 @@ export function EioPanel({ conn }: { conn: ConnectionParams }) {
   // Gowin and PolarFire have one user TAP primitive, so EIO shares the ELA
   // chain at mux offset 0x8000 (EIO_EN=1 on the ELA wrapper).
   const sharedChain = conn.ir_table === "gowin" || conn.ir_table === "polarfire";
+  // The UDP register link has one bus: its EIO is on chain 1, base 0.
+  const udp = conn.backend === "udp";
   const [phase, setPhase] = useState<"discovering" | "attached" | "manual">(
     "discovering",
   );
-  const [chain, setChain] = useState(sharedChain ? "1" : "3");
+  const [chain, setChain] = useState(sharedChain || udp ? "1" : "3");
   const [base, setBase] = useState(sharedChain ? "0x8000" : "0x0");
   const [inW, setInW] = useState(0);
   const [outW, setOutW] = useState(0);

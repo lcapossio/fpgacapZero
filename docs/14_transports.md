@@ -756,6 +756,42 @@ Capture readout uses the ELA's DATA register window. Use
 `TapBridgeTransport` with a matching byte-stream PHY when carrying virtual
 TAP commands over SPI.
 
+### Direct UDP register access
+
+[`fcapz_udp_reg_iface`](../rtl/fcapz_udp_reg_iface.v) puts the register bus
+behind UDP on an Ethernet MAC. `UdpRegisterTransport` speaks its protocol,
+described in the [UDP register link spec](specs/udp_register_link.md); the CLI
+takes it as `--udp HOST[:PORT]` ([chapter 10](10_cli_reference.md#udp-ethernet-register-link)).
+
+```python
+from fcapz import Analyzer, UdpRegisterTransport
+
+transport = UdpRegisterTransport("192.168.137.200")   # port 0xFCA0
+analyzer = Analyzer(transport)
+analyzer.connect()
+```
+
+`connect()` opens a session; another client gets BUSY until it closes or times
+out, unless it passes `takeover=True`. A lost request or reply is resent after
+`timeout` seconds, up to `retries` times, and the target replays its cached
+reply instead of running the request again, so a write runs at most once. A
+write whose replies are all lost raises `OutcomeUnknownError` and ends the
+connection: reconnect and re-read what it may have changed. `read_block`
+fetches up to 360 words per datagram, with as many requests in flight as the
+target allows (4 for the RTL default; `link_info()["window"]`). The analyzer
+reads captures with `READ_PACKED` when the target offers it
+(`link_info()["read_packed"]`): each sample and timestamp sends only the bytes
+its width needs, so a 16-bit capture moves half the data of whole words.
+A window longer than one reply is one `STREAM_READ` when the target offers it
+(`link_info()["stream_read"]`), with any lost reply read again, and
+`run_batch` sends a list of reads and writes as `BATCH` requests
+(`link_info()["batch"]`), falling back to single requests.
+Wide, timestamped and continuous (`stream_segments`) captures work the same
+way. The bus is chain 1, so use
+`EioController(transport, chain=1)`; behind a core manager it finds the EIO
+slot itself. The [Arty A7 Ethernet test](../examples/arty_a7/eth/test_hw_eth.py) runs this
+transport against the adapter.
+
 ### `QuartusStpTransport`
 
 Talks to Quartus Prime's `quartus_stp -s` Tcl shell and uses Quartus

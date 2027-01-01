@@ -48,6 +48,14 @@ _DEBUG_MULTI_PARAMETERS = (
 
 CORES = (
     CoreParity(
+        name="fcapz_udp_reg_iface",
+        verilog=RTL / "fcapz_udp_reg_iface.v",
+        vhdl=RTL_VHDL / "fcapz_udp_reg_iface.vhd",
+        parameters=("LISTEN_PORT", "RD_WAIT", "MAX_RANGE_WORDS", "RANGE_LIMIT",
+                    "SESSION_TIMEOUT", "WINDOW", "PACKED_EN"),
+        constants=(),
+    ),
+    CoreParity(
         name="fcapz_eio",
         verilog=RTL / "fcapz_eio.v",
         vhdl=RTL_VHDL / "fcapz_eio.vhd",
@@ -252,7 +260,8 @@ def parse_int_literal(value: str) -> int:
 def parse_verilog_parameters(text: str) -> dict[str, int]:
     body = strip_comments(text)
     found: dict[str, int] = {}
-    for match in re.finditer(r"\bparameter\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^,\n)]+)", body):
+    for match in re.finditer(
+            r"\bparameter(?:\s+\[[^\]]+\])?\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^,\n)]+)", body):
         try:
             found[match.group(1)] = parse_int_literal(match.group(2))
         except ValueError:
@@ -270,7 +279,8 @@ def parse_vhdl_generics(text: str) -> dict[str, int]:
     body = generic_block.group(1)
     found: dict[str, int] = {}
     for match in re.finditer(
-        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:positive|natural|integer)\s*:=\s*([^;,\n)]+)",
+        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:positive|natural|integer)"
+        r"(?:\s+range\s+[^:;]+?)?\s*:=\s*([^;,\n)]+)",
         body,
         flags=re.I,
     ):

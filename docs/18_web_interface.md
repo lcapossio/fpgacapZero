@@ -58,7 +58,9 @@ open, the same remote clients are refused **every** session command (`probe`,
 `capture`, `close`, a `connect` that would replace it, …), since those drive the
 serial port even though they name no backend. Loopback clients are unaffected,
 and a remote client with a token may use them normally. (Enumeration itself
-never opens a port, on any path.)
+never opens a port, on any path.) The rule covers serial ports only: a `udp`
+session reaches its board over the network, as hw_server and OpenOCD sessions
+do, so the network-wide token rule above is the one that applies.
 
 Cross-origin API access is **off by default** (the bundled UI is same-origin,
 and `npm run dev` proxies `/api`), so a random website cannot drive the board;
@@ -123,8 +125,11 @@ connected. The panels:
   server until it times out; Disconnect while a command runs interrupts it
   the same way. Pick the backend
   (OpenOCD, AMD/Xilinx hw_server, Intel/Altera **USB-Blaster**, a direct
-  **FTDI** cable, or **serial** for the byte-stream TAP bridge), host and
-  port. For `usb_blaster` the host/port fields are replaced by a single
+  **FTDI** cable, **serial** for the byte-stream TAP bridge, or **udp** for
+  the [UDP register link](specs/udp_register_link.md)), host and port. For
+  `udp` the host is the board's address and the port defaults to 64672; tick
+  **Take over** to take the board from another client, and the AXI tab is
+  unavailable (the EJTAG-AXI bridge needs JTAG scans). For `usb_blaster` the host/port fields are replaced by a single
   optional **Quartus cable** field (e.g. `DE25-Nano [USB-1]`; blank auto-selects the sole attached cable) — the
   `quartus_stp` path lives on the server (auto-detected, or its
   `--quartus-stp` flag), never in the browser, and Connect goes straight to

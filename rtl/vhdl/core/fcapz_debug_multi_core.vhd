@@ -81,7 +81,12 @@ entity fcapz_debug_multi_core is
         AXI_MON_NUM_SEGMENTS   : positive := NUM_SEGMENTS;
         AXI_MON_TRIG_STAGES    : positive := TRIG_STAGES;
         AXI_MON_DECODE_EN      : natural  := 0;
-        AXI_MON_USER1_DATA_EN  : natural  := 1
+        AXI_MON_USER1_DATA_EN  : natural  := 1;
+        -- fcapz_ela SEAM_RD_PIPE for every ELA: DATA window reads answer one
+        -- register-bus cycle later.  For a fast register bus that can wait
+        -- (fcapz_udp_reg_iface with RD_WAIT=3), never for a JTAG front end.
+        -- Last, so positional maps of the others stay as they were.
+        SEAM_RD_PIPE           : natural  := 0
     );
     port (
         ela_sample_clk  : in  std_logic_vector(ELA_PORT_COUNT - 1 downto 0);
@@ -327,7 +332,8 @@ begin
                 PROBE_MUX_W => ELA_PROBE_MUX_W_I, STARTUP_ARM => ELA_STARTUP_ARM_I,
                 DEFAULT_TRIG_EXT => ELA_DEFAULT_TRIG_EXT_I,
                 REL_COMPARE => ELA_REL_COMPARE_I, DUAL_COMPARE => ELA_DUAL_COMPARE_I,
-                USER1_DATA_EN => ELA_USER1_DATA_EN_I, READBACK_RAM => READBACK_RAM
+                USER1_DATA_EN => ELA_USER1_DATA_EN_I, READBACK_RAM => READBACK_RAM,
+                SEAM_RD_PIPE => SEAM_RD_PIPE
             )
             port map (
                 sample_clk => ela_sample_clk(i),
@@ -399,7 +405,8 @@ begin
                 DEPTH => AXI_MON_DEPTH, TRIG_STAGES => AXI_MON_TRIG_STAGES,
                 NUM_SEGMENTS => AXI_MON_NUM_SEGMENTS, TIMESTAMP_W => AXI_MON_TIMESTAMP_W,
                 EXT_TRIG_EN => EXT_TRIG_EN, DECODE_EN => AXI_MON_DECODE_EN,
-                USER1_DATA_EN => AXI_MON_USER1_DATA_EN, READBACK_RAM => READBACK_RAM
+                USER1_DATA_EN => AXI_MON_USER1_DATA_EN, READBACK_RAM => READBACK_RAM,
+                SEAM_RD_PIPE => SEAM_RD_PIPE
             )
             port map (
                 ACLK => axi_aclk, ARESETN => not axi_rst,

@@ -30,7 +30,7 @@ real board.
 > **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
 > the quick tour.
 
-![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
+![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. A UDP register adapter behind the design's Ethernet MAC reaches them over the network. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
 
 ## What's in the box
 
@@ -135,7 +135,7 @@ use the same controls through the
 
 ## Will it work on my board?
 
-You need one of two things:
+You need one of three things:
 
 1. **JTAG to the fabric and a TAP wrapper for your FPGA family.** Wrappers
    exist for AMD/Xilinx, Intel/Altera, Gowin, Microchip PolarFire, Lattice ECP5
@@ -143,6 +143,11 @@ You need one of two things:
    ports.
 2. **Or two spare pins and a UART**, on any FPGA: the serial TAP bridge needs
    no vendor JTAG at all. This is how the Forgix board's Efinix Trion runs.
+3. **Or an Ethernet port**, with a MAC in your design: the UDP register
+   adapter reaches the ELA and EIO over the network, with no JTAG once the
+   board is programmed, in Verilog or VHDL. The
+   [Arty A7 Ethernet example](https://github.com/lcapossio/fpgacapZero/blob/main/examples/arty_a7/eth/README.md)
+   is a complete design.
 
 Then connect through one of these transports:
 
@@ -153,6 +158,7 @@ Then connect through one of these transports:
 | **OpenOCD** | `openocd` | Any OpenOCD adapter: FTDI, WCH CH347, CMSIS-DAP, J-Link, … | Gowin BRS-100, PolarFire SoC Discovery Kit |
 | **Direct FTDI** | `ftdi` | FlashPro5, Digilent cables, any FT2232H/FT4232H; no OpenOCD or vendor server | PolarFire SoC Discovery Kit, Arty A7 (also programs the bitstream), Kria KV260 (past the ARM DAP on the chain) |
 | **Serial TAP bridge** | `serial` | Boards with **no JTAG to the fabric**: two spare pins and a UART | Forgix board (Efinix Trion) |
+| **UDP over Ethernet** | `udp` (CLI: `--udp HOST[:PORT]`) | Designs with `fcapz_udp_reg_iface` behind an Ethernet MAC | Arty A7 (100 Mbit/s, about 10 MB/s of register reads) |
 
 A few details:
 
@@ -172,7 +178,7 @@ The full per-vendor matrix and JTAG-chain rules are in the manual's
 
 You need Python 3.10+, an FPGA board, and a supported transport: Vivado
 hw_server, OpenOCD, Quartus `quartus_stp` (Intel/Altera USB-Blaster), a
-direct FTDI cable, or the serial TAP bridge. Full setup is in
+direct FTDI cable, the serial TAP bridge, or an Ethernet port. Full setup is in
 [Installation](https://github.com/lcapossio/fpgacapZero/blob/main/docs/02_install.md).
 
 ```bash
@@ -259,6 +265,7 @@ and JTAG. Working examples with DMA are in the [Arty A7 README](https://github.c
 | Quartus USB-Blaster (`quartus_stp`) backend | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E, Quartus II 13.1) |
 | Direct FTDI backend (`--backend ftdi`, D2XX or libusb) | ✅ Hardware-validated over D2XX on the PolarFire SoC Discovery Kit's embedded FlashPro5, the Arty A7 (including 7-series programming) and the Kria KV260 (multi-device JTAG chain); libusb (`fpgacapzero[usb]`) validated for raw JTAG scans only, full sessions not yet; Gowin GW1NR-9C `.fs` SRAM programming on the BRS-100 (on `main`, unreleased) |
 | Serial TAP bridge (`--backend serial`, `fcapz_ela_uart`) | ✅ Hardware-validated on Forgix (Efinix Trion T8F49, over its configuration pins) |
+| UDP register link (`--udp`, `fcapz_udp_reg_iface`) | ✅ Hardware-validated on Arty A7-100T over emacZero's MAC: ELA (deep, wide and continuous captures) and EIO, with injected packet loss. Verilog and VHDL; the VHDL is simulation-tested, not yet on a board. On `main`, unreleased |
 | AMD/Xilinx 7-series wrappers | ✅ Hardware-validated on Arty A7-100T and Arty S7-25 (Spartan-7; ELA + EIO) |
 | Gowin wrapper | ✅ Hardware-validated on BRS-100-GW1NR9 |
 | Intel / Altera wrapper | ✅ Hardware-validated on DE25-Nano (Agilex 5) and DE0-Nano (Cyclone IV E; ELA + EIO) via USB-Blaster |

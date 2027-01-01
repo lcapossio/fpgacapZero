@@ -937,6 +937,22 @@ fcapz_capture(config={"pretrigger": 8, "posttrigger": 247}, timeout=10.0)
 fcapz_close()
 ```
 
+A board on the UDP register link (start the server with
+`--allow-host 192.168.137.200`; the EIO shares the ELA's session on chain 1,
+and AXI/UART are not available):
+
+```text
+fcapz_connect(backend="udp", host="192.168.137.200")
+fcapz_connect(core="eio", backend="udp", host="192.168.137.200")
+fcapz_capture(config={"pretrigger": 8, "posttrigger": 247}, timeout=10.0)
+fcapz_close()
+```
+
+If another client takes the board over (`takeover=True` elsewhere), or a
+write's outcome becomes unknown, the call that finds it fails, the session
+ends and `fcapz_status` stops reporting it as connected: call `fcapz_connect`
+again.
+
 UART receive:
 
 ```text

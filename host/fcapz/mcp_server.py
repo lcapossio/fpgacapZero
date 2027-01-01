@@ -65,6 +65,7 @@ from .axi_decode import FAULT_FLAGS, PAIRING_ASSUMPTION
 from .ejtagaxi import AXIError
 from .probes import load_probe_text
 from .transport import resolve_serial_port, validate_baudrate
+from .udp_transport import DEFAULT_PORT as UDP_DEFAULT_PORT
 from .rpc import (
     _SCHEMA_VERSION,
     NotConnectedError,
@@ -80,7 +81,7 @@ JsonDict = dict[str, Any]
 # schema and can reject a bad value before spending a round trip on it. The
 # session still validates: a schema is the client's contract, not the
 # server's guarantee.
-Backend = Literal["hw_server", "openocd", "usb_blaster", "ftdi", "serial"]
+Backend = Literal["hw_server", "openocd", "usb_blaster", "ftdi", "serial", "udp"]
 # JTAG IR-code presets; omitted, RPC infers one from the tap name.
 IrTable = Literal["xilinx7", "ultrascale", "gowin", "polarfire", "efinix", "ecp5"]
 # The debug cores one fcapz_connect can open. RPC `close` tears the whole
@@ -796,6 +797,8 @@ class FcapzMcpSession:
     # (port, chain) of an ELA session on the serial backend: the only place a
     # serial EIO can go.
     _serial_session: tuple[str, int] | None = field(default=None, init=False, repr=False)
+    # (host, port) of an ELA session on the UDP register link.
+    _udp_session: tuple[str, int] | None = field(default=None, init=False, repr=False)
     # One lock guards session state, the active-command slot and every command
     # state transition, so a commit and a watchdog giveup cannot interleave.
     _rpc_lock: RLock = field(default_factory=RLock, init=False, repr=False)
@@ -871,6 +874,7 @@ class FcapzMcpSession:
             self._run_command(cmd)
 
     def _run_command(self, cmd: _HardwareCommand) -> None:
+        drops = getattr(self.rpc, "link_drops", None)
         try:
             raw: object = self.rpc.handle(cmd.req)
             failure: BaseException | None = None
@@ -908,6 +912,10 @@ class FcapzMcpSession:
                 recover = False
                 if failure is not None:
                     outcome: tuple[bool, object] = (False, failure)
+                    if drops is not None and getattr(self.rpc, "link_drops", drops) != drops:
+                        # The RPC ended the session while failing (the UDP
+                        # link was taken over or lost): stop reporting it.
+                        self._reset_session_state()
                 else:
                     try:
                         outcome = (
@@ -1175,6 +1183,9 @@ class FcapzMcpSession:
             if req.get("backend") == "serial" and isinstance(chain, int)
             else None
         )
+        self._udp_session = (
+            (req["host"], req["port"]) if req.get("backend") == "udp" else None
+        )
         return response
 
     def _commit_closed(self, response: JsonDict) -> JsonDict:
@@ -1243,6 +1254,7 @@ class FcapzMcpSession:
         self._axi_addr_w = None
         self.uart_connected = False
         self._serial_session = None
+        self._udp_session = None
         self.last_probe = None
         self._capture_cache = None
         self.last_eio_read = None
@@ -1262,6 +1274,8 @@ class FcapzMcpSession:
     def _default_eio_chain(backend: str) -> int:
         if backend == "usb_blaster":
             return 0
+        if backend == "udp":
+            return 1  # the link has one register bus
         return 3
 
     @staticmethod
@@ -1353,6 +1367,29 @@ class FcapzMcpSession:
                 req["tck_mhz"] = self._validated_tck_mhz(tck_mhz)
             return
 
+        if backend == "udp":
+            # The board's register bus over Ethernet: host/port name the
+            # board itself, not a probe daemon, so nothing JTAG-shaped
+            # applies.  A board address is a network host like any other:
+            # loopback only unless started with --allow-host.
+            self._reject_fields(
+                backend,
+                {
+                    "tap": tap,
+                    "hardware": hardware,
+                    "quartus_stp": quartus_stp,
+                    "ir_table": ir_table,
+                    "serial_port": serial_port,
+                    "baudrate": baudrate,
+                    "tck_mhz": tck_mhz,
+                },
+            )
+            if not host:
+                raise ValueError("backend 'udp' needs host: the board's IP address or name")
+            req["host"] = self._validated_host(host)
+            req["port"] = UDP_DEFAULT_PORT if port is None else self._validated_port(port)
+            return
+
         if backend == "serial":
             # The byte-stream TAP bridge: a serial port, no JTAG probe, so
             # nothing JTAG-shaped applies.
@@ -1421,12 +1458,17 @@ class FcapzMcpSession:
         serial_port: str | None = None,
         baudrate: int | None = None,
         tck_mhz: float | None = None,
+        takeover: bool = False,
     ) -> JsonDict:
         program_path = self._validated_program_path(program, backend=backend)
         req: JsonDict = {
             "cmd": "connect",
             "backend": backend,
         }
+        if takeover:
+            if backend != "udp":
+                raise ValueError("takeover applies to backend 'udp' only")
+            req["takeover"] = True
         if chain is not None:
             req["chain"] = int(chain)
         self._add_connection_fields(
@@ -1713,13 +1755,15 @@ class FcapzMcpSession:
             return {"ok": True}
         try:
             return self._rpc_call({"cmd": "close"}, commit=self._commit_closed)
-        except FcapzMcpError:
+        except FcapzMcpError as exc:
             # RPC close releases every controller even when it reports a
             # failure part way through (each teardown is individually
             # guarded), so the wrapper must not keep advertising stale
-            # connections on the error path either.
-            with self._rpc_lock:
-                self._reset_session_state()
+            # connections on the error path either.  A close refused before
+            # it ran (another command holds the hardware) closed nothing.
+            if getattr(exc, "code", None) not in ("busy", "session_recovering"):
+                with self._rpc_lock:
+                    self._reset_session_state()
             raise
 
     def _closed_locally(self, *flags: str, reset: Callable[[], None]) -> bool:
@@ -2649,6 +2693,20 @@ class FcapzMcpSession:
         EIO on the ELA session's own port and chain, in a manager slot or
         behind a register mux, sharing the session's transport.
         """
+        if req.get("backend") == "udp":
+            if core != "eio":
+                raise ValueError(
+                    f"core={core!r} drives a JTAG bridge with raw DR scans, which "
+                    "the UDP register link does not carry"
+                )
+            if self._udp_session != (req["host"], req["port"]):
+                raise ValueError(
+                    "a UDP EIO shares the ELA session's board: connect the ELA "
+                    f"with backend='udp', host={req['host']!r} first"
+                )
+            if req["chain"] != 1:
+                raise ValueError(f"the UDP link has one register bus: chain 1, got {req['chain']}")
+            return
         if req.get("backend") != "serial":
             return
         if core != "eio":
@@ -2681,6 +2739,11 @@ class FcapzMcpSession:
         baudrate: int | None,
         tck_mhz: float | None,
     ) -> JsonDict:
+        if backend == "udp":
+            raise ValueError(
+                f"{cmd} drives a JTAG bridge with raw DR scans, which the UDP "
+                "register link does not carry"
+            )
         req: JsonDict = {
             "cmd": cmd,
             "backend": backend,
@@ -3026,8 +3089,8 @@ class FcapzMcpSession:
             or any(v is not None for v in link.values())
         ):
             backend = backend or "hw_server"
-            if backend == "serial":
-                raise ValueError("AXI cores are not available on the serial backend")
+            if backend in ("serial", "udp"):
+                raise ValueError(f"AXI cores are not available on the {backend} backend")
             req["backend"] = backend
             self._add_connection_fields(req, backend=backend, **link)
             program_path = self._validated_program_path(program, backend=backend)
@@ -3058,8 +3121,11 @@ class FcapzMcpSession:
         axi_base: int | str | None = None,
         sample_base: int | str | None = None,
         base_addr: int | str | None = None,
+        takeover: bool = False,
     ) -> JsonDict:
         """Open one debug core; the MCP surface has a single connect tool."""
+        if takeover and (core != "ela" or axi_base is not None):
+            raise ValueError("takeover applies to core='ela' on backend 'udp' only")
         fields: JsonDict = {
             "backend": backend,
             "host": host,
@@ -3089,7 +3155,8 @@ class FcapzMcpSession:
         fields["backend"] = backend or "hw_server"
         if core == "ela":
             return self.connect(
-                program=program, single_chain_burst=single_chain_burst, **fields
+                program=program, single_chain_burst=single_chain_burst,
+                takeover=takeover, **fields
             )
         if core not in ("eio", "axi", "uart"):
             raise ValueError(
@@ -3557,6 +3624,7 @@ def build_mcp_server(
         axi_base: int | str | None = None,
         sample_base: int | str | None = None,
         base_addr: int | str | None = None,
+        takeover: bool = False,
     ) -> JsonDict:
         """Connect to a debug core: the ELA (default), EIO, AXI or UART bridge.
 
@@ -3574,7 +3642,7 @@ def build_mcp_server(
         session open. Reconnecting the ELA starts a new board session.
         `chain` is the JTAG USER chain the core sits on:
         omit it for the ELA to probe the default and autodetect; it defaults
-        to 3 (0 on usb_blaster) for "eio" and to 4 for "axi"/"uart".
+        to 3 (0 on usb_blaster, 1 on udp) for "eio" and to 4 for "axi"/"uart".
         `base_addr` (EIO only) is the register offset of an EIO that shares
         another core's chain behind a register mux, an int or a string such
         as "0x8000" (what the ELA wrappers use); pass that core's `chain`
@@ -3583,9 +3651,16 @@ def build_mcp_server(
         Backends: "hw_server" (AMD/Xilinx hw_server, the default), "openocd"
         (any OpenOCD-supported adapter), "usb_blaster" (Intel/Altera via
         Quartus), "ftdi" (an FTDI MPSSE adapter such as the PolarFire kits'
-        FlashPro5, driven directly with no daemon) and "serial" (the
-        byte-stream TAP bridge over a serial port, e.g. Efinix Trion).
-        host/port/tap apply to hw_server/openocd only. For usb_blaster,
+        FlashPro5, driven directly with no daemon), "serial" (the
+        byte-stream TAP bridge over a serial port, e.g. Efinix Trion) and
+        "udp" (the board's register bus over Ethernet). host/port/tap apply
+        to hw_server/openocd; host and port (default 64672) also to udp,
+        where host is the board's address and, like any non-loopback host,
+        must be allowed with --allow-host. A UDP board serves one session:
+        another client's makes connect fail with BUSY; `takeover` (ELA,
+        udp only) takes it over. On udp the EIO shares the ELA session
+        (chain 1, its default), and AXI/UART and `program` are not
+        available. For usb_blaster,
         `hardware` selects the Quartus cable and `quartus_stp` names the
         quartus_stp executable — the latter spawns a host process, so it is
         rejected unless fcapz-mcp was started with --allow-program (omit it to
@@ -3626,6 +3701,7 @@ def build_mcp_server(
             axi_base=axi_base,
             sample_base=sample_base,
             base_addr=base_addr,
+            takeover=takeover,
         )
 
     @tool(destructiveHint=False, idempotentHint=True, readOnlyHint=False)

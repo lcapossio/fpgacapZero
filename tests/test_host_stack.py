@@ -4143,6 +4143,70 @@ class StreamSegmentsTests(unittest.TestCase):
         analyzer.configure(CaptureConfig(**base))
         return analyzer
 
+    def test_a_failed_cleanup_keeps_the_streams_error(self):
+        """A release of unknown outcome drops the link; the stop that follows
+        fails too, and must not replace the release's error."""
+
+        class Unknown(Exception):
+            pass
+
+        class LostRelease(_RingTransport):
+            gone = False
+
+            def write_reg(self, addr, value):
+                if self.gone:
+                    raise RuntimeError("not connected")
+                super().write_reg(addr, value)
+                if addr == 0x0098:
+                    self.gone = True
+                    raise Unknown("the release may or may not have run")
+
+            def read_reg(self, addr):
+                if self.gone:
+                    raise RuntimeError("not connected")
+                return super().read_reg(addr)
+
+        t = LostRelease()
+        analyzer = self._analyzer(t)
+        with self.assertLogs("fcapz.analyzer", "WARNING"):
+            with self.assertRaises(Unknown):
+                next(analyzer.stream_segments(count=1))
+        self.assertTrue(analyzer._ring_armed)   # still on: the next arm stops it
+
+    def test_a_stream_left_on_another_slot_touches_nothing(self):
+        """A stream paused while the analyzer moved to another slot, whose
+        session and CAPTURE_GEN may well match this one's: resumed, it must
+        not poll, release or stop that slot's ring, even when it fails."""
+        from fcapz.analyzer import CaptureChangedError
+
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        # What select_instance() does on a move to another core.
+        analyzer._ring_armed = False
+        analyzer._core_moves += 1
+        writes = []
+        plain = t.write_reg
+        t.write_reg = lambda addr, value: (writes.append(addr), plain(addr, value))
+        with self.assertRaises(CaptureChangedError):
+            next(stream)
+        self.assertEqual(writes, [])
+        self.assertFalse(analyzer._ring_armed)
+
+    def test_closing_a_stream_left_on_another_slot_writes_nothing(self):
+        t = _RingTransport()
+        analyzer = self._analyzer(t)
+        stream = analyzer.stream_segments(count=0)
+        next(stream)
+        analyzer._ring_armed = False
+        analyzer._core_moves += 1
+        writes = []
+        plain = t.write_reg
+        t.write_reg = lambda addr, value: (writes.append(addr), plain(addr, value))
+        stream.close()
+        self.assertEqual(writes, [])
+
     def test_configure_turns_a_leftover_ring_off(self):
         t = _RingTransport()
         t.stream_ctrl = 0x3
