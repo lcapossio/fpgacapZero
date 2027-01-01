@@ -834,6 +834,8 @@ def run_ela(args: argparse.Namespace, hdl: str) -> None:
         ]
         if args.clean:
             cmd.append("--clean")
+        if args.skip_host:
+            cmd.append("--skip-host")
         subprocess.check_call(cmd, cwd=ROOT)
 
 
@@ -931,6 +933,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--skip-ela", action="store_true",
                         help="run only non-ELA cocotb replacements")
+    parser.add_argument("--skip-host", action="store_true",
+                        help="leave out the ELA targets that drive host/fcapz "
+                             "(CI runs them in their own job)")
     parser.add_argument("--require-protocol-coverage", action="store_true",
                         help="fail unless all protocol functional coverage bins are hit")
     parser.add_argument("--require-eio-coverage", action="store_true",

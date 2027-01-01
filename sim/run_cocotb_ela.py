@@ -57,6 +57,10 @@ class CocotbTarget:
     # Per-target toplevel / test module; None uses --top / --test-module.
     top: str | None = None
     test_module: str | None = None
+    # Drives the Python host stack (host/fcapz): --suite host runs these
+    # alone and --skip-host leaves them out, so CI can run them on host/
+    # changes without the rest of the RTL suite.
+    drives_host: bool = False
 
     @property
     def merged_parameters(self) -> dict[str, int]:
@@ -479,7 +483,7 @@ TINY_TARGETS: tuple[CocotbTarget, ...] = (
     CocotbTarget("tiny_uart_host",
                  {"SAMPLE_W": 8, "DEPTH": 32, "CLK_HZ": 4_000_000, "BAUD_RATE": 1_000_000},
                  ("host_captures_through_tiny_uart",), top="fcapz_ela_tiny_uart",
-                 test_module="ela_tiny_uart_host_test"),
+                 test_module="ela_tiny_uart_host_test", drives_host=True),
 )
 
 
@@ -498,7 +502,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hdl", choices=("verilog", "vhdl"), default="verilog")
     parser.add_argument("--core", choices=("full", "tiny"), default="full",
                         help="fcapz_ela (full) or fcapz_ela_tiny and its differential test")
-    parser.add_argument("--suite", choices=("all", "smoke", "manual"), default="all")
+    parser.add_argument("--suite", choices=("all", "smoke", "manual", "host"), default="all",
+                        help="host: only the targets that drive host/fcapz "
+                             "(needs --core tiny --hdl verilog)")
+    parser.add_argument("--skip-host", action="store_true",
+                        help="leave out the targets that drive host/fcapz")
     parser.add_argument("--sim", default=None)
     parser.add_argument("--runner", choices=("auto", "native", "wsl"), default="auto")
     parser.add_argument("--top", default=None,
@@ -557,6 +565,10 @@ def selected_targets(args: argparse.Namespace) -> tuple[CocotbTarget, ...]:
         )
     if args.parameter or args.testcase:
         raise SystemExit("--parameter and --testcase are only supported with --suite manual")
+    if args.suite == "host":
+        if args.core != "tiny" or args.hdl != "verilog":
+            raise SystemExit("--suite host needs --core tiny --hdl verilog")
+        return tuple(t for t in TINY_TARGETS if t.drives_host)
     if args.core == "tiny":
         targets = TINY_TARGETS
         if args.hdl == "vhdl":
@@ -564,8 +576,12 @@ def selected_targets(args: argparse.Namespace) -> tuple[CocotbTarget, ...]:
             # hierarchy, and the UART wrapper exists in Verilog only: the VHDL
             # core runs the shared and tiny-only tests.
             targets = tuple(t for t in targets if t.top == "fcapz_ela_tiny")
-        return targets if args.suite == "all" else targets[:1]
-    return TARGETS if args.suite == "all" else SMOKE_TARGETS
+        targets = targets if args.suite == "all" else targets[:1]
+    else:
+        targets = TARGETS if args.suite == "all" else SMOKE_TARGETS
+    if args.skip_host:
+        targets = tuple(t for t in targets if not t.drives_host)
+    return targets
 
 
 def merge_coverage(build_dir: Path, targets: tuple[CocotbTarget, ...]) -> Path:

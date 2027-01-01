@@ -167,9 +167,18 @@ JOBS: dict[str, Rule] = {
         + ("host/*", "tb/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py")
         + ("README.md",),
     ),
-    # cocotb over rtl/, sim/, tb/; tb/cocotb reads VERSION and drives host/
-    # (tiny_uart_host); pip install -e .[hdl] reads README.md.
+    # cocotb over rtl/, sim/, tb/ with the host-driven targets left out
+    # (--skip-host); tb/cocotb/core_test.py reads VERSION, and
+    # pip install -e .[hdl] reads README.md.
     "sim": Rule(
+        safe=DOCS_ONLY
+        + FRONTEND_SRC
+        + HOST_TESTS
+        + ("host/*", "examples/*", "third_party/*", "scripts/*", "tools/*.py", "core.json"),
+    ),
+    # The cocotb targets that drive host/fcapz (--suite host): sim's inputs
+    # plus host/.
+    "sim_host": Rule(
         safe=DOCS_ONLY
         + FRONTEND_SRC
         + HOST_TESTS

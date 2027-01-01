@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,14 +36,26 @@ def _run(*paths: str, status: str = "M") -> set[str]:
         ("examples/arty_a7/hw_test.py", {"test_host", "lint_python"}),
         ("tests/test_transport.py", {"test_host", "lint_python"}),
         ("tests/test_docs_sync.py", {"test_host", "lint_python", "docs_build"}),
-        ("tb/cocotb/core_test.py", {"test_host", "lint_python", "lint_rtl", "sim"}),
+        ("tb/cocotb/core_test.py", {"test_host", "lint_python", "lint_rtl", "sim", "sim_host"}),
         (
             "rtl/fcapz_ela.v",
-            {"version_sync", "test_host", "docs_build", "lint_rtl", "hdl_parity", "sim"},
+            {
+                "version_sync",
+                "test_host",
+                "docs_build",
+                "lint_rtl",
+                "hdl_parity",
+                "sim",
+                "sim_host",
+            },
+        ),
+        (
+            "host/fcapz/transport.py",
+            {"lint_python", "install_smoke", "test_host", "docs_build", "sim_host"},
         ),
         (
             "host/fcapz/web/static/index.html",
-            {"install_smoke", "test_host", "docs_build", "frontend_build", "sim"},
+            {"install_smoke", "test_host", "docs_build", "frontend_build", "sim_host"},
         ),
     ],
 )
@@ -54,9 +67,12 @@ def test_paths_select_jobs(path, expected):
 @pytest.mark.parametrize(
     ("path", "job"),
     [
-        ("host/fcapz/transport.py", "sim"),  # tb/cocotb/ela_tiny_uart_host_test.py
+        ("host/fcapz/transport.py", "sim_host"),  # tb/cocotb/ela_tiny_uart_host_test.py
+        ("tb/cocotb/ela_tiny_uart_host_test.py", "sim_host"),
+        ("rtl/fcapz_ela_tiny_uart.v", "sim_host"),
         ("VERSION", "sim"),  # tb/cocotb/core_test.py reads it
         ("README.md", "sim"),  # pip install -e . reads the readme
+        ("README.md", "sim_host"),
         ("README.md", "install_smoke"),
         ("core.json", "version_sync"),  # sync_version.py --check renders it
         ("examples/brs_100_gw1nr9/sources.txt", "lint_rtl"),  # run_yosys_synth.py
@@ -159,3 +175,26 @@ def test_unreadable_diff_runs_everything(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert ci_changes.main(["--base", "no-such-revision-xyz", "--head", "HEAD"]) == 0
     assert all(line.endswith("=true") for line in out.read_text(encoding="utf-8").splitlines())
+
+
+def test_host_targets_are_split_from_the_sim_shards(monkeypatch):
+    # sim skips host/ changes because its shards pass --skip-host and the
+    # sim-host job runs the rest; each target that imports host/fcapz must be
+    # marked, or --skip-host would keep it in a job that ignores host/.
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--skip-host ela" in text
+    assert "--core tiny --suite host" in text
+    monkeypatch.syspath_prepend(str(ROOT / "sim"))
+    spec = importlib.util.spec_from_file_location(
+        "run_cocotb_ela", ROOT / "sim" / "run_cocotb_ela.py"
+    )
+    ela = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "run_cocotb_ela", ela)
+    spec.loader.exec_module(ela)
+    targets = ela.TARGETS + ela.TINY_TARGETS
+    assert any(t.drives_host for t in targets)
+    for target in targets:
+        module = target.test_module or "ela_core_test"
+        source = (ROOT / "tb" / "cocotb" / f"{module}.py").read_text(encoding="utf-8")
+        imports_host = re.search(r"^\s*(from|import) fcapz\b", source, re.M) is not None
+        assert target.drives_host == imports_host, target.name
