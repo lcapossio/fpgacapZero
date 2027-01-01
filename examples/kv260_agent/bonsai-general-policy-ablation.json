@@ -1,0 +1,84 @@
+{
+  "source": "same held-out synthetic debug episodes; deployed general policy predictions use the tuned CPU GGUF residual, not a fresh FPGA run",
+  "llm_plus_typed": {
+    "all": {
+      "correct": 407,
+      "count": 409
+    },
+    "first": {
+      "correct": 39,
+      "count": 40
+    },
+    "after": {
+      "correct": 368,
+      "count": 369
+    }
+  },
+  "reported_text_only_accuracy": 0.7603911980440098,
+  "cpu_text_plus_typed": {
+    "all": {
+      "correct": 375,
+      "count": 409
+    },
+    "first": {
+      "correct": 31,
+      "count": 40
+    },
+    "after": {
+      "correct": 344,
+      "count": 369
+    }
+  },
+  "cpu_intent_dev_accuracy": 0.775,
+  "cpu_action_dev_accuracy": 0.9944289693593314,
+  "initial_disagreements": [
+    {
+      "question": "Let's look at the board. Which side has been disabled right now?",
+      "expected": "status",
+      "bonsai": "status",
+      "cpu": "capture"
+    },
+    {
+      "question": "Who am I chatting with?",
+      "expected": "reply",
+      "bonsai": "reply",
+      "cpu": "capture"
+    },
+    {
+      "question": "I'd appreciate your help. Can we revisit the saved waveform?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "capture"
+    },
+    {
+      "question": "I'd appreciate your help. What was the difference from our earlier measurement?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "reply"
+    },
+    {
+      "question": "Can we revisit the saved waveform?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "capture"
+    },
+    {
+      "question": "What was the difference from our earlier measurement?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "reply"
+    },
+    {
+      "question": "Let's look at the board. Can we revisit the saved waveform?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "capture"
+    },
+    {
+      "question": "Let's look at the board. What was the difference from our earlier measurement?",
+      "expected": "history",
+      "bonsai": "history",
+      "cpu": "capture"
+    }
+  ]
+}

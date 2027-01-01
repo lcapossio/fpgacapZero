@@ -1,0 +1,193 @@
+{
+  "source": "cached exact KV260 FPGA residuals; synthetic counter scenarios and held-out questions",
+  "unique_test_questions": 6,
+  "results": {
+    "deployed_bonsai": {
+      "all": {
+        "correct": 68,
+        "count": 72
+      },
+      "first": {
+        "correct": 21,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 44,
+        "count": 48
+      },
+      "finish": {
+        "correct": 24,
+        "count": 24
+      }
+    },
+    "same_head_zero_bonsai": {
+      "all": {
+        "correct": 63,
+        "count": 72
+      },
+      "first": {
+        "correct": 17,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 40,
+        "count": 48
+      },
+      "finish": {
+        "correct": 23,
+        "count": 24
+      }
+    },
+    "guard_only_first_allowed": {
+      "all": {
+        "correct": 30,
+        "count": 72
+      },
+      "first": {
+        "correct": 3,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 6,
+        "count": 48
+      },
+      "finish": {
+        "correct": 24,
+        "count": 24
+      }
+    },
+    "single_allowed": {
+      "count": 2,
+      "total": 72
+    },
+    "retrained_cpu_counters_history": {
+      "all": {
+        "correct": 68,
+        "count": 72
+      },
+      "first": {
+        "correct": 21,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 44,
+        "count": 48
+      },
+      "finish": {
+        "correct": 24,
+        "count": 24
+      }
+    },
+    "retrained_cpu_text_counters": {
+      "all": {
+        "correct": 69,
+        "count": 72
+      },
+      "first": {
+        "correct": 21,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 45,
+        "count": 48
+      },
+      "finish": {
+        "correct": 24,
+        "count": 24
+      }
+    },
+    "cpu_largest_counter_heuristic": {
+      "all": {
+        "correct": 55,
+        "count": 72
+      },
+      "first": {
+        "correct": 19,
+        "count": 24
+      },
+      "probe_choices": {
+        "correct": 31,
+        "count": 48
+      },
+      "finish": {
+        "correct": 24,
+        "count": 24
+      }
+    },
+    "shuffled_bonsai_mean": {
+      "all_correct_mean": 60.62,
+      "first_correct_mean": 16.67,
+      "runs": 100,
+      "all_count": 72
+    }
+  },
+  "differing_probe_examples": [
+    {
+      "question": "What limits your end-to-end memory throughput?",
+      "step": 0,
+      "expected": "hp3_wait",
+      "bonsai": "hp3_wait",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp3_wait"
+    },
+    {
+      "question": "What limits your end-to-end memory throughput?",
+      "step": 0,
+      "expected": "hp3_arblock",
+      "bonsai": "hp3_arblock",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp3_arblock"
+    },
+    {
+      "question": "Can you identify the worst bottleneck during a complete FPGA inference?",
+      "step": 0,
+      "expected": "hp3_wait",
+      "bonsai": "hp3_wait",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp3_wait"
+    },
+    {
+      "question": "Can you identify the worst bottleneck during a complete FPGA inference?",
+      "step": 0,
+      "expected": "hp3_arblock",
+      "bonsai": "hp3_arblock",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp3_arblock"
+    },
+    {
+      "question": "Show real HP3 and HP1 read requests in this inference.",
+      "step": 1,
+      "expected": "hp1_read",
+      "bonsai": "hp1_arblock",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp1_read"
+    },
+    {
+      "question": "Show real HP3 and HP1 read requests in this inference.",
+      "step": 0,
+      "expected": "hp3_read",
+      "bonsai": "hp3_read",
+      "no_bonsai": "hp1_read",
+      "cpu_text": "hp1_read"
+    },
+    {
+      "question": "Examine the write transactions issued by HP1 and HP3.",
+      "step": 0,
+      "expected": "hp1_write",
+      "bonsai": "hp3_write",
+      "no_bonsai": "hp1_write",
+      "cpu_text": "hp1_write"
+    },
+    {
+      "question": "Examine the write transactions issued by HP1 and HP3.",
+      "step": 1,
+      "expected": "hp3_write",
+      "bonsai": "hp3_write",
+      "no_bonsai": "hp3_wblock",
+      "cpu_text": "hp3_write"
+    }
+  ],
+  "cpu_counters_C": 0.1,
+  "cpu_text_C": 10.0,
+  "cpu_text_scale": 6.0
+}
