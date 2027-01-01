@@ -17,10 +17,46 @@ permissions:
   contents: read
 
 jobs:
+  # ── Change detection ──────────────────────────────────────────────
+  # Pull requests run only the jobs their files need (map and fail-open
+  # rules: tools/ci_changes.py). Pushes to main and manual runs run
+  # everything, which also catches a gap in that map after merge. Jobs skip
+  # only on an explicit 'false', so a selector that fails or writes nothing
+  # runs them all.
+  changes:
+    name: Select jobs for the changed files
+    runs-on: ubuntu-latest
+    outputs:
+      version_sync: ${{ steps.select.outputs.version_sync }}
+      lint_python: ${{ steps.select.outputs.lint_python }}
+      install_smoke: ${{ steps.select.outputs.install_smoke }}
+      test_host: ${{ steps.select.outputs.test_host }}
+      frontend_build: ${{ steps.select.outputs.frontend_build }}
+      docs_build: ${{ steps.select.outputs.docs_build }}
+      lint_rtl: ${{ steps.select.outputs.lint_rtl }}
+      hdl_parity: ${{ steps.select.outputs.hdl_parity }}
+      sim: ${{ steps.select.outputs.sim }}
+      sim_host: ${{ steps.select.outputs.sim_host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # a PR checks out its merge commit; HEAD^1 is the base
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            python3 tools/ci_changes.py --base HEAD^1 --head HEAD
+          else
+            python3 tools/ci_changes.py --all
+          fi
+
   # ── 0. Version sync guard ──────────────────────────────────────────
   # Catches stale generated HDL constants before any other job wastes minutes.
   version-sync:
     name: VERSION and HDL constants in sync
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.version_sync != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +69,8 @@ jobs:
   # ── 1. Python lint ────────────────────────────────────────────────
   lint-python:
     name: Python lint (ruff)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.lint_python != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +85,8 @@ jobs:
   # ── 2. Package install + import smoke test ────────────────────────
   install-smoke:
     name: pip install -e . + import fcapz
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.install_smoke != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +116,8 @@ jobs:
   # ── 3. Host unit tests (full suite, all tests/) ───────────────────
   test-host:
     name: Host unit tests (pytest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test_host != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -92,7 +134,12 @@ jobs:
       - name: Install package (dev + GUI deps for mocked Qt tests, MCP SDK)
         run: pip install -e ".[dev,gui,mcp]"
       - name: Run full unit test suite
-        run: pytest tests/ -v --tb=short
+        # docs-build runs the docs tests (tools/ci_changes.py DOCS_TESTS).
+        run: >-
+          pytest tests/ -v --tb=short
+          --ignore=tests/test_docs_sync.py
+          --ignore=tests/test_gen_docs.py
+          --ignore=tests/test_mkdocs_hooks.py
       - name: Run JTAG readback pipeline regression tests
         run: |
           pytest \
@@ -109,6 +156,8 @@ jobs:
   # straight into the package's static dir, and both are committed).
   frontend-build:
     name: Frontend build + static drift
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.frontend_build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +185,8 @@ jobs:
   # Build check only; .github/workflows/docs-pages.yml publishes from main.
   docs-build:
     name: HTML manual build (mkdocs --strict)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,7 +196,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install the docs extra
-        run: pip install ".[docs]"
+        run: pip install ".[docs]" pytest
+      # Also in test-host; repeated here so a docs-only change, which skips
+      # test-host, still checks the manual against the code.
+      - name: Docs consistency tests
+        run: pytest tests/test_docs_sync.py tests/test_gen_docs.py tests/test_mkdocs_hooks.py -q
       - name: Generated docs match the code (CLI tables, API reference)
         run: python tools/gen_docs.py --check
       - name: Build the manual
@@ -156,6 +211,8 @@ jobs:
   # MULTIDRIVENPROC, and the yosys check should match current ASIC flows.
   lint-rtl:
     name: Strict RTL lint (Verilator, yosys check)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.lint_rtl != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -188,6 +245,8 @@ jobs:
   # -- 5. Verilog/VHDL static parity gate ------------------------------------
   hdl-parity:
     name: HDL static parity
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.hdl_parity != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -221,6 +280,8 @@ jobs:
   # benches, and runs the same cocotb stimulus against Verilog and VHDL.
   sim:
     name: RTL simulation (cocotb ${{ matrix.hdl }}) [${{ matrix.shard }}]
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.sim != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30  # a hung bus would otherwise run for six hours
     strategy:
@@ -249,7 +310,7 @@ jobs:
         run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean --skip-ela --require-protocol-coverage
       - name: Run cocotb RTL regression (ELA shard)
         if: matrix.shard == 'ela'
-        run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean ela
+        run: python sim/run_cocotb.py --runner native --hdl ${{ matrix.hdl }} --clean --no-host ela
 
       - name: Run AXI-Lite ELA simulation
         if: matrix.shard == 'ela'
@@ -278,3 +339,29 @@ jobs:
       - name: Run AXI-Lite EIO simulation
         if: matrix.shard == 'ela'
         run: python sim/run_cocotb_axil.py --runner native --hdl ${{ matrix.hdl }} --core eio
+
+  # -- 7b. RTL simulation through the Python host stack -----------------------
+  # tiny_uart_host drives host/fcapz (Analyzer + SerialTapTransport) over UART
+  # bytes into fcapz_ela_tiny_uart. Split from the sim shards, which skip it,
+  # so a host-only change runs this instead of the whole RTL suite.
+  sim-host:
+    name: RTL simulation through the host stack (cocotb tiny UART)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.sim_host != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install cocotb dependencies
+        run: pip install -e ".[hdl]"
+      - name: Run the host-driven cocotb targets
+        run: python sim/run_cocotb_ela.py --runner native --hdl verilog --core tiny --suite host --clean
