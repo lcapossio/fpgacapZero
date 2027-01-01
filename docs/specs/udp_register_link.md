@@ -487,6 +487,17 @@ New class in `host/fcapz/udp_transport.py`, modelled on
   it fits) and `read_regs_pipelined_user1` use it. Without features bit 9
   they are single requests. A `BATCH` with writes whose outcome is not known
   raises the "outcome unknown" error, as a `WRITE` does.
+- `prefetch(ops)`: the analyzer names the register accesses it is about to
+  make, in the same form, and the transport runs them at once as `BATCH`
+  requests. The thread's next accesses are then answered from the results
+  while they are those accesses in that order; any other access or request,
+  from any thread, drops the rest and goes out as usual. Every access still
+  runs on the target once and in order, only sooner and with no other
+  client's request in between, so the analyzer's checks around a readout
+  (slot, epochs, `CAPTURE_GEN`, `DATA_OFFSET`, `SEG_START`) stay as they are.
+  The analyzer lists a write only where it makes it next: the page write of
+  `DATA_OFFSET` comes after its `CAPTURE_GEN` check, in a `BATCH` of its own.
+  Other transports do nothing for it.
 - One register bus, chain 1. No burst path: `bursts_data_window()` stays false.
 - Retries, reply validation and the "outcome unknown" error follow the
   [host rules](#udp-sessions).
@@ -618,8 +629,8 @@ New directory `examples/arty_a7/eth/`:
   takes a median 2.9 ms, 10.4 MB/s of samples; the same window in 21
   `READ_PACKED` requests, four in flight, takes about the same, because the
   window already hides the round trips. What `STREAM_READ` saves is requests
-  (the Arty's 16384-sample capture takes 36 requests in all, against 57 with
-  `READ_PACKED` and 80 in whole words), not time. The replies come at line
+  (the Arty's 16384-sample capture takes 10 requests in all, against 32 with
+  `READ_PACKED` and 55 in whole words), not time. The replies come at line
   rate, 123 µs apart for 720 samples, and the host unpacks each one while
   the next is on the wire (about 7 µs for 720 samples, most of it making
   Python integers). What is left is about 255 µs before the first reply:
@@ -628,11 +639,16 @@ New directory `examples/arty_a7/eth/`:
   every reply after the last one came, as the host first did, cost 3.2 ms
   (9.5 MB/s).
 - **Batched registers:** 48 register reads take 735 µs in one `BATCH`
-  against about 15.6 ms as single `READ`s.
+  against about 15.6 ms as single `READ`s. A request's round trip at the
+  host comes out at about 63 or 127 µs whatever the `BATCH`'s length, so
+  fewer requests is what counts.
+- **Batched readout checks:** with `prefetch`, the register reads around a
+  16384 x 16-bit capture's readout take 8 requests instead of 33, and the
+  whole capture read-back a median 5.8 ms instead of 8.8 ms (10 requests
+  against 35). The two streamed reads take about 3.3 ms of it.
 - **Packed samples:** `READ_PACKED` sends only a sample's bytes. The Arty's
-  16384 x 16-bit capture reads in about 7 ms packed against 10 ms in whole
-  words (the rest of each figure is the requests around the readout); a
-  100-bit sample sends 13 bytes of 16.
+  16384 x 16-bit capture reads in about 6 ms packed (the same streamed)
+  against 11 ms in whole words; a 100-bit sample sends 13 bytes of 16.
 - **Continuous capture** (the Arty's 100-bit slot, 48-bit timestamps, 4
   segments of 1024): a window's data reads in about 3.5 ms, but the analyzer
   spends about 12 ms a window in all, most of it single-register round trips
@@ -788,7 +804,11 @@ What exists now:
   without bit 10, and a first try whose replies are all lost (the retry
   replays the last, the rest re-read with `READ_PACKED`). The responder's
   `BATCH` and `STREAM_READ` checks are tested directly, and the analyzer's
-  packed captures run with and without streaming.
+  packed captures run with and without streaming. `prefetch`: the accesses
+  that follow answered from one `BATCH` with each write run once, any other
+  access, request or thread dropping the rest, and captures with paging,
+  `CAPTURE_GEN`, burst slots and timestamps that read the same samples and
+  write the same pages in fewer requests.
 - `examples/arty_a7/eth/test_hw_eth.py` on the board: discovery, 204 EIO
   write and read-back pairs, value-match captures up to full depth with every
   counter step checked, `READ_RANGE`, 500 write and read-back pairs, BUSY and

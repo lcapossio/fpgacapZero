@@ -1363,3 +1363,117 @@ def test_stream_read_without_target_support():
             assert t.read_window_packed(0x100, 3000, 16) == want
         finally:
             t.close()
+
+
+def test_prefetch_answers_the_accesses_that_follow_from_one_batch():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            before, writes = t.stats["requests"], server.responder.backend.writes
+            t.prefetch([("r", 0x100), ("w", 0x104, 5), ("r", 0x104),
+                        ("w", 0x108, 6), ("r", 0x108), ("r", 0x10C)])
+            assert t.stats["requests"] - before == 1
+            # Each write ran once, in order, at the prefetch.
+            assert server.responder.backend.writes - writes == 2
+            assert t.read_reg(0x100) == pattern(0x100)
+            t.write_reg(0x104, 5)
+            assert t.read_reg(0x104) == 5
+            assert t.read_regs_after_write(0x108, 6, [0x108, 0x10C]) == [6, pattern(0x10C)]
+            assert t.stats["requests"] - before == 1
+            assert server.responder.backend.writes - writes == 2
+            assert t._prefetched is None
+        finally:
+            t.close()
+
+
+@pytest.mark.parametrize("other", [
+    lambda t: t.read_reg(0x204),             # another address
+    lambda t: t.write_reg(0x200, 1),         # a write where a read was next
+    lambda t: t.read_block(0x300, 4),        # another request
+])
+def test_any_other_access_drops_the_prefetch(other):
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t.prefetch([("r", 0x200), ("r", 0x208)])
+            regs.write(0x208, 77)            # moved since the prefetch
+            other(t)
+            before = t.stats["requests"]
+            assert t.read_reg(0x208) == 77   # read now, not from the prefetch
+            assert t.stats["requests"] - before == 1
+        finally:
+            t.close()
+
+
+def test_a_write_with_another_value_drops_the_prefetch():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t.prefetch([("w", 0x200, 1), ("r", 0x200)])
+            t.write_reg(0x200, 2)
+            assert t.read_reg(0x200) == 2
+        finally:
+            t.close()
+
+
+def test_the_prefetch_answers_only_its_own_thread():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t.prefetch([("r", 0x200), ("r", 0x204)])
+            regs.write(0x200, 9)
+            got = []
+            worker = threading.Thread(target=lambda: got.append(t.read_reg(0x200)))
+            worker.start()
+            worker.join()
+            assert got == [9]
+            assert t._prefetched is None     # its request dropped the rest
+        finally:
+            t.close()
+
+
+def test_prefetch_runs_nothing_without_batch_or_for_one_op():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            before = t.stats["requests"]
+            t.prefetch([("r", 0x200)])
+            t.batch_op = False
+            t.prefetch([("r", 0x200), ("r", 0x204)])
+            assert t.stats["requests"] == before and t._prefetched is None
+        finally:
+            t.close()
+
+
+def test_a_nested_prefetch_of_what_is_still_to_come_runs_nothing():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t.prefetch([("r", 0x200), ("r", 0x204), ("r", 0x208)])
+            t.read_reg(0x200)
+            before = t.stats["requests"]
+            t.prefetch([("r", 0x204), ("r", 0x208)])
+            assert t.stats["requests"] == before
+            assert [t.read_reg(0x204), t.read_reg(0x208)] == [pattern(0x204), pattern(0x208)]
+            assert t.stats["requests"] == before
+        finally:
+            t.close()
+
+
+def test_prefetch_refuses_a_malformed_op():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            with pytest.raises(ValueError):
+                t.prefetch([("r", 0x200), ("x", 0x204)])
+            with pytest.raises(ValueError):
+                t.prefetch([("r", 0x200), ("r", 0x10000)])
+        finally:
+            t.close()

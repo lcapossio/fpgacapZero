@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from typing import IO, Any, Callable, List, NamedTuple
+from typing import IO, Any, Callable, List, NamedTuple, Sequence
 
 # Character whitelist for the JTAG target filter (XSDB `jtag targets -set
 # -filter {name =~ "..."}`).  This value is interpolated inside a
@@ -766,6 +766,33 @@ class Transport(ABC):
         with self.transaction_lock():
             self.write_reg(write_addr, value)
             return [int(self.read_reg(addr)) for addr in addrs]
+
+    def prefetch(self, ops: Sequence[tuple]) -> None:
+        """A hint that the caller is about to make *ops*, in order, with
+        nothing of its own between them: ``("r", addr)`` a ``read_reg``,
+        ``("w", addr, value)`` a ``write_reg``, a write followed by reads a
+        :meth:`read_regs_after_write`.  A backend that can run them as one
+        operation may run them now and answer those accesses from the
+        results (the UDP link's ``BATCH``); any other access drops the rest.
+        The base does nothing: the accesses run as they come."""
+        return None
+
+    def scope_check_ops(self, selection: SlotSelection | None) -> list[tuple]:
+        """The accesses a :meth:`slot_scope` on *selection* entered now would
+        make, as :meth:`prefetch` takes them, when they are only the
+        read-back of the slot already cached as selected; else ``[]``."""
+        if selection is None or self.atomic_slot_select or self.standalone_core:
+            return []
+        chain = int(selection.chain)
+        if self._current_chain() not in (None, chain):
+            return []
+        if chain in self.__dict__.get("_fcapz_manager_standalone_chains", ()):
+            return []
+        if chain not in self.__dict__.get("_fcapz_manager_chains", ()):
+            return []
+        if self.__dict__.get("_fcapz_manager_active_cache") != (chain, int(selection.slot)):
+            return []
+        return [("r", int(selection.active_addr))]
 
     def select_manager_instance_cached(
         self,

@@ -2185,11 +2185,15 @@ class Analyzer:
         # pages by then.
         self._window_dirty[_ADDR_DATA_OFFSET] = 0
         try:
+            held = self._window_held_ops(addr)
             for start in range(0, words, page):
                 self._check_readout_gen()
+                # The page write, once CAPTURE_GEN is checked, and its checks.
+                self._prefetch([("w", _ADDR_DATA_OFFSET, first + start)], held)
                 self.transport.write_reg(_ADDR_DATA_OFFSET, first + start)
                 self._check_window_held(first + start, addr, counts)
                 out.extend(page_read(_ADDR_DATA_BASE, min(page, words - start)))
+                self._prefetch(held, self._readout_gen_ops())
                 self._check_window_held(first + start, addr, counts)
             self._check_readout_gen()
         except CaptureChangedError:
@@ -2640,6 +2644,165 @@ class Analyzer:
             return None
         return int(self.transport.read_reg_stable(_ADDR_CAPTURE_GEN)) & 0xFFFF
 
+    # ---- accesses known ahead, for Transport.prefetch ----
+    #
+    # Each *_ops helper lists the accesses a step is about to make, as
+    # Transport.prefetch takes them, or returns None when they depend on
+    # something not read yet.  A wrong list costs one wasted request (the
+    # transport drops it at the first access that differs), never a wrong
+    # value: every access still runs, in order.
+
+    def _prefetch(self, *parts: list[tuple] | None) -> None:
+        """Let the transport run the accesses of *parts*, up to the first
+        one not known (``None``), as one operation."""
+        ops: list[tuple] = []
+        for part in parts:
+            if part is None:
+                break
+            ops += part
+        prefetch = getattr(self.transport, "prefetch", None)
+        if len(ops) > 1 and prefetch is not None:
+            prefetch(ops)
+
+    def _scope_ops(self) -> list[tuple] | None:
+        """The accesses of entering :meth:`_selected`."""
+        selection = self._slot_selection()
+        if selection is None:
+            return []
+        check = getattr(self.transport, "scope_check_ops", None)
+        ops = check(selection) if check is not None else []
+        return ops or None
+
+    def _manager_known(self) -> bool | None:
+        """:meth:`_behind_manager` if known without reading, else None."""
+        if self._manager_override is not None:
+            return self._manager_override
+        if getattr(self.transport, "standalone_core", False):
+            return False
+        return self._manager_found
+
+    def _slot_state_ops(self) -> list[tuple] | None:
+        """The accesses of :meth:`_slot_state`."""
+        behind = self._manager_known()
+        if behind is None:
+            return None
+        if not behind:
+            return []
+        if self._manager_caps is None:
+            return None
+        caps = self._manager_caps[0]
+        if not caps & MGR_CAP_EPOCH_OWNER:
+            return []
+        if self._instance is None:
+            return None  # the slot epoch read depends on MGR_ACTIVE
+        epoch = [("w", _ADDR_MGR_DESC_INDEX, self._instance), ("r", ADDR_MGR_SLOT_EPOCH)]
+        if self.transport.slot_routing_isolated(self._chain, self._instance):
+            return [("r", ADDR_MGR_EPOCH), *epoch]
+        ops = [("r", ADDR_MGR_SELECT_COUNT)] if caps & MGR_CAP_SELECT_COUNT else []
+        return ops + [("r", ADDR_MGR_EPOCH), ("r", _ADDR_MGR_ACTIVE), *epoch]
+
+    def _tlr_ops(self) -> list[tuple] | None:
+        """The accesses of :meth:`_tlr_count`."""
+        behind = self._manager_known()
+        if not behind:
+            return None if behind is None else []
+        if self._manager_caps is None:
+            return None
+        return [("r", ADDR_MGR_TLR_COUNT)] if self._manager_caps[0] & MGR_CAP_TLR_RESET else []
+
+    def _gen_ops(self) -> list[tuple]:
+        """The accesses of :meth:`_capture_gen`."""
+        return ([("r", _ADDR_CAPTURE_GEN)]
+                if self._hw_compare_caps & _COMPARE_CAPS_CAPTURE_GEN else [])
+
+    def _readout_begin_ops(self, seg_idx: int | None, finished: bool) -> list[tuple]:
+        """The accesses of :meth:`_read_capture` up to its window reads:
+        :meth:`_readout_begin`, ``STATUS`` and ``CAPTURE_LEN``."""
+        state = self._slot_state_ops()
+        if state is None or seg_idx is not None or self._has_first_burst_engine():
+            return []
+        ops = state + self._gen_ops()
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            ops.append(("r", _ADDR_DATA_OFFSET))  # a write after it drops the rest
+        if state:
+            ops.append(("r", _ADDR_SEG_START))
+        tlr = self._tlr_ops()
+        if tlr is None:
+            return ops
+        ops += tlr + [("r", _ADDR_STATUS)]
+        if finished and not self._gen_ops():
+            return ops  # then _capture_marks
+        return ops + [("r", _ADDR_CAPTURE_LEN)]
+
+    def _data_words_ops(self, words: int) -> list[tuple] | None:
+        """The accesses of :meth:`_read_data_words` of *words* up to its
+        first window read: the slot's burst wiring
+        (:meth:`_selected_slot_has_burst`), then the first page's
+        ``CAPTURE_GEN`` check, or without pages the window checks."""
+        scope = self._scope_ops()
+        if scope is None or self._has_first_burst_engine():
+            return None
+        ops = scope + scope
+        behind = self._manager_known()
+        if behind is None or (behind and self._manager_caps is None):
+            return ops
+        if behind and self._manager_caps[0] & 0x2:
+            if self._instance is None or self._manager_caps[0] & MGR_CAP_BURST_HEADER:
+                return ops
+            if self._manager_slot_caps.get(self._instance) is None:
+                ops += [("w", _ADDR_MGR_DESC_INDEX, self._instance),
+                        ("r", _ADDR_MGR_DESC_CAPS)]
+        end = min(self.transport.data_window_end, REG_ADDR_SPACE_END)
+        if (_ADDR_DATA_BASE + 4 * words > end
+                and self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET):
+            return ops + self._readout_gen_ops()
+        return ops + self._window_held_ops(_ADDR_DATA_BASE)
+
+    def _window_held_ops(self, addr: int) -> list[tuple]:
+        """The accesses of :meth:`_check_window_held` for window *addr*."""
+        ops = [("r", _ADDR_SEG_SEL)] if self._readout_segment is not None else []
+        if self._hw_compare_caps & _COMPARE_CAPS_DATA_OFFSET:
+            ops.append(("r", _ADDR_DATA_OFFSET))
+        if addr != _ADDR_DATA_BASE and self._hw_rle_w:
+            ops.append(("r", _ADDR_RLE_CTRL))
+        return ops
+
+    def _readout_gen_ops(self) -> list[tuple]:
+        """The accesses of :meth:`_check_readout_gen`."""
+        return self._gen_ops() if self._readout_gen is not None else []
+
+    def _readout_end_ops(self, readout: _Readout, finished: bool,
+                         marks: tuple | None) -> list[tuple] | None:
+        """The accesses of :meth:`_read_capture` after its sample reads,
+        when it reads no timestamps or run counts: through
+        :meth:`_readout_end`."""
+        if self._hw_timestamp_w or (self._config is not None and self._config.rle
+                                    and self._hw_rle_w):
+            return None
+        scope = self._scope_ops()
+        if scope is None or marks is not None or self._has_first_burst_engine():
+            return None
+        ops = scope + scope
+        if finished and readout.capture_gen is not None:
+            ops.append(("r", _ADDR_STATUS))
+        if not finished:
+            ops.append(("r", _ADDR_STREAM_STATUS))
+        tlr = self._tlr_ops()
+        if tlr is None:
+            return ops
+        ops += tlr
+        if readout.state is not None:
+            ops.append(("r", _ADDR_SEG_START))
+        ops += self._gen_ops()
+        if readout.segment is not None:
+            ops.append(("r", _ADDR_SEG_SEL))
+        if readout.state is not None:
+            state = self._slot_state_ops()
+            if state is None:
+                return ops
+            ops += state
+        return ops
+
     def _write_own_reset(self) -> None:
         """Write the CTRL reset and count it in the expected ``CAPTURE_GEN``."""
         self._uncertain_commands += 1
@@ -2928,6 +3091,9 @@ class Analyzer:
         """
         if self._config is None:
             raise RuntimeError("call configure() before capture()")
+        scope = self._scope_ops()
+        self._prefetch(scope, [("r", _ADDR_STATUS)], scope, self._readout_begin_ops(
+            0 if self._hw_num_segments > 1 else None, True))
         if not self.wait_done(timeout):
             raise CaptureNotReady("capture did not complete within timeout")
 
@@ -3002,6 +3168,7 @@ class Analyzer:
         this analyzer selected, in a transaction.  With *finished* the whole
         capture must still be done; a ring's windows are read while it runs,
         and carry the segment's ``after_gap``."""
+        self._prefetch(self._readout_begin_ops(seg_idx, finished))
         readout = self._readout_begin(seg_idx)
         read_reg = self.transport.read_reg_stable
         status = int(read_reg(_ADDR_STATUS))
@@ -3059,6 +3226,7 @@ class Analyzer:
         self._window_seen = False
         sw = self._config.sample_width
         words_per_sample = (sw + 31) // 32
+        self._prefetch(self._data_words_ops(total * words_per_sample))
         raw = self._read_data_words(total * words_per_sample)
         mask = (1 << sw) - 1
         if words_per_sample == 1:
@@ -3072,6 +3240,7 @@ class Analyzer:
                     val |= (raw[i + j] & 0xFFFFFFFF) << (j * 32)
                 samples.append(val & mask)
 
+        self._prefetch(self._readout_end_ops(readout, finished, marks))
         timestamps = self._read_timestamps(total)
         run_lengths = self._read_run_lengths(total)
         marks_after = None if marks is None else self._capture_marks()

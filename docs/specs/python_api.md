@@ -907,6 +907,30 @@ For a selector register and the registers it selects, such as
 no other client can move the selector in between; this default is
 separate accesses.
 
+#### `Transport.prefetch`
+
+```python
+prefetch(ops: Sequence[tuple]) -> None
+```
+
+A hint that the caller is about to make *ops*, in order, with
+nothing of its own between them: `("r", addr)` a `read_reg`,
+`("w", addr, value)` a `write_reg`, a write followed by reads a
+`read_regs_after_write`.  A backend that can run them as one
+operation may run them now and answer those accesses from the
+results (the UDP link's `BATCH`); any other access drops the rest.
+The base does nothing: the accesses run as they come.
+
+#### `Transport.scope_check_ops`
+
+```python
+scope_check_ops(selection: SlotSelection | None) -> list[tuple]
+```
+
+The accesses a `slot_scope` on *selection* entered now would
+make, as `prefetch` takes them, when they are only the
+read-back of the slot already cached as selected; else `[]`.
+
 #### `Transport.select_manager_instance_cached`
 
 ```python
@@ -2828,6 +2852,28 @@ read_regs_after_write(write_addr: int, value: int, addrs: List[int]) -> List[int
 The write and the reads as one `BATCH` when they fit in one,
 so no other client's request runs in between; else as the base
 class does.
+
+#### `UdpRegisterTransport.prefetch`
+
+```python
+prefetch(ops: Sequence[tuple]) -> None
+```
+
+Run *ops* (as `run_batch` takes them) now, as `BATCH`
+requests, and answer this thread's next accesses from them while
+they are those ops in that order: a `read_reg` of the next read's
+address returns what it read, a `write_reg` of the next write
+(address and value) returns at once, having run, and a
+`read_regs_after_write` of the next write and reads returns the
+reads.  Any other access or request, from any thread, drops the rest
+and runs as usual.
+
+Each op still runs on the target once and in order, only sooner, and
+with no other client's request in between.  So a caller lists only
+accesses it is about to make with nothing of its own between them: a
+write it would not have made still runs.  Nothing runs without
+`batch_op`, for fewer than two ops, or when *ops* are what is
+still to come from an earlier prefetch (a nested caller's).
 
 #### `UdpRegisterTransport.read_regs_pipelined_user1`
 

@@ -137,3 +137,25 @@ def test_capture_on_a_burst_slot_reads_packed(sample_w, depth, pages, stream):
     assert packed in opcodes and OP_READ_RANGE not in opcodes
     assert [o for o in model.offsets_written if o] == pages
     assert model.offset == 0
+
+
+@pytest.mark.parametrize("kw", [
+    dict(sample_w=16, depth=16384),                        # pages
+    dict(sample_w=16, depth=16384, capture_gen=True),      # checked each page
+    dict(sample_w=72, depth=8192, burst=True, capture_gen=True),
+    dict(sample_w=12, depth=1024, timestamp_w=48, capture_gen=True),
+])
+def test_capture_prefetches_its_register_reads(monkeypatch, kw):
+    """The analyzer's register checks around a readout come in BATCHes:
+    the same capture, in fewer requests, and the same writes to the core."""
+    model = ElaWindowTransport(managed=True, **kw)
+    batched, opcodes = run_capture(model)
+    batched_offsets = list(model.offsets_written)
+    monkeypatch.setattr(UdpRegisterTransport, "prefetch", lambda self, ops: None)
+    model = ElaWindowTransport(managed=True, **kw)
+    single, single_opcodes = run_capture(model)
+    assert batched.samples == single.samples == expected_samples(model)
+    assert batched.timestamps == single.timestamps
+    assert batched_offsets == list(model.offsets_written)
+    assert len(opcodes) < len(single_opcodes)
+    assert model.offset == 0

@@ -222,6 +222,20 @@ class OutcomeUnknownError(ConnectionError):
     """A write was sent but its reply never arrived: it may or may not have run."""
 
 
+def _batch_op(op: Sequence) -> tuple:
+    """*op* of a :meth:`UdpRegisterTransport.run_batch` list, checked, as
+    ``("r", addr)`` or ``("w", addr, value)`` with a 32-bit value."""
+    if op[0] == "r" and len(op) == 2:
+        out: tuple = ("r", int(op[1]))
+    elif op[0] == "w" and len(op) == 3:
+        out = ("w", int(op[1]), int(op[2]) & 0xFFFF_FFFF)
+    else:
+        raise ValueError(f"not a batch operation: {op!r}")
+    if not 0 <= out[1] <= 0xFFFF:
+        raise ValueError(f"register address out of range: {out[1]:#x}")
+    return out
+
+
 def _words(payload: bytes) -> list[int]:
     # struct, not int.from_bytes per word: ten times faster, which matters
     # next to a full reply's 123 us on a 100 Mbit/s wire.
@@ -302,6 +316,9 @@ class UdpRegisterTransport(Transport):
         self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
         # Held for each request and while the socket opens or closes.
         self._io_lock = threading.RLock()
+        # What prefetch() ran and the caller has not taken yet: the thread,
+        # and (op, value) for each op still to come, in order.
+        self._prefetched: tuple[int, list[tuple[tuple, int | None]]] | None = None
         # Held only briefly: a socket is detached together with the state
         # cached under it, never across a new socket being published, so a
         # late cancel() cannot forget a newer session's state.
@@ -397,6 +414,7 @@ class UdpRegisterTransport(Transport):
         cached under it (a write of unknown outcome may have changed it).
         Called while an error is being raised, so a close failure is only
         logged, never raised in its place."""
+        self._prefetched = None
         with self._state_lock:
             sock, self._sock = self._sock, None
             self._open_sock = None
@@ -452,6 +470,7 @@ class UdpRegisterTransport(Transport):
                  payload: bytes = b"", flags: int = 0, nonce: int | None = None,
                  reply_bytes: int | None = None, may_write: bool | None = None) -> Packet:
         with self._io_lock:
+            self._prefetched = None
             sock = self._sock
             if sock is None:
                 raise RuntimeError("UDP register transport is not connected")
@@ -598,12 +617,19 @@ class UdpRegisterTransport(Transport):
     def read_reg(self, addr: int) -> int:
         if not 0 <= addr <= 0xFFFF:
             raise ValueError(f"register address out of range: {addr:#x}")
+        if self._prefetched is not None:
+            got = self._take_prefetched([("r", addr)])
+            if got is not None:
+                return got[0]
         reply = self._request(OP_READ, addr=addr, count=1)
         return int.from_bytes(reply.payload, "big")
 
     def write_reg(self, addr: int, value: int) -> None:
         if not 0 <= addr <= 0xFFFF:
             raise ValueError(f"register address out of range: {addr:#x}")
+        if (self._prefetched is not None
+                and self._take_prefetched([("w", addr, int(value) & 0xFFFF_FFFF)]) is not None):
+            return
         self._request(OP_WRITE, addr=addr, count=1,
                       payload=(int(value) & 0xFFFF_FFFF).to_bytes(4, "big"))
 
@@ -619,16 +645,11 @@ class UdpRegisterTransport(Transport):
         :class:`OutcomeUnknownError`, as a write does."""
         words = []
         for op in ops:
-            if op[0] == "r" and len(op) == 2:
-                addr = int(op[1])
-                words.append([(BATCH_READ << 24) | addr])
-            elif op[0] == "w" and len(op) == 3:
-                addr = int(op[1])
-                words.append([(BATCH_WRITE << 24) | addr, int(op[2]) & 0xFFFF_FFFF])
+            op = _batch_op(op)
+            if op[0] == "r":
+                words.append([(BATCH_READ << 24) | op[1]])
             else:
-                raise ValueError(f"not a batch operation: {op!r}")
-            if not 0 <= addr <= 0xFFFF:
-                raise ValueError(f"register address out of range: {addr:#x}")
+                words.append([(BATCH_WRITE << 24) | op[1], op[2]])
         out: List[int] = []
         with self.transaction_lock(), self._io_lock:
             if not self.batch_op:
@@ -661,9 +682,59 @@ class UdpRegisterTransport(Transport):
         so no other client's request runs in between; else as the base
         class does."""
         with self.transaction_lock(), self._io_lock:
+            if self._prefetched is not None:
+                got = self._take_prefetched(
+                    [("w", write_addr, int(value) & 0xFFFF_FFFF), *(("r", a) for a in addrs)])
+                if got is not None:
+                    return got
             if not self.batch_op or 2 + len(addrs) > BATCH_MAX_WORDS:
                 return super().read_regs_after_write(write_addr, value, addrs)
             return self.run_batch([("w", write_addr, value), *(("r", a) for a in addrs)])
+
+    def prefetch(self, ops: Sequence[tuple]) -> None:
+        """Run *ops* (as :meth:`run_batch` takes them) now, as ``BATCH``
+        requests, and answer this thread's next accesses from them while
+        they are those ops in that order: a ``read_reg`` of the next read's
+        address returns what it read, a ``write_reg`` of the next write
+        (address and value) returns at once, having run, and a
+        :meth:`read_regs_after_write` of the next write and reads returns the
+        reads.  Any other access or request, from any thread, drops the rest
+        and runs as usual.
+
+        Each op still runs on the target once and in order, only sooner, and
+        with no other client's request in between.  So a caller lists only
+        accesses it is about to make with nothing of its own between them: a
+        write it would not have made still runs.  Nothing runs without
+        :attr:`batch_op`, for fewer than two ops, or when *ops* are what is
+        still to come from an earlier prefetch (a nested caller's)."""
+        norm = [_batch_op(op) for op in ops]
+        if len(norm) < 2:
+            return
+        with self.transaction_lock(), self._io_lock:
+            if not self.batch_op:
+                return
+            q = self._prefetched
+            if (q is not None and q[0] == threading.get_ident()
+                    and [op for op, _ in q[1][:len(norm)]] == norm):
+                return
+            values = iter(self.run_batch(norm))
+            self._prefetched = (threading.get_ident(),
+                                [(op, next(values) if op[0] == "r" else None)
+                                 for op in norm])
+
+    def _take_prefetched(self, ops: list[tuple]) -> list[int] | None:
+        """The reads of *ops* if they are what :meth:`prefetch` has next for
+        this thread (taking them), else None (dropping the rest)."""
+        with self._io_lock:
+            q = self._prefetched
+            if q is None:
+                return None
+            if q[0] != threading.get_ident() or [op for op, _ in q[1][:len(ops)]] != ops:
+                self._prefetched = None
+                return None
+            taken, rest = q[1][:len(ops)], q[1][len(ops):]
+            self._prefetched = (q[0], rest) if rest else None
+            return [v for op, v in taken if op[0] == "r"]  # type: ignore[misc]
 
     def read_regs_pipelined_user1(self, addrs: List[int]) -> List[int]:
         """Read *addrs* in order, in as few ``BATCH`` requests as they fit
@@ -767,6 +838,7 @@ class UdpRegisterTransport(Transport):
         got: list[list[int] | None] = [None] * len(expect)
         param = ((per << 8) | last).to_bytes(4, "big")
         with self._io_lock:
+            self._prefetched = None
             sock = self._sock
             if sock is None:
                 raise RuntimeError("UDP register transport is not connected")
@@ -914,6 +986,7 @@ class UdpRegisterTransport(Transport):
         resent at once when a reply shows that one before it was lost, and
         after the timeout otherwise."""
         with self._io_lock:
+            self._prefetched = None
             sock = self._sock
             if sock is None:
                 raise RuntimeError("UDP register transport is not connected")
