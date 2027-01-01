@@ -35,12 +35,13 @@ Drop the setting, or rebuild the core with the option.  Scripts that relied on
 the old behavior got captures that ignored the setting, so removing it keeps
 what they actually captured.
 
-**2. A never-reset ELA no longer fires on the first `ARM`.**  The ELA now
-powers up in its reset state.  An `ARM` with no trigger written waits for the
+**2. A never-reset Verilog ELA no longer fires on the first `ARM`.**  It now
+powers up in its reset state, as the VHDL ELA already did for its trigger
+registers.  An `ARM` with no trigger written waits for the
 default trigger (probe bits 31:0 equal to 0, combined with `trigger_in` when
 `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` is 1 or 2) instead of firing at
-once; so does the arm after a soft reset with `STARTUP_ARM`.  The host's `configure()`
-writes the trigger, so this only changes designs or drivers that arm a fresh
+once; so does the arm after a soft reset with `STARTUP_ARM`.  The host's
+`configure()` writes the trigger, so this only changes designs or drivers that arm a fresh
 core without writing one: write the trigger registers before the first `ARM`.
 With `TRIG_STAGES` > 1, write the sequencer tables or reset the core before
 the first `ARM`.
@@ -48,14 +49,19 @@ the first `ARM`.
 **3. Readouts raise instead of returning another client's data.**  `arm()`,
 `capture()`, `capture_segment()`, and `reset()` with
 `CaptureConfig.startup_arm` set, raise `CaptureChangedError` when a reset or
-another client changed the core under them.  An analyzer that claimed the
+another client changed the core under them.  That check needs the core's
+`CAPTURE_GEN` counter, which `fcapz_ela` has and `fcapz_ela_tiny` does not:
+on a tiny ELA the host only sees a change that moved the capture's status,
+length or start pointer, so two clients sharing one should use the lock or
+the broker.  An analyzer that claimed the
 lock raises `LockLostError` when it is taken away, before it configures,
 resets or arms the core or reads a segment.  Both are `RuntimeError`
 subclasses.  `capture_segment()` raises `CaptureNotReady`
 (a `TimeoutError`) for an unfinished capture and `ValueError` for a segment
-the core does not have.  Code that catches `RuntimeError` around a capture
-keeps working; code that caught nothing now sees the error instead of wrong
-samples.  Retry with `configure()` + `arm()`; after a `LockLostError`,
+the core does not have; 0.5.2 returned samples for both.  Code that catches
+`RuntimeError` around `arm()` and `capture()` keeps working, but around
+`capture_segment()` it must also catch `TimeoutError` and `ValueError`; code
+that caught nothing now sees the error instead of wrong samples.  Retry with `configure()` + `arm()`; after a `LockLostError`,
 `claim()` the lock again first.
 
 **4. Positional `fcapz_ela` instances under Icarus Verilog.**  The new AXI
@@ -82,9 +88,8 @@ a script driving `/api/rpc` or `/api/ws` with them gets an in-band error.
 Program the FPGA with the CLI (`fcapz --program`) or the desktop GUI.
 `/api/rpc` also checks `Origin` now, as `/api/ws` did.
 
-**9. More inputs are refused up front.**  A `hw_server` host must be a host
-name or IPv4 address and its port a whole number in 1..65535, on every front
-end; the CLI refuses `--timeout nan`; and
+**9. More inputs are refused up front.**  A `hw_server` host must look like a
+host name or IPv4 address and its port must be in 1..65535; the CLI refuses `--timeout nan`; and
 `QuartusStpTransport.read_sample_block()` refuses a base address other than
 the DATA window.
 

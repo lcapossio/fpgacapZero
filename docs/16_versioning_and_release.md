@@ -281,9 +281,9 @@ version-sync:
       run: python tools/sync_version.py --check
 ```
 
-It checks both generated files, `rtl/fcapz_version.vh` and
-`rtl/vhdl/pkg/fcapz_pkg.vhd`.  If you bump `VERSION` and forget to
-commit them, CI fails this job in <10 seconds with the actionable
+It checks the generated files, `rtl/fcapz_version.vh`,
+`rtl/vhdl/pkg/fcapz_pkg.vhd` and `core.json`.  If you bump `VERSION`
+and forget to commit them, CI fails this job in <10 seconds with the actionable
 message above.  It runs in parallel with the other jobs, which do not
 wait for it, so other jobs can still pass or fail on the same push.
 
@@ -394,7 +394,7 @@ pytest examples/arty_a7/test_hw_integration.py
 ### 8. Commit and push
 
 ```bash
-git add VERSION rtl/fcapz_version.vh rtl/vhdl/pkg/fcapz_pkg.vhd CHANGELOG.md
+git add VERSION rtl/fcapz_version.vh rtl/vhdl/pkg/fcapz_pkg.vhd core.json CHANGELOG.md
 git add docs/ README.md   # examples refreshed for tests/test_docs_sync.py
 # plus any tb/ or tests/ version fixes from step 4; bitstreams are not committed
 git commit -m "Release v0.3.1"
@@ -428,7 +428,11 @@ which publishes the release to PyPI:
    for the tag, with the tag's `CHANGELOG.md` section as its notes and
    the sdist and wheel attached.  If it fails after the PyPI upload,
    rerun the failed jobs only (a full rerun would upload to PyPI
-   again); the job then updates the release that already exists.
+   again); the job then updates the release that already exists.  If
+   the PyPI upload itself stopped after one file, a rerun stops on the
+   file already there: upload the missing one with `twine` and a PyPI
+   API token, then run
+   the GitHub Release step by hand (`gh release create`).
 
 For a dry run, start the workflow by hand (`workflow_dispatch`,
 "Run workflow" on the Actions tab) **from a branch such as `main`**,
@@ -436,8 +440,10 @@ with "Publish to TestPyPI" left ticked: it builds the distributions,
 skipping the tag check, and publishes to TestPyPI only, which needs its
 own trusted publisher registered on test.pypi.org.  Only a pushed tag
 publishes to the real PyPI and creates the GitHub Release: a manual
-run started on a `v*` tag goes to TestPyPI alone (releases up to
-0.5.2 published it to PyPI as well).
+run started on a `v*` tag from 0.6.0 on goes to TestPyPI alone.  A
+manual run runs the workflow as it was at the chosen ref, so on
+`v0.5.2` or older it still publishes to the real PyPI: never start
+one there.
 
 ### 10. Check the published package
 
