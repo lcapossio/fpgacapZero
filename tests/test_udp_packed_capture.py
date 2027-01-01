@@ -11,7 +11,9 @@ import pytest
 
 from fcapz.analyzer import Analyzer, CaptureConfig, TriggerConfig
 from fcapz.udp_responder import UdpRegisterResponder, UdpResponderServer
-from fcapz.udp_transport import OP_READ_PACKED, OP_READ_RANGE, UdpRegisterTransport, decode
+from fcapz.udp_transport import (
+    OP_READ_PACKED, OP_READ_RANGE, OP_STREAM_READ, UdpRegisterTransport, decode,
+)
 
 from test_data_offset_host import ElaWindowTransport
 
@@ -29,7 +31,7 @@ class ModelRegisters:
         self.model.write_reg(addr, value)
 
 
-def run_capture(model, *, read_packed=True):
+def run_capture(model, *, read_packed=True, stream=True):
     opcodes = []
 
     def tap(direction, data):
@@ -37,7 +39,8 @@ def run_capture(model, *, read_packed=True):
             opcodes.append(decode(data).opcode)
         return False
 
-    responder = UdpRegisterResponder(ModelRegisters(model), read_packed=read_packed)
+    responder = UdpRegisterResponder(ModelRegisters(model), read_packed=read_packed,
+                                     stream=stream)
     with UdpResponderServer(responder, drop=tap) as server:
         host, port = server.address
         t = UdpRegisterTransport(host, port=port, timeout=0.2)
@@ -83,6 +86,7 @@ def expected_timestamps(model):
     return out
 
 
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("sample_w, depth, timestamp_w", [
     (8, 2048, 0),
     (16, 16384, 0),     # past 0xF000: DATA_OFFSET pages
@@ -91,14 +95,16 @@ def expected_timestamps(model):
     (48, 1024, 48),
     (100, 512, 64),
 ])
-def test_capture_reads_packed(sample_w, depth, timestamp_w):
+def test_capture_reads_packed(sample_w, depth, timestamp_w, stream):
     model = ElaWindowTransport(sample_w=sample_w, depth=depth, timestamp_w=timestamp_w,
                                managed=True)
-    result, opcodes = run_capture(model)
+    result, opcodes = run_capture(model, stream=stream)
     assert result.samples == expected_samples(model)
     if timestamp_w:
         assert result.timestamps == expected_timestamps(model)
-    assert OP_READ_PACKED in opcodes
+    # Every window is several replies long: streamed when the target can.
+    assert (OP_STREAM_READ in opcodes) == stream
+    assert (OP_READ_PACKED in opcodes) != stream
     # Values that fill their words (the 64-bit timestamps) come whole; the
     # others never do.
     whole = any(w and w % 32 == 0 for w in (sample_w, timestamp_w))
@@ -114,18 +120,20 @@ def test_capture_without_read_packed_reads_whole_words():
     assert OP_READ_PACKED not in opcodes and OP_READ_RANGE in opcodes
 
 
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("sample_w, depth, pages", [
     (16, 2048, []),
     # 24576 words: past the managed window's 15296, so DATA_OFFSET pages it,
     # at a whole 3-word sample (15294), not at the window's end.
     (72, 8192, [15294]),
 ])
-def test_capture_on_a_burst_slot_reads_packed(sample_w, depth, pages):
+def test_capture_on_a_burst_slot_reads_packed(sample_w, depth, pages, stream):
     """A slot with burst wiring, which the link does not burst, still reads
     its window packed, paged at whole samples."""
     model = ElaWindowTransport(sample_w=sample_w, depth=depth, managed=True, burst=True)
-    result, opcodes = run_capture(model)
+    result, opcodes = run_capture(model, stream=stream)
     assert result.samples == expected_samples(model)
-    assert OP_READ_PACKED in opcodes and OP_READ_RANGE not in opcodes
+    packed = OP_STREAM_READ if stream else OP_READ_PACKED
+    assert packed in opcodes and OP_READ_RANGE not in opcodes
     assert [o for o in model.offsets_written if o] == pages
     assert model.offset == 0

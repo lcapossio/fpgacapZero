@@ -14,8 +14,8 @@ import pytest
 
 from fcapz.udp_responder import DictRegisters, UdpRegisterResponder, UdpResponderServer
 from fcapz.udp_transport import (
-    FEATURE_READ_PACKED, FLAG_RESPONSE, OP_OPEN, OP_READ, OP_READ_PACKED, OP_READ_RANGE,
-    OP_WRITE, OutcomeUnknownError, ProtocolError, Status, UdpRegisterTransport,
+    FEATURE_BATCH, FEATURE_READ_PACKED, FEATURE_STREAM_READ, FLAG_RESPONSE, OP_OPEN, OP_READ, OP_READ_PACKED, OP_READ_RANGE,
+    OP_BATCH, OP_STREAM_READ, OP_WRITE, OutcomeUnknownError, ProtocolError, Status, UdpRegisterTransport,
     UdpStatusError, decode, encode, pack_words, packed_layout, packed_payload_bytes,
     unpack_words,
 )
@@ -161,7 +161,8 @@ def test_responder_replays_any_reply_in_its_window():
 
     opened = ask(encode(OP_OPEN, payload=bytes(8)))
     features = int.from_bytes(opened.payload[12:16], "big")
-    assert features == 4 | FEATURE_READ_PACKED   # the window, and READ_PACKED
+    # The window, READ_PACKED, BATCH and STREAM_READ.
+    assert features == 4 | FEATURE_READ_PACKED | FEATURE_BATCH | FEATURE_STREAM_READ
     reqs = [encode(OP_READ, session=42, seq=s, addr=4 * s, count=1) for s in range(1, 7)]
     first = [ask(p) for p in reqs]
     assert all(p.status == Status.OK for p in first)
@@ -887,7 +888,8 @@ def test_responder_without_read_packed():
         return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
 
     opened = ask(encode(OP_OPEN, payload=bytes(8)))
-    assert int.from_bytes(opened.payload[12:16], "big") == 4
+    # No STREAM_READ without READ_PACKED either.
+    assert int.from_bytes(opened.payload[12:16], "big") == 4 | FEATURE_BATCH
     assert ask(_packed_request(1, 0x100, 4, 1, 2)).status == Status.BAD_OPCODE
 
 
@@ -983,7 +985,8 @@ def test_read_window_packed_reads_capabilities_under_the_locks(gate, change):
         if direction == "rx":
             pkt = decode(data)
             if pkt.opcode != OP_OPEN:
-                sent.setdefault((pkt.session, pkt.seq), (pkt.opcode, pkt.count))
+                sent.setdefault((pkt.session, pkt.seq),
+                                (pkt.opcode, pkt.count, pkt.payload[4:8]))
         return False
 
     regs, server = make_server(drop=tap)
@@ -1016,11 +1019,10 @@ def test_read_window_packed_reads_capabilities_under_the_locks(gate, change):
             assert got == [cut([pattern(0x100 + 4 * i) for i in range(200)], 16)]
             reqs = [sent[key] for key in sorted(sent)]
             if change == "no_packing":
-                assert reqs and all(op == OP_READ_RANGE for op, _ in reqs)
+                assert reqs and all(op == OP_READ_RANGE for op, _, _ in reqs)
             else:
-                # 16 words = 64 bytes a reply: 32 two-byte samples.
-                counts = [n for op, n in reqs if op == OP_READ_PACKED]
-                assert counts == [32] * 6 + [8]
+                # 16 words = 64 bytes a packet: 32 two-byte samples.
+                assert reqs == [(OP_STREAM_READ, 200, (32).to_bytes(4, "big"))]
         finally:
             t.close()
 
@@ -1036,7 +1038,10 @@ def test_read_window_packed_refuses_partial_samples():
             t.close()
 
 
-def test_read_window_packed_under_loss_runs_each_read_once():
+@pytest.mark.parametrize("stream", [False, True])
+def test_read_window_packed_under_loss(stream):
+    """READ_PACKED requests run once each however many are lost; a stream
+    reads again only the packets lost, and still returns every sample."""
     rng = random.Random(7)
     lock = threading.Lock()
 
@@ -1048,13 +1053,19 @@ def test_read_window_packed_under_loss_runs_each_read_once():
     with server:
         t = connect(server, retries=30)
         try:
+            t.stream_read = stream
             for width in (8, 16, 48):
                 per, _ = packed_layout(width)
                 words = 4096 // per * per
                 before = regs.reads
                 want = cut([pattern(0x200 + 4 * i) for i in range(words)], width)
                 assert t.read_window_packed(0x200, words, width) == want
-                assert regs.reads - before == words
+                if stream:
+                    assert regs.reads - before >= words
+                else:
+                    assert regs.reads - before == words
+            if stream:
+                assert t.stats.get("stream_recovered", 0) > 0
         finally:
             t.close()
 
@@ -1100,3 +1111,255 @@ def test_a_cancel_during_open_fails_the_connect():
         with pytest.raises(ConnectionError, match="closed during OPEN"):
             t.connect()
         assert not t.connected and t.link_info() is None
+
+
+# ---- BATCH ----
+
+def _batch_request(seq, ops, count=None, addr=0):
+    words = []
+    for op in ops:
+        if op[0] == "r":
+            words.append((OP_READ << 24) | op[1])
+        elif op[0] == "w":
+            words += [(OP_WRITE << 24) | op[1], op[2]]
+        else:
+            words.append(op[1])
+    n = sum(op[0] != "raw" for op in ops) if count is None else count
+    return encode(OP_BATCH, session=42, seq=seq, addr=addr, count=n,
+                  payload=b"".join(w.to_bytes(4, "big") for w in words))
+
+
+def test_responder_batch_runs_in_order_and_once():
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42)
+    ep = ("10.0.0.1", 1000)
+
+    def ask(pkt):
+        return decode(r.handle(pkt, ep, dst_port=0xFCA0, broadcast=False))
+
+    ask(encode(OP_OPEN, payload=bytes(8)))
+    pkt = _batch_request(1, [("w", 0x100, 7), ("r", 0x100), ("r", 0x103),
+                             ("w", 0x100, 9), ("r", 0x100)])
+    reply = ask(pkt)
+    assert reply.status == Status.OK and (reply.addr, reply.count) == (0, 5)
+    assert [int.from_bytes(reply.payload[i:i + 4], "big") for i in range(0, 12, 4)] \
+        == [7, pattern(0x103), 9]
+    writes = r.backend.writes
+    assert ask(pkt) == reply             # a replay runs nothing
+    assert r.backend.writes == writes
+
+
+@pytest.mark.parametrize("ops, count, addr", [
+    ([("r", 0x100)], 2, 0),                                  # count too big
+    ([("r", 0x100), ("r", 0x104)], 1, 0),                    # too small
+    ([("r", 0x100)], 1, 4),                                  # addr not 0
+    ([("raw", 0x1200_0100)], 1, 0),                          # not READ or WRITE
+    ([("raw", 0x1001_0100)], 1, 0),                          # a reserved bit
+    ([("r", 0x100), ("raw", (OP_WRITE << 24) | 0x100)], 2, 0),   # no data word
+])
+def test_responder_batch_refuses_a_malformed_list(ops, count, addr):
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42)
+    ep = ("10.0.0.1", 1000)
+    r.handle(encode(OP_OPEN, payload=bytes(8)), ep, dst_port=0xFCA0)
+    reply = decode(r.handle(_batch_request(1, ops, count, addr), ep, dst_port=0xFCA0))
+    assert reply.status == Status.RANGE and not reply.payload
+    assert r.backend.writes == 0
+
+
+@pytest.mark.parametrize("length", [33, 35, 236, 300])
+def test_responder_batch_length(length):
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42)
+    ep = ("10.0.0.1", 1000)
+    r.handle(encode(OP_OPEN, payload=bytes(8)), ep, dst_port=0xFCA0)
+    pkt = encode(OP_BATCH, session=42, seq=1, count=1, payload=bytes(length - 32))
+    assert decode(r.handle(pkt, ep, dst_port=0xFCA0)).status == Status.BAD_LENGTH
+    off = UdpRegisterResponder(DictRegisters(), session_id=lambda n: 42, batch=False)
+    off.handle(encode(OP_OPEN, payload=bytes(8)), ep, dst_port=0xFCA0)
+    assert decode(off.handle(_batch_request(1, [("r", 0)]), ep,
+                             dst_port=0xFCA0)).status == Status.BAD_OPCODE
+
+
+def test_run_batch_results_and_splitting():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            assert t.batch_op and t.link_info()["batch"]
+            ops = [("w", 0x200 + 4 * k, k) for k in range(30)] + \
+                  [("r", 0x200 + 4 * k) for k in range(30)] + [("r", 0x201)]
+            before = t.stats["requests"]
+            assert t.run_batch(ops) == list(range(30)) + [pattern(0x201)]
+            # 60 words of writes and 31 of reads: two BATCH requests.
+            assert t.stats["requests"] - before == 2
+            assert t.read_regs_pipelined_user1([0x200, 0x200, 0x204]) == [0, 0, 1]
+            before = t.stats["requests"]
+            assert t.read_regs_after_write(0x300, 5, [0x300, 0x204]) == [5, 1]
+            assert t.stats["requests"] - before == 1
+            with pytest.raises(ValueError):
+                t.run_batch([("x", 0)])
+        finally:
+            t.close()
+
+
+def test_run_batch_without_target_support():
+    regs, server = make_server(batch=False)
+    with server:
+        t = connect(server)
+        try:
+            assert not t.batch_op
+            assert t.run_batch([("w", 0x100, 3), ("r", 0x100), ("r", 0x104)]) \
+                == [3, pattern(0x104)]
+            assert t.read_regs_after_write(0x100, 4, [0x100]) == [4]
+        finally:
+            t.close()
+
+
+def test_batch_writes_run_once_under_loss():
+    rng = random.Random(11)
+    lock = threading.Lock()
+
+    def drop(direction, data):
+        with lock:
+            return rng.random() < 0.3
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server, retries=40)
+        try:
+            for k in range(40):
+                before = regs.writes
+                assert t.run_batch([("w", 0x400, k), ("r", 0x400), ("w", 0x404, k)]) == [k]
+                assert regs.writes - before == 2
+        finally:
+            t.close()
+
+
+def test_a_batch_with_writes_and_no_reply_is_outcome_unknown():
+    _, server = make_server(drop=lambda direction, data: decode(data).opcode == OP_BATCH)
+    with server:
+        t = connect(server, retries=1)
+        try:
+            with pytest.raises(OutcomeUnknownError):
+                t.run_batch([("w", 0x100, 1)])
+        finally:
+            t.close()
+    _, server = make_server(drop=lambda direction, data: decode(data).opcode == OP_BATCH)
+    with server:
+        t = connect(server, retries=1)
+        try:
+            with pytest.raises(ConnectionError) as err:
+                t.run_batch([("r", 0x100)])
+            assert not isinstance(err.value, OutcomeUnknownError)
+        finally:
+            t.close()
+
+
+# ---- STREAM_READ ----
+
+def _stream_request(seq, addr, count, words, last, per, param=None):
+    if param is None:
+        param = (words << 8) | last
+    return encode(OP_STREAM_READ, session=42, seq=seq, addr=addr, count=count,
+                  payload=param.to_bytes(4, "big") + per.to_bytes(4, "big"))
+
+
+def test_responder_stream_packets_and_replay():
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42)
+    ep = ("10.0.0.1", 1000)
+    r.handle(encode(OP_OPEN, payload=bytes(8)), ep, dst_port=0xFCA0)
+    pkt = _stream_request(1, 0x100, 1000, 1, 2, 360)
+    replies = [decode(d) for d in r.handle_all(pkt, ep, dst_port=0xFCA0)]
+    assert [(p.addr, p.count) for p in replies] == [(0x100, 360), (0x100 + 1440, 360),
+                                                    (0x100 + 2880, 280)]
+    data = b"".join(p.payload for p in replies)
+    assert unpack_words(data, 1000, 1, 2) == cut([pattern(0x100 + 4 * i)
+                                                  for i in range(1000)], 16)
+    assert all(p.opcode == OP_STREAM_READ and p.seq == 1 and p.status == Status.OK
+               for p in replies)
+    # A retry replays the last packet alone; handle() refuses a stream.
+    assert [decode(d) for d in r.handle_all(pkt, ep, dst_port=0xFCA0)] == replies[-1:]
+    with pytest.raises(ValueError):
+        r.handle(_stream_request(2, 0x100, 1000, 1, 2, 360), ep, dst_port=0xFCA0)
+
+
+@pytest.mark.parametrize("addr, count, words, last, per, param", [
+    (0x100, 10, 1, 2, 0, None), (0x100, 10, 1, 2, 0x800, None),
+    (0x100, 10, 1, 2, 721, None), (0x100, 0, 1, 2, 10, None), (0x102, 10, 1, 2, 10, None),
+    (0x100, 10, 1, 2, 10, 0x0100_0102), (0xEF00, 0x41, 1, 4, 10, None),
+])
+def test_responder_stream_range_checks(addr, count, words, last, per, param):
+    r = UdpRegisterResponder(DictRegisters(default=pattern), session_id=lambda n: 42)
+    ep = ("10.0.0.1", 1000)
+    r.handle(encode(OP_OPEN, payload=bytes(8)), ep, dst_port=0xFCA0)
+    replies = r.handle_all(_stream_request(1, addr, count, words, last, per, param), ep,
+                           dst_port=0xFCA0)
+    assert len(replies) == 1
+    reply = decode(replies[0])
+    assert reply.status == Status.RANGE and (reply.addr, reply.count) == (addr, count)
+
+
+def test_stream_read_is_one_request():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            assert t.stream_read and t.link_info()["stream_read"]
+            before = t.stats["requests"]
+            want = cut([pattern(0x100 + 4 * i) for i in range(6000)], 24)
+            assert t.read_window_packed(0x100, 6000, 24) == want
+            assert t.stats["requests"] - before == 1
+            # Within one reply: a plain READ_PACKED.
+            assert t.read_window_packed(0x100, 100, 24) == want[:100]
+        finally:
+            t.close()
+
+
+def test_stream_read_recovers_when_every_packet_of_the_first_try_is_lost():
+    state = {"lost": 0}
+
+    def drop(direction, data):
+        pkt = decode(data)
+        if direction == "tx" and pkt.opcode == OP_STREAM_READ and state["lost"] < 4:
+            state["lost"] += 1       # the first try's four packets
+            return True
+        return False
+
+    regs, server = make_server(drop=drop)
+    with server:
+        t = connect(server)
+        try:
+            before = regs.reads
+            want = cut([pattern(0x200 + 4 * i) for i in range(2500)], 16)
+            assert t.read_window_packed(0x200, 2500, 16) == want
+            # The retry replayed the last packet; the other three came again
+            # as READ_PACKED requests.
+            assert t.stats["stream_recovered"] == 3
+            assert regs.reads - before == 2500 + 3 * 720
+            # The session goes on in step.
+            assert t.read_reg(0x100) == pattern(0x100)
+        finally:
+            t.close()
+
+
+def test_stream_read_refused_raises_its_status():
+    regs, server = make_server()
+    with server:
+        t = connect(server)
+        try:
+            t.range_limit = 0x10000          # more than the target allows
+            with pytest.raises(UdpStatusError) as err:
+                t.read_window_packed(0xE000, 0x7FE, 16)
+            assert err.value.status == Status.RANGE
+        finally:
+            t.close()
+
+
+def test_stream_read_without_target_support():
+    regs, server = make_server(stream=False)
+    with server:
+        t = connect(server)
+        try:
+            assert t.read_packed and not t.stream_read
+            want = cut([pattern(0x100 + 4 * i) for i in range(3000)], 16)
+            assert t.read_window_packed(0x100, 3000, 16) == want
+        finally:
+            t.close()

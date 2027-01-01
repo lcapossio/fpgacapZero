@@ -19,7 +19,7 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass
-from typing import List
+from typing import List, Sequence
 
 from .transport import Transport
 
@@ -47,9 +47,12 @@ OP_CLOSE = 0x02
 OP_READ = 0x10
 OP_WRITE = 0x11
 OP_READ_RANGE = 0x12
+OP_BATCH = 0x13
 OP_READ_PACKED = 0x14
+OP_STREAM_READ = 0x20
 
-#: Exact request length of each version 1 opcode.
+#: Exact request length of each version 1 opcode but ``BATCH``, whose length
+#: is the header plus its operation list (see :data:`BATCH_MAX_WORDS`).
 REQUEST_BYTES = {
     OP_OPEN: HEADER_BYTES + 8,
     OP_CLOSE: HEADER_BYTES,
@@ -57,12 +60,24 @@ REQUEST_BYTES = {
     OP_WRITE: HEADER_BYTES + 4,
     OP_READ_RANGE: HEADER_BYTES,
     OP_READ_PACKED: HEADER_BYTES + 4,
+    OP_STREAM_READ: HEADER_BYTES + 8,
 }
+
+#: Most payload words of a ``BATCH``: each READ takes one, each WRITE two.
+BATCH_MAX_WORDS = 50
+#: ``BATCH`` operation kinds, in an op word's top byte.
+BATCH_READ = OP_READ
+BATCH_WRITE = OP_WRITE
 
 OPEN_REPLY_BYTES = HEADER_BYTES + 16
 
-#: OPEN reply ``features`` bit: the target runs ``READ_PACKED``.
+#: OPEN reply ``features`` bits: the target runs ``READ_PACKED``, ``BATCH``
+#: and ``STREAM_READ``.
 FEATURE_READ_PACKED = 1 << 8
+FEATURE_BATCH = 1 << 9
+FEATURE_STREAM_READ = 1 << 10
+#: Most samples one ``STREAM_READ`` packet may carry (its count is 11 bits).
+MAX_STREAM_PER_PACKET = 2047
 #: Most words per sample a ``READ_PACKED`` takes (512-bit samples).
 MAX_PACKED_WORDS = 16
 
@@ -222,10 +237,15 @@ class UdpRegisterTransport(Transport):
     read keeps up to :attr:`window` READ_RANGE requests in flight, as many as
     the target's OPEN reply allows.  :meth:`read_window_packed` reads samples
     narrower than their words with ``READ_PACKED`` when the target has it
-    (:attr:`read_packed`), so only their bytes cross the wire.  A write
-    whose reply never arrives raises :class:`OutcomeUnknownError` and ends the
-    connection; reconnect, and re-read whatever state the write may have
-    changed.
+    (:attr:`read_packed`), so only their bytes cross the wire; with
+    :attr:`stream_read` a read of several replies' worth is one
+    ``STREAM_READ`` request, answered with a stream of packets.
+    :meth:`run_batch` runs a list of reads and writes as one ``BATCH``
+    request when the target has it (:attr:`batch_op`), and so do
+    :meth:`read_regs_after_write` (atomically) and
+    :meth:`read_regs_pipelined_user1`.  A write whose reply never arrives
+    raises :class:`OutcomeUnknownError` and ends the connection; reconnect,
+    and re-read whatever state the write may have changed.
 
     *takeover* sets OPEN's ``TAKEOVER`` flag, which takes the target from
     another client that still holds a session.  The link has one register bus,
@@ -272,6 +292,12 @@ class UdpRegisterTransport(Transport):
         #: The target runs READ_PACKED (from the OPEN reply).  Set it False to
         #: read every word whole.
         self.read_packed = False
+        #: The target runs BATCH (from the OPEN reply).  Set it False to run
+        #: each operation as its own request.
+        self.batch_op = False
+        #: The target runs STREAM_READ (from the OPEN reply).  Set it False to
+        #: read with READ_PACKED requests only.
+        self.stream_read = False
         #: Counters for diagnostics.
         self.stats = {"requests": 0, "retries": 0, "stale_replies": 0}
         # Held for each request and while the socket opens or closes.
@@ -342,6 +368,8 @@ class UdpRegisterTransport(Transport):
                 self.range_limit = (limit or 0x10000) & ~3
                 self.window = min(MAX_WINDOW, max(1, features & 0xFF))
                 self.read_packed = bool(features & FEATURE_READ_PACKED)
+                self.batch_op = bool(features & FEATURE_BATCH)
+                self.stream_read = bool(features & FEATURE_STREAM_READ) and self.read_packed
                 self._open_sock = sock
 
     def close(self) -> None:
@@ -408,7 +436,8 @@ class UdpRegisterTransport(Transport):
             return {"link": "udp", "host": self.host, "port": self.port,
                     "protocol_version": VERSION, "max_range_words": self.max_range_words,
                     "range_limit": self.range_limit, "window": self.window,
-                    "read_packed": self.read_packed}
+                    "read_packed": self.read_packed, "batch": self.batch_op,
+                    "stream_read": self.stream_read}
 
     def select_chain(self, chain: int) -> None:
         if chain != 1:
@@ -421,7 +450,7 @@ class UdpRegisterTransport(Transport):
 
     def _request(self, opcode: int, *, addr: int = 0, count: int = 0,
                  payload: bytes = b"", flags: int = 0, nonce: int | None = None,
-                 reply_bytes: int | None = None) -> Packet:
+                 reply_bytes: int | None = None, may_write: bool | None = None) -> Packet:
         with self._io_lock:
             sock = self._sock
             if sock is None:
@@ -439,10 +468,12 @@ class UdpRegisterTransport(Transport):
                 reply_bytes = OPEN_REPLY_BYTES
             else:
                 reply_bytes = HEADER_BYTES
+            if may_write is None:
+                may_write = opcode == OP_WRITE
             self.stats["requests"] += 1
             try:
                 return self._request_tries(sock, opcode, session, seq, addr, count,
-                                           datagram, reply_bytes, nonce)
+                                           datagram, reply_bytes, nonce, may_write)
             except ConnectionError:      # UdpStatusError and OutcomeUnknownError too
                 raise
             except BaseException:
@@ -455,8 +486,9 @@ class UdpRegisterTransport(Transport):
 
     def _request_tries(self, sock: socket.socket, opcode: int, session: int,
                        seq: int, addr: int, count: int, datagram: bytes, reply_bytes: int,
-                       nonce: int | None) -> Packet:
+                       nonce: int | None, may_write: bool = False) -> Packet:
         is_open = opcode == OP_OPEN
+        what = f"write to {addr:#06x}" if opcode == OP_WRITE else "BATCH with writes"
         went_out = False
         for attempt in range(self.retries + 1):
             if attempt:
@@ -472,18 +504,18 @@ class UdpRegisterTransport(Transport):
                 if self._sock is sock and isinstance(exc, (TimeoutError, socket.timeout)):
                     continue
                 error = self._socket_failed(sock, exc)
-                if opcode == OP_WRITE and went_out:
+                if may_write and went_out:
                     raise OutcomeUnknownError(
-                        f"write to {addr:#06x}: {error}; the write may or may not "
+                        f"{what}: {error}; the write may or may not "
                         "have run") from exc
                 raise error from exc
             status = reply.status
             if status == Status.OK:
                 if len(reply.payload) + HEADER_BYTES != reply_bytes:
                     self._drop_socket()
-                    if opcode == OP_WRITE:
+                    if may_write:
                         raise OutcomeUnknownError(
-                            f"write to {addr:#06x}: a malformed reply of "
+                            f"{what}: a malformed reply of "
                             f"{len(reply.payload) + HEADER_BYTES} bytes; the write may "
                             "or may not have run")
                     raise ConnectionError(
@@ -498,9 +530,9 @@ class UdpRegisterTransport(Transport):
                 self._drop_socket()
                 # Even on the first try: a duplicate of the write, made by
                 # the network, may have run before the session ended.
-                if opcode == OP_WRITE:
+                if may_write:
                     raise OutcomeUnknownError(
-                        f"write to {addr:#06x}: the session ended ({Status(status).name}) "
+                        f"{what}: the session ended ({Status(status).name}) "
                         "before the write was confirmed; it may or may not have run")
                 raise UdpStatusError(status, f"UDP session lost: {Status(status).name}")
             name = Status(status).name if status in Status._value2member_map_ else hex(status)
@@ -514,9 +546,9 @@ class UdpRegisterTransport(Transport):
             raise UdpStatusError(
                 status, f"target refused opcode {opcode:#04x} at {addr:#06x}: {name}")
         self._drop_socket()
-        if opcode == OP_WRITE and went_out:
+        if may_write and went_out:
             raise OutcomeUnknownError(
-                f"write to {addr:#06x}: no reply after {self.retries + 1} tries; "
+                f"{what}: no reply after {self.retries + 1} tries; "
                 "the write may or may not have run")
         raise ConnectionError(
             f"no UDP reply from {self.host}:{self.port} after {self.retries + 1} tries")
@@ -574,6 +606,70 @@ class UdpRegisterTransport(Transport):
             raise ValueError(f"register address out of range: {addr:#x}")
         self._request(OP_WRITE, addr=addr, count=1,
                       payload=(int(value) & 0xFFFF_FFFF).to_bytes(4, "big"))
+
+    def run_batch(self, ops: Sequence[tuple]) -> List[int]:
+        """Run *ops* in order and return what each read returned.
+
+        Each op is ``("r", addr)`` or ``("w", addr, value)``.  With
+        :attr:`batch_op` they go as ``BATCH`` requests of up to
+        :data:`BATCH_MAX_WORDS` payload words each (a read takes one, a write
+        two); each request runs whole on the target, with no other request
+        in between, and a longer list is split.  Without it, each op is its
+        own request.  A lost reply to a request with writes raises
+        :class:`OutcomeUnknownError`, as a write does."""
+        words = []
+        for op in ops:
+            if op[0] == "r" and len(op) == 2:
+                addr = int(op[1])
+                words.append([(BATCH_READ << 24) | addr])
+            elif op[0] == "w" and len(op) == 3:
+                addr = int(op[1])
+                words.append([(BATCH_WRITE << 24) | addr, int(op[2]) & 0xFFFF_FFFF])
+            else:
+                raise ValueError(f"not a batch operation: {op!r}")
+            if not 0 <= addr <= 0xFFFF:
+                raise ValueError(f"register address out of range: {addr:#x}")
+        out: List[int] = []
+        with self.transaction_lock(), self._io_lock:
+            if not self.batch_op:
+                for op in ops:
+                    if op[0] == "r":
+                        out.append(self.read_reg(int(op[1])))
+                    else:
+                        self.write_reg(int(op[1]), int(op[2]))
+                return out
+            i = 0
+            while i < len(words):
+                chunk: list[int] = []
+                reads = n = 0
+                writes = False
+                while i < len(words) and len(chunk) + len(words[i]) <= BATCH_MAX_WORDS:
+                    chunk += words[i]
+                    reads += len(words[i]) == 1
+                    writes |= len(words[i]) == 2
+                    n += 1
+                    i += 1
+                reply = self._request(OP_BATCH, addr=0, count=n,
+                                      payload=b"".join(w.to_bytes(4, "big") for w in chunk),
+                                      reply_bytes=HEADER_BYTES + 4 * reads, may_write=writes)
+                out.extend(_words(reply.payload))
+        return out
+
+    def read_regs_after_write(self, write_addr: int, value: int,
+                              addrs: List[int]) -> List[int]:
+        """The write and the reads as one ``BATCH`` when they fit in one,
+        so no other client's request runs in between; else as the base
+        class does."""
+        with self.transaction_lock(), self._io_lock:
+            if not self.batch_op or 2 + len(addrs) > BATCH_MAX_WORDS:
+                return super().read_regs_after_write(write_addr, value, addrs)
+            return self.run_batch([("w", write_addr, value), *(("r", a) for a in addrs)])
+
+    def read_regs_pipelined_user1(self, addrs: List[int]) -> List[int]:
+        """Read *addrs* in order, in as few ``BATCH`` requests as they fit
+        (one at a time without it).  Addresses may repeat and need not be
+        aligned."""
+        return self.run_batch([("r", a) for a in addrs])
 
     def read_block(self, addr: int, words: int) -> List[int]:
         if words <= 0:
@@ -640,12 +736,135 @@ class UdpRegisterTransport(Transport):
                                  packed_payload_bytes(n, per, last)))
                 addr += 4 * per * n
                 samples -= n
-            for (_, _, n, _, _), payload in zip(requests, self._run_reads(requests)):
-                out.extend(unpack_words(payload, n, per, last))
+            if self.stream_read and len(requests) > 1:
+                out.extend(self._stream_read(requests[0][1], sum(r[2] for r in requests),
+                                             per, last, min(per_reply, MAX_STREAM_PER_PACKET)))
+            else:
+                for (_, _, n, _, _), payload in zip(requests, self._run_reads(requests)):
+                    out.extend(unpack_words(payload, n, per, last))
             if samples:
                 # Past range_limit (or unaligned): whole words, cut like the rest.
                 out.extend(self._read_packed_tail(addr, samples, per, last))
         return out
+
+    def _stream_read(self, addr: int, samples: int, per: int, last: int,
+                     per_packet: int) -> List[int]:
+        """*samples* packed samples from *addr* with one ``STREAM_READ`` of
+        *per_packet* samples per packet.
+
+        It goes out with nothing else in flight.  The packets are collected
+        until none has come for :attr:`timeout`.  If none came at all, the
+        same datagram goes again: the target runs it if it never arrived, or
+        replays its last packet if it ran.  Packets still missing are then
+        read again with ``READ_PACKED`` requests, which return the same bytes
+        (the window is read again, so only for windows whose reads have no
+        side effects, such as an ELA's DATA and timestamp windows)."""
+        step = 4 * per * per_packet
+        expect = [(addr + step * j, min(per_packet, samples - per_packet * j))
+                  for j in range(-(-samples // per_packet))]
+        got: list[bytes | None] = [None] * len(expect)
+        param = ((per << 8) | last).to_bytes(4, "big")
+        with self._io_lock:
+            sock = self._sock
+            if sock is None:
+                raise RuntimeError("UDP register transport is not connected")
+            session = self._session_id
+            seq = self._seq + 1
+            datagram = encode(OP_STREAM_READ, session=session, seq=seq, addr=addr,
+                              count=samples, payload=param + per_packet.to_bytes(4, "big"))
+            self.stats["requests"] += 1
+            try:
+                self._stream_collect(sock, session, seq, addr, samples, per, last, step,
+                                     expect, got, datagram)
+            except ConnectionError:      # UdpStatusError too
+                raise
+            except BaseException:
+                # Its packets could still arrive and match a later request.
+                if self._sock is sock:
+                    self._drop_socket()
+                raise
+            self._seq = seq
+            missing = [expect[j] for j in range(len(expect)) if got[j] is None]
+            if missing:
+                self.stats["stream_recovered"] = (self.stats.get("stream_recovered", 0)
+                                                  + len(missing))
+                again = iter(self._run_reads([
+                    (OP_READ_PACKED, a, n, param, packed_payload_bytes(n, per, last))
+                    for a, n in missing]))
+                got = [g if g is not None else next(again) for g in got]
+        out: List[int] = []
+        for (_, n), payload in zip(expect, got):
+            out.extend(unpack_words(payload, n, per, last))  # type: ignore[arg-type]
+        return out
+
+    def _stream_collect(self, sock: socket.socket, session: int, seq: int, addr: int,
+                        samples: int, per: int, last: int, step: int,
+                        expect: list[tuple[int, int]], got: list[bytes | None],
+                        datagram: bytes) -> None:
+        """Send a ``STREAM_READ`` and fill *got* with the packets that come."""
+        for attempt in range(self.retries + 1):
+            if attempt:
+                self.stats["retries"] += 1
+            try:
+                sock.settimeout(self.timeout)
+                sock.send(datagram)
+            except OSError as exc:
+                raise self._socket_failed(sock, exc) from exc
+            deadline = time.monotonic() + self.timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                try:
+                    sock.settimeout(left)
+                    data = sock.recv(2048)
+                except (TimeoutError, socket.timeout):
+                    break
+                except OSError as exc:
+                    raise self._socket_failed(sock, exc) from exc
+                try:
+                    pkt = decode(data)
+                except ProtocolError:
+                    self.stats["stale_replies"] += 1
+                    continue
+                if (pkt.version != VERSION or pkt.flags != FLAG_RESPONSE
+                        or pkt.opcode != OP_STREAM_READ or pkt.seq != seq
+                        or pkt.session != session):
+                    self.stats["stale_replies"] += 1
+                    continue
+                if pkt.status != Status.OK:
+                    if pkt.payload or (pkt.addr, pkt.count) != (addr, samples):
+                        self.stats["stale_replies"] += 1
+                        continue
+                    status = pkt.status
+                    name = (Status(status).name if status in Status._value2member_map_
+                            else hex(status))
+                    if status in (Status.NO_SESSION, Status.NOT_OWNER, Status.STALE_SEQ,
+                                  Status.FUTURE_SEQ, Status.SEQ_CONFLICT):
+                        self._drop_socket()
+                    if status in (Status.NO_SESSION, Status.NOT_OWNER):
+                        raise UdpStatusError(status, f"UDP session lost: {name}")
+                    raise UdpStatusError(
+                        status, f"target refused STREAM_READ at {addr:#06x}: {name}")
+                j, off = divmod(pkt.addr - addr, step)
+                if off or not 0 <= j < len(expect) or pkt.count != expect[j][1] \
+                        or got[j] is not None:
+                    self.stats["stale_replies"] += 1
+                    continue
+                if len(pkt.payload) != packed_payload_bytes(expect[j][1], per, last):
+                    self._drop_socket()
+                    raise ConnectionError(
+                        f"UDP stream packet of {len(pkt.payload) + HEADER_BYTES} bytes, "
+                        f"expected {HEADER_BYTES + packed_payload_bytes(expect[j][1], per, last)}")
+                got[j] = pkt.payload
+                if all(g is not None for g in got):
+                    return
+                deadline = time.monotonic() + self.timeout
+            if any(g is not None for g in got):
+                return       # it ran: what is missing is read again
+        self._drop_socket()
+        raise ConnectionError(
+            f"no UDP reply from {self.host}:{self.port} after {self.retries + 1} tries")
 
     def _read_packed_tail(self, addr: int, samples: int, per: int,
                                 last: int) -> List[int]:

@@ -2682,10 +2682,15 @@ request at most once and replays its cached reply to a retry.  A block
 read keeps up to `window` READ_RANGE requests in flight, as many as
 the target's OPEN reply allows.  `read_window_packed` reads samples
 narrower than their words with `READ_PACKED` when the target has it
-(`read_packed`), so only their bytes cross the wire.  A write
-whose reply never arrives raises `OutcomeUnknownError` and ends the
-connection; reconnect, and re-read whatever state the write may have
-changed.
+(`read_packed`), so only their bytes cross the wire; with
+`stream_read` a read of several replies' worth is one
+`STREAM_READ` request, answered with a stream of packets.
+`run_batch` runs a list of reads and writes as one `BATCH`
+request when the target has it (`batch_op`), and so do
+`read_regs_after_write` (atomically) and
+`read_regs_pipelined_user1`.  A write whose reply never arrives
+raises `OutcomeUnknownError` and ends the connection; reconnect,
+and re-read whatever state the write may have changed.
 
 *takeover* sets OPEN's `TAKEOVER` flag, which takes the target from
 another client that still holds a session.  The link has one register bus,
@@ -2797,6 +2802,42 @@ Write *value* (32-bit) to the register at *addr*.
 
 Raises `RuntimeError` if not connected or if the underlying I/O
 fails.
+
+#### `UdpRegisterTransport.run_batch`
+
+```python
+run_batch(ops: Sequence[tuple]) -> List[int]
+```
+
+Run *ops* in order and return what each read returned.
+
+Each op is `("r", addr)` or `("w", addr, value)`.  With
+`batch_op` they go as `BATCH` requests of up to
+`BATCH_MAX_WORDS` payload words each (a read takes one, a write
+two); each request runs whole on the target, with no other request
+in between, and a longer list is split.  Without it, each op is its
+own request.  A lost reply to a request with writes raises
+`OutcomeUnknownError`, as a write does.
+
+#### `UdpRegisterTransport.read_regs_after_write`
+
+```python
+read_regs_after_write(write_addr: int, value: int, addrs: List[int]) -> List[int]
+```
+
+The write and the reads as one `BATCH` when they fit in one,
+so no other client's request runs in between; else as the base
+class does.
+
+#### `UdpRegisterTransport.read_regs_pipelined_user1`
+
+```python
+read_regs_pipelined_user1(addrs: List[int]) -> List[int]
+```
+
+Read *addrs* in order, in as few `BATCH` requests as they fit
+(one at a time without it).  Addresses may repeat and need not be
+aligned.
 
 #### `UdpRegisterTransport.read_block`
 
