@@ -26,8 +26,8 @@ client, hardware-debug tools to use while it iterates on RTL: connect, set
 triggers, capture, search the waveform, and read or write registers on the
 real board.
 
-> 📖 **New here? Start with the [User Manual](https://github.com/lcapossio/fpgacapZero/blob/main/docs/README.md)** — especially
-> **[First capture in 10 minutes](https://github.com/lcapossio/fpgacapZero/blob/main/docs/03_first_capture.md)**. This page is just
+> 📖 **New here? Start with the [User Manual](https://lcapossio.github.io/fpgacapZero/)** — especially
+> **[First capture in 10 minutes](https://lcapossio.github.io/fpgacapZero/03_first_capture/)**. This page is just
 > the quick tour.
 
 ![CLI, Python, web and MCP clients use the fpgacapZero host stack to control FPGA debug cores. Board-specific JTAG backends reach the vendor TAP, with optional core-manager routing for ELA and EIO. A serial virtual TAP can reach the ELA on supported designs. An SPI register adapter can reach the ELA and EIO, from Python through your own SPI port. The cores capture signals, control fabric I/O, monitor AXI activity, access an AXI memory map or bridge a UART. Captured samples return to the host for Surfer and VCD, CSV or JSON export. In the AXI version, the ELA and EIO are slaves on the design's own AXI interconnect, where a CPU or the EJTAG-AXI bridge controls them. The ELA interrupts the CPU when a capture is done, and a DMA reader can copy the samples to RAM.](https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/diagrams/project-overview.svg)
@@ -308,8 +308,8 @@ tb/, sim/   Testbenches and simulation runners
 
 ## Project links
 
-- 📖 **[User Manual](https://github.com/lcapossio/fpgacapZero/blob/main/docs/README.md)** — the complete guide; it also builds into a searchable
-  [HTML site](https://github.com/lcapossio/fpgacapZero/blob/main/docs/README.md#reading-the-manual-as-html) (`mkdocs serve`)
+- 📖 **[User Manual](https://github.com/lcapossio/fpgacapZero/blob/main/docs/README.md)** — the complete guide, also published as a searchable
+  [HTML site](https://lcapossio.github.io/fpgacapZero/)
 - 📝 **[CHANGELOG](https://github.com/lcapossio/fpgacapZero/blob/main/CHANGELOG.md)** — releases, with breaking changes called out
 - 🤝 **[CONTRIBUTING](https://github.com/lcapossio/fpgacapZero/blob/main/CONTRIBUTING.md)** — dev setup, testing, adding a board
 - 🐛 **[Troubleshooting](https://github.com/lcapossio/fpgacapZero/blob/main/docs/17_troubleshooting.md)** — common errors and fixes
