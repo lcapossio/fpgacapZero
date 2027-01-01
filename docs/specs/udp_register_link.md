@@ -615,20 +615,22 @@ New directory `examples/arty_a7/eth/`:
   100 Mbit/s. emacZero has measured 95.16 Mbit/s of UDP from the FPGA on this
   board.
 - **Streamed reads:** one `STREAM_READ` of 15000 16-bit samples (21 replies)
-  takes a median 3.2 ms, 9.5 MB/s of samples; the same window in 21
+  takes a median 2.9 ms, 10.4 MB/s of samples; the same window in 21
   `READ_PACKED` requests, four in flight, takes about the same, because the
   window already hides the round trips. What `STREAM_READ` saves is requests
   (the Arty's 16384-sample capture takes 36 requests in all, against 57 with
-  `READ_PACKED` and 80 in whole words), not time. The board sends the
-  replies at line rate: each one after the first adds 124 µs, within 1% of
-  its 123 µs of wire time, for replies of 90 to 720 samples. The rest is on
-  the host: about 150 µs per request (the round trip and the first reply),
-  and the unpacking of the samples in Python, about 8 µs per 720-sample
-  reply, done once the last reply is in.
+  `READ_PACKED` and 80 in whole words), not time. The replies come at line
+  rate, 123 µs apart for 720 samples, and the host unpacks each one while
+  the next is on the wire (about 7 µs for 720 samples, most of it making
+  Python integers). What is left is about 255 µs before the first reply:
+  the request's round trip, and the board reading the reply's samples before
+  it sends it (its header's CRC covers them), then its wire time. Unpacking
+  every reply after the last one came, as the host first did, cost 3.2 ms
+  (9.5 MB/s).
 - **Batched registers:** 48 register reads take 735 µs in one `BATCH`
   against about 15.6 ms as single `READ`s.
 - **Packed samples:** `READ_PACKED` sends only a sample's bytes. The Arty's
-  16384 x 16-bit capture reads in about 9 ms packed against 13 ms in whole
+  16384 x 16-bit capture reads in about 7 ms packed against 10 ms in whole
   words (the rest of each figure is the requests around the readout); a
   100-bit sample sends 13 bytes of 16.
 - **Continuous capture** (the Arty's 100-bit slot, 48-bit timestamps, 4

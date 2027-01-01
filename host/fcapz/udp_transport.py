@@ -19,7 +19,7 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass
-from typing import List, Sequence
+from typing import Any, Callable, List, Sequence
 
 from .transport import Transport
 
@@ -689,8 +689,8 @@ class UdpRegisterTransport(Transport):
                 addr += 4 * n
                 words -= n
             requests = [(OP_READ_RANGE, a, n, b"", 4 * n) for a, n in chunks]
-            for payload in self._run_reads(requests):
-                out.extend(_words(payload))
+            for values in self._run_reads(requests, lambda i, payload: _words(payload)):
+                out.extend(values)
             for i in range(words):
                 out.append(self.read_reg(addr + 4 * i))
         return out
@@ -740,8 +740,9 @@ class UdpRegisterTransport(Transport):
                 out.extend(self._stream_read(requests[0][1], sum(r[2] for r in requests),
                                              per, last, min(per_reply, MAX_STREAM_PER_PACKET)))
             else:
-                for (_, _, n, _, _), payload in zip(requests, self._run_reads(requests)):
-                    out.extend(unpack_words(payload, n, per, last))
+                for values in self._run_reads(
+                        requests, lambda i, p: unpack_words(p, requests[i][2], per, last)):
+                    out.extend(values)
             if samples:
                 # Past range_limit (or unaligned): whole words, cut like the rest.
                 out.extend(self._read_packed_tail(addr, samples, per, last))
@@ -762,7 +763,8 @@ class UdpRegisterTransport(Transport):
         step = 4 * per * per_packet
         expect = [(addr + step * j, min(per_packet, samples - per_packet * j))
                   for j in range(-(-samples // per_packet))]
-        got: list[bytes | None] = [None] * len(expect)
+        # Each packet is unpacked as it comes, while the next is on the wire.
+        got: list[list[int] | None] = [None] * len(expect)
         param = ((per << 8) | last).to_bytes(4, "big")
         with self._io_lock:
             sock = self._sock
@@ -788,20 +790,23 @@ class UdpRegisterTransport(Transport):
             if missing:
                 self.stats["stream_recovered"] = (self.stats.get("stream_recovered", 0)
                                                   + len(missing))
-                again = iter(self._run_reads([
-                    (OP_READ_PACKED, a, n, param, packed_payload_bytes(n, per, last))
-                    for a, n in missing]))
+                again = iter(self._run_reads(
+                    [(OP_READ_PACKED, a, n, param, packed_payload_bytes(n, per, last))
+                     for a, n in missing],
+                    lambda i, p: unpack_words(p, missing[i][1], per, last)))
                 got = [g if g is not None else next(again) for g in got]
         out: List[int] = []
-        for (_, n), payload in zip(expect, got):
-            out.extend(unpack_words(payload, n, per, last))  # type: ignore[arg-type]
+        for values in got:
+            out.extend(values)  # type: ignore[arg-type]
         return out
 
     def _stream_collect(self, sock: socket.socket, session: int, seq: int, addr: int,
                         samples: int, per: int, last: int, step: int,
-                        expect: list[tuple[int, int]], got: list[bytes | None],
+                        expect: list[tuple[int, int]], got: list[list[int] | None],
                         datagram: bytes) -> None:
-        """Send a ``STREAM_READ`` and fill *got* with the packets that come."""
+        """Send a ``STREAM_READ`` and fill *got* with the samples' words of
+        the packets that come."""
+        todo = sum(g is None for g in got)
         for attempt in range(self.retries + 1):
             if attempt:
                 self.stats["retries"] += 1
@@ -856,8 +861,9 @@ class UdpRegisterTransport(Transport):
                     raise ConnectionError(
                         f"UDP stream packet of {len(pkt.payload) + HEADER_BYTES} bytes, "
                         f"expected {HEADER_BYTES + packed_payload_bytes(expect[j][1], per, last)}")
-                got[j] = pkt.payload
-                if all(g is not None for g in got):
+                got[j] = unpack_words(pkt.payload, expect[j][1], per, last)
+                todo -= 1
+                if not todo:
                     return
                 deadline = time.monotonic() + self.timeout
             if any(g is not None for g in got):
@@ -878,19 +884,27 @@ class UdpRegisterTransport(Transport):
             out.append(value & mask if i % per == per - 1 else value)
         return out
 
-    def _run_reads(self, requests: list[tuple[int, int, int, bytes, int]]) -> list[bytes]:
+    def _run_reads(self, requests: list[tuple[int, int, int, bytes, int]],
+                   convert: Callable[[int, bytes], Any] | None = None) -> list[Any]:
         """The reply payloads of *requests*, ``(opcode, addr, count, payload,
         reply payload bytes)`` each: in flight up to :attr:`window` at a time
-        when there are several, else one after another."""
+        when there are several, else one after another.  With *convert*,
+        ``convert(i, payload)`` of each instead, taken as request *i*'s reply
+        comes (while later ones are still on the wire)."""
         if len(requests) > 1 and self.window > 1:
-            return self._read_ranges(requests)
-        return [self._request(op, addr=a, count=n, payload=p,
-                              reply_bytes=HEADER_BYTES + b).payload
-                for op, a, n, p, b in requests]
+            return self._read_ranges(requests, convert)
+        out = []
+        for i, (op, a, n, p, b) in enumerate(requests):
+            payload = self._request(op, addr=a, count=n, payload=p,
+                                    reply_bytes=HEADER_BYTES + b).payload
+            out.append(convert(i, payload) if convert else payload)
+        return out
 
-    def _read_ranges(self, requests: list[tuple[int, int, int, bytes, int]]) -> list[bytes]:
+    def _read_ranges(self, requests: list[tuple[int, int, int, bytes, int]],
+                     convert: Callable[[int, bytes], Any] | None = None) -> list[Any]:
         """Run each read of *requests* (as :meth:`_run_reads` takes them), up
-        to :attr:`window` at a time, and return their reply payloads.
+        to :attr:`window` at a time, and return their reply payloads (with
+        *convert*, as :meth:`_run_reads` converts them).
 
         Request *i* has seq ``base + 1 + i``; replies are matched by seq.  The
         target runs requests strictly in order and refuses one that comes
@@ -909,7 +923,7 @@ class UdpRegisterTransport(Transport):
             datagrams = [encode(op, session=session, seq=base + 1 + i,
                                 addr=a, count=c, payload=p)
                          for i, (op, a, c, p, _) in enumerate(requests)]
-            results: list[bytes | None] = [None] * n
+            results: list[Any] = [None] * n
             sent_at = [0.0] * n
             # Send order: a fresh request takes the next number, a resend round
             # one number for all its requests, so the round's own late
@@ -1002,7 +1016,8 @@ class UdpRegisterTransport(Transport):
                             raise ConnectionError(
                                 f"UDP reply of {len(pkt.payload) + HEADER_BYTES} bytes, "
                                 f"expected {HEADER_BYTES + requests[i][4]}")
-                        results[i] = pkt.payload
+                        results[i] = (convert(i, pkt.payload) if convert
+                                      else pkt.payload)
                         if i == low:
                             while low < n and results[low] is not None:
                                 low += 1

@@ -144,7 +144,7 @@ class ArtyEthTests(unittest.TestCase):
 
     def test_deep_capture(self):
         """All 16384 samples (two DATA_OFFSET pages), read with STREAM_READ,
-        with READ_PACKED requests, and with whole words."""
+        with READ_PACKED requests, and with whole words; the readout timed."""
         analyzer = Analyzer(self.t, chain=1, instance=0)
         analyzer.attach()
         pre = 8000
@@ -158,6 +158,9 @@ class ArtyEthTests(unittest.TestCase):
             self.t.read_packed = mode != "whole"
             try:
                 analyzer.arm()
+                # Timed from the trigger on: the wait for the counter to
+                # reach it varies from run to run.
+                expect(analyzer.wait_done(30.0), True, "capture done")
                 before = self.t.stats["requests"]
                 start = time.perf_counter()
                 samples = analyzer.capture(timeout=30.0).samples
