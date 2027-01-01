@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-logo.png" alt="fpgacapZero logo" width="200" height="200">
+  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-logo.png" alt="fpgacapZero logo" width="200">
   &nbsp;
-  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-banner.png" alt="fpgacapZero: open-source, vendor-agnostic FPGA debug cores. Logic analyzer, embedded I/O, JTAG-to-AXI, AXI monitor and an MCP server for AI agents, next to a waveform capture of AXI read signals" width="400" height="200">
+  <img src="https://raw.githubusercontent.com/lcapossio/fpgacapZero/main/docs/assets/fcapz-banner.png" alt="fpgacapZero: open-source, vendor-agnostic FPGA debug cores. Logic analyzer, embedded I/O, JTAG-to-AXI, AXI monitor and an MCP server for AI agents, next to a waveform capture of AXI read signals. Install with pip install fpgacapzero" width="400">
 </p>
 
 # fpgacapZero (fcapz)
