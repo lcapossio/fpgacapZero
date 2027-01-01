@@ -230,6 +230,14 @@ the DATA window.
 
 ### Fixed
 
+- **The portable async FIFO maps to LUT RAM.**  With `ASYNC_FIFO_IMPL=0`,
+  the Verilog FIFO wrote its memory inside the async-reset pointer block, so
+  Vivado and Yosys built it from flip-flops, and Vivado could not build a
+  deep one at all (512 x 131 failed with Synth 8-3391).  The write now sits
+  in a block of its own, in Verilog and VHDL.  Vivado, and Yosys for ECP5,
+  Gowin, Nexus, Xilinx 7 (openXC7) and Cyclone V, now use LUT RAM.  Quartus
+  and the Yosys iCE40 and Efinix flows still use registers, because the
+  first-word-fall-through read is asynchronous.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file

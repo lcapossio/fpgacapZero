@@ -260,12 +260,20 @@ end else begin : gen_behavioral
     assign wr_full = (wptr_gray == {~rptr_sync2_w[AW:AW-1],
                                      rptr_sync2_w[AW-2:0]});
 
+    // The memory is written in a block of its own with no reset, so that
+    // synthesis can map it to RAM (a write under an asynchronous reset is
+    // not a RAM pattern: Vivado turns it into flip-flops, or fails on a deep
+    // FIFO).  It writes exactly when the pointer block below advances.
+    always @(posedge wr_clk) begin
+        if (wr_en && !wr_full && !wr_rst)
+            mem[wptr_bin[AW-1:0]] <= wr_data;
+    end
+
     always @(posedge wr_clk or posedge wr_rst) begin
         if (wr_rst) begin
             wptr_bin  <= {(AW+1){1'b0}};
             wptr_gray <= {(AW+1){1'b0}};
         end else if (wr_en && !wr_full) begin
-            mem[wptr_bin[AW-1:0]] <= wr_data;
             wptr_bin  <= wptr_bin + 1;
             wptr_gray <= bin2gray(wptr_bin + 1);
         end

@@ -304,6 +304,18 @@ begin
             end if;
         end process;
 
+        -- The memory is written in a process of its own with no reset, so
+        -- that synthesis can map it to RAM (a write under an asynchronous
+        -- reset is not a RAM pattern).  It writes exactly when p_wr advances.
+        p_mem : process(wr_clk)
+        begin
+            if rising_edge(wr_clk) then
+                if wr_en = '1' and wr_full_i = '0' and wr_rst = '0' then
+                    mem(to_integer(wptr_bin(AW - 1 downto 0))) <= wr_data;
+                end if;
+            end if;
+        end process;
+
         p_wr : process(wr_clk, wr_rst)
             variable wptr_next : unsigned(AW downto 0);
         begin
@@ -312,7 +324,6 @@ begin
                 wptr_gray <= (others => '0');
             elsif rising_edge(wr_clk) then
                 if wr_en = '1' and wr_full_i = '0' then
-                    mem(to_integer(wptr_bin(AW - 1 downto 0))) <= wr_data;
                     wptr_next := wptr_bin + to_unsigned(1, AW + 1);
                     wptr_bin <= wptr_next;
                     wptr_gray <= bin2gray(wptr_next);
