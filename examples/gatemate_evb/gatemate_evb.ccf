@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Chili.CHIPS
+#
+# Pins of gatemate_evb_top on the Olimex GateMateA1-EVB (CCGM1A1), for
+# nextpnr-himbaechel. Sources: the board schematic (GateMateA1-EVB Rev. A,
+# github.com/OLIMEX/GateMateA1-EVB) and pico-dirtyJtag's UART bridge pins.
+
+# CLK0: 10 MHz oscillator (SX5M10.000M) into CLK0/IO_SB_A8
+Pin_in  "clk_10m"  Loc = "IO_SB_A8" | SCHMITT_TRIGGER=true;
+
+# FPGA_BUT: 10k pull-up to 2.5 V, the button pulls it to GND
+Pin_in  "btn_n"    Loc = "IO_SB_B7" | PULLUP=true;
+
+# FPGA_LED: green LED from 2.5 V through 2.2k, on when the pin is low
+Pin_out "led_n"    Loc = "IO_SB_B6";
+
+# Debug UART to the RP2040 (net GPIO12\DBG-UART_TX, GPIO13\DBG-UART_RX).
+# pico-dirtyJtag bridges UART0 (TX GPIO12, RX GPIO13) to a USB CDC port.
+Pin_in  "uart_rxd" Loc = "IO_SA_A6" | PULLUP=true;   # <- RP2040 GPIO12, UART0 TX
+Pin_out "uart_txd" Loc = "IO_SA_B6";                 # -> RP2040 GPIO13, UART0 RX
