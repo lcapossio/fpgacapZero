@@ -418,3 +418,54 @@ times. Teacher-forced development token accuracy rose to 214/225, so it
 is insufficient as a checkpoint acceptance metric for this task. The
 raw vocabulary experiment should remain an experimental model until its
 free-running diagnoses pass independent evidence evaluation.
+
+## Quantization-aware decoder LoRA
+
+The next experiment trains LoRA factors in the MLP down projections of
+Qwen3 decoder blocks 26 and 27. The earlier 26-block prefix is cached by
+`bonsai_decoder_features.cpp` using the existing Q2_0 llama.cpp runtime.
+`train_decoder_qat.py` differentiates through both remaining blocks, using
+the checkpoint's Q2_0 weights, simulated A8 activation and Q11 residual
+quantization, calibrated KV scales and exact existing dictionary scales.
+The effective LoRA weight is rounded to ternary codes during every forward
+pass. Only the low-rank factors are optimized. The input embeddings, output
+projection, layer gains and tool-policy heads are fixed during this run.
+
+1. On the physical board run `collect_lora_evidence.py`. It collects separate
+   train/dev/test FCAPZ windows with both probe banks and restores EIO state.
+   Static disabled-endpoint cases use a measured untriggered bank-0 window
+   and an independent state-bank capture.
+2. Run `prepare_lora_rows.py` against the existing tokenizer; it produces
+   the token rows and splits. Use `bonsai_decoder_features.cpp` to produce
+   `frozen-prefix.bin` from `fit-tokens.txt` and the gain-tuned GGUF. Keep
+   test prompts and outputs out of training and checkpoint selection.
+3. Train with `train_decoder_qat.py`, supplying the frozen prefix, the deployed
+   stage, checkpoint, calibration and separate vocabulary projection patch.
+   It saves the LoRA factors and the projected ternary weights.
+4. Stage candidate weights using `stage_decoder_qat.py`. It verifies the old
+   packed matrices, rewrites only the four existing two-port down-projection
+   spans and generates fresh integer-reference residuals and greedy tokens.
+   `swap_decoder_spans.py` makes a small checksum-verified model delta for
+   replacing a quiesced model image between candidates.
+5. Compare complete raw answers on physical development prompts before
+   selecting the candidate. Run the held-out questions only after selection;
+   separately exercise the actual console and learned tools with
+   `verify_decoder_qat_live.py`. `audit_decoder_alignment.py` compares
+   simulator token predictions against exact board residuals and the two
+   vocabulary projections on selected teacher-forced development prefixes.
+
+The training simulation is an approximation of the physical integer
+transformer. The exported candidate is validated by independent integer
+reference parity on the FPGA; quality must be measured from free-running
+physical replies. Teacher-forced token accuracy alone is insufficient.
+
+The measured report is `decoder-qat-report.json`. The held-out benchmark
+improved from 22/46 to 30/46 complete factual answers, including diagnoses
+from 1/18 to 5/18. The two development candidates each got 7/24 diagnoses
+correct; step 200 was selected because it solved one matched zero-transfer
+triple. Neither solved a matched backpressure/pacing pair. On nine new live
+requests, both systems selected all expected actions (eight learned routes
+and one shared accelerator router); the eight raw-language replies yielded
+5/8 for Bonsai and 8/8 for the deterministic CPU system. The selected model
+is experimental. End the FFN sweeps. The next distinct experiment is attention
+adaptation with matched equal-count and different-cause evidence.

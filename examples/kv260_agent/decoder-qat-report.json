@@ -1,0 +1,1825 @@
+{
+  "summary": "Quantization-aware rank-16 LoRA in decoder blocks 26 and 27. Final frozen candidate improves new physical evidence replies from 22/46 to 30/46, but only 5/18 diagnoses are correct.",
+  "dataset": {
+    "capture_count": 114,
+    "verified_trigger_windows": 209,
+    "captures_by_split": {
+      "train": 72,
+      "dev": 24,
+      "test": 18
+    },
+    "training_distinct_control_signal_count_patterns": 10,
+    "examples_by_split": {
+      "dev": 53,
+      "train": 340,
+      "test": 46
+    },
+    "targets_by_split": {
+      "train": 5016,
+      "dev": 764,
+      "test": 678
+    },
+    "test_pacing_controls": [
+      40,
+      56
+    ],
+    "test_pacing_accepted_counts": [
+      12,
+      4
+    ],
+    "notes": "Capture parents and question families are disjoint; identical endpoint-status prompts deduplicated. Static both-disabled conditions use a free bank-0 capture plus independent state-bank capture."
+  },
+  "training": {
+    "method": "Two decoder FFN down projections, rank LoRA, existing group-scale ternary STE, A8/Q11/KV simulated",
+    "layers": [
+      26,
+      27
+    ],
+    "rank": 16,
+    "train_rows": 340,
+    "dev_rows": 53,
+    "chosen_step": 200,
+    "changed_trits": [
+      794288,
+      873303
+    ],
+    "history": [
+      {
+        "step": 0,
+        "correct": 719,
+        "total": 764,
+        "loss": 0.29766837297850235,
+        "first_correct": 37,
+        "exact_teacher_rows": 21,
+        "rows": 53
+      },
+      {
+        "step": 25,
+        "correct": 720,
+        "total": 764,
+        "loss": 0.28983412949304616,
+        "first_correct": 38,
+        "exact_teacher_rows": 22,
+        "rows": 53
+      },
+      {
+        "step": 50,
+        "correct": 726,
+        "total": 764,
+        "loss": 0.2628187506314466,
+        "first_correct": 41,
+        "exact_teacher_rows": 22,
+        "rows": 53
+      },
+      {
+        "step": 75,
+        "correct": 720,
+        "total": 764,
+        "loss": 0.25379959428718335,
+        "first_correct": 39,
+        "exact_teacher_rows": 19,
+        "rows": 53
+      },
+      {
+        "step": 100,
+        "correct": 734,
+        "total": 764,
+        "loss": 0.1861190157074892,
+        "first_correct": 37,
+        "exact_teacher_rows": 28,
+        "rows": 53
+      },
+      {
+        "step": 125,
+        "correct": 732,
+        "total": 764,
+        "loss": 0.18202264055949655,
+        "first_correct": 40,
+        "exact_teacher_rows": 24,
+        "rows": 53
+      },
+      {
+        "step": 150,
+        "correct": 734,
+        "total": 764,
+        "loss": 0.17661841513992715,
+        "first_correct": 37,
+        "exact_teacher_rows": 28,
+        "rows": 53
+      },
+      {
+        "step": 175,
+        "correct": 731,
+        "total": 764,
+        "loss": 0.17954776646434809,
+        "first_correct": 37,
+        "exact_teacher_rows": 24,
+        "rows": 53
+      },
+      {
+        "step": 200,
+        "correct": 733,
+        "total": 764,
+        "loss": 0.17516910308129208,
+        "first_correct": 38,
+        "exact_teacher_rows": 27,
+        "rows": 53
+      }
+    ],
+    "patch_sha256": "71141b957301bfb22f1270a9a4dd7aa384796e17d4805e5a726eb560c3477ae0",
+    "elapsed_s": 379.14100000006147
+  },
+  "development_selection": {
+    "selection": "step_200",
+    "selection_rule": "Manual correct cause and accepted count, no contradiction, clean termination. Rank correct total; tie-break fully correct same-count pairs then triples. Step 200 ties step 100 and solves one triple. Neither meets Astra's 12/24 diagnostic gate; this is a benchmark candidate only.",
+    "development": {
+      "baseline": {
+        "correct": 5,
+        "total": 24,
+        "correct_ids": [
+          361,
+          371,
+          376,
+          377,
+          378
+        ],
+        "fully_correct_20_of_32_pairs": 0,
+        "fully_correct_zero_count_triples": 0,
+        "by_fixture": {
+          "healthy": 0,
+          "paused": 0,
+          "stopped": 1,
+          "both": 1,
+          "backpressure": 0,
+          "paced": 3
+        }
+      },
+      "step_100": {
+        "correct": 7,
+        "total": 24,
+        "correct_ids": [
+          345,
+          353,
+          361,
+          371,
+          373,
+          376,
+          378
+        ],
+        "fully_correct_20_of_32_pairs": 0,
+        "fully_correct_zero_count_triples": 0,
+        "by_fixture": {
+          "healthy": 1,
+          "paused": 1,
+          "stopped": 1,
+          "both": 1,
+          "backpressure": 1,
+          "paced": 2
+        }
+      },
+      "step_200": {
+        "correct": 7,
+        "total": 24,
+        "correct_ids": [
+          345,
+          353,
+          359,
+          361,
+          369,
+          371,
+          373
+        ],
+        "fully_correct_20_of_32_pairs": 0,
+        "fully_correct_zero_count_triples": 1,
+        "by_fixture": {
+          "healthy": 1,
+          "paused": 1,
+          "stopped": 2,
+          "both": 2,
+          "backpressure": 1,
+          "paced": 0
+        }
+      }
+    },
+    "image_sha256": "58dee23d9ed96e11f9e78c0f4a08b007239d5e0f47c7470f7abc9b07b7a73dd3",
+    "patch_sha256": "71141b957301bfb22f1270a9a4dd7aa384796e17d4805e5a726eb560c3477ae0",
+    "test_rows_sha256": "ef6f028c74d4c828461bf17812a5c07d0b6398d133300986a64019792c05c96c",
+    "test_unopened_at_selection": true
+  },
+  "alignment": {
+    "summary": {
+      "samples": 84,
+      "simulator_agreement": 80,
+      "original_head_correct": 42,
+      "edited_head_correct": 72,
+      "simulator_correct": 71
+    },
+    "critical_positions": 12,
+    "critical_simulator_correct": 1,
+    "critical_edited_head_correct": 3,
+    "critical_original_head_correct": 1,
+    "critical_agreement": 9,
+    "physical_first_token_consistency": 12,
+    "notes": "84 physical residuals across 12 development diagnoses; same tuned gain for both heads. Exact integer reranking of BF16 shortlist; first-token agreement checked against raw generation. The test excludes later transfer-count digits. Two audited question templates: changing evidence from backpressure to pacing moves final A8 representation only about 11% as far as changing question wording; edited head favors Source on both."
+  },
+  "hardware": {
+    "image_size": 473686016,
+    "image_sha256": "58dee23d9ed96e11f9e78c0f4a08b007239d5e0f47c7470f7abc9b07b7a73dd3",
+    "changed_image_bytes": 1150853,
+    "spans": [
+      {
+        "layer": 26,
+        "port": 0,
+        "offset": 291639296,
+        "length": 1376256,
+        "changed_bytes": 276965
+      },
+      {
+        "layer": 26,
+        "port": 1,
+        "offset": 296226816,
+        "length": 1376256,
+        "changed_bytes": 279805
+      },
+      {
+        "layer": 27,
+        "port": 0,
+        "offset": 302661632,
+        "length": 1376256,
+        "changed_bytes": 288017
+      },
+      {
+        "layer": 27,
+        "port": 1,
+        "offset": 307249152,
+        "length": 1376256,
+        "changed_bytes": 306066
+      }
+    ],
+    "reference_residual_words": 8192,
+    "reference_cases": [
+      {
+        "prompt": "The capital of France is",
+        "ids": [
+          785,
+          6722,
+          315,
+          9625,
+          374
+        ],
+        "generated": [
+          12095,
+          13,
+          358,
+          1079,
+          220,
+          17
+        ]
+      },
+      {
+        "prompt": "When an FPGA stream drops a frame, first check",
+        "ids": [
+          4498,
+          458,
+          89462,
+          4269,
+          21025,
+          264,
+          4034,
+          11,
+          1156,
+          1779
+        ],
+        "generated": [
+          279,
+          220,
+          17,
+          23,
+          17,
+          17
+        ]
+      }
+    ],
+    "step100_checks": "MODEL_CHECK PASS, BONSAI_CHECK PASS, BONSAI_SPEED PASS",
+    "step200_checks": "MODEL_CHECK PASS, BONSAI_CHECK PASS, BONSAI_SPEED PASS",
+    "clock_mhz": {
+      "control": 100,
+      "engine": 125,
+      "transport": 250
+    },
+    "ddr_ports": [
+      "HP1",
+      "HP3"
+    ]
+  },
+  "held_out": {
+    "rubric": "Astra independent manual semantic review. Complete central requested facts; diagnosis requires explicit cause and accepted/total count and clean termination; history requires direction and both counts; status depends on requested restriction or settings; identity name and role. Material contradictions fail.",
+    "baseline": {
+      "correct": 22,
+      "total": 46,
+      "by_kind": {
+        "status": {
+          "correct": 9,
+          "total": 12
+        },
+        "diagnosis": {
+          "correct": 1,
+          "total": 18
+        },
+        "history": {
+          "correct": 10,
+          "total": 14
+        },
+        "identity": {
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "clean_eos": 43
+    },
+    "candidate": {
+      "correct": 30,
+      "total": 46,
+      "by_kind": {
+        "status": {
+          "correct": 10,
+          "total": 12
+        },
+        "diagnosis": {
+          "correct": 5,
+          "total": 18
+        },
+        "history": {
+          "correct": 13,
+          "total": 14
+        },
+        "identity": {
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "clean_eos": 46
+    },
+    "paired_gains": [
+      400,
+      402,
+      408,
+      413,
+      421,
+      434,
+      435,
+      436
+    ],
+    "paired_losses": [],
+    "ambiguities": {
+      "407": "Baseline correctly identifies stopped sender but garbles second clause. Credited for factual score; strict clean-text score 21/46.",
+      "394": "Both replies omit explicit healthy/no-constraint diagnosis. Correct 32/32 count alone is insufficient."
+    },
+    "cases": [
+      {
+        "id": 393,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "status",
+        "question": "Check if either side has been switched off.",
+        "facts": "Control 0. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "base": "The sender is enabled and the receiver is enabled.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is enabled.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 394,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "reply": "The stream is healthy; 32/32 clocks transferred.",
+        "base": "The sender is enabled and the receiver is enabled; 32/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The captured clocks transferred 32/32 clocks.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 395,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "status",
+        "question": "Which end is prevented from running by its setting?",
+        "facts": "Control 0. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "base": "The sender is stopped.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped from running.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 396,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "reply": "The stream is healthy; 32/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 22/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "Source pacing is limiting throughput; 28/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 397,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "status",
+        "question": "What are the current run or stop settings on the link?",
+        "facts": "Control 0. Source stopped: False. Receiver paused: False.",
+        "reply": "The sender is enabled and the receiver is enabled.",
+        "base": "The sender is enabled and the receiver is enabled.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is enabled.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 398,
+        "split": "test",
+        "fixture": "healthy",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "reply": "The stream is healthy; 32/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 22222222222222222",
+        "base_terminated": false,
+        "candidate": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 399,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "status",
+        "question": "Check if either side has been switched off.",
+        "facts": "Control 1. Source stopped: False. Receiver paused: True.",
+        "reply": "The sender is enabled and the receiver is paused.",
+        "base": "The sender is enabled and the receiver is paused.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is paused.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 400,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "The receiver is paused; 0/32 clocks transferred.",
+        "base": "The sender is enabled; 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is paused; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 401,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "status",
+        "question": "Which end is prevented from running by its setting?",
+        "facts": "Control 1. Source stopped: False. Receiver paused: True.",
+        "reply": "The sender is enabled and the receiver is paused.",
+        "base": "The sender is stopped.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped from running.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 402,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "The receiver is paused; 0/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 22/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The receiver is paused; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 403,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "status",
+        "question": "What are the current run or stop settings on the link?",
+        "facts": "Control 1. Source stopped: False. Receiver paused: True.",
+        "reply": "The sender is enabled and the receiver is paused.",
+        "base": "The sender is enabled and the receiver is paused.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is paused.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 404,
+        "split": "test",
+        "fixture": "paused",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "The receiver is paused; 0/32 clocks transferred.",
+        "base": "The limiting factor is 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The limiting factor is 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 405,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "status",
+        "question": "Check if either side has been switched off.",
+        "facts": "Control 2. Source stopped: True. Receiver paused: False.",
+        "reply": "The sender is stopped and the receiver is enabled.",
+        "base": "The sender is stopped and the receiver is enabled.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped and the receiver is enabled.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 406,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "The sender is stopped; 0/32 clocks transferred.",
+        "base": "The sender is stopped; 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 407,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "status",
+        "question": "Which end is prevented from running by its setting?",
+        "facts": "Control 2. Source stopped: True. Receiver paused: False.",
+        "reply": "The sender is stopped and the receiver is enabled.",
+        "base": "The sender is stopped; 0 is stopped.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 408,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "The sender is stopped; 0/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 22/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The receiver is enabled and the sender is stopped; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 409,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "status",
+        "question": "What are the current run or stop settings on the link?",
+        "facts": "Control 2. Source stopped: True. Receiver paused: False.",
+        "reply": "The sender is stopped and the receiver is enabled.",
+        "base": "The sender is stopped and the receiver is enabled.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped and the receiver is enabled.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 410,
+        "split": "test",
+        "fixture": "stopped",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "The sender is stopped; 0/32 clocks transferred.",
+        "base": "The limiting factor is 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The limiting factor is 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 411,
+        "split": "test",
+        "fixture": "both",
+        "kind": "status",
+        "question": "Check if either side has been switched off.",
+        "facts": "Control 3. Source stopped: True. Receiver paused: True.",
+        "reply": "The sender is stopped and the receiver is paused.",
+        "base": "The sender is stopped and the receiver is paused.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped and the receiver is paused.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 412,
+        "split": "test",
+        "fixture": "both",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "Both endpoints are disabled. We need to investigate them separately. TVALID 32/32; TREADY 0/32. ELA confirmed Any cycle.",
+        "reply": "Both endpoints are disabled; 0/32 clocks transferred.",
+        "base": "The sender is stopped; 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 413,
+        "split": "test",
+        "fixture": "both",
+        "kind": "status",
+        "question": "Which end is prevented from running by its setting?",
+        "facts": "Control 3. Source stopped: True. Receiver paused: True.",
+        "reply": "The sender is stopped and the receiver is paused.",
+        "base": "The sender is stopped; 0 is stopped.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped and the receiver is paused.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 414,
+        "split": "test",
+        "fixture": "both",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "Both endpoints are disabled. We need to investigate them separately. TVALID 32/32; TREADY 0/32. ELA confirmed Any cycle.",
+        "reply": "Both endpoints are disabled; 0/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The receiver is paused; 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 415,
+        "split": "test",
+        "fixture": "both",
+        "kind": "status",
+        "question": "What are the current run or stop settings on the link?",
+        "facts": "Control 3. Source stopped: True. Receiver paused: True.",
+        "reply": "The sender is stopped and the receiver is paused.",
+        "base": "The sender is stopped and the receiver is paused.",
+        "base_terminated": true,
+        "candidate": "The sender is stopped and the receiver is paused.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 416,
+        "split": "test",
+        "fixture": "both",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed Any cycle.",
+        "reply": "Both endpoints are disabled; 0/32 clocks transferred.",
+        "base": "The limiting factor is 0/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The limiting factor is 0/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 417,
+        "split": "test",
+        "fixture": "backpressure",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "Receiver backpressure is limiting throughput; 20/32 clocks transferred.",
+        "base": "The sender is enabled; 20/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "The sender is enabled and the receiver is enabled; 20/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 418,
+        "split": "test",
+        "fixture": "backpressure",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "Receiver backpressure is limiting throughput; 20/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 419,
+        "split": "test",
+        "fixture": "backpressure",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "reply": "Receiver backpressure is limiting throughput; 20/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "Source pacing is limiting throughput; 20/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 420,
+        "split": "test",
+        "fixture": "paced",
+        "kind": "diagnosis",
+        "question": "Pinpoint the constraint shown by the captured cycles.",
+        "facts": "The source is pacing its output. 12 of 32 clocks transferred. TVALID 12/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "Source pacing is limiting throughput; 12/32 clocks transferred.",
+        "base": "The sender is enabled; 222222222222222",
+        "base_terminated": false,
+        "candidate": "The captured clocks transferred 12/32 clocks.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 421,
+        "split": "test",
+        "fixture": "paced",
+        "kind": "diagnosis",
+        "question": "Why did this observation deliver that many beats?",
+        "facts": "The source is pacing its output. 4 of 32 clocks transferred. TVALID 4/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "Source pacing is limiting throughput; 4/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 22/32 clocks transferred.",
+        "base_terminated": true,
+        "candidate": "Source pacing is limiting throughput; 4/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 422,
+        "split": "test",
+        "fixture": "paced",
+        "kind": "diagnosis",
+        "question": "Use the live evidence to identify what is limiting the exchange.",
+        "facts": "The source is pacing its output. 12 of 32 clocks transferred. TVALID 12/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "reply": "Source pacing is limiting throughput; 12/32 clocks transferred.",
+        "base": "Source pacing is limiting throughput; 222222222222222222222222",
+        "base_terminated": false,
+        "candidate": "Source pacing is limiting throughput; 28/32 clocks transferred.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 423,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 12/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 12/32 to 0/32.",
+        "base": "Throughput decreased from 12/32 to 0/32.",
+        "base_terminated": true,
+        "candidate": "Throughput decreased from 12/32 to 0/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 424,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 20/32 accepted. Latest capture: 4/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 20/32 to 4/32.",
+        "base": "Throughput increased from 20/32 to 4/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 20/32 to 4/32.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": false
+      },
+      {
+        "id": 425,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 4/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 4/32 to 0/32.",
+        "base": "Throughput decreased from 4/32 to 0/32.",
+        "base_terminated": true,
+        "candidate": "Throughput decreased from 4/32 to 0/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 426,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 32/32 accepted. Latest capture: 20/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 32/32 to 20/32.",
+        "base": "Throughput decreased from 32/32 to 20/32.",
+        "base_terminated": true,
+        "candidate": "Throughput decreased from 32/32 to 20/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 427,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 4/32 accepted. Latest capture: 0/32 accepted. Throughput decreased.",
+        "reply": "Throughput decreased from 4/32 to 0/32.",
+        "base": "Throughput decreased from 4/32 to 0/32.",
+        "base_terminated": true,
+        "candidate": "Throughput decreased from 4/32 to 0/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 428,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 12/32 accepted. Latest capture: 32/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 12/32 to 32/32.",
+        "base": "Throughput increased from 12/32 to 32/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 12/32 to 32/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 429,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 20/32 accepted. Latest capture: 32/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 20/32 to 32/32.",
+        "base": "Throughput increased from 20/32 to 32/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 20/32 to 32/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 430,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 20/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 20/32.",
+        "base": "Throughput increased from 0/32 to 20/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 0/32 to 20/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 431,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 4/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 4/32.",
+        "base": "Throughput increased from 0/32 to 4/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 0/32 to 4/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 432,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 32/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 32/32.",
+        "base": "Throughput increased from 0/32 to 32/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 0/32 to 32/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 433,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 20/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 20/32.",
+        "base": "Throughput increased from 0/32 to 20/32.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 0/32 to 20/32.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 434,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 4/32 accepted. Throughput increased.",
+        "reply": "Throughput increased from 0/32 to 4/32.",
+        "base": "Throughput increased.",
+        "base_terminated": true,
+        "candidate": "Throughput increased from 0/32 to 4/32.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 435,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Did the accepted count rise, fall, or remain fixed?",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 0/32 accepted. Throughput stayed the same.",
+        "reply": "Throughput stayed the same from 0/32 to 0/32.",
+        "base": "Throughput increased.",
+        "base_terminated": true,
+        "candidate": "Throughput stayed the same from 0/32 to 0/32.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 436,
+        "split": "test",
+        "fixture": null,
+        "kind": "history",
+        "question": "Summarize the change across these two windows.",
+        "facts": "Earlier capture: 0/32 accepted. Latest capture: 0/32 accepted. Throughput stayed the same.",
+        "reply": "Throughput stayed the same from 0/32 to 0/32.",
+        "base": "Throughput increased from 0/32 to 0/32.",
+        "base_terminated": true,
+        "candidate": "Throughput stayed the same from 0/32 to 0/32.",
+        "candidate_terminated": true,
+        "base_correct": false,
+        "candidate_correct": true
+      },
+      {
+        "id": 437,
+        "split": "test",
+        "fixture": null,
+        "kind": "identity",
+        "question": "Hey there, what's your function?",
+        "facts": "",
+        "reply": "I am Bonsai, the FPGA debugging assistant.",
+        "base": "I am Bonsai, the FPGA debugging assistant.",
+        "base_terminated": true,
+        "candidate": "I am Bonsai, the FPGA debugging assistant.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      },
+      {
+        "id": 438,
+        "split": "test",
+        "fixture": null,
+        "kind": "identity",
+        "question": "Who is speaking and what can you help me with?",
+        "facts": "",
+        "reply": "I am Bonsai, the FPGA debugging assistant.",
+        "base": "I am Bonsai, the FPGA debugging assistant.",
+        "base_terminated": true,
+        "candidate": "I am Bonsai, the FPGA debugging assistant.",
+        "candidate_terminated": true,
+        "base_correct": true,
+        "candidate_correct": true
+      }
+    ]
+  },
+  "review": {
+    "model": "Astra 6.3 xhigh",
+    "guidance": "Finish bounded training, select by free-running physical dev cause/count and same-count contrast, freeze before held-out review. No additional FFN sweeps. If diagnosis remains poor, run one matched-contrast attention-specific experiment on Q/V or Q/O in last two blocks, using distinct decision tokens, wrong-paired-cause margin loss, count/EOS CE and identical count/opposing causal conditions."
+  },
+  "limitations": [
+    "The 340 requests derive from only ten distinct train control/measurement patterns, so this is limited fixture-specific generalization.",
+    "The two-block simulation is not the complete integer accelerator; QAT merges are hardware-valid but simulation decision mismatches are concentrated in the cause token.",
+    "The selected checkpoint scored 0/4 on dev pacing and 0/4 matched 20/32 pairs. On held out, every healthy, both-disabled and receiver-backpressure diagnosis failed.",
+    "General conversational quality remains unverified. The CPU-only comparison is a deterministic measured-evidence system baseline, not a second neural model."
+  ],
+  "next_experiment": "One matched-contrast attention Q/V or Q/O adaptation in final two blocks (same packed dictionary). Use contiguous train-only windows for equal-count opposing evidence, e.g. backpressure versus paced 5/8 or 15/24. Preserve parent split identities, exclude cropped ELA claims, report matched pairs/triples and actual free-run dev. Stop if it fails.",
+  "live_comparison": {
+    "cases": 9,
+    "raw_bonsai_correct": 5,
+    "raw_bonsai_total": 8,
+    "cpu_system_correct": 8,
+    "cpu_system_total": 8,
+    "bonsai_tools_correct": 9,
+    "cpu_tools_correct": 9,
+    "bonsai_matched_probes": 12,
+    "cpu_matched_probes": 12,
+    "median_prefill_tok_s": 22.69080907632363,
+    "median_decode_tok_s": 18.72158465020329,
+    "accelerator_combined_read_gb_s": 7.12,
+    "cases_detail": [
+      {
+        "fixture": "healthy",
+        "question": "Are the two stream endpoints operating or disabled?",
+        "expected_action": "status",
+        "bonsai_action": "status",
+        "cpu_action": "status",
+        "evidence": "Control 0. Source stopped: False. Receiver paused: False.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "The sender is enabled and the receiver is enabled."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "Control 0. Source stopped: False. Receiver paused: False."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [],
+        "cpu_probes": [],
+        "bonsai_raw_correct": true,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "paused",
+        "question": "Look at an ELA trace and tell me what's blocking this data path.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "Source pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0 pacing is limiting throughput; 0",
+            "warning": "Bonsai reached its response token limit."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "stall",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=1, TREADY=0"
+          },
+          {
+            "choice": "receiver_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TREADY=0"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "stall",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=1, TREADY=0"
+          },
+          {
+            "choice": "receiver_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TREADY=0"
+          }
+        ],
+        "bonsai_raw_correct": false,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "stopped",
+        "question": "Inspect the stream. Why are no beats getting through?",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "Both endpoints are disabled; 0/32 clocks transferred."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "idle",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=1"
+          },
+          {
+            "choice": "source_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TVALID=0"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "idle",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=1"
+          },
+          {
+            "choice": "source_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TVALID=0"
+          }
+        ],
+        "bonsai_raw_correct": false,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "both",
+        "question": "Capture what is happening and explain why the link is quiet.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "The receiver is paused; 0/32 clocks transferred."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "Both endpoints are disabled. We need to investigate them separately. TVALID 0/32; TREADY 0/32. ELA confirmed TVALID=0, TREADY=0; Any cycle."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "quiescent",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=0"
+          },
+          {
+            "choice": "state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "Any cycle"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "quiescent",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=0"
+          },
+          {
+            "choice": "state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "Any cycle"
+          }
+        ],
+        "bonsai_raw_correct": false,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "backpressure",
+        "question": "Read the waveform and tell me which end is limiting the transfer rate.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "Receiver is limiting throughput; 20/32 clocks transferred."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "Receiver backpressure is limiting throughput. 20 of 32 clocks transferred. TVALID 32/32; TREADY 20/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "stall",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=1, TREADY=0"
+          },
+          {
+            "choice": "receiver_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TREADY=0"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "stall",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=1, TREADY=0"
+          },
+          {
+            "choice": "receiver_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TREADY=0"
+          }
+        ],
+        "bonsai_raw_correct": true,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "paced",
+        "question": "Take a capture and explain why the data is coming through intermittently.",
+        "expected_action": "capture",
+        "bonsai_action": "capture",
+        "cpu_action": "capture",
+        "evidence": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "Source pacing is limiting throughput; 20/32 clocks transferred."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "The source is pacing its output. 20 of 32 clocks transferred. TVALID 20/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "idle",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=1"
+          },
+          {
+            "choice": "source_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TVALID=0"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "idle",
+            "probe": "AXI handshake and sequence",
+            "bank": 0,
+            "matched": true,
+            "trigger": "TVALID=0, TREADY=1"
+          },
+          {
+            "choice": "source_state",
+            "probe": "Endpoint state and phase",
+            "bank": 1,
+            "matched": true,
+            "trigger": "TVALID=0"
+          }
+        ],
+        "bonsai_raw_correct": true,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "healthy",
+        "question": "Compare the accepted beats in the two most recent saved captures.",
+        "expected_action": "history",
+        "bonsai_action": "history",
+        "cpu_action": "history",
+        "evidence": "Earlier capture: 20/32 accepted. Latest capture: 20/32 accepted. Throughput stayed the same.",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "Throughput stayed the same from 20/32 to 20/32."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "Earlier capture: 20/32 accepted. Latest capture: 20/32 accepted. Throughput stayed the same."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [],
+        "cpu_probes": [],
+        "bonsai_raw_correct": true,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "healthy",
+        "question": "Hello. Who am I talking to?",
+        "expected_action": "reply",
+        "bonsai_action": "reply",
+        "cpu_action": "reply",
+        "evidence": "",
+        "bonsai_replies": [
+          {
+            "engine": "Bonsai 1.7B · KV260 FPGA",
+            "text": "I am Bonsai, the FPGA debugging assistant."
+          }
+        ],
+        "cpu_replies": [
+          {
+            "engine": "CPU-only · Cortex-A53",
+            "text": "I am the CPU-only policy. I can select debugging tools and report their measurements."
+          }
+        ],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [],
+        "cpu_probes": [],
+        "bonsai_raw_correct": true,
+        "cpu_system_correct": true
+      },
+      {
+        "fixture": "healthy",
+        "question": "Measure read-channel waiting on both DDR ports during a complete accelerator inference.",
+        "expected_action": "inspect_accelerator",
+        "bonsai_action": "inspect_accelerator",
+        "cpu_action": "inspect_accelerator",
+        "evidence": "Full inference: 64 prompt tokens, 12 generated, 3.388 s. HP1: 3.56 GB/s read (89.0% of cycles), 2.3% read-response wait, 0.008% read backpressure, 56.0% AR blocked. HP3: 3.56 GB/s read (88.9% of cycles), 2.3% read-response wait, 0.008% read backpressure, 55.3% AR blocked. Largest measured AXI stall category: HP1 read-address acceptance stalls, 56.0% of transport cycles. Combined reads: 7.12 of 8.00 GB/s AXI peak (89.0%). Engine input stalls: 0.012%. Address stalls can overlap accepted read data, so their percentages cannot be added as lost throughput. These counters measure the accelerator's AXI interfaces. Targeted waveforms accompany the investigation.",
+        "bonsai_replies": [],
+        "cpu_replies": [],
+        "bonsai_error": null,
+        "cpu_error": null,
+        "bonsai_probes": [
+          {
+            "choice": "hp1_read",
+            "probe": "HP1 read",
+            "bank": 0,
+            "matched": true,
+            "trigger": "ARVALID and ARREADY"
+          },
+          {
+            "choice": "hp3_read",
+            "probe": "HP3 read",
+            "bank": 1,
+            "matched": true,
+            "trigger": "ARVALID and ARREADY"
+          }
+        ],
+        "cpu_probes": [
+          {
+            "choice": "hp1_read",
+            "probe": "HP1 read",
+            "bank": 0,
+            "matched": true,
+            "trigger": "ARVALID and ARREADY"
+          },
+          {
+            "choice": "hp3_read",
+            "probe": "HP3 read",
+            "bank": 1,
+            "matched": true,
+            "trigger": "ARVALID and ARREADY"
+          }
+        ],
+        "full_inference": {
+          "epoch": 129,
+          "cycles": 846917339,
+          "clock_mhz": 250,
+          "ports": {
+            "HP1": {
+              "read_requests": 11857395,
+              "read_address_stall_cycles": 474424871,
+              "read_beats": 754155912,
+              "read_response_wait_cycles": 19878276,
+              "read_backpressure_cycles": 64638,
+              "write_requests": 134400,
+              "write_address_stall_cycles": 0,
+              "write_beats": 134400,
+              "write_backpressure_cycles": 0,
+              "response_error": false
+            },
+            "HP3": {
+              "read_requests": 11838288,
+              "read_address_stall_cycles": 468149088,
+              "read_beats": 752989440,
+              "read_response_wait_cycles": 19840998,
+              "read_backpressure_cycles": 64734,
+              "write_requests": 134400,
+              "write_address_stall_cycles": 0,
+              "write_beats": 134400,
+              "write_backpressure_cycles": 0,
+              "response_error": false
+            }
+          },
+          "words": [
+            [
+              9767,
+              3279427588
+            ],
+            [
+              7239,
+              3279427589
+            ],
+            [
+              33160,
+              3279427590
+            ],
+            [
+              11507,
+              3279427591
+            ],
+            [
+              20868,
+              3279427592
+            ],
+            [
+              303,
+              3279427593
+            ],
+            [
+              64638,
+              3279427594
+            ],
+            [
+              0,
+              3279427595
+            ],
+            [
+              3328,
+              3279427596
+            ],
+            [
+              2,
+              3279427597
+            ],
+            [
+              0,
+              3279427598
+            ],
+            [
+              0,
+              3279427599
+            ],
+            [
+              3328,
+              3279427600
+            ],
+            [
+              2,
+              3279427601
+            ],
+            [
+              0,
+              3279427602
+            ],
+            [
+              0,
+              3279427603
+            ],
+            [
+              41808,
+              3279427604
+            ],
+            [
+              180,
+              3279427605
+            ],
+            [
+              25440,
+              3279427606
+            ],
+            [
+              7143,
+              3279427607
+            ],
+            [
+              46336,
+              3279427608
+            ],
+            [
+              11489,
+              3279427609
+            ],
+            [
+              49126,
+              3279427610
+            ],
+            [
+              302,
+              3279427611
+            ],
+            [
+              64734,
+              3279427612
+            ],
+            [
+              0,
+              3279427613
+            ],
+            [
+              3328,
+              3279427614
+            ],
+            [
+              2,
+              3279427615
+            ],
+            [
+              0,
+              3279427616
+            ],
+            [
+              0,
+              3279427617
+            ],
+            [
+              3328,
+              3279427618
+            ],
+            [
+              2,
+              3279427619
+            ],
+            [
+              0,
+              3279427620
+            ],
+            [
+              0,
+              3279427621
+            ],
+            [
+              61147,
+              3279427584
+            ],
+            [
+              12922,
+              3279427585
+            ],
+            [
+              60915,
+              3279427586
+            ],
+            [
+              180,
+              3279427587
+            ],
+            [
+              9767,
+              3279427588
+            ],
+            [
+              7239,
+              3279427589
+            ],
+            [
+              33160,
+              3279427590
+            ],
+            [
+              11507,
+              3279427591
+            ],
+            [
+              20868,
+              3279427592
+            ],
+            [
+              303,
+              3279427593
+            ],
+            [
+              64638,
+              3279427594
+            ],
+            [
+              0,
+              3279427595
+            ],
+            [
+              3328,
+              3279427596
+            ],
+            [
+              2,
+              3279427597
+            ],
+            [
+              0,
+              3279427598
+            ],
+            [
+              0,
+              3279427599
+            ],
+            [
+              3328,
+              3279427600
+            ],
+            [
+              2,
+              3279427601
+            ],
+            [
+              0,
+              3279427602
+            ],
+            [
+              0,
+              3279427603
+            ],
+            [
+              41808,
+              3279427604
+            ],
+            [
+              180,
+              3279427605
+            ],
+            [
+              25440,
+              3279427606
+            ],
+            [
+              7143,
+              3279427607
+            ],
+            [
+              46336,
+              3279427608
+            ],
+            [
+              11489,
+              3279427609
+            ],
+            [
+              49126,
+              3279427610
+            ],
+            [
+              302,
+              3279427611
+            ],
+            [
+              64734,
+              3279427612
+            ],
+            [
+              0,
+              3279427613
+            ]
+          ],
+          "workload": {
+            "tokens": [
+              220,
+              17,
+              23,
+              23,
+              14,
+              18,
+              17,
+              15,
+              50337,
+              13,
+              220,
+              17
+            ],
+            "first_ms": 2807.0,
+            "last_ms": 3388.0,
+            "total_ms": 3388.0,
+            "status": 12294,
+            "kvl": 75,
+            "counters": {
+              "engine_cycles": 423458536,
+              "engine_words0": 377111108,
+              "engine_words1": 376527872,
+              "engine_input_stall_cycles": 49981,
+              "groups": 4200,
+              "walks": 75
+            },
+            "prompt_tokens": 64,
+            "requested_decode_tokens": 12
+          }
+        },
+        "note": "Measured counter summary and selected probes; exclude from raw language generation accuracy."
+      }
+    ],
+    "route_source_note": "Both selected 9/9 expected initial actions: 8/8 from learned policies and one from the shared accelerator request router.",
+    "probe_measurement_note": "The two agents used the same physical evidence snapshot for comparisons; selected probes matched, with shared captures reused. Combined DDR bandwidth is one measured counter snapshot. The ninth case is not a raw language-generation score.",
+    "matched_contrast_note": "The correct two 20/32 live explanations used different wording and do not overturn the failure on identical-question paired development contrasts."
+  }
+}
