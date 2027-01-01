@@ -35,16 +35,16 @@ Drop the setting, or rebuild the core with the option.  Scripts that relied on
 the old behavior got captures that ignored the setting, so removing it keeps
 what they actually captured.
 
-**2. A never-reset ELA no longer fires on the first `ARM`.**  It now powers
-up in its reset state.  This changes every Verilog ELA, and a VHDL ELA built
-with `WIDE_TRIG=1` and `SAMPLE_W` > 32; other VHDL ELAs already waited.  An
-`ARM` with no trigger written waits for the default trigger (probe bits 31:0 equal to 0, combined with `trigger_in` when
-`EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT` is 1 or 2) instead of firing at
-once; so does the arm after a soft reset with `STARTUP_ARM`.  The host's
-`configure()` writes the trigger, so this only changes designs or drivers that arm a fresh
-core without writing one: write the trigger registers before the first `ARM`.
-With `TRIG_STAGES` > 1, write the sequencer tables or reset the core before
-the first `ARM`.
+**2. A never-reset ELA no longer fires on the first `ARM`.**  It now powers up
+in its reset state.  This changes every Verilog ELA, and a VHDL ELA built with
+`WIDE_TRIG=1` and `SAMPLE_W` > 32; other VHDL ELAs already waited.  An `ARM`
+with no trigger written waits for the default trigger (probe bits 31:0 equal
+to 0, combined with `trigger_in` when `EXT_TRIG_EN` = 1 and `DEFAULT_TRIG_EXT`
+is 1 or 2) instead of firing at once; so does the arm after a soft reset with
+`STARTUP_ARM`.  The host's `configure()` writes the trigger, so this only
+changes designs or drivers that arm a fresh core without writing one: write
+the trigger registers before the first `ARM`.  With `TRIG_STAGES` > 1, write
+the sequencer tables or reset the core before the first `ARM`.
 
 **3. Readouts raise instead of returning another client's data.**  `arm()`,
 `capture()`, `capture_segment()`, and `reset()` with
