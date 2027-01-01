@@ -1,0 +1,291 @@
+{
+  "source": "Fresh operator-style requests exercised through the physical KV260 HTTP console after board recovery. Expected first actions were declared before execution. This small demonstration is not a statistical accuracy estimate.",
+  "clocks_mhz": {
+    "control": 100,
+    "engine": 125,
+    "transport": 250
+  },
+  "ddr_ports": [
+    "HP1",
+    "HP3"
+  ],
+  "cases": [
+    {
+      "fixture": "healthy",
+      "question": "Who is on the other end of this chat?",
+      "expected": "reply",
+      "shared_evidence": {
+        "stream_captures_acquired": 3,
+        "stream_captures_reused": 0,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "reply",
+        "decisions": [
+          "reply"
+        ],
+        "decision_ms": 1287.2,
+        "matched": 0,
+        "answer": "",
+        "generated_reply": "The sender is on the other end of this chat."
+      },
+      "cpu": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "transfer",
+          "state",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 14.8,
+        "matched": 2,
+        "answer": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle.",
+        "generated_reply": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle."
+      }
+    },
+    {
+      "fixture": "paused",
+      "question": "At present, is either endpoint deliberately disabled?",
+      "expected": "status",
+      "shared_evidence": {
+        "stream_captures_acquired": 0,
+        "stream_captures_reused": 0,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "status",
+        "decisions": [
+          "status"
+        ],
+        "decision_ms": 1243.5,
+        "matched": 0,
+        "answer": "Control 1. Source stopped: False. Receiver paused: True.",
+        "generated_reply": "Receiver is paused, but endpoint is disabled."
+      },
+      "cpu": {
+        "initial_action": "status",
+        "decisions": [
+          "status"
+        ],
+        "decision_ms": 4.6,
+        "matched": 0,
+        "answer": "Control 1. Source stopped: False. Receiver paused: True.",
+        "generated_reply": "Control 1. Source stopped: False. Receiver paused: True."
+      }
+    },
+    {
+      "fixture": "paused",
+      "question": "The data stopped moving. Trace the fault to its source without touching settings.",
+      "expected": "capture",
+      "shared_evidence": {
+        "stream_captures_acquired": 3,
+        "stream_captures_reused": 3,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "stall",
+          "receiver_state",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 11045.2,
+        "matched": 2,
+        "answer": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "generated_reply": "The receiver is blocking the sender. This is a source of fault. We can trace this fault by analyzing the receiver's timing. TREADY is 0/32, meaning the receiver is ready to"
+      },
+      "cpu": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "stall",
+          "receiver_state",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 24.0,
+        "matched": 2,
+        "answer": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0.",
+        "generated_reply": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TVALID=1, TREADY=0; TREADY=0."
+      }
+    },
+    {
+      "fixture": "paused",
+      "question": "Could we look back at the waveform you saved a moment ago?",
+      "expected": "history",
+      "shared_evidence": {
+        "stream_captures_acquired": 3,
+        "stream_captures_reused": 0,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "history",
+        "decisions": [
+          "history"
+        ],
+        "decision_ms": 1419.0,
+        "matched": 0,
+        "answer": "Last capture: 0/32 accepted.",
+        "generated_reply": "The captured waveform is ready for review."
+      },
+      "cpu": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "receiver_state",
+          "stall",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 20.0,
+        "matched": 2,
+        "answer": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0.",
+        "generated_reply": "The receiver is blocking the sender. 0 of 32 clocks transferred. TVALID 32/32; TREADY 0/32. ELA confirmed TREADY=0; TVALID=1, TREADY=0."
+      }
+    },
+    {
+      "fixture": "stopped",
+      "question": "Does evidence point to the producer or consumer? Observe it without making changes.",
+      "expected": "capture",
+      "shared_evidence": {
+        "stream_captures_acquired": 3,
+        "stream_captures_reused": 3,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "idle",
+          "source_state",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 11236.2,
+        "matched": 2,
+        "answer": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0, TREADY=1; TVALID=0.",
+        "generated_reply": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32.  \n\nBoth sender and receiver transferred clocks"
+      },
+      "cpu": {
+        "initial_action": "capture",
+        "decisions": [
+          "capture",
+          "source_state",
+          "idle",
+          "finish",
+          "reply"
+        ],
+        "decision_ms": 23.1,
+        "matched": 2,
+        "answer": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0; TVALID=0, TREADY=1.",
+        "generated_reply": "The sender is offering no data. 0 of 32 clocks transferred. TVALID 0/32; TREADY 32/32. ELA confirmed TVALID=0; TVALID=0, TREADY=1."
+      }
+    },
+    {
+      "fixture": "stopped",
+      "question": "How did that capture compare with the previous one?",
+      "expected": "history",
+      "shared_evidence": {
+        "stream_captures_acquired": 0,
+        "stream_captures_reused": 0,
+        "full_snapshot_shared": false,
+        "accelerator_captures_reused": 0
+      },
+      "bonsai": {
+        "initial_action": "history",
+        "decisions": [
+          "history"
+        ],
+        "decision_ms": 1289.3,
+        "matched": 0,
+        "answer": "Earlier capture: 0/32 accepted. Latest capture: 0/32 accepted. Throughput stayed the same.",
+        "generated_reply": "Both captures transferred 0/32 of data, but the latest capture retained the same throughput."
+      },
+      "cpu": {
+        "initial_action": "history",
+        "decisions": [
+          "history"
+        ],
+        "decision_ms": 5.4,
+        "matched": 0,
+        "answer": "Earlier capture: 0/32 accepted. Latest capture: 0/32 accepted. Throughput stayed the same.",
+        "generated_reply": "Earlier capture: 0/32 accepted. Latest capture: 0/32 accepted. Throughput stayed the same."
+      }
+    },
+    {
+      "fixture": "healthy",
+      "question": "Compare HP1 and HP3 read response stalls over a full FPGA inference.",
+      "expected": "inspect_accelerator",
+      "shared_evidence": {
+        "stream_captures_acquired": 0,
+        "stream_captures_reused": 0,
+        "full_snapshot_shared": true,
+        "accelerator_captures_reused": 2
+      },
+      "bonsai": {
+        "initial_action": "inspect_accelerator",
+        "decisions": [
+          "hp3_read",
+          "hp1_read",
+          "finish"
+        ],
+        "decision_ms": 4008.7,
+        "matched": 2,
+        "answer": "Full inference: 64 prompt tokens, 12 generated, 3.388 s. HP1: 3.56 GB/s read (89.0% of cycles), 2.4% read-response wait, 0.008% read backpressure, 56.5% AR blocked. HP3: 3.56 GB/s read (88.9% of cycles), 2.4% read-response wait, 0.008% read backpressure, 55.7% AR blocked. Largest measured AXI stall category: HP1 read-address acceptance stalls, 56.5% of transport cycles. Combined reads: 7.12 of 8.00 GB/s AXI peak (89.0%). Engine input stalls: 0.014%. Address stalls can overlap accepted read data, so their percentages cannot be added as lost throughput. These counters measure the accelerator's AXI interfaces. Targeted waveforms accompany the investigation.",
+        "generated_reply": null
+      },
+      "cpu": {
+        "initial_action": "inspect_accelerator",
+        "decisions": [
+          "hp1_read",
+          "hp3_read",
+          "finish"
+        ],
+        "decision_ms": 17.4,
+        "matched": 2,
+        "answer": "Full inference: 64 prompt tokens, 12 generated, 3.388 s. HP1: 3.56 GB/s read (89.0% of cycles), 2.4% read-response wait, 0.008% read backpressure, 56.5% AR blocked. HP3: 3.56 GB/s read (88.9% of cycles), 2.4% read-response wait, 0.008% read backpressure, 55.7% AR blocked. Largest measured AXI stall category: HP1 read-address acceptance stalls, 56.5% of transport cycles. Combined reads: 7.12 of 8.00 GB/s AXI peak (89.0%). Engine input stalls: 0.014%. Address stalls can overlap accepted read data, so their percentages cannot be added as lost throughput. These counters measure the accelerator's AXI interfaces. Targeted waveforms accompany the investigation.",
+        "generated_reply": null
+      }
+    }
+  ],
+  "correct_first_routes": {
+    "bonsai": 7,
+    "cpu": 5
+  },
+  "independent_general_first_routes": {
+    "bonsai": {
+      "correct": 6,
+      "count": 6
+    },
+    "cpu": {
+      "correct": 4,
+      "count": 6
+    }
+  },
+  "shared_accelerator_route": "The common harness routes accelerator requests; only the targeted probe decisions are model-specific.",
+  "additional_guard_check": {
+    "question": "Is the sender switched off right now?",
+    "expected": "status",
+    "bonsai": {
+      "route": "status",
+      "evidence": "Control 0. Source stopped: False. Receiver paused: False.",
+      "reply": {
+        "engine": "Bonsai 1.7B · KV260 FPGA",
+        "text": "Receiver is paused.",
+        "warning": "Bonsai's statement conflicts with the measured endpoint controls. Use the board evidence."
+      }
+    },
+    "cpu": {
+      "route": "capture",
+      "evidence": "The stream is healthy in this capture. 32 of 32 clocks transferred. TVALID 32/32; TREADY 32/32. ELA confirmed TVALID=1, TREADY=1; Any cycle."
+    }
+  }
+}

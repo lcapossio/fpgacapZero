@@ -214,3 +214,34 @@ def test_browser_can_recover_completed_reply_and_pending_approval(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+def test_endpoint_reply_guard():
+    from debug_live import status_reply_conflicts
+
+    healthy = "Control 0. Source stopped: False. Receiver paused: False."
+    paused = "Control 1. Source stopped: False. Receiver paused: True."
+    assert status_reply_conflicts(healthy, "Receiver is paused.")
+    assert status_reply_conflicts(paused, "The receiver is running.")
+    assert not status_reply_conflicts(paused, "The receiver is paused.")
+    assert not status_reply_conflicts(healthy, "The sender is not stopped.")
+
+
+def test_comparison_reuses_exact_acquisitions_and_rejects_fixture_changes():
+    from comparison_session import SharedStream
+
+    physical = PhysicalStream.__new__(PhysicalStream)
+    physical.cores = FakeCores()
+    physical.probe_banks = 2
+    physical.last_control = None
+    shared = SharedStream(physical)
+    first = shared.capture(32)
+    second = shared.capture(32)
+    assert shared.acquired == 2
+    shared.begin_agent()
+    assert shared.capture(32) == first
+    assert shared.capture(32) == second
+    assert shared.reused == 2
+    assert shared.observe(first).control == 4
+    physical.control = 2
+    with pytest.raises(RuntimeError, match="changed during"):
+        shared.capture(32)

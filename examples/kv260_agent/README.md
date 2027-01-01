@@ -246,3 +246,54 @@ socket and records the tool choices without executing them. Run it with
 `--stage <board-stage> --out <result.json>`. Then run `test_live_dialogue.py`
 with `--contrast-phrasing` to check capture, diagnosis, approval, and recovery
 with the new wording on the fixture.
+
+## Physical FPGA versus CPU-only comparison (Bonsai 1.7B)
+
+Use the validated instrumented bn3 1.7B stage (100 MHz control, 125 MHz
+compute, 250 MHz AXI transport, HP1/HP3). Train the CPU policy on the
+existing training/dev splits and export the small NumPy checkpoint:
+
+```powershell
+python examples/kv260_agent/train_cpu_comparison.py --general $generalData --probe $probeData --counter $counterData --out cpu-comparison.npz
+```
+
+Here `$generalData` is the directory containing the general and supplement
+policy rows, `$probeData` is the fixture probe dataset JSON, and
+`$counterData` is the full-inference counter dataset JSON. The CPU baseline
+uses word and character TF-IDF, a trained linear intent/action head, numeric
+observations, probe history and the same allowed-tool masks as Bonsai.
+It runs on the board without an LLM or scikit-learn.
+
+Copy the comparison checkpoint and the Python/HTML console sources into the
+validated stage. For the existing pinned-model supervisor and tokenizer
+tunnel, start the agent on the KV260 with:
+
+```bash
+python3 debug_fpga_live.py --stage /tmp/tslm-reliable17 --policy policy-head.npz --probe-policy probe-policy.npz --accelerator-policy accelerator-policy.npz --cpu-comparison cpu-comparison.npz --audit audit.jsonl --physical --port 17470
+```
+
+The console opens in comparison mode and accepts arbitrary requests. A
+comparison performs independent policy decisions on the same fixture.
+Matching acquisitions reuse the exact raw capture and corresponding counter
+snapshot within that request. Different acquisitions run on real hardware.
+The accelerator workload can run on the FPGA even for the CPU-only agent;
+its inference is the **debug target**, not the CPU's decision mechanism.
+Each agent has its own conversation and trace history. Comparisons do
+not apply repairs; switch comparison off to use the usual approval flow.
+The latency displayed as decision time excludes the debug workload and
+generated explanation.
+
+Run a fresh labeled comparison against the forwarded endpoint:
+
+```powershell
+python examples/kv260_agent/verify_comparison_live.py --out comparison-live-results.json
+```
+
+The checked-in `comparison-live-summary.json` records the physical
+comparison and `bonsai-general-policy-ablation.json` and
+`bonsai-ddr-ablation.json` record the earlier held-out studies. Reproduce
+the earlier ablations with `measure_general_ablation.py --data <general-dir>
+--out <report>` and `measure_counter_ablation.py --data <counter-dir>
+--out <report>`. The cached general residuals came from tuned CPU GGUF
+inference; the counter residuals came from the KV260 FPGA. Probe accuracy
+and first-route accuracy do not establish correctness of generated replies.

@@ -11,7 +11,7 @@ import time
 import numpy as np
 
 import debug_live
-from debug_live import Demo, Policy, SimulationHandler
+from debug_live import Demo, Policy, SimulationHandler, decision_timing
 from debug_train import post
 from fpga_bridge import infer
 from probe_investigation import PLANS, PROBE_BANKS, ProbePolicy, evidence_counts
@@ -80,9 +80,12 @@ class BoardDemo(Demo):
         self.probe_policy = probe_policy
         self.accelerator_ela = accelerator_ela
         self.accelerator_policy = accelerator_policy
+        self.comparison = None
+        self.shared_measurements = None
 
     def status(self):
         status = super().status()
+        status["comparison_available"] = self.comparison is not None
         status["hardware_inference"] = True
         status["agent_on_board"] = self.board.process is None
         status["hardware_capture"] = not self.simulated
@@ -102,6 +105,11 @@ class BoardDemo(Demo):
         if self.board.process is None and not Path(self.board.stage, "bonsai.sock").is_socket():
             status["state"] = "disconnected"
         return status
+
+    def compare(self, question, progress):
+        if self.comparison is None:
+            raise ValueError("Comparison is unavailable")
+        return self.comparison.run(question, progress)
 
     def complete(self, ids):
         return self.board.complete(ids)
@@ -129,14 +137,14 @@ class BoardDemo(Demo):
         for _ in range(4):
             progress("Bonsai is selecting an AXI memory probe…")
             choice, call = self.accelerator_policy.choose(question, history)
-            call["engine"] = debug_live.ENGINE
+            call.setdefault("engine", debug_live.ENGINE)
             calls.append(call)
             if choice == "finish":
-                self.activity(progress, step, "Bonsai chose", "Finish investigation", "Summarize measured AXI evidence.")
+                self.activity(progress, step, f"{self.decision_actor} chose", "Finish investigation", "Summarize measured AXI evidence.")
                 break
             plan = accelerator.PLANS[choice]
-            self.activity(progress, step, "Bonsai chose", accelerator.PROBE_BANKS[plan.bank],
-                          f"{plan.trigger} · {call['prompt_tok_s']:.1f} prefill tok/s")
+            self.activity(progress, step, f"{self.decision_actor} chose", accelerator.PROBE_BANKS[plan.bank],
+                          f"{plan.trigger} · {decision_timing(call)}")
             progress("FCAPZ armed; running Bonsai's own FPGA inference…")
             capture = self.accelerator_ela.capture(choice, workload)
             history.append(capture)
@@ -157,6 +165,7 @@ class BoardDemo(Demo):
         facts += " Each ELA window covers 256 ns at 250 MHz; wait counts apply to that window."
         result = {"answer": facts, "calls": calls, "fixture": self.fixture,
                   "reply_source": "board", "capture_source": "FCAPZ accelerator ELA",
+                  "initial_action": "inspect_accelerator", "initial_route_source": "shared accelerator request router",
                   "selected_action": "inspect_accelerator", "accelerator_investigation": history,
                   "observations": [f"{c['probe']}: {c['summary']}" for c in history]}
         # Measurements are the answer; the learned head is responsible for the investigation.
@@ -192,33 +201,41 @@ class BoardDemo(Demo):
             return result
 
         progress("Reading the previous FCAPZ counter snapshot…")
-        before = ela.read_counters()
-        progress("Running one full inference while FCAPZ counts every AXI beat and stall…",
-                 debug_event={"kind": "measure"})
-        baseline_workload = workload()
-        progress("Reading frozen per-port counters from the completed inference…")
-        baseline = accelerator.validate_session(before, ela.read_counters(), baseline_workload)
-        baseline["workload"] = baseline_workload
+        shared = self.shared_measurements
+        if shared is not None and "baseline" in shared:
+            baseline, baseline_workload, measurement_call = shared["baseline"]
+            calls.append({**measurement_call, "evidence_reused": True})
+            progress("Using the same measured full-inference snapshot…")
+        else:
+            before = ela.read_counters()
+            progress("Running one full inference while FCAPZ counts every AXI beat and stall…",
+                     debug_event={"kind": "measure"})
+            baseline_workload = workload()
+            progress("Reading frozen per-port counters from the completed inference…")
+            baseline = accelerator.validate_session(before, ela.read_counters(), baseline_workload)
+            baseline["workload"] = baseline_workload
+            if shared is not None:
+                shared["baseline"] = (baseline, baseline_workload, calls[-1])
         progress(debug_event={"kind": "baseline", "snapshot": baseline, "call": calls[-1]})
         self.activity(progress, 0, "FCAPZ counters", "Measure full inference",
                       accelerator.full_summary(baseline))
         step = 1
         for _ in range(4):
-            progress("Bonsai is choosing a targeted probe from the full-inference evidence…",
+            progress(f"{self.decision_actor} is choosing a targeted probe from the full-inference evidence…",
                      debug_event={"kind": "reason"})
             choice, call = self.accelerator_policy.choose(question, history, baseline)
-            call["engine"] = debug_live.ENGINE
+            call.setdefault("engine", debug_live.ENGINE)
             calls.append(call)
             if choice == "finish":
-                self.activity(progress,step,"Bonsai chose","Finish investigation",
+                self.activity(progress,step,f"{self.decision_actor} chose","Finish investigation",
                               "Use the cumulative counters and verified AXI waveforms.")
                 break
             plan = accelerator.COUNTER_PLANS[choice]
             selection = {"choice": choice, "probe": accelerator.PROBE_BANKS[plan.bank],
                          "trigger": plan.trigger, "call": call}
             progress(debug_event={"kind": "selected", **selection})
-            self.activity(progress,step,"Bonsai chose",accelerator.PROBE_BANKS[plan.bank],
-                          f"{plan.trigger} · {call['prompt_tok_s']:.1f} prefill tok/s")
+            self.activity(progress,step,f"{self.decision_actor} chose",accelerator.PROBE_BANKS[plan.bank],
+                          f"{plan.trigger} · {decision_timing(call)}")
             # Snapshot the previous epoch after policy inference, arm the raw ELA,
             # rerun exactly the same workload, then read its frozen full counters.
             progress("Reading the previous FCAPZ counter snapshot…")
@@ -229,9 +246,16 @@ class BoardDemo(Demo):
                          debug_event={"kind": "armed", **selection})
                 return workload()
 
-            capture = ela.capture(choice, armed_workload)
-            progress("Validating the completed inference counters against its ELA capture…")
-            capture["full_session"] = accelerator.validate_session(before,ela.read_counters(),capture["workload"])
+            if shared is not None and choice in shared:
+                saved, measurement_call = shared[choice]
+                capture = {**saved, "evidence_reused": True}
+                calls.append({**measurement_call, "evidence_reused": True})
+            else:
+                capture = ela.capture(choice, armed_workload)
+                progress("Validating the completed inference counters against its ELA capture…")
+                capture["full_session"] = accelerator.validate_session(before,ela.read_counters(),capture["workload"])
+                if shared is not None:
+                    shared[choice] = (capture, calls[-1])
             history.append(capture)
             progress(debug_event={"kind": "capture", "capture": capture, "call": calls[-1]})
             self.activity(progress,step+1,"FCAPZ ELA",capture["probe"],capture["summary"])
@@ -269,6 +293,7 @@ class BoardDemo(Demo):
             facts += " No targeted capture was selected."
         result = {"answer": facts, "calls": calls, "fixture": self.fixture, "reply_source": "board",
                   "capture_source": "FCAPZ full-inference counters and ELA",
+                  "initial_action": "inspect_accelerator", "initial_route_source": "shared accelerator request router",
                   "selected_action": "inspect_accelerator", "full_inference": baseline,
                   "accelerator_investigation": history,
                   "observations": [f"{c['probe']}: {c['summary']}" for c in history]}
@@ -284,16 +309,16 @@ class BoardDemo(Demo):
         for _ in range(3):
             if self.stream.control != observation.control:
                 raise RuntimeError("The fixture changed during the investigation; start a new capture")
-            progress("Bonsai is choosing a more focused ELA capture…")
+            progress(f"{self.decision_actor} is choosing a more focused ELA capture…")
             selected, call = self.probe_policy.choose(question, evidence_counts(observation), history)
-            call["engine"] = debug_live.ENGINE
+            call.setdefault("engine", debug_live.ENGINE)
             calls.append(call)
             if selected == "finish":
-                self.activity(progress, step, "Bonsai chose", "Finish investigation",
+                self.activity(progress, step, f"{self.decision_actor} chose", "Finish investigation",
                               "Use the captured evidence to decide what to do next.")
                 return history, step + 1
             plan = PLANS[selected]
-            self.activity(progress, step, "Bonsai chose", plan.label,
+            self.activity(progress, step, f"{self.decision_actor} chose", plan.label,
                           f"{plan.probe} · {plan.condition} · {plan.pretrigger} pre-trigger clocks")
             step += 1
             capture = self.stream.capture_plan(selected)
@@ -312,6 +337,7 @@ def main():
     p.add_argument("--policy", required=True, type=Path)
     p.add_argument("--probe-policy", type=Path, help="learned ELA acquisition head")
     p.add_argument("--accelerator-policy", type=Path, help="learned accelerator ELA acquisition head")
+    p.add_argument("--cpu-comparison", type=Path, help="trained CPU-only comparison weights")
     p.add_argument("--audit", required=True, type=Path)
     p.add_argument("--token-port", type=int, default=18567)
     p.add_argument("--port", type=int, default=17469)
@@ -358,6 +384,12 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", args.port), SimulationHandler) as server:
             server.demo = BoardDemo(board, policy, args.audit, stream=stream, probe_policy=probe_policy,
                                     accelerator_ela=accelerator_ela, accelerator_policy=accelerator_policy)
+            if args.cpu_comparison is not None:
+                if stream is None or probe_policy is None or accelerator_ela is None or not accelerator_ela.has_counters:
+                    p.error("Comparison requires the physical two-bank instrumented accelerator")
+                from comparison_session import ComparisonSession
+                server.demo.comparison = ComparisonSession(server.demo, args.policy, args.probe_policy,
+                                                           args.accelerator_policy, args.cpu_comparison)
             server.host = f"127.0.0.1:{args.port}"
             print(f"KV260 FPGA inference console: http://{server.host}/", flush=True)
             server.serve_forever()

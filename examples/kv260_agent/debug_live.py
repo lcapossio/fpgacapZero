@@ -145,12 +145,39 @@ class Policy:
             "generation_tok_s": 0,
             "confidence": confidence,
             "intent": INTENTS[self.intent],
+            "selected_tool": action,
         }
         return action, call
 
 
+def status_reply_conflicts(facts, reply):
+    state = re.fullmatch(r"Control \d+\. Source stopped: (True|False)\. Receiver paused: (True|False)\.", facts)
+    if not state:
+        return False
+    claims = re.finditer(
+        r"\b(source|sender|producer|receiver|consumer) (?:is|are) (not )?"
+        r"(stopped|paused|disabled|running|enabled|active)\b", reply, re.I
+    )
+    for claim in claims:
+        endpoint, negative, description = claim.groups()
+        stopped = description.lower() in ("stopped", "paused", "disabled")
+        if negative:
+            stopped = not stopped
+        index = 2 if endpoint.lower() in ("receiver", "consumer") else 1
+        if stopped != (state[index] == "True"):
+            return True
+    return False
+
+
+def decision_timing(call):
+    if call.get("prompt_tok_s", 0):
+        return f"{call['prompt_tok_s']:.1f} prefill tok/s"
+    return f"{call.get('session_ms', 0):.1f} ms CPU"
+
+
 class Demo:
     managed = True
+    decision_actor = "Bonsai"
     simulated = True
     capture_source = "FCAPZ simulator"
     fixtures = {**FIXTURE_NAMES, "mystery": "Hidden fault"}
@@ -231,15 +258,15 @@ class Demo:
         )
 
     def choose(self, question, facts, calls, progress, step, stale=False):
-        progress("Bonsai is choosing the next tool…")
+        progress(f"{self.decision_actor} is choosing the next tool…")
         action, call = self.policy.choose(question, facts, saved=bool(self.traces), stale=stale)
         calls.append(call)
         self.activity(
             progress,
             step,
-            "Bonsai chose",
+            f"{self.decision_actor} chose",
             LABELS[action],
-            f"Learned policy confidence {call['confidence']:.0%} · {call['prompt_tok_s']:.1f} prefill tok/s",
+            f"Policy confidence {call['confidence']:.0%} · {decision_timing(call)}",
         )
         return action
 
@@ -294,6 +321,8 @@ class Demo:
             reply["warning"] = (
                 "The generated counts disagree with the measurements. Use the captured evidence."
             )
+        elif status_reply_conflicts(facts, text):
+            reply["warning"] = "Bonsai's statement conflicts with the measured endpoint controls. Use the board evidence."
         elif (
             facts.startswith("Earlier capture:")
             and len(measured) > 1
@@ -338,10 +367,13 @@ class Demo:
         facts = ""
         # A learned policy makes the first decision. The evidence guard constrains changes.
         action = self.choose(question, facts, calls, progress, 0)
+        result["initial_route_source"] = "learned policy"
         if action in ("history", "status", "reply") and FRESH_CAPTURE.search(question):
             self.activity(progress, 0, "Harness", "Capture live AXI signals",
                           "The operator explicitly requested a new capture.")
             action = "capture"
+            result["initial_route_source"] = "explicit capture guard"
+        result["initial_action"] = action
         obs = None
         step = 1
         if action in ("capture", "recapture"):

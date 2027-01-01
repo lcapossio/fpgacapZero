@@ -290,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
                       f"frames={frames} final_written={int(delivered)} error={int('error' in event)}",
                       flush=True)
 
-        def progress(update=None, step=None, *, reply=None, debug_event=None):
+        def progress(update=None, step=None, *, reply=None, debug_event=None, comparison_event=None):
             event = {}
             if update is not None:
                 event["progress"] = update
@@ -303,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
                 event["model_reply"] = reply
             if debug_event is not None:
                 event["debug_event"] = debug_event
+            if comparison_event is not None:
+                event["comparison_event"] = comparison_event
             emit(event)
 
         try:
@@ -340,11 +342,14 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError
-            if self.path == "/api/message":
+            if self.path in ("/api/message", "/api/compare"):
                 text = data.get("message")
                 if not isinstance(text, str) or not 0 < len(text.strip()) <= 500:
                     raise ValueError
-                self.stream_message(demo.message, text.strip())
+                operation = demo.message if self.path == "/api/message" else getattr(demo, "compare", None)
+                if operation is None:
+                    raise ValueError("Comparison is unavailable")
+                self.stream_message(operation, text.strip())
                 return
             elif self.path == "/api/apply":
                 if not isinstance(data.get("id"), str):
