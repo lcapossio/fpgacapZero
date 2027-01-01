@@ -619,10 +619,12 @@ New directory `examples/arty_a7/eth/`:
   `READ_PACKED` requests, four in flight, takes about the same, because the
   window already hides the round trips. What `STREAM_READ` saves is requests
   (the Arty's 16384-sample capture takes 36 requests in all, against 57 with
-  `READ_PACKED` and 80 in whole words), not time. Each reply after the first
-  adds about 142 µs against 123 µs of wire time: emacZero's MII transmit path
-  (`mii_tx_saf`) stores a whole frame before sending it, so each reply waits
-  about 15 µs to load after the one before has gone out.
+  `READ_PACKED` and 80 in whole words), not time. The board sends the
+  replies at line rate: each one after the first adds 124 µs, within 1% of
+  its 123 µs of wire time, for replies of 90 to 720 samples. The rest is on
+  the host: about 150 µs per request (the round trip and the first reply),
+  and the unpacking of the samples in Python, about 8 µs per 720-sample
+  reply, done once the last reply is in.
 - **Batched registers:** 48 register reads take 735 µs in one `BATCH`
   against about 15.6 ms as single `READ`s.
 - **Packed samples:** `READ_PACKED` sends only a sample's bytes. The Arty's
