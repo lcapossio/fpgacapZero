@@ -202,9 +202,13 @@ for data to arrive without burning bytes.
 uart.close()
 ```
 
-Sends `RESET`, drains for 4 NOP cycles to give the on-chip FIFO
-reset counter time to clock down, then closes the transport.  The
-4-cycle drain matches the FIFO reset hold period in the RTL.
+Sends `RESET`, then 4 NOP scans, then closes the transport.  The
+FIFO reset hold counter and both FIFO flushes run on TCK, which only
+toggles during scans; the 4 NOP scans finish the hold and the RX
+FIFO's write-side flush, so bytes that arrive over the UART after
+`close()` are kept.  The RX FIFO drains one stored byte per TCK
+cycle, so a deep, full one finishes draining during the next
+session's first scans, which see it empty until then.
 
 ## CLI usage
 

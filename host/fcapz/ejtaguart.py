@@ -195,10 +195,10 @@ class EjtagUartController:
     def close(self) -> None:
         """Reset bridge, drain to ensure reset completes, close transport.
 
-        The FIFO reset counter runs on TCK, so we must send follow-up
-        scans to clock it down.  4 NOP scans guarantees the 4-cycle
-        fifo_rst hold period has elapsed.  The transport is closed even if a
-        reset scan fails.
+        The FIFO reset counter and the FIFO flushes run on TCK, so we must
+        send follow-up scans to clock them.  4 NOP scans cover the 4-cycle
+        fifo_rst hold period and the RX FIFO's write-side flush.  The
+        transport is closed even if a reset scan fails.
         """
         try:
             self._scan(cmd=self.CMD_RESET)

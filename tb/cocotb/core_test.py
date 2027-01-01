@@ -13,6 +13,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Force, Release
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiBus, AxiRam
 
 # VERSION register prefix ({major, minor} in bits 31:16) of this release.
@@ -4369,3 +4370,101 @@ async def fcapz_ejtaguart_protocol(dut):
     bridge_on = False
     bridge_task.cancel()
     dut.uart_rxd.value = 1
+
+
+async def _gated_tck(dut, gate: dict) -> None:
+    """TCK that toggles only while gate["on"], as a JTAG probe drives it."""
+    dut.tck.value = 0
+    while True:
+        if gate["on"]:
+            dut.tck.value = 1
+            await Timer(50, unit="ns")
+            dut.tck.value = 0
+        await Timer(50, unit="ns")
+
+
+@cocotb.test()
+async def fcapz_ejtaguart_reset_gated_tck(dut):
+    """close() with a gated TCK while UART bytes keep arriving.
+
+    The host sends RESET then 4 NOP scans, and TCK stops after them.  The
+    FIFO flushes on reset need TCK edges (the RX reader drains, the RX
+    writer's flush handshake crosses to TCK), so check that the 4 scans
+    finish both: no FIFO left busy, no RX_OVERFLOW from a byte dropped
+    while the writer waited, no byte from before the RESET read after it,
+    and every byte written after the scans read back in order.
+    """
+    gate = {"on": False}
+    cocotb.start_soon(_gated_tck(dut, gate))
+    cocotb.start_soon(Clock(dut.uart_clk, 100, unit="ns").start())
+    for name in ("tdi", "capture", "shift", "update", "sel"):
+        getattr(dut, name).value = 0
+    dut.uart_rxd.value = 1
+    dut.uart_rst.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.uart_clk)
+    dut.uart_rst.value = 0
+
+    async def scan(cmd: int, byte: int = 0) -> int:
+        gate["on"] = True
+        out = await dr_scan_32(dut, uart_cmd(cmd, byte))
+        for _ in range(2):
+            await RisingEdge(dut.tck)
+        gate["on"] = False
+        return out
+
+    async def close() -> None:
+        await scan(UART_CMD_RESET)
+        for _ in range(4):
+            await scan(UART_CMD_NOP)
+
+    def now_ns() -> float:
+        return get_sim_time(unit="ns")
+
+    await close()
+    sent = []               # (value, time the FIFO wrote it)
+    stream = {"on": False}
+
+    async def send_stream() -> None:
+        while stream["on"]:
+            value = len(sent) & 0xFF
+            await uart_send_byte(dut, value)
+            sent.append((value, now_ns() - UART_BIT_PERIOD_NS // 2))
+            await Timer(700, unit="ns")
+
+    byte_ns = 10 * UART_BIT_PERIOD_NS
+    for trial in range(8):
+        first = len(sent)
+        stream["on"] = True
+        task = cocotb.start_soon(send_stream())
+        # Let a few bytes sit in the RX FIFO, then close at a new offset
+        # against the byte stream each trial.
+        await Timer(4 * byte_ns + trial * byte_ns // 8, unit="ns")
+        t_reset = now_ns()
+        await close()
+        t_closed = now_ns()
+        for fifo in (dut.u_rx_fifo, dut.u_tx_fifo):
+            assert not int(fifo.wr_rst_busy.value), f"trial {trial}: FIFO writer busy after close"
+            assert not int(fifo.rd_rst_busy.value), f"trial {trial}: FIFO reader busy after close"
+        await Timer(3 * byte_ns, unit="ns")
+        stream["on"] = False
+        await task
+
+        out = await scan(UART_CMD_NOP)
+        assert not uart_rx_overflow(out), f"trial {trial}: RX_OVERFLOW after close"
+        assert not uart_frame_err(out), f"trial {trial}: frame error after close"
+        got = []
+        for _ in range(UART_RX_FIFO_DEPTH + 1):
+            await scan(UART_CMD_RX_POP)
+            out = await scan(UART_CMD_NOP)
+            if not uart_rx_valid(out):
+                break
+            got.append(uart_rx_byte(out))
+        trial_sent = sent[first:]
+        kept = [v for v, t in trial_sent if t > t_reset]
+        assert got == kept[len(kept) - len(got):], \
+            f"trial {trial}: read {got}, sent after RESET {kept}"
+        must = [v for v, t in trial_sent if t > t_closed]
+        assert len(got) >= len(must), \
+            f"trial {trial}: read {got}, missing bytes sent after close {must}"
+        dut._log.info(f"trial {trial}: {len(trial_sent)} sent, {len(got)} read after close")
