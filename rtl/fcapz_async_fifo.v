@@ -285,10 +285,12 @@ end else begin : gen_behavioral
     reg        flush_ack;
 
     // ---- Synchronizers ---------------------------------------------
-    (* ASYNC_REG = "TRUE" *) reg [AW:0] rptr_sync1_w, rptr_sync2_w;
-    (* ASYNC_REG = "TRUE" *) reg        fack_sync1_w, fack_sync2_w;
-    (* ASYNC_REG = "TRUE" *) reg [AW:0] wptr_sync1_r, wptr_sync2_r;
-    (* ASYNC_REG = "TRUE" *) reg        freq_sync1_r, freq_sync2_r;
+    // No reset, so without syn_srlstyle Efinity packs each pair into a
+    // Titanium SRL8 shift register; it ignores ASYNC_REG for that.
+    (* ASYNC_REG = "TRUE", syn_srlstyle = "registers" *) reg [AW:0] rptr_sync1_w, rptr_sync2_w;
+    (* ASYNC_REG = "TRUE", syn_srlstyle = "registers" *) reg        fack_sync1_w, fack_sync2_w;
+    (* ASYNC_REG = "TRUE", syn_srlstyle = "registers" *) reg [AW:0] wptr_sync1_r, wptr_sync2_r;
+    (* ASYNC_REG = "TRUE", syn_srlstyle = "registers" *) reg        freq_sync1_r, freq_sync2_r;
 
     always @(posedge wr_clk) begin
         rptr_sync1_w <= rptr_gray;

@@ -238,10 +238,13 @@ the DATA window.
   used flip-flops in both languages, because the read was asynchronous.
   The write now sits in a block of its own, and the read goes through a
   register: the FIFO fetches the head one read-clock cycle ahead, only from
-  entries the writer has finished.  Vivado, Quartus (Pro and Lite) and the
-  Yosys flows for iCE40, ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and
-  Intel now all use block or LUT RAM, in Verilog and VHDL; other vendor
-  tools were not run.  The first word reaches `rd_data` one read-clock
+  entries the writer has finished.  Vivado, Quartus (Pro and Lite), Gowin
+  EDA, Efinity (Trion and Titanium), Libero (Synplify) and the Yosys flows
+  for iCE40, ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and Intel now all
+  use block or LUT RAM, in Verilog and VHDL, and openXC7 builds the Arty
+  example; Radiant and Diamond were not run.  The clock-domain
+  synchronizers carry `syn_srlstyle = "registers"`, so Efinity keeps them
+  out of Titanium shift registers.  The first word reaches `rd_data` one read-clock
   cycle later than before.  The read register adds `DATA_W` flip-flops
   where a small FIFO goes to LUT RAM, and at every size on Quartus, which
   keeps it out of the RAM block.
