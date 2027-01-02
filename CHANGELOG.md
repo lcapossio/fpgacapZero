@@ -7,6 +7,54 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The portable async FIFO maps to RAM on every vendor.**  With
+  `ASYNC_FIFO_IMPL=0`, the Verilog FIFO wrote its memory inside the
+  async-reset pointer block, so Vivado and Yosys built it from flip-flops,
+  and Vivado could not build a deep one at all (512 x 131 failed with
+  Synth 8-3391).  Quartus and the Yosys iCE40, GateMate and Efinix flows used
+  flip-flops in both languages, because the read was asynchronous.  The write
+  now sits in a block of its own, and the read goes through a register: the
+  FIFO fetches the head one read-clock cycle ahead, only from entries the
+  writer has finished.  Vivado, Quartus (Pro and Lite), Gowin EDA, Efinity
+  (Trion and Titanium), Libero (Synplify) and the Yosys flows for iCE40,
+  ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and Intel now all use block
+  or LUT RAM, in Verilog and VHDL, and openXC7 builds the Arty example;
+  Radiant and Diamond were not run.  The clock-domain synchronizers carry
+  `syn_srlstyle = "registers"` and `syn_preserve`, so Efinity neither packs
+  them into Titanium shift registers nor retimes their second stage into the
+  logic after it.  The first word reaches `rd_data` one read-clock cycle
+  later than before.  The read register adds `DATA_W` flip-flops where a
+  small FIFO goes to LUT RAM, and at every size on Quartus, which keeps it
+  out of the RAM block.
+- **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
+  or `rd_rst` alone reset only that side's pointer, so the FIFO could hand
+  out words it had already delivered, or count more than `DEPTH` entries.
+  Either reset now flushes the whole FIFO by draining it: words written
+  before the reset are dropped (with `rd_rst`, a word written in its last
+  few read-clock cycles may stay), words written after it are kept.  A
+  `wr_rst` on a FIFO that is not empty holds the writer full until the
+  reader has drained, which needs the read clock; on an empty FIFO it does
+  not wait for the read clock, even just after a flush.  `wr_rst_busy` and
+  `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
+  writer waits.  Each side acts on its reset from the third edge of its
+  clock after release, so a short pulse or a stopped clock is handled; a
+  read-side reset also drops a word written before the first read-clock edge
+  after its release.
+  Both resets, together or one after the other, bring the FIFO back to empty
+  from any register state once both clocks run, including pointers that
+  power up more than `DEPTH` apart: the writer reads full until the reader
+  has drained them.  It starts empty without a reset on a flow that keeps
+  register initial values; on one that drops them (Libero), reset both sides
+  after power-up.
+- **EJTAG-UART: a byte that meets the RX FIFO still flushing after a reset
+  no longer sets `RX_OVERFLOW`.**  With the FIFO flush above, a byte that
+  arrived after `fifo_rst` fell but before the flush finished (TCK paused
+  between scans) was dropped and flagged as an overflow that the next
+  session saw.  It is now dropped as part of the reset.  `uart_rst` also
+  resets the RX FIFO's TCK side, so a power-on reset reaches both sides.
+
 ## [0.6.0] — 2027-01-01
 
 ### ⚠ Breaking changes
@@ -230,52 +278,6 @@ the DATA window.
 
 ### Fixed
 
-- **The portable async FIFO maps to RAM on every vendor.**  With
-  `ASYNC_FIFO_IMPL=0`, the Verilog FIFO wrote its memory inside the
-  async-reset pointer block, so Vivado and Yosys built it from flip-flops,
-  and Vivado could not build a deep one at all (512 x 131 failed with
-  Synth 8-3391).  Quartus and the Yosys iCE40, GateMate and Efinix flows
-  used flip-flops in both languages, because the read was asynchronous.
-  The write now sits in a block of its own, and the read goes through a
-  register: the FIFO fetches the head one read-clock cycle ahead, only from
-  entries the writer has finished.  Vivado, Quartus (Pro and Lite), Gowin
-  EDA, Efinity (Trion and Titanium), Libero (Synplify) and the Yosys flows
-  for iCE40, ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and Intel now all
-  use block or LUT RAM, in Verilog and VHDL, and openXC7 builds the Arty
-  example; Radiant and Diamond were not run.  The clock-domain
-  synchronizers carry `syn_srlstyle = "registers"` and `syn_preserve`, so
-  Efinity neither packs them into Titanium shift registers nor retimes
-  their second stage into the logic after it.  The first word reaches
-  `rd_data` one read-clock cycle later than before.  The read register adds
-  `DATA_W` flip-flops
-  where a small FIFO goes to LUT RAM, and at every size on Quartus, which
-  keeps it out of the RAM block.
-- **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
-  or `rd_rst` alone reset only that side's pointer, so the FIFO could hand
-  out words it had already delivered, or count more than `DEPTH` entries.
-  Either reset now flushes the whole FIFO by draining it: words written
-  before the reset are dropped (with `rd_rst`, a word written in its last
-  few read-clock cycles may stay), words written after it are kept.  A
-  `wr_rst` on a FIFO that is not empty holds the writer full until the
-  reader has drained, which needs the read clock; on an empty FIFO it does
-  not wait for the read clock, even just after a flush.  `wr_rst_busy` and
-  `rd_rst_busy` show the flush, and `wr_count` reads `DEPTH` while the
-  writer waits.  Each side acts on its reset from the third edge of its
-  clock after release, so a short pulse or a stopped clock is handled; a
-  read-side reset also drops a word written before the first read-clock edge
-  after its release.
-  Both resets, together or one after the other, bring the FIFO back to empty
-  from any register state once both clocks run, including pointers that
-  power up more than `DEPTH` apart: the writer reads full until the reader
-  has drained them.  It starts empty without a reset on a flow that keeps
-  register initial values; on one that drops them (Libero), reset both sides
-  after power-up.
-- **EJTAG-UART: a byte that meets the RX FIFO still flushing after a reset
-  no longer sets `RX_OVERFLOW`.**  With the FIFO flush above, a byte that
-  arrived after `fifo_rst` fell but before the flush finished (TCK paused
-  between scans) was dropped and flagged as an overflow that the next
-  session saw.  It is now dropped as part of the reset.  `uart_rst` also
-  resets the RX FIFO's TCK side, so a power-on reset reaches both sides.
 - **Docs: stamping the probe-layout ID with Yosys.**  The RTL integration
   guide said a generated `fcapz_build_id.vh` ahead of `rtl/` on the include
   path stamps the build.  Yosys reads the copy next to the including file
