@@ -230,19 +230,23 @@ end else begin : gen_behavioral
     //   rd_rst:  the reader takes the write pointer as of its first clock
     //            edge after release as drain_to and pops every entry
     //            before it, one a cycle (up to DEPTH), with rd_empty held.
-    //            Words written after that edge stay; one written between
-    //            the release and that edge is dropped.
+    //            The cutoff is the write pointer synchronized at that
+    //            edge: words written during the reset, or between the
+    //            release and that edge, are dropped; later ones stay.
     //   wr_rst:  if the FIFO is not already empty as the writer sees it,
     //            the writer stops (full) and asks the reader to do the same
     //            drain; it writes again once the reader has taken drain_to,
-    //            so no word written after the reset is dropped.  This one
-    //            needs rd_clk; an empty FIFO needs neither clock.
+    //            so no word written after the reset is dropped, and gains
+    //            room as the reader drains.  This one needs rd_clk; an
+    //            empty FIFO needs neither clock, unless an earlier flush is
+    //            still waiting for the reader's ack.
     // wr_rst_busy / rd_rst_busy are high while that is going on.  Each
     // side acts on its reset from the third edge of its clock after
     // release, so a pulse of any length, or a clock stopped through the
     // reset, is handled.  From any register state, wr_rst and rd_rst
     // (together or one after the other) bring the FIFO back to empty once
-    // both clocks run: a flow that drops initial values (Libero) needs
+    // both clocks run, provided nothing is written until wr_rst_busy has
+    // fallen after wr_rst: a flow that drops initial values (Libero) needs
     // both after power-up.
 
     // ---- Gray code helpers -----------------------------------------
