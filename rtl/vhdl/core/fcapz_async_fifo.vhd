@@ -315,8 +315,10 @@ begin
         attribute ASYNC_REG of wptr_sync2_r : signal is "TRUE";
         attribute ASYNC_REG of freq_sync1_r : signal is "TRUE";
         attribute ASYNC_REG of freq_sync2_r : signal is "TRUE";
-        -- No reset, so without syn_srlstyle Efinity packs each pair into a
-        -- Titanium SRL8 shift register; it ignores ASYNC_REG for that.
+        -- No reset, so Efinity ignores ASYNC_REG: without syn_srlstyle it
+        -- packs each pair into a Titanium SRL8 shift register, and without
+        -- syn_preserve its retiming moves the second stage into the logic
+        -- after it.
         attribute syn_srlstyle : string;
         attribute syn_srlstyle of rptr_sync1_w : signal is "registers";
         attribute syn_srlstyle of rptr_sync2_w : signal is "registers";
@@ -326,6 +328,15 @@ begin
         attribute syn_srlstyle of wptr_sync2_r : signal is "registers";
         attribute syn_srlstyle of freq_sync1_r : signal is "registers";
         attribute syn_srlstyle of freq_sync2_r : signal is "registers";
+        attribute syn_preserve : boolean;
+        attribute syn_preserve of rptr_sync1_w : signal is true;
+        attribute syn_preserve of rptr_sync2_w : signal is true;
+        attribute syn_preserve of fack_sync1_w : signal is true;
+        attribute syn_preserve of fack_sync2_w : signal is true;
+        attribute syn_preserve of wptr_sync1_r : signal is true;
+        attribute syn_preserve of wptr_sync2_r : signal is true;
+        attribute syn_preserve of freq_sync1_r : signal is true;
+        attribute syn_preserve of freq_sync2_r : signal is true;
     begin
         p_wr_sync : process(wr_clk)
         begin

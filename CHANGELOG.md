@@ -243,9 +243,11 @@ the DATA window.
   for iCE40, ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and Intel now all
   use block or LUT RAM, in Verilog and VHDL, and openXC7 builds the Arty
   example; Radiant and Diamond were not run.  The clock-domain
-  synchronizers carry `syn_srlstyle = "registers"`, so Efinity keeps them
-  out of Titanium shift registers.  The first word reaches `rd_data` one read-clock
-  cycle later than before.  The read register adds `DATA_W` flip-flops
+  synchronizers carry `syn_srlstyle = "registers"` and `syn_preserve`, so
+  Efinity neither packs them into Titanium shift registers nor retimes
+  their second stage into the logic after it.  The first word reaches
+  `rd_data` one read-clock cycle later than before.  The read register adds
+  `DATA_W` flip-flops
   where a small FIFO goes to LUT RAM, and at every size on Quartus, which
   keeps it out of the RAM block.
 - **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
