@@ -149,17 +149,14 @@ module fcapz_ejtaguart #(
     reg        fifo_rst;
     reg [2:0]  fifo_rst_cnt;
 
-    // RX FIFO reset sync into uart_clk domain
+    // fifo_rst synced into the uart_clk domain.  Not preset by uart_rst:
+    // it is the RX FIFO's only write-side reset (see u_rx_fifo), and every
+    // other user also takes uart_rst directly.
     (* ASYNC_REG = "TRUE" *) reg rx_fifo_rst_sync1, rx_fifo_rst_sync2;
 
-    always @(posedge uart_clk or posedge uart_rst) begin
-        if (uart_rst) begin
-            rx_fifo_rst_sync1 <= 1'b1;
-            rx_fifo_rst_sync2 <= 1'b1;
-        end else begin
-            rx_fifo_rst_sync1 <= fifo_rst;
-            rx_fifo_rst_sync2 <= rx_fifo_rst_sync1;
-        end
+    always @(posedge uart_clk) begin
+        rx_fifo_rst_sync1 <= fifo_rst;
+        rx_fifo_rst_sync2 <= rx_fifo_rst_sync1;
     end
 
     // ---- TX FIFO -------------------------------------------------------------
@@ -216,15 +213,18 @@ module fcapz_ejtaguart #(
         .USE_BEHAV_ASYNC_FIFO(USE_BEHAV_ASYNC_FIFO)
     ) u_rx_fifo (
         .wr_clk  (uart_clk),
-        .wr_rst  (rx_fifo_rst_sync2 | uart_rst),
+        // Only the host's RESET flushes the RX FIFO, not uart_rst: a flush
+        // needs TCK, so with TCK stopped a flush started by uart_rst would
+        // drop every byte received after it until the host scans (the
+        // writer waits on a non-empty FIFO; the reader drops what was
+        // written before its first TCK edges).  Bytes received before a
+        // system reset are kept and read first.
+        .wr_rst  (rx_fifo_rst_sync2),
         .wr_en   (rx_fifo_wr_en_r),
         .wr_data (rx_fifo_wr_data_r),
         .wr_full (rx_fifo_full),
         .rd_clk  (tck),
-        // fifo_rst is synchronous to tck.  uart_rst asserts it too, so a
-        // power-on reset reaches both sides (needed where register initial
-        // values are dropped); the FIFO synchronizes its release to tck.
-        .rd_rst  (fifo_rst | uart_rst),
+        .rd_rst  (fifo_rst),  // synchronous to tck (rd_clk domain)
         .rd_en   (rx_rd_pulse),
         .rd_data (rx_fifo_rdata),
         .rd_empty(rx_fifo_empty),
@@ -461,7 +461,7 @@ module fcapz_ejtaguart #(
     reg [3:0]  rx_bit_idx;     // 0=start, 1-8=data, 9=parity/stop, 10=stop(parity mode)
     reg [7:0]  rx_shift_reg;
     reg        rx_active;
-    // Set by a reset; cleared once the RX FIFO next has room.  The
+    // Set by a RESET flush; cleared once the RX FIFO next has room.  The
     // behavioural FIFO ends wr_rst_busy before its drain has freed any
     // entry (each takes a TCK edge), so a byte dropped until then is part
     // of the reset, not an overflow.
@@ -477,7 +477,7 @@ module fcapz_ejtaguart #(
             rx_fifo_wr_data_r  <= 8'b0;
             rx_overflow_uart   <= 1'b0;
             frame_err_uart     <= 1'b0;
-            rx_flushing        <= 1'b1;
+            rx_flushing        <= 1'b0;  // uart_rst does not flush the FIFO
         end else begin
             rx_fifo_wr_en_r <= 1'b0;
 
@@ -534,7 +534,7 @@ module fcapz_ejtaguart #(
                         if (!rx_fifo_full) begin
                             rx_fifo_wr_en_r   <= 1'b1;
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        end else if (!rx_flushing) begin
+                        end else if (!rx_flushing && !rx_fifo_rst_sync2) begin
                             // A byte that meets the FIFO still full from
                             // before a reset is part of that reset:
                             // dropped without an overflow.
@@ -580,7 +580,7 @@ module fcapz_ejtaguart #(
         rx_rd_pulse         = 1'b0;
         rx_overflow_sync1   = 1'b0;
         rx_overflow_sync2   = 1'b0;
-        rx_flushing         = 1'b1;
+        rx_flushing         = 1'b0;
         frame_err_sync1     = 1'b0;
         frame_err_sync2     = 1'b0;
 

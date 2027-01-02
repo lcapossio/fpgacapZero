@@ -758,6 +758,12 @@ TARGETS += tuple(
     for target in TARGETS
     if target.name == "fcapz_ejtaguart"
 )
+TARGETS += tuple(
+    replace(target, name=target.name + "_uart_rst_keeps_rx",
+            testcase="fcapz_ejtaguart_uart_rst_keeps_rx")
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
 # The default 256-byte RX FIFO: more than the old close() (4 NOP scans)
 # drained.
 TARGETS += tuple(

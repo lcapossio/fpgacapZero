@@ -53,9 +53,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   arrived after `fifo_rst` fell but before the flush had freed an entry
   (TCK paused between scans) was dropped and flagged as an overflow that
   the next session saw.  It is now dropped as part of the reset: the flag
-  stays off from the reset until the RX FIFO next has room.  `uart_rst`
-  also resets the RX FIFO's TCK side, so a power-on reset reaches both
-  sides.
+  stays off from the reset until the RX FIFO next has room.
+- **EJTAG-UART: `uart_rst` no longer flushes the RX FIFO.**  It reset the
+  RX FIFO's write side, and with the FIFO flush above a flush needs TCK,
+  so with TCK stopped the bytes received after a system reset were dropped
+  until the host next scanned.  Only the host's `RESET` flushes the RX FIFO
+  now: bytes received before and after a system reset are all kept, the
+  older first.  On a flow that drops register initial values (Libero), the
+  RX FIFO starts in an unknown state until the host sends `RESET`, as
+  `close()` does.
 - **EJTAG-UART: `close()` drains the whole RX FIFO.**  The flush drains
   one stored byte per TCK edge, and `close()` sent 4 NOP scans, about
   140 edges, so a nearly full 256-byte RX FIFO kept its last ~100 entries
