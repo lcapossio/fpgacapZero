@@ -3712,9 +3712,12 @@ close() -> None
 Reset bridge, drain to ensure reset completes, close transport.
 
 The FIFO reset counter and the FIFO flushes run on TCK, so we must
-send follow-up scans to clock them.  4 NOP scans cover the 4-cycle
-fifo_rst hold period and the RX FIFO's write-side flush.  The
-transport is closed even if a reset scan fails.
+send follow-up scans to clock them.  The RX FIFO drains one stored
+byte per TCK edge, and each scan gives at least `DR_WIDTH` edges,
+so after reading the RX depth from FEATURES this sends enough NOP
+scans (at least 4) to drain a full RX FIFO: all of it is free for
+bytes that arrive once TCK stops.  The transport is closed even if
+a reset scan fails.
 
 #### `EjtagUartController.send`
 

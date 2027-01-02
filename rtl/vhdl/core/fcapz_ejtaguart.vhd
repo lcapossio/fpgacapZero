@@ -119,7 +119,7 @@ architecture rtl of fcapz_ejtaguart is
     signal rx_fifo_rdata : std_logic_vector(7 downto 0);
     signal rx_fifo_empty : std_logic;
     signal rx_fifo_rd_count : std_logic_vector(RX_AW downto 0);
-    signal rx_fifo_wr_rst_busy : std_logic;
+    signal rx_fifo_wr_rst_busy_unused : std_logic;
     signal rx_fifo_rd_rst_busy_unused : std_logic;
     signal rx_rd_pulse : std_logic := '0';
     signal rx_fifo_wr_en_r : std_logic := '0';
@@ -133,6 +133,11 @@ architecture rtl of fcapz_ejtaguart is
     signal capture_rx_byte : std_logic_vector(7 downto 0);
 
     signal rx_overflow_uart : std_logic := '0';
+    -- Set by a reset; cleared once the RX FIFO next has room.  The
+    -- behavioural FIFO ends wr_rst_busy before its drain has freed any
+    -- entry (each takes a TCK edge), so a byte dropped until then is part
+    -- of the reset, not an overflow.
+    signal rx_flushing : std_logic := '1';
     signal frame_err_uart : std_logic := '0';
     signal rx_overflow_sync1 : std_logic := '0';
     signal rx_overflow_sync2 : std_logic := '0';
@@ -227,7 +232,7 @@ begin
             wr_en => rx_fifo_wr_en_r,
             wr_data => rx_fifo_wr_data_r,
             wr_full => rx_fifo_full,
-            wr_rst_busy => rx_fifo_wr_rst_busy,
+            wr_rst_busy => rx_fifo_wr_rst_busy_unused,
             rd_clk => tck,
             rd_rst => rx_fifo_rd_rst,
             rd_en => rx_rd_pulse,
@@ -412,12 +417,20 @@ begin
             rx_fifo_wr_data_r <= (others => '0');
             rx_overflow_uart <= '0';
             frame_err_uart <= '0';
+            rx_flushing <= '1';
         elsif rising_edge(uart_clk) then
             rx_fifo_wr_en_r <= '0';
 
             if rx_fifo_rst_sync2 = '1' then
                 rx_overflow_uart <= '0';
                 frame_err_uart <= '0';
+            end if;
+
+            -- wr_full includes wr_rst_busy, so this waits for both.
+            if rx_fifo_rst_sync2 = '1' then
+                rx_flushing <= '1';
+            elsif rx_fifo_full = '0' then
+                rx_flushing <= '0';
             end if;
 
             if rx_active = '0' then
@@ -459,10 +472,10 @@ begin
                         if rx_fifo_full = '0' then
                             rx_fifo_wr_en_r <= '1';
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        elsif rx_fifo_wr_rst_busy = '0' then
-                            -- A byte that meets the FIFO still flushing
-                            -- after a reset is part of that reset: dropped
-                            -- without an overflow.
+                        elsif rx_flushing = '0' then
+                            -- A byte that meets the FIFO still full from
+                            -- before a reset is part of that reset:
+                            -- dropped without an overflow.
                             rx_overflow_uart <= '1';
                         end if;
 

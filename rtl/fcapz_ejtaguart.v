@@ -204,7 +204,7 @@ module fcapz_ejtaguart #(
     wire [7:0]  rx_fifo_rdata;
     wire        rx_fifo_empty;
     wire [RX_AW:0] rx_fifo_rd_count;
-    wire        rx_fifo_wr_rst_busy;
+    wire        rx_fifo_wr_rst_busy_unused;
     wire        rx_fifo_rd_rst_busy_unused;
 
     reg         rx_rd_pulse;
@@ -231,7 +231,7 @@ module fcapz_ejtaguart #(
         .rd_rst_busy(rx_fifo_rd_rst_busy_unused),
         .rd_count(rx_fifo_rd_count),
         .wr_count(),
-        .wr_rst_busy(rx_fifo_wr_rst_busy)
+        .wr_rst_busy(rx_fifo_wr_rst_busy_unused)
     );
 
     wire rx_ready = !rx_fifo_empty;
@@ -461,6 +461,11 @@ module fcapz_ejtaguart #(
     reg [3:0]  rx_bit_idx;     // 0=start, 1-8=data, 9=parity/stop, 10=stop(parity mode)
     reg [7:0]  rx_shift_reg;
     reg        rx_active;
+    // Set by a reset; cleared once the RX FIFO next has room.  The
+    // behavioural FIFO ends wr_rst_busy before its drain has freed any
+    // entry (each takes a TCK edge), so a byte dropped until then is part
+    // of the reset, not an overflow.
+    reg        rx_flushing;
 
     always @(posedge uart_clk or posedge uart_rst) begin
         if (uart_rst) begin
@@ -472,6 +477,7 @@ module fcapz_ejtaguart #(
             rx_fifo_wr_data_r  <= 8'b0;
             rx_overflow_uart   <= 1'b0;
             frame_err_uart     <= 1'b0;
+            rx_flushing        <= 1'b1;
         end else begin
             rx_fifo_wr_en_r <= 1'b0;
 
@@ -480,6 +486,12 @@ module fcapz_ejtaguart #(
                 rx_overflow_uart <= 1'b0;
                 frame_err_uart   <= 1'b0;
             end
+
+            // wr_full includes wr_rst_busy, so this waits for both.
+            if (rx_fifo_rst_sync2)
+                rx_flushing <= 1'b1;
+            else if (!rx_fifo_full)
+                rx_flushing <= 1'b0;
 
             if (!rx_active) begin
                 // Wait for start bit (low after 2-FF sync)
@@ -522,10 +534,10 @@ module fcapz_ejtaguart #(
                         if (!rx_fifo_full) begin
                             rx_fifo_wr_en_r   <= 1'b1;
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        end else if (!rx_fifo_wr_rst_busy) begin
-                            // A byte that meets the FIFO still flushing
-                            // after a reset is part of that reset: dropped
-                            // without an overflow.
+                        end else if (!rx_flushing) begin
+                            // A byte that meets the FIFO still full from
+                            // before a reset is part of that reset:
+                            // dropped without an overflow.
                             rx_overflow_uart <= 1'b1;
                         end
 
@@ -568,6 +580,7 @@ module fcapz_ejtaguart #(
         rx_rd_pulse         = 1'b0;
         rx_overflow_sync1   = 1'b0;
         rx_overflow_sync2   = 1'b0;
+        rx_flushing         = 1'b1;
         frame_err_sync1     = 1'b0;
         frame_err_sync2     = 1'b0;
 

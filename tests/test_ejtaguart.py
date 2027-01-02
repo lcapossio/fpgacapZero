@@ -491,8 +491,44 @@ class EjtagUartTests(unittest.TestCase):
             clock[0] = 0.5
             self.assertEqual(ctrl.recv(count=1, timeout=0.1), b"B")
 
+    def _close_scan_log(self, features: int | None) -> list[int]:
+        scan_log: list[int] = []
+
+        class _Features(FakeUartTransport):
+            _CONFIG_MAP: dict[int, int] = {}
+
+        t = _Features()
+        t._init_config()
+        if features is not None:
+            for i in range(4):
+                t._CONFIG_MAP[0x08 + i] = (features >> (8 * i)) & 0xFF
+        ctrl, t = self._make_ctrl(t)
+        t.rx_buf = bytearray(b"leftover")
+
+        orig_scan = t.raw_dr_scan
+        def logging_scan(bits, width, *, chain=None):
+            scan_log.append((bits >> 28) & 0xF)
+            return orig_scan(bits, width, chain=chain)
+        t.raw_dr_scan = logging_scan
+        ctrl.close()
+        return scan_log
+
+    def test_close_drains_the_whole_rx_fifo(self):
+        """close() sends RESET, reads FEATURES, then enough NOP scans (32
+        TCK edges each) to drain a full RX FIFO plus the reset holds."""
+        for rx_depth, nops in ((256, 9), (1024, 33), (16, 4)):
+            with self.subTest(rx_depth=rx_depth):
+                log = self._close_scan_log(rx_depth << 2)
+                self.assertEqual(log[0], CMD_RESET)
+                self.assertEqual(log[1:5], [CMD_CONFIG] * 4)
+                self.assertEqual(log[5:], [CMD_NOP] * (1 + nops))
+
+    def test_close_assumes_the_default_depth_if_features_reads_zero(self):
+        log = self._close_scan_log(None)
+        self.assertEqual(log[5:], [CMD_NOP] * (1 + 9))
+
     def test_close_drains_reset(self):
-        """close() sends RESET + 4 NOP drain scans (5 scans total)."""
+        """close() starts with RESET and ends in NOP drain scans."""
         scan_log: list[int] = []
         ctrl, t = self._make_ctrl()
         t.rx_buf = bytearray(b"leftover")
@@ -506,10 +542,8 @@ class EjtagUartTests(unittest.TestCase):
         t.raw_dr_scan = logging_scan
 
         ctrl.close()
-        # Expect: 1 RESET (0xF) + 4 NOPs (0x0)
         self.assertEqual(scan_log[0], CMD_RESET)
-        self.assertEqual(scan_log[1:], [CMD_NOP] * 4)
-        self.assertEqual(len(scan_log), 5)
+        self.assertEqual(scan_log[-4:], [CMD_NOP] * 4)
 
 
 class PhantomUartTransport(FakeUartTransport):

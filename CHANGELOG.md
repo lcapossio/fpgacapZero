@@ -50,10 +50,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   after power-up.
 - **EJTAG-UART: a byte that meets the RX FIFO still flushing after a reset
   no longer sets `RX_OVERFLOW`.**  With the FIFO flush above, a byte that
-  arrived after `fifo_rst` fell but before the flush finished (TCK paused
-  between scans) was dropped and flagged as an overflow that the next
-  session saw.  It is now dropped as part of the reset.  `uart_rst` also
-  resets the RX FIFO's TCK side, so a power-on reset reaches both sides.
+  arrived after `fifo_rst` fell but before the flush had freed an entry
+  (TCK paused between scans) was dropped and flagged as an overflow that
+  the next session saw.  It is now dropped as part of the reset: the flag
+  stays off from the reset until the RX FIFO next has room.  `uart_rst`
+  also resets the RX FIFO's TCK side, so a power-on reset reaches both
+  sides.
+- **EJTAG-UART: `close()` drains the whole RX FIFO.**  The flush drains
+  one stored byte per TCK edge, and `close()` sent 4 NOP scans, about
+  140 edges, so a nearly full 256-byte RX FIFO kept its last ~100 entries
+  busy after TCK stopped and bytes past the free space overflowed.
+  `close()` now reads the RX depth from `FEATURES` and sends enough NOP
+  scans to drain all of it.
 
 ## [0.6.0] — 2027-01-01
 

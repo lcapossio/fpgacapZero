@@ -753,6 +753,21 @@ TARGETS += tuple(
     if target.name == "fcapz_ejtaguart"
 )
 TARGETS += tuple(
+    replace(target, name=target.name + "_reset_full_rx",
+            testcase="fcapz_ejtaguart_reset_full_rx")
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
+# The default 256-byte RX FIFO: more than the old close() (4 NOP scans)
+# drained.
+TARGETS += tuple(
+    replace(target, name=target.name + "_reset_full_rx_d256",
+            testcase="fcapz_ejtaguart_reset_full_rx",
+            parameters={**target.parameters, "RX_FIFO_DEPTH": 256})
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
+TARGETS += tuple(
     replace(target, name=target.name + "_powerup", testcase="fcapz_debug_multi_tlr_powerup")
     for target in TARGETS
     if target.name == "fcapz_debug_multi_gowin"
