@@ -578,6 +578,29 @@ TARGETS: tuple[Target, ...] = (
         )
         for depth in (4, 16)
     ),
+    # Pointers that power up more than DEPTH apart, with the writer starting
+    # as soon as it is free (BUG-511).  Verilog only, as above.
+    *(
+        Target(
+            f"fcapz_async_fifo_overfull_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_overfull_powerup",
+            {"DATA_W": 8, "DEPTH": depth},
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16)
+    ),
+    # A second wr_rst on an empty FIFO with the read clock stopped (BUG-512).
+    Target(
+        "fcapz_async_fifo_empty_rearm",
+        "fcapz_async_fifo",
+        (RTL / "fcapz_async_fifo.v",),
+        "async_fifo_empty_rearm",
+        {"DATA_W": 8, "DEPTH": 4},
+        (*_VHDL_UTIL_PKG, RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd"),
+        test_module="async_fifo_scoreboard_test",
+    ),
     Target(
         "fcapz_ejtagaxi",
         "fcapz_ejtagaxi",

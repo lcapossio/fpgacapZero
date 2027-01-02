@@ -303,6 +303,8 @@ begin
 
         signal wptr_bin_rd : unsigned(AW downto 0);
         signal rptr_bin_wr : unsigned(AW downto 0);
+        signal wr_used     : unsigned(AW downto 0);
+        signal wr_full_i   : std_logic;
 
         attribute ASYNC_REG : string;
         attribute ASYNC_REG of rptr_sync1_w : signal is "TRUE";
@@ -346,17 +348,22 @@ begin
         end process;
 
         -- ---- Write side ------------------------------------------------
-        wr_full_ptr <= '1' when wptr_gray =
-            (not rptr_sync2_w(AW downto AW - 1)) & rptr_sync2_w(AW - 2 downto 0)
-            else '0';
+        -- Full: DEPTH or more entries between the pointers, so pointers
+        -- that power up further apart read full too (see the Verilog).
+        rptr_bin_wr <= gray2bin(rptr_sync2_w);
+        wr_used     <= wptr_bin - rptr_bin_wr;
+        wr_full_ptr <= wr_used(AW);
         wr_seen_empty <= '1' when wptr_gray = rptr_sync2_w else '0';
         -- wr_snap acts no earlier than the third wr_clk edge after wr_rst
-        -- (see the Verilog).
-        wr_snap_go <= wr_snap and not wr_hold(1) and not flush_req and not fack_sync2_w;
+        -- (see the Verilog).  An empty FIFO need not wait for the last
+        -- flush's ack to fall; a flush still does.
+        wr_snap_go <= wr_snap and not wr_hold(1) and not flush_req
+                      and (not fack_sync2_w or wr_seen_empty);
         wr_busy    <= wr_snap or (flush_req and not fack_sync2_w);
         wr_push    <= wr_en and not wr_full_ptr and not wr_busy;
 
-        wr_full     <= wr_full_ptr or wr_busy;
+        wr_full_i   <= wr_full_ptr or wr_busy;
+        wr_full     <= wr_full_i;
         wr_rst_busy <= wr_busy;
 
         p_wr_snap : process(wr_clk, wr_rst)
@@ -489,9 +496,8 @@ begin
         rd_count <= (others => '0') when rd_empty_i = '1'
                     else std_logic_vector(wptr_bin_rd - fetch_bin + to_unsigned(1, AW + 1));
 
-        -- Never less than the true count; DEPTH while the writer is busy.
-        rptr_bin_wr <= gray2bin(rptr_sync2_w);
-        wr_count <= std_logic_vector(to_unsigned(DEPTH, AW + 1)) when wr_busy = '1'
-                    else std_logic_vector(wptr_bin - rptr_bin_wr);
+        -- Never less than the true count; DEPTH whenever wr_full is set.
+        wr_count <= std_logic_vector(to_unsigned(DEPTH, AW + 1)) when wr_full_i = '1'
+                    else std_logic_vector(wr_used);
     end generate;
 end architecture rtl;

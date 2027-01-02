@@ -307,16 +307,25 @@ end else begin : gen_behavioral
     end
 
     // ---- Write side ------------------------------------------------
-    // Full: gray-coded MSBs differ, rest matches
-    wire wr_full_ptr = (wptr_gray == {~rptr_sync2_w[AW:AW-1],
-                                       rptr_sync2_w[AW-2:0]});
+    // Full: DEPTH or more entries between the pointers.  A FIFO in use
+    // never holds more than DEPTH, but pointers that power up further
+    // apart (a flow that drops initial values) must read full too, or the
+    // writer passes the target the reader is draining to and the reader
+    // never leaves the drain.
+    localparam [AW:0] FULL_COUNT = DEPTH;
+    wire [AW:0] rptr_bin_wr = gray2bin(rptr_sync2_w);
+    wire [AW:0] wr_used     = wptr_bin - rptr_bin_wr;
+    wire wr_full_ptr   = wr_used[AW];
     wire wr_seen_empty = (wptr_gray == rptr_sync2_w);
     // The writer is busy from wr_rst until the reader has taken drain_to
     // (or, on an empty FIFO, for the one cycle it takes to see that).
     // wr_snap acts no earlier than the third wr_clk edge after wr_rst, so
     // the synchronizers have been clocked twice since (a short pulse, or
     // wr_clk stopped during the reset), and the release is synchronized.
-    wire wr_snap_go = wr_snap && !wr_hold[1] && !flush_req && !fack_sync2_w;
+    // An empty FIFO need not wait for the last flush's ack to fall, which
+    // takes rd_clk edges; a flush (below) still does.
+    wire wr_snap_go = wr_snap && !wr_hold[1] && !flush_req
+                      && (!fack_sync2_w || wr_seen_empty);
     wire wr_busy    = wr_snap || (flush_req && !fack_sync2_w);
     wire wr_push    = wr_en && !wr_full_ptr && !wr_busy;
 
@@ -431,12 +440,10 @@ end else begin : gen_behavioral
 
     // ---- Approximate count (wr_clk domain) -------------------------
     // Never less than the true count: the rd_q entry and any being
-    // drained still count until popped.  DEPTH while the writer is busy
-    // with a reset, as wr_full is, so free space from it (DEPTH -
-    // wr_count) is never more than will be taken.
-    localparam [AW:0] FULL_COUNT = DEPTH;
-    wire [AW:0] rptr_bin_wr = gray2bin(rptr_sync2_w);
-    assign wr_count = wr_busy ? FULL_COUNT : wptr_bin - rptr_bin_wr;
+    // drained still count until popped.  DEPTH whenever wr_full is set (a
+    // reset in progress, or pointers recovering from power-up), so free
+    // space from it (DEPTH - wr_count) is never more than will be taken.
+    assign wr_count = wr_full ? FULL_COUNT : wr_used;
 
     // ---- Initial values --------------------------------------------
     // All zero is an empty FIFO with nothing in flight, so a device that

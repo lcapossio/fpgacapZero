@@ -569,3 +569,182 @@ async def async_fifo_random_powerup(dut):
     for e in errors[:20]:
         dut._log.error(e)
     assert not errors, f"{len(errors)} errors, first: {errors[0]}"
+
+
+class Edges:
+    """Clocks stepped by hand, so a test can stop one at an exact point."""
+
+    def __init__(self, dut, wr_half=5_000, rd_half=7_000):
+        self.dut = dut
+        self.wr_half = wr_half
+        self.rd_half = rd_half
+        dut.wr_clk.value = 0
+        dut.rd_clk.value = 0
+
+    async def wr(self, n=1):
+        for _ in range(n):
+            await Timer(self.wr_half, unit="ps")
+            self.dut.wr_clk.value = 1
+            await Timer(self.wr_half, unit="ps")
+            self.dut.wr_clk.value = 0
+
+    async def rd(self, n=1):
+        for _ in range(n):
+            await Timer(self.rd_half, unit="ps")
+            self.dut.rd_clk.value = 1
+            await Timer(self.rd_half, unit="ps")
+            self.dut.rd_clk.value = 0
+
+    async def pulse(self, *names):
+        for name in names:
+            getattr(self.dut, name).value = 1
+        await Timer(1_000, unit="ps")
+        for name in names:
+            getattr(self.dut, name).value = 0
+
+
+@cocotb.test()
+async def async_fifo_empty_rearm(dut):
+    """A wr_rst on an empty FIFO needs no read clock (BUG-512).
+
+    After a flush, the reader's flush_ack falls only on read-clock edges.
+    If the read clock stops before it does (a gated TCK) and the FIFO is
+    empty, a second wr_rst must still finish on write-clock edges alone.
+    """
+    for name in ("wr_rst", "rd_rst", "wr_en", "rd_en", "wr_data"):
+        getattr(dut, name).value = 0
+    clk = Edges(dut)
+    ack, fack = _probe(dut, "flush_ack"), _probe(dut, "fack_sync2_w")
+    head = _probe(dut, "head_valid")
+    assert None not in (ack, fack, head), "FIFO registers not found"
+
+    await clk.pulse("wr_rst", "rd_rst")
+    for _ in range(12):
+        await clk.wr()
+        await clk.rd()
+    assert not int(dut.wr_rst_busy.value) and not int(dut.rd_rst_busy.value)
+
+    # One word, prefetched by the reader, then a flush that drops it.
+    dut.wr_data.value = 0xA5
+    dut.wr_en.value = 1
+    await clk.wr()
+    dut.wr_en.value = 0
+    for _ in range(6):
+        await clk.wr()
+        await clk.rd()
+    assert int(head.value) == 1, "the reader did not prefetch the word"
+    await clk.pulse("wr_rst")
+    await clk.wr(3)
+    await clk.rd(5)
+    await clk.wr(10)        # rd_clk stopped from here
+    state = (f"wr_count={int(dut.wr_count.value)} wr_rst_busy={dut.wr_rst_busy.value} "
+             f"rd_rst_busy={dut.rd_rst_busy.value} flush_ack={ack.value} "
+             f"fack_sync2_w={fack.value}")
+    dut._log.info(f"after the flush, read clock stopped: {state}")
+    assert int(dut.wr_count.value) == 0 and not int(dut.wr_rst_busy.value) \
+        and int(ack.value) == 1 and int(fack.value) == 1, \
+        f"the test no longer reaches the state it checks: {state}"
+
+    await clk.pulse("wr_rst")
+    await clk.wr(20)
+    assert not int(dut.wr_rst_busy.value), \
+        "wr_rst on an empty FIFO waited for the read clock"
+
+    # The FIFO still works once the read clock runs again.
+    dut.wr_data.value = 0x3C
+    dut.wr_en.value = 1
+    await clk.wr()
+    dut.wr_en.value = 0
+    for _ in range(8):
+        await clk.wr()
+        await clk.rd()
+    assert not int(dut.rd_empty.value) and int(dut.rd_data.value) == 0x3C, \
+        f"word after the reset lost: rd_empty={dut.rd_empty.value}"
+    assert not int(dut.wr_rst_busy.value) and not int(dut.rd_rst_busy.value)
+
+
+@cocotb.test()
+async def async_fifo_overfull_powerup(dut):
+    """Both resets recover pointers that power up more than DEPTH apart.
+
+    Such a state cannot arise in operation, but a flow that drops initial
+    values (Libero) can power up in it.  The writer must not write while
+    the reader drains the impossible occupancy, or its pointer passes the
+    drain target and the reader never leaves the drain (BUG-511).  Unlike
+    async_fifo_random_powerup, the writer starts as soon as wr_rst_busy
+    falls, without waiting for the reader.
+    """
+    seed = int(os.environ.get("FCAPZ_FIFO_SEED", "20270101")) + 2
+    rng = random.Random(seed)
+    dut._log.info(f"seed {seed}")
+    for name in ("wr_rst", "rd_rst", "wr_en", "rd_en", "wr_data"):
+        getattr(dut, name).value = 0
+    regs = {name: _probe(dut, name) for name in STATE}
+    assert None not in regs.values(), "FIFO registers not found"
+    aw = len(dut.wr_count) - 1
+    depth = 1 << aw
+    ptr_mask = (1 << (aw + 1)) - 1
+    data_mask = (1 << len(dut.wr_data)) - 1
+
+    def gray(b):
+        return b ^ (b >> 1)
+
+    errors = []
+    halves = ((5_000, 7_000), (5_000, 23_000), (23_000, 5_000), (3_000, 50_000))
+    trials = [(d, halves[i % len(halves)])
+              for i, d in enumerate(list(range(depth + 1, 2 * depth)) * 2)]
+    for trial, (dist, (wh, rh)) in enumerate(trials):
+        clk = Edges(dut, wh, rh)
+        for sig in regs.values():
+            sig.value = rng.getrandbits(len(sig))
+        rbase = rng.getrandbits(aw + 1)
+        regs["rptr_gray"].value = gray(rbase)
+        regs["wptr_gray"].value = gray((rbase + dist) & ptr_mask)
+        dut.wr_rst.value = 1
+        dut.rd_rst.value = 1
+        await Timer(1_000, unit="ps")
+        dut.wr_rst.value = 0
+        dut.rd_rst.value = 0
+
+        written, read = [], []
+        want = 3 * depth
+        next_wr, next_rd = wh, rh
+        wr_free_seen = False
+        dut.rd_en.value = 1
+        for _ in range(4000):
+            # Step whichever clock edge comes first.
+            if next_wr <= next_rd:
+                wr_free_seen |= not int(dut.wr_rst_busy.value)
+                push = wr_free_seen and len(written) < want and not int(dut.wr_full.value)
+                if wr_free_seen and int(dut.wr_count.value) > depth:
+                    errors.append(f"trial {trial}: wr_count {int(dut.wr_count.value)} > DEPTH")
+                if push:
+                    value = rng.getrandbits(len(dut.wr_data)) & data_mask
+                    dut.wr_data.value = value
+                    written.append(value)
+                dut.wr_en.value = int(push)
+                await clk.wr()
+                dut.wr_en.value = 0
+                next_wr += 2 * wh
+            else:
+                if not int(dut.rd_empty.value):
+                    read.append(int(dut.rd_data.value))
+                await clk.rd()
+                next_rd += 2 * rh
+            if len(read) == want:
+                break
+        dut.rd_en.value = 0
+        busy = (int(dut.wr_rst_busy.value), int(dut.rd_rst_busy.value))
+        dut._log.info(f"trial {trial}: distance {dist}, halves {wh}/{rh} ps: "
+                      f"{len(written)} written, {len(read)} read, busy {busy}")
+        if read != written:
+            first = next((i for i, (a, b) in enumerate(zip(read, written)) if a != b),
+                         min(len(read), len(written)))
+            errors.append(f"trial {trial} (distance {dist}): read {len(read)} of "
+                          f"{len(written)} written, first difference at {first}, "
+                          f"rd_rst_busy={busy[1]}")
+        elif busy != (0, 0):
+            errors.append(f"trial {trial}: still busy {busy} after the traffic")
+    for e in errors[:20]:
+        dut._log.error(e)
+    assert not errors, f"{len(errors)} errors, first: {errors[0]}"
