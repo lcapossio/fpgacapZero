@@ -320,9 +320,12 @@ class Bench:
             # after its release (drain_to is the write pointer as of that
             # edge); wr_rst keeps the writer busy, so it drops only words
             # written before it.
-            if not any(w <= r["release_t"] + (self.rclk.slowest(r["assert_t"], r["release_t"] + r["rd"])
-                                              if r["kind"] != "wr" else 0)
-                       and t_next > r["assert_t"] for r in self.resets):
+            def drops(r):
+                window = 0 if r["kind"] == "wr" else \
+                    self.rclk.slowest(r["assert_t"], r["release_t"] + r["rd"])
+                return w <= r["release_t"] + window and t_next > r["assert_t"]
+
+            if not any(drops(r) for r in self.resets):
                 self.error(f"word {s} (written at {w} ps) lost with no reset to drop it")
 
         for r in self.resets:
