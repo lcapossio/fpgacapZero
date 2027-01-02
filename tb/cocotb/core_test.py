@@ -13,6 +13,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Force, Release
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiBus, AxiRam
 
 # VERSION register prefix ({major, minor} in bits 31:16) of this release.
@@ -4369,3 +4370,286 @@ async def fcapz_ejtaguart_protocol(dut):
     bridge_on = False
     bridge_task.cancel()
     dut.uart_rxd.value = 1
+
+
+async def _gated_tck(dut, gate: dict, half_ns: int = 50) -> None:
+    """TCK that toggles only while gate["on"], as a JTAG probe drives it."""
+    dut.tck.value = 0
+    while True:
+        if gate["on"]:
+            dut.tck.value = 1
+            await Timer(half_ns, unit="ns")
+            dut.tck.value = 0
+        await Timer(half_ns, unit="ns")
+
+
+@cocotb.test()
+async def fcapz_ejtaguart_reset_gated_tck(dut):
+    """close() with a gated TCK while UART bytes keep arriving.
+
+    The host sends RESET then 4 NOP scans, and TCK stops after them.  The
+    FIFO flushes on reset need TCK edges (the RX reader drains, the RX
+    writer's flush handshake crosses to TCK), so check that the 4 scans
+    finish both: no FIFO left busy, no RX_OVERFLOW from a byte dropped
+    while the writer waited, no byte from before the RESET read after it,
+    and every byte written after the scans read back in order.  Then
+    sweep how many TCK edges follow the RESET scan before TCK pauses for a
+    few byte times, so the pause lands at every point of the flush.
+    """
+    gate = {"on": False}
+    cocotb.start_soon(_gated_tck(dut, gate))
+    cocotb.start_soon(Clock(dut.uart_clk, 100, unit="ns").start())
+    for name in ("tdi", "capture", "shift", "update", "sel"):
+        getattr(dut, name).value = 0
+    dut.uart_rxd.value = 1
+    dut.uart_rst.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.uart_clk)
+    dut.uart_rst.value = 0
+
+    async def scan(cmd: int, byte: int = 0, trail: int = 2) -> int:
+        gate["on"] = True
+        out = await dr_scan_32(dut, uart_cmd(cmd, byte))
+        for _ in range(trail):
+            await RisingEdge(dut.tck)
+        gate["on"] = False
+        return out
+
+    pause_states = set()    # (fifo_rst, RX writer busy) seen mid-pause
+
+    async def close(trail: int = 2, pause_ns: int = 0) -> None:
+        await scan(UART_CMD_RESET, trail=trail)
+        if pause_ns:
+            await Timer(pause_ns // 2, unit="ns")
+            pause_states.add((int(dut.fifo_rst.value),
+                              int(dut.u_rx_fifo.wr_rst_busy.value)))
+        await Timer(pause_ns - pause_ns // 2 + 1, unit="ns")
+        for _ in range(4):
+            await scan(UART_CMD_NOP)
+
+    def now_ns() -> float:
+        return get_sim_time(unit="ns")
+
+    await close()
+    sent = []               # (value, time the FIFO wrote it)
+    stream = {"on": False}
+
+    async def send_stream() -> None:
+        while stream["on"]:
+            value = len(sent) & 0xFF
+            await uart_send_byte(dut, value)
+            sent.append((value, now_ns() - UART_BIT_PERIOD_NS // 2))
+            await Timer(700, unit="ns")
+
+    byte_ns = 10 * UART_BIT_PERIOD_NS
+    # (TCK edges after the RESET scan, TCK pause before the NOP scans)
+    trials = [(2, 0)] * 8 + [(trail, 5 * byte_ns // 2) for trail in range(13)]
+    for trial, (trail, pause_ns) in enumerate(trials):
+        first = len(sent)
+        stream["on"] = True
+        task = cocotb.start_soon(send_stream())
+        # Let a few bytes sit in the RX FIFO, then close at a new offset
+        # against the byte stream each trial.
+        await Timer(4 * byte_ns + trial * byte_ns // 8, unit="ns")
+        t_reset = now_ns()
+        await close(trail, pause_ns)
+        t_closed = now_ns()
+        for fifo in (dut.u_rx_fifo, dut.u_tx_fifo):
+            assert not int(fifo.wr_rst_busy.value), f"trial {trial}: FIFO writer busy after close"
+            assert not int(fifo.rd_rst_busy.value), f"trial {trial}: FIFO reader busy after close"
+        await Timer(3 * byte_ns, unit="ns")
+        stream["on"] = False
+        await task
+
+        out = await scan(UART_CMD_NOP)
+        assert not uart_rx_overflow(out), f"trial {trial}: RX_OVERFLOW after close"
+        assert not uart_frame_err(out), f"trial {trial}: frame error after close"
+        got = []
+        for _ in range(UART_RX_FIFO_DEPTH + 1):
+            await scan(UART_CMD_RX_POP)
+            out = await scan(UART_CMD_NOP)
+            if not uart_rx_valid(out):
+                break
+            got.append(uart_rx_byte(out))
+        trial_sent = sent[first:]
+        kept = [v for v, t in trial_sent if t > t_reset]
+        assert got == kept[len(kept) - len(got):], \
+            f"trial {trial}: read {got}, sent after RESET {kept}"
+        must = [v for v, t in trial_sent if t > t_closed]
+        assert len(got) >= len(must), \
+            f"trial {trial}: read {got}, missing bytes sent after close {must}"
+        dut._log.info(f"trial {trial} (trail {trail}, pause {pause_ns} ns): "
+                      f"{len(trial_sent)} sent, {len(got)} read after close")
+    # The sweep must pause TCK while the RX writer waits on its flush with
+    # fifo_rst already low: the case a byte could be dropped unflagged.
+    assert (0, 1) in pause_states, f"pause states seen: {sorted(pause_states)}"
+
+
+@cocotb.test()
+async def fcapz_ejtaguart_reset_full_rx(dut):
+    """RESET of a full RX FIFO with a gated TCK, then the close() sequence.
+
+    The RX FIFO's reader acks the writer's flush before it has popped an
+    entry, so the writer leaves wr_rst_busy while the FIFO is still full;
+    each TCK edge then frees one entry.  Sweep how many TCK edges follow
+    the RESET scan before TCK pauses, with a byte arriving in the pause:
+    a byte that meets the still-full FIFO is dropped without RX_OVERFLOW.
+    Then check close() as the host runs it (RESET, a FEATURES read, one
+    NOP scan per 32 bytes of RX depth, plus 32 bytes of slack): with TCK
+    stopped after it, the whole RX FIFO takes new bytes.  TCK runs at a
+    tenth of uart_clk, as on hardware: the writer's flush request then
+    reaches the reader inside its reset hold, which is what lets the ack
+    come before the first pop.
+    """
+    gate = {"on": False}
+    cocotb.start_soon(_gated_tck(dut, gate, half_ns=500))
+    cocotb.start_soon(Clock(dut.uart_clk, 100, unit="ns").start())
+    for name in ("tdi", "capture", "shift", "update", "sel"):
+        getattr(dut, name).value = 0
+    dut.uart_rxd.value = 1
+    dut.uart_rst.value = 1
+    for _ in range(4):
+        await RisingEdge(dut.uart_clk)
+    dut.uart_rst.value = 0
+    byte_ns = 10 * UART_BIT_PERIOD_NS
+
+    async def scan(cmd: int, byte: int = 0, trail: int = 2) -> int:
+        gate["on"] = True
+        out = await dr_scan_32(dut, uart_cmd(cmd, byte))
+        for _ in range(trail):
+            await RisingEdge(dut.tck)
+        gate["on"] = False
+        return out
+
+    async def read_features() -> int:
+        outs = [await scan(UART_CMD_CONFIG, 0x08 + i) for i in range(4)]
+        outs.append(await scan(UART_CMD_NOP))
+        return sum(uart_rx_byte(o) << (8 * i) for i, o in enumerate(outs[1:]))
+
+    async def close() -> int:
+        """As EjtagUartController.close(); returns the last status."""
+        await scan(UART_CMD_RESET)
+        rx_depth = (await read_features() >> 2) & 0x3FFF
+        out = 0
+        for _ in range(max(4, -(-(rx_depth + 32) // 32))):
+            out = await scan(UART_CMD_NOP)
+        return out
+
+    async def drain_all() -> list[int]:
+        got = []
+        for _ in range(rx_depth + 2):
+            await scan(UART_CMD_RX_POP)
+            out = await scan(UART_CMD_NOP)
+            if not uart_rx_valid(out):
+                break
+            got.append(uart_rx_byte(out))
+        return got
+
+    async def fill(base: int) -> None:
+        for i in range(rx_depth):
+            await uart_send_byte(dut, (base + i) & 0xFF)
+        await Timer(2 * UART_BIT_PERIOD_NS, unit="ns")
+        assert int(dut.u_rx_fifo.wr_full.value), "RX FIFO not full after filling it"
+
+    rx_depth = (await read_features() >> 2) & 0x3FFF
+    assert rx_depth > 0
+    await close()
+
+    states = set()          # (wr_rst_busy, wr_full) mid-pause
+    for trail in range(18) if rx_depth <= 32 else ():
+        await fill(0x40)
+        await scan(UART_CMD_RESET, trail=trail)
+        await Timer(byte_ns // 4, unit="ns")
+        states.add((int(dut.u_rx_fifo.wr_rst_busy.value),
+                    int(dut.u_rx_fifo.wr_full.value)))
+        await uart_send_byte(dut, 0x5A)
+        await Timer(2 * UART_BIT_PERIOD_NS, unit="ns")
+        # The sticky flag crosses to TCK during the first scan; the second
+        # captures it.  (close() would clear it with its RESET.)
+        await scan(UART_CMD_NOP)
+        out = await scan(UART_CMD_NOP)
+        assert not uart_rx_overflow(out), f"trail {trail}: RX_OVERFLOW from a byte met by the flush"
+        got = await drain_all()
+        await close()
+        assert got in ([], [0x5A]), f"trail {trail}: read {got} after RESET"
+    if rx_depth <= 32:
+        # The sweep must pause TCK with the writer out of its flush and
+        # the FIFO still full: the case that used to set RX_OVERFLOW.
+        assert (0, 1) in states, f"pause states seen: {sorted(states)}"
+
+    # close() leaves the whole RX FIFO free once TCK stops.
+    await fill(0x80)
+    out = await close()
+    assert not uart_rx_overflow(out)
+    await fill(0x00)
+    await scan(UART_CMD_NOP)
+    got = await drain_all()
+    out = await scan(UART_CMD_NOP)
+    assert not uart_rx_overflow(out), "RX_OVERFLOW: close() left the RX FIFO part full"
+    assert got == [i & 0xFF for i in range(rx_depth)], f"read {got}"
+
+
+@cocotb.test()
+async def fcapz_ejtaguart_uart_rst_keeps_rx(dut):
+    """Bytes received after a system reset, before the host scans, are kept.
+
+    With TCK stopped, pulse uart_rst and receive bytes, then scan.  A
+    flush of the RX FIFO needs TCK: started by uart_rst, it would drop the
+    bytes received after it (the writer waits on a non-empty FIFO; the
+    reader drops what was written before its first TCK edges).  So
+    uart_rst leaves the RX FIFO alone: with bytes left in it from before,
+    they come first, then every byte received after the reset.
+    """
+    gate = {"on": False}
+    cocotb.start_soon(_gated_tck(dut, gate, half_ns=500))
+    cocotb.start_soon(Clock(dut.uart_clk, 100, unit="ns").start())
+    for name in ("tdi", "capture", "shift", "update", "sel"):
+        getattr(dut, name).value = 0
+    dut.uart_rxd.value = 1
+
+    async def pulse_uart_rst() -> None:
+        dut.uart_rst.value = 1
+        for _ in range(4):
+            await RisingEdge(dut.uart_clk)
+        dut.uart_rst.value = 0
+        for _ in range(20):
+            await RisingEdge(dut.uart_clk)
+
+    async def scan(cmd: int, byte: int = 0) -> int:
+        gate["on"] = True
+        out = await dr_scan_32(dut, uart_cmd(cmd, byte))
+        for _ in range(2):
+            await RisingEdge(dut.tck)
+        gate["on"] = False
+        return out
+
+    async def drain_all() -> list[int]:
+        got = []
+        for _ in range(UART_RX_FIFO_DEPTH + 2):
+            await scan(UART_CMD_RX_POP)
+            out = await scan(UART_CMD_NOP)
+            if not uart_rx_valid(out):
+                break
+            got.append(uart_rx_byte(out))
+        return got
+
+    await pulse_uart_rst()
+    for _ in range(4):
+        await scan(UART_CMD_NOP)
+
+    for leftover in (0, 3):
+        for i in range(leftover):
+            await uart_send_byte(dut, 0x70 + i)
+        await Timer(2 * UART_BIT_PERIOD_NS, unit="ns")
+        # TCK stopped from here until the reads.
+        await pulse_uart_rst()
+        boot = [0xB0 + i for i in range(3)]
+        for value in boot:
+            await uart_send_byte(dut, value)
+        await Timer(2 * UART_BIT_PERIOD_NS, unit="ns")
+        got = await drain_all()
+        expect = [0x70 + i for i in range(leftover)] + boot
+        assert got == expect, f"leftover {leftover}: read {got}, expected {expect}"
+        await scan(UART_CMD_NOP)
+        out = await scan(UART_CMD_NOP)
+        assert not uart_rx_overflow(out), f"leftover {leftover}: RX_OVERFLOW"

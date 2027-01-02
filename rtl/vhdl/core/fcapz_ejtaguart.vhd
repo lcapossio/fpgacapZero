@@ -125,6 +125,7 @@ architecture rtl of fcapz_ejtaguart is
     signal rx_fifo_wr_en_r : std_logic := '0';
     signal rx_fifo_wr_data_r : std_logic_vector(7 downto 0) := (others => '0');
     signal rx_fifo_wr_rst : std_logic;
+    signal rx_fifo_rd_rst : std_logic;
 
     signal rx_ready : std_logic;
     signal config_byte : std_logic_vector(7 downto 0);
@@ -132,6 +133,11 @@ architecture rtl of fcapz_ejtaguart is
     signal capture_rx_byte : std_logic_vector(7 downto 0);
 
     signal rx_overflow_uart : std_logic := '0';
+    -- Set by a RESET flush; cleared once the RX FIFO next has room.  The
+    -- behavioural FIFO ends wr_rst_busy before its drain has freed any
+    -- entry (each takes a TCK edge), so a byte dropped until then is part
+    -- of the reset, not an overflow.
+    signal rx_flushing : std_logic := '0';
     signal frame_err_uart : std_logic := '0';
     signal rx_overflow_sync1 : std_logic := '0';
     signal rx_overflow_sync2 : std_logic := '0';
@@ -176,7 +182,14 @@ begin
     rx_ready <= not rx_fifo_empty;
     tx_fifo_wr_rst <= fifo_rst or uart_rst;
     tx_fifo_rd_rst <= rx_fifo_rst_sync2 or uart_rst;
-    rx_fifo_wr_rst <= rx_fifo_rst_sync2 or uart_rst;
+    -- Only the host's RESET flushes the RX FIFO, not uart_rst: a flush
+    -- needs TCK, so with TCK stopped a flush started by uart_rst would
+    -- drop every byte received after it until the host scans (the writer
+    -- waits on a non-empty FIFO; the reader drops what was written before
+    -- its first TCK edges).  Bytes received before a system reset are kept
+    -- and read first.
+    rx_fifo_wr_rst <= rx_fifo_rst_sync2;
+    rx_fifo_rd_rst <= fifo_rst;  -- synchronous to tck (rd_clk domain)
 
     tx_free_32 <= to_unsigned(TX_FIFO_DEPTH, 32) - resize(unsigned(tx_fifo_wr_count), 32);
     tx_free_sat <= x"FF" when tx_free_32 > to_unsigned(255, 32)
@@ -224,7 +237,7 @@ begin
             wr_full => rx_fifo_full,
             wr_rst_busy => rx_fifo_wr_rst_busy_unused,
             rd_clk => tck,
-            rd_rst => fifo_rst,
+            rd_rst => rx_fifo_rd_rst,
             rd_en => rx_rd_pulse,
             rd_data => rx_fifo_rdata,
             rd_empty => rx_fifo_empty,
@@ -233,12 +246,12 @@ begin
             wr_count => open
         );
 
-    p_rx_fifo_reset_sync : process(uart_clk, uart_rst)
+    -- fifo_rst synced into the uart_clk domain.  Not preset by uart_rst:
+    -- it is the RX FIFO's only write-side reset (see u_rx_fifo), and every
+    -- other user also takes uart_rst directly.
+    p_rx_fifo_reset_sync : process(uart_clk)
     begin
-        if uart_rst = '1' then
-            rx_fifo_rst_sync1 <= '1';
-            rx_fifo_rst_sync2 <= '1';
-        elsif rising_edge(uart_clk) then
+        if rising_edge(uart_clk) then
             rx_fifo_rst_sync1 <= fifo_rst;
             rx_fifo_rst_sync2 <= rx_fifo_rst_sync1;
         end if;
@@ -407,12 +420,20 @@ begin
             rx_fifo_wr_data_r <= (others => '0');
             rx_overflow_uart <= '0';
             frame_err_uart <= '0';
+            rx_flushing <= '0';  -- uart_rst does not flush the FIFO
         elsif rising_edge(uart_clk) then
             rx_fifo_wr_en_r <= '0';
 
             if rx_fifo_rst_sync2 = '1' then
                 rx_overflow_uart <= '0';
                 frame_err_uart <= '0';
+            end if;
+
+            -- wr_full includes wr_rst_busy, so this waits for both.
+            if rx_fifo_rst_sync2 = '1' then
+                rx_flushing <= '1';
+            elsif rx_fifo_full = '0' then
+                rx_flushing <= '0';
             end if;
 
             if rx_active = '0' then
@@ -454,7 +475,10 @@ begin
                         if rx_fifo_full = '0' then
                             rx_fifo_wr_en_r <= '1';
                             rx_fifo_wr_data_r <= rx_shift_reg;
-                        else
+                        elsif rx_flushing = '0' and rx_fifo_rst_sync2 = '0' then
+                            -- A byte that meets the FIFO still full from
+                            -- before a reset is part of that reset:
+                            -- dropped without an overflow.
                             rx_overflow_uart <= '1';
                         end if;
 

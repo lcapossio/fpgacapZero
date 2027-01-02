@@ -3,6 +3,7 @@
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 
 entity xpm_fifo_async is
     generic (
@@ -50,6 +51,16 @@ end entity xpm_fifo_async;
 architecture sim of xpm_fifo_async is
     signal rd_count_i : std_logic_vector(RD_DATA_COUNT_WIDTH - 1 downto 0);
     signal wr_count_i : std_logic_vector(WR_DATA_COUNT_WIDTH - 1 downto 0);
+    -- Like XPM, report reset busy for some cycles after rst, and for as
+    -- long as the behavioral FIFO is still flushing (it drains, which can
+    -- take a few cycles), a cycle late as XPM's busy is.
+    signal behav_wr_busy : std_logic;
+    signal behav_rd_busy : std_logic;
+    signal wr_busy_cnt   : unsigned(2 downto 0) := (others => '0');
+    signal rd_busy_cnt   : unsigned(2 downto 0) := (others => '0');
+    signal rd_rst_seen   : std_logic_vector(1 downto 0) := (others => '0');
+    signal wr_busy_q     : std_logic := '0';
+    signal rd_busy_q     : std_logic := '0';
 begin
     assert READ_DATA_WIDTH = WRITE_DATA_WIDTH
         report "xpm_fifo_async_stub requires equal read and write widths"
@@ -70,17 +81,52 @@ begin
             wr_en => wr_en,
             wr_data => din,
             wr_full => full,
-            wr_rst_busy => wr_rst_busy,
+            wr_rst_busy => behav_wr_busy,
             rd_clk => rd_clk,
             rd_rst => rst,
             rd_en => rd_en,
             rd_data => dout,
             rd_empty => empty,
-            rd_rst_busy => rd_rst_busy,
+            rd_rst_busy => behav_rd_busy,
             rd_count => rd_count_i,
             wr_count => wr_count_i
         );
 
+    p_wr_busy : process(wr_clk)
+    begin
+        if rising_edge(wr_clk) then
+            if rst = '1' then
+                wr_busy_cnt <= to_unsigned(6, 3);
+            elsif wr_busy_cnt /= 0 then
+                wr_busy_cnt <= wr_busy_cnt - 1;
+            end if;
+            if behav_wr_busy = '1' or rst = '1' or wr_busy_cnt /= 0 then
+                wr_busy_q <= '1';
+            else
+                wr_busy_q <= '0';
+            end if;
+        end if;
+    end process;
+
+    p_rd_busy : process(rd_clk)
+    begin
+        if rising_edge(rd_clk) then
+            rd_rst_seen <= rd_rst_seen(0) & rst;
+            if rd_rst_seen(1) = '1' then
+                rd_busy_cnt <= to_unsigned(6, 3);
+            elsif rd_busy_cnt /= 0 then
+                rd_busy_cnt <= rd_busy_cnt - 1;
+            end if;
+            if behav_rd_busy = '1' or rd_rst_seen(1) = '1' or rd_busy_cnt /= 0 then
+                rd_busy_q <= '1';
+            else
+                rd_busy_q <= '0';
+            end if;
+        end if;
+    end process;
+
+    wr_rst_busy <= wr_busy_q;
+    rd_rst_busy <= rd_busy_q;
     rd_data_count <= rd_count_i;
     wr_data_count <= wr_count_i;
     almost_full <= '0';

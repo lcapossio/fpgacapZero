@@ -47,6 +47,12 @@ DR_WIDTH = 32
 _UART_CORE_ID = 0x4A55  # ASCII "JU"
 _UART_ID = _UART_CORE_ID  # compatibility alias for older tests/imports
 _LEGACY_UART_ID = 0x454A5552  # ASCII "EJUR"
+_ADDR_FEATURES = 0x08  # {PARITY[1:0], TX_DEPTH[13:0], RX_DEPTH[13:0], 2'b00}
+_DEFAULT_RX_DEPTH = 256  # RX_FIFO_DEPTH default, if FEATURES reads 0
+# TCK edges past the RESET scan before the RX FIFO drain starts: the
+# 4-cycle fifo_rst hold, the FIFO's 3-edge reset hold and its
+# synchronizers, with margin.
+_DRAIN_SLACK = 32
 _legacy_uart_id_warned = False
 
 
@@ -195,15 +201,22 @@ class EjtagUartController:
     def close(self) -> None:
         """Reset bridge, drain to ensure reset completes, close transport.
 
-        The FIFO reset counter runs on TCK, so we must send follow-up
-        scans to clock it down.  4 NOP scans guarantees the 4-cycle
-        fifo_rst hold period has elapsed.  The transport is closed even if a
-        reset scan fails.
+        The FIFO reset counter and the FIFO flushes run on TCK, so we must
+        send follow-up scans to clock them.  The RX FIFO drains one stored
+        byte per TCK edge, and each scan gives at least ``DR_WIDTH`` edges,
+        so after reading the RX depth from FEATURES this sends enough NOP
+        scans (at least 4) to drain a full RX FIFO: all of it is free for
+        bytes that arrive once TCK stops.  The transport is closed even if
+        a reset scan fails.
         """
         try:
             self._scan(cmd=self.CMD_RESET)
-            for _ in range(4):
-                self._scan(cmd=self.CMD_NOP)
+            features = self._config_read_u32(_ADDR_FEATURES)
+            rx_depth = (features >> 2) & 0x3FFF or _DEFAULT_RX_DEPTH
+            nops = max(4, -(-(rx_depth + _DRAIN_SLACK) // DR_WIDTH))
+            self._transport.raw_dr_scan_batch(
+                [(self.CMD_NOP << 28, DR_WIDTH)] * nops, chain=self._chain
+            )
         finally:
             self._transport.close()
 

@@ -7,6 +7,70 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The portable async FIFO maps to RAM on every vendor.**  With
+  `ASYNC_FIFO_IMPL=0`, the Verilog FIFO wrote its memory inside the
+  async-reset pointer block, so Vivado and Yosys built it from flip-flops,
+  and Vivado could not build a deep one at all (512 x 131 failed with
+  Synth 8-3391).  Quartus and the Yosys iCE40, GateMate and Efinix flows used
+  flip-flops in both languages, because the read was asynchronous.  The write
+  now sits in a block of its own, and the read goes through a register: the
+  FIFO fetches the head one read-clock cycle ahead, only from entries the
+  writer has finished.  Vivado, Quartus (Pro and Lite), Gowin EDA, Efinity
+  (Trion and Titanium), Libero (Synplify) and the Yosys flows for iCE40,
+  ECP5, Nexus, Gowin, GateMate, Efinix, Xilinx and Intel now all use block
+  or LUT RAM, in Verilog and VHDL, and openXC7 builds the Arty example;
+  Radiant and Diamond were not run.  The clock-domain synchronizers carry
+  `syn_srlstyle = "registers"` and `syn_preserve`, so Efinity neither packs
+  them into Titanium shift registers nor retimes their second stage into the
+  logic after it.  The first word reaches `rd_data` one read-clock cycle
+  later than before.  The read register adds `DATA_W` flip-flops where a
+  small FIFO goes to LUT RAM, and at every size on Quartus, which keeps it
+  out of the RAM block.
+- **A reset on one side of the portable async FIFO flushes it.**  `wr_rst`
+  or `rd_rst` alone reset only that side's pointer, so the FIFO could hand
+  out words it had already delivered, or count more than `DEPTH` entries.
+  Either reset now flushes the FIFO by draining it, one stored word per
+  read-clock cycle.  `rd_rst` drops every word up to the write pointer the
+  reader sees at its first read-clock edge after release, words written
+  during the reset included, and keeps later ones: don't write until the
+  read side has clocked after its reset.  A `wr_rst` on a FIFO that is not
+  empty holds the writer full until the reader has taken the flush target,
+  which needs the read clock, and then gives it room as the reader drains;
+  no word written after the reset is dropped.  On an empty FIFO it finishes
+  without the read clock, unless an earlier flush is still waiting for the
+  reader.  `wr_rst_busy` and `rd_rst_busy` show the flush, and `wr_count`
+  reads `DEPTH` while the writer waits.  Each side acts on its reset from
+  the third edge of its clock after release, so a short pulse or a stopped
+  clock is handled.
+  Both resets, together or one after the other, bring the FIFO back to empty
+  from any register state once both clocks run, including pointers that
+  power up more than `DEPTH` apart, provided nothing is written until
+  `wr_rst_busy` has fallen after `wr_rst`.  It starts empty without a reset
+  on a flow that keeps register initial values; on one that drops them
+  (Libero), reset both sides after power-up.
+- **EJTAG-UART: a byte that meets the RX FIFO still flushing after a reset
+  no longer sets `RX_OVERFLOW`.**  With the FIFO flush above, a byte that
+  arrived after `fifo_rst` fell but before the flush had freed an entry
+  (TCK paused between scans) was dropped and flagged as an overflow that
+  the next session saw.  It is now dropped as part of the reset: the flag
+  stays off from the reset until the RX FIFO next has room.
+- **EJTAG-UART: `uart_rst` no longer flushes the RX FIFO.**  It reset the
+  RX FIFO's write side, and with the FIFO flush above a flush needs TCK,
+  so with TCK stopped the bytes received after a system reset were dropped
+  until the host next scanned.  Only the host's `RESET` flushes the RX FIFO
+  now: bytes received before and after a system reset are all kept, the
+  older first.  On a flow that drops register initial values (Libero), the
+  RX FIFO starts in an unknown state until the host sends `RESET`, as
+  `close()` does.
+- **EJTAG-UART: `close()` drains the whole RX FIFO.**  The flush drains
+  one stored byte per TCK edge, and `close()` sent 4 NOP scans, about
+  140 edges, so a nearly full 256-byte RX FIFO kept its last ~100 entries
+  busy after TCK stopped and bytes past the free space overflowed.
+  `close()` now reads the RX depth from `FEATURES` and sends enough NOP
+  scans to drain all of it.
+
 ## [0.6.0] — 2027-01-01
 
 ### ⚠ Breaking changes

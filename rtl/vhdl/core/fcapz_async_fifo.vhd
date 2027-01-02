@@ -234,6 +234,8 @@ begin
             );
     end generate;
 
+    -- Portable version: see the gen_behavioral comment in fcapz_async_fifo.v
+    -- for how it reads the RAM and how a reset drains it.
     g_behavioral : if FIFO_IMPL /= 1 generate
         type mem_t is array (0 to DEPTH - 1) of std_logic_vector(DATA_W - 1 downto 0);
 
@@ -254,65 +256,169 @@ begin
 
         signal mem : mem_t;
 
+        -- Write side (wr_clk).  All zero is an empty FIFO with nothing in
+        -- flight, so no register needs a reset.  The snap flags start at
+        -- '1', as do their hold bits: their async-set value (see the
+        -- Verilog initial block).
         signal wptr_bin  : unsigned(AW downto 0) := (others => '0');
         signal wptr_gray : unsigned(AW downto 0) := (others => '0');
+        signal wr_snap   : std_logic := '1';
+        signal wr_hold   : std_logic_vector(1 downto 0) := "11";
+        signal flush_req : std_logic := '0';
+
+        -- Read side (rd_clk)
+        signal fetch_bin  : unsigned(AW downto 0) := (others => '0');
+        signal rptr_gray  : unsigned(AW downto 0) := (others => '0');
+        signal head_valid : std_logic := '0';
+        signal rd_q       : std_logic_vector(DATA_W - 1 downto 0);
+        signal rd_snap    : std_logic := '1';
+        signal rd_hold    : std_logic_vector(1 downto 0) := "11";
+        signal rd_drain   : std_logic := '0';
+        signal drain_to   : unsigned(AW downto 0) := (others => '0');
+        signal flush_ack  : std_logic := '0';
+
+        -- Synchronizers
         signal rptr_sync1_w : unsigned(AW downto 0) := (others => '0');
         signal rptr_sync2_w : unsigned(AW downto 0) := (others => '0');
-
-        signal rptr_gray : unsigned(AW downto 0) := (others => '0');
-        signal rptr_bin  : unsigned(AW downto 0);
+        signal fack_sync1_w : std_logic := '0';
+        signal fack_sync2_w : std_logic := '0';
         signal wptr_sync1_r : unsigned(AW downto 0) := (others => '0');
         signal wptr_sync2_r : unsigned(AW downto 0) := (others => '0');
+        signal freq_sync1_r : std_logic := '0';
+        signal freq_sync2_r : std_logic := '0';
 
-        signal wr_full_i   : std_logic;
-        signal rd_empty_i  : std_logic;
+        signal wr_full_ptr   : std_logic;
+        signal wr_seen_empty : std_logic;
+        signal wr_snap_go    : std_logic;
+        signal wr_busy       : std_logic;
+        signal wr_push       : std_logic;
+
+        signal rd_busy    : std_logic;
+        signal available  : std_logic;
+        signal at_target  : std_logic;
+        signal rd_pop     : std_logic;
+        signal rd_issue   : std_logic;
+        signal rd_take    : std_logic;
+        signal rd_empty_i : std_logic;
+
         signal wptr_bin_rd : unsigned(AW downto 0);
         signal rptr_bin_wr : unsigned(AW downto 0);
+        signal wr_used     : unsigned(AW downto 0);
+        signal wr_full_i   : std_logic;
 
         attribute ASYNC_REG : string;
         attribute ASYNC_REG of rptr_sync1_w : signal is "TRUE";
         attribute ASYNC_REG of rptr_sync2_w : signal is "TRUE";
+        attribute ASYNC_REG of fack_sync1_w : signal is "TRUE";
+        attribute ASYNC_REG of fack_sync2_w : signal is "TRUE";
         attribute ASYNC_REG of wptr_sync1_r : signal is "TRUE";
         attribute ASYNC_REG of wptr_sync2_r : signal is "TRUE";
+        attribute ASYNC_REG of freq_sync1_r : signal is "TRUE";
+        attribute ASYNC_REG of freq_sync2_r : signal is "TRUE";
+        -- No reset, so Efinity ignores ASYNC_REG: without syn_srlstyle it
+        -- packs each pair into a Titanium SRL8 shift register, and without
+        -- syn_preserve its retiming moves the second stage into the logic
+        -- after it.
+        attribute syn_srlstyle : string;
+        attribute syn_srlstyle of rptr_sync1_w : signal is "registers";
+        attribute syn_srlstyle of rptr_sync2_w : signal is "registers";
+        attribute syn_srlstyle of fack_sync1_w : signal is "registers";
+        attribute syn_srlstyle of fack_sync2_w : signal is "registers";
+        attribute syn_srlstyle of wptr_sync1_r : signal is "registers";
+        attribute syn_srlstyle of wptr_sync2_r : signal is "registers";
+        attribute syn_srlstyle of freq_sync1_r : signal is "registers";
+        attribute syn_srlstyle of freq_sync2_r : signal is "registers";
+        attribute syn_preserve : boolean;
+        attribute syn_preserve of rptr_sync1_w : signal is true;
+        attribute syn_preserve of rptr_sync2_w : signal is true;
+        attribute syn_preserve of fack_sync1_w : signal is true;
+        attribute syn_preserve of fack_sync2_w : signal is true;
+        attribute syn_preserve of wptr_sync1_r : signal is true;
+        attribute syn_preserve of wptr_sync2_r : signal is true;
+        attribute syn_preserve of freq_sync1_r : signal is true;
+        attribute syn_preserve of freq_sync2_r : signal is true;
     begin
-        wr_full <= wr_full_i;
-        rd_empty <= rd_empty_i;
-        wr_rst_busy <= '0';
-        rd_rst_busy <= '0';
-
-        rptr_bin <= gray2bin(rptr_gray);
-        wptr_bin_rd <= gray2bin(wptr_sync2_r);
-        rptr_bin_wr <= gray2bin(rptr_sync2_w);
-
-        wr_full_i <= '1' when wptr_gray =
-            (not rptr_sync2_w(AW downto AW - 1)) & rptr_sync2_w(AW - 2 downto 0)
-            else '0';
-        rd_empty_i <= '1' when rptr_gray = wptr_sync2_r else '0';
-
-        rd_data <= mem(to_integer(rptr_bin(AW - 1 downto 0)));
-        rd_count <= std_logic_vector(wptr_bin_rd - rptr_bin);
-        wr_count <= std_logic_vector(wptr_bin - rptr_bin_wr);
-
-        p_wr_sync : process(wr_clk, wr_rst)
+        p_wr_sync : process(wr_clk)
         begin
-            if wr_rst = '1' then
-                rptr_sync1_w <= (others => '0');
-                rptr_sync2_w <= (others => '0');
-            elsif rising_edge(wr_clk) then
+            if rising_edge(wr_clk) then
                 rptr_sync1_w <= rptr_gray;
                 rptr_sync2_w <= rptr_sync1_w;
+                fack_sync1_w <= flush_ack;
+                fack_sync2_w <= fack_sync1_w;
             end if;
         end process;
 
-        p_wr : process(wr_clk, wr_rst)
-            variable wptr_next : unsigned(AW downto 0);
+        p_rd_sync : process(rd_clk)
+        begin
+            if rising_edge(rd_clk) then
+                wptr_sync1_r <= wptr_gray;
+                wptr_sync2_r <= wptr_sync1_r;
+                freq_sync1_r <= flush_req;
+                freq_sync2_r <= freq_sync1_r;
+            end if;
+        end process;
+
+        -- ---- Write side ------------------------------------------------
+        -- Full: DEPTH or more entries between the pointers, so pointers
+        -- that power up further apart read full too (see the Verilog).
+        rptr_bin_wr <= gray2bin(rptr_sync2_w);
+        wr_used     <= wptr_bin - rptr_bin_wr;
+        wr_full_ptr <= wr_used(AW);
+        wr_seen_empty <= '1' when wptr_gray = rptr_sync2_w else '0';
+        -- wr_snap acts no earlier than the third wr_clk edge after wr_rst
+        -- (see the Verilog).  An empty FIFO need not wait for the last
+        -- flush's ack to fall; a flush still does.
+        wr_snap_go <= wr_snap and not wr_hold(1) and not flush_req
+                      and (not fack_sync2_w or wr_seen_empty);
+        wr_busy    <= wr_snap or (flush_req and not fack_sync2_w);
+        wr_push    <= wr_en and not wr_full_ptr and not wr_busy;
+
+        wr_full_i   <= wr_full_ptr or wr_busy;
+        wr_full     <= wr_full_i;
+        wr_rst_busy <= wr_busy;
+
+        p_wr_snap : process(wr_clk, wr_rst)
         begin
             if wr_rst = '1' then
-                wptr_bin <= (others => '0');
-                wptr_gray <= (others => '0');
+                wr_hold <= "11";
+                wr_snap <= '1';
             elsif rising_edge(wr_clk) then
-                if wr_en = '1' and wr_full_i = '0' then
+                wr_hold <= wr_hold(0) & '0';
+                if wr_snap_go = '1' then
+                    wr_snap <= '0';
+                end if;
+            end if;
+        end process;
+
+        p_wr_flush : process(wr_clk)
+        begin
+            if rising_edge(wr_clk) then
+                if wr_snap_go = '1' and wr_seen_empty = '0' then
+                    flush_req <= '1';
+                elsif flush_req = '1' and fack_sync2_w = '1' then
+                    flush_req <= '0';
+                end if;
+            end if;
+        end process;
+
+        -- The memory is written in a process of its own with no reset, so
+        -- that synthesis can map it to RAM.
+        p_mem : process(wr_clk)
+        begin
+            if rising_edge(wr_clk) then
+                if wr_push = '1' then
                     mem(to_integer(wptr_bin(AW - 1 downto 0))) <= wr_data;
+                end if;
+            end if;
+        end process;
+
+        p_wr : process(wr_clk)
+            variable wptr_next : unsigned(AW downto 0);
+        begin
+            if rising_edge(wr_clk) then
+                if wr_snap = '1' then
+                    wptr_bin <= gray2bin(wptr_gray);
+                elsif wr_push = '1' then
                     wptr_next := wptr_bin + to_unsigned(1, AW + 1);
                     wptr_bin <= wptr_next;
                     wptr_gray <= bin2gray(wptr_next);
@@ -320,26 +426,89 @@ begin
             end if;
         end process;
 
-        p_rd_sync : process(rd_clk, rd_rst)
-        begin
-            if rd_rst = '1' then
-                wptr_sync1_r <= (others => '0');
-                wptr_sync2_r <= (others => '0');
-            elsif rising_edge(rd_clk) then
-                wptr_sync1_r <= wptr_gray;
-                wptr_sync2_r <= wptr_sync1_r;
-            end if;
-        end process;
+        -- ---- Read side -------------------------------------------------
+        rd_busy   <= rd_snap or rd_drain;
+        available <= '1' when bin2gray(fetch_bin) /= wptr_sync2_r else '0';
+        at_target <= '1' when rptr_gray = drain_to else '0';
+        rd_pop    <= '0' when rd_snap = '1'
+                     else head_valid and (rd_drain and not at_target) when rd_busy = '1'
+                     else head_valid and rd_en;
+        rd_issue  <= (not head_valid or rd_pop) and available and not rd_snap;
+        rd_take   <= rd_snap or (freq_sync2_r and not flush_ack);
 
-        p_rd : process(rd_clk, rd_rst)
+        p_rd_mem : process(rd_clk)
         begin
-            if rd_rst = '1' then
-                rptr_gray <= (others => '0');
-            elsif rising_edge(rd_clk) then
-                if rd_en = '1' and rd_empty_i = '0' then
-                    rptr_gray <= bin2gray(rptr_bin + to_unsigned(1, AW + 1));
+            if rising_edge(rd_clk) then
+                if rd_issue = '1' then
+                    rd_q <= mem(to_integer(fetch_bin(AW - 1 downto 0)));
                 end if;
             end if;
         end process;
+
+        p_rd : process(rd_clk)
+        begin
+            if rising_edge(rd_clk) then
+                if rd_snap = '1' then
+                    fetch_bin  <= gray2bin(rptr_gray);
+                    head_valid <= '0';
+                else
+                    if rd_issue = '1' then
+                        fetch_bin <= fetch_bin + to_unsigned(1, AW + 1);
+                    end if;
+                    if rd_pop = '1' then
+                        rptr_gray <= bin2gray(fetch_bin);
+                    end if;
+                    if head_valid = '0' or rd_pop = '1' then
+                        head_valid <= available;
+                    end if;
+                end if;
+            end if;
+        end process;
+
+        -- rd_snap stays set for the first three rd_clk edges after rd_rst
+        -- (see the Verilog).
+        p_rd_snap : process(rd_clk, rd_rst)
+        begin
+            if rd_rst = '1' then
+                rd_hold <= "11";
+                rd_snap <= '1';
+            elsif rising_edge(rd_clk) then
+                rd_hold <= rd_hold(0) & '0';
+                if rd_hold(1) = '0' then
+                    rd_snap <= '0';
+                end if;
+            end if;
+        end process;
+
+        p_rd_drain : process(rd_clk)
+        begin
+            if rising_edge(rd_clk) then
+                if rd_take = '1' then
+                    drain_to <= wptr_sync2_r;
+                    rd_drain <= '1';
+                elsif at_target = '1' then
+                    rd_drain <= '0';
+                end if;
+                if freq_sync2_r = '1' and flush_ack = '0' then
+                    flush_ack <= '1';
+                elsif freq_sync2_r = '0' and flush_ack = '1' then
+                    flush_ack <= '0';
+                end if;
+            end if;
+        end process;
+
+        rd_empty_i  <= not head_valid or rd_busy;
+        rd_data     <= rd_q;
+        rd_empty    <= rd_empty_i;
+        rd_rst_busy <= rd_busy;
+
+        -- Entries the reader can pop now: the head and those behind it.
+        wptr_bin_rd <= gray2bin(wptr_sync2_r);
+        rd_count <= (others => '0') when rd_empty_i = '1'
+                    else std_logic_vector(wptr_bin_rd - fetch_bin + to_unsigned(1, AW + 1));
+
+        -- Never less than the true count; DEPTH whenever wr_full is set.
+        wr_count <= std_logic_vector(to_unsigned(DEPTH, AW + 1)) when wr_full_i = '1'
+                    else std_logic_vector(wr_used);
     end generate;
 end architecture rtl;

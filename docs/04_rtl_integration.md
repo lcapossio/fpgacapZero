@@ -971,7 +971,7 @@ module fcapz_ejtagaxi_xilinx7 #(
 | `CMD_FIFO_MEMORY_TYPE` | `"auto"`, `"block"`, `"distributed"` | AMD/Xilinx XPM storage selector for the command queue. Ignored by the portable behavioral FIFO. |
 | `RESP_FIFO_MEMORY_TYPE` | `"auto"`, `"block"`, `"distributed"` | AMD/Xilinx XPM storage selector for the response queue. Ignored by the portable behavioral FIFO. |
 | `BURST_FIFO_MEMORY_TYPE` | `"auto"`, `"block"`, `"distributed"` | AMD/Xilinx XPM storage selector for the burst read FIFO. Ignored by the portable behavioral FIFO. |
-| `ASYNC_FIFO_IMPL` | 0, 1 | Clock-crossing FIFO implementation: `1` (the `_xilinx7` default) uses AMD/Xilinx XPM FIFOs, `0` the portable behavioral FIFO. |
+| `ASYNC_FIFO_IMPL` | 0, 1 | Clock-crossing FIFO implementation: `1` (the `_xilinx7` default) uses AMD/Xilinx XPM FIFOs, `0` the portable behavioral FIFO.  The portable FIFO reads its memory through a register, so Vivado, Quartus and Yosys map it to block or LUT RAM (Quartus keeps the `DATA_W`-bit read register in fabric).  A reset on either side flushes it by draining, one stored word per read-clock cycle; a flush from the write side waits for the read clock unless the FIFO is already empty and no earlier flush is waiting for the reader.  A read-side reset drops every word up to the write pointer it sees at its first read-clock edge after release, so don't write until the read side has clocked after its reset.  It needs no reset on a flow that keeps register initial values; on one that drops them (Libero on PolarFire), reset both sides after power-up, together or one after the other, and write nothing until `wr_rst_busy` has fallen: the FIFO comes up empty once both clocks run. |
 | `CHAIN` | 1..4 | BSCANE2 USER chain. |
 
 ## EJTAG-UART wrapper parameter reference

@@ -550,6 +550,57 @@ TARGETS: tuple[Target, ...] = (
          SIM / "xpm_fifo_async_stub.vhd",
          TB_COCOTB / "fcapz_async_fifo_equiv_wrap.vhd"),
     ),
+    # The portable FIFO against a reference scoreboard: clock ratios,
+    # clock stops, one-sided resets (tb/cocotb/async_fifo_scoreboard_test.py).
+    *(
+        Target(
+            f"fcapz_async_fifo_scoreboard_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_scoreboard",
+            {"DATA_W": 32, "DEPTH": depth},
+            (*_VHDL_UTIL_PKG, RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd"),
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16, 64)
+    ),
+    # Both resets recover the portable FIFO from random register contents
+    # (flows that drop initial values, such as Libero).  Verilog only: under
+    # GHDL a cocotb write to a process-driven signal holds like a force.
+    *(
+        Target(
+            f"fcapz_async_fifo_powerup_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_random_powerup",
+            {"DATA_W": 32, "DEPTH": depth},
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16)
+    ),
+    # Pointers that power up more than DEPTH apart, with the writer starting
+    # as soon as it is free (BUG-511).  Verilog only, as above.
+    *(
+        Target(
+            f"fcapz_async_fifo_overfull_d{depth}",
+            "fcapz_async_fifo",
+            (RTL / "fcapz_async_fifo.v",),
+            "async_fifo_overfull_powerup",
+            {"DATA_W": 8, "DEPTH": depth},
+            test_module="async_fifo_scoreboard_test",
+        )
+        for depth in (4, 16)
+    ),
+    # A second wr_rst on an empty FIFO with the read clock stopped (BUG-512).
+    Target(
+        "fcapz_async_fifo_empty_rearm",
+        "fcapz_async_fifo",
+        (RTL / "fcapz_async_fifo.v",),
+        "async_fifo_empty_rearm",
+        {"DATA_W": 8, "DEPTH": 4},
+        (*_VHDL_UTIL_PKG, RTL / "vhdl" / "core" / "fcapz_async_fifo.vhd"),
+        test_module="async_fifo_scoreboard_test",
+    ),
     Target(
         "fcapz_ejtagaxi",
         "fcapz_ejtagaxi",
@@ -694,6 +745,33 @@ TARGETS: tuple[Target, ...] = (
             RTL / "vhdl" / "core" / "fcapz_ejtaguart.vhd",
         ),
     ),
+)
+TARGETS += tuple(
+    replace(target, name=target.name + "_reset_gated_tck",
+            testcase="fcapz_ejtaguart_reset_gated_tck")
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
+TARGETS += tuple(
+    replace(target, name=target.name + "_reset_full_rx",
+            testcase="fcapz_ejtaguart_reset_full_rx")
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
+TARGETS += tuple(
+    replace(target, name=target.name + "_uart_rst_keeps_rx",
+            testcase="fcapz_ejtaguart_uart_rst_keeps_rx")
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
+)
+# The default 256-byte RX FIFO: more than the old close() (4 NOP scans)
+# drained.
+TARGETS += tuple(
+    replace(target, name=target.name + "_reset_full_rx_d256",
+            testcase="fcapz_ejtaguart_reset_full_rx",
+            parameters={**target.parameters, "RX_FIFO_DEPTH": 256})
+    for target in TARGETS
+    if target.name == "fcapz_ejtaguart"
 )
 TARGETS += tuple(
     replace(target, name=target.name + "_powerup", testcase="fcapz_debug_multi_tlr_powerup")
